@@ -240,9 +240,10 @@ mailbox. Response timing still differs, because the eligible path sends mail
 before answering ([otari#720](https://github.com/mozilla-ai/otari/issues/720)).
 
 Open signup puts tenant creation on an unauthenticated route. The per-IP
-throttle on the public auth routes is its only bound, and nothing expires the
-organization an unverified signup leaves behind, so run it behind your edge
-controls.
+throttle on the public auth routes and, where configured, a
+[captcha](configuration.md#a-captcha-on-signup) on signup and on resending a
+verification link are its only bounds, and nothing expires the organization an
+unverified signup leaves behind, so run it behind your edge controls.
 
 ### Deployment-wide account administration
 

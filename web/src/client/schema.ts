@@ -633,6 +633,9 @@ export interface paths {
         /**
          * Resend Verification
          * @description Mail a fresh verification link, or do nothing: the response never says which.
+         *
+         *     Where the bootstrap publishes a ``turnstile_site_key``, ``captcha_token`` is
+         *     required and checked first, refused the way signup refuses it.
          */
         post: operations["auth-resend_verification"];
         delete?: never;
@@ -725,6 +728,11 @@ export interface paths {
          *     With an ``invite`` that names this address, the account is verified as it is
          *     created and ``verified`` says so: the invitation reached the mailbox, so a
          *     verification email would prove nothing more. Only the token's holder learns that.
+         *
+         *     Where the bootstrap publishes a ``turnstile_site_key``, ``captcha_token`` is
+         *     required too, invitation or not, and checked before anything else: 400
+         *     (``captcha_failed``) when it is missing or refused, 503 (``captcha_unavailable``)
+         *     when it could not be checked.
          */
         post: operations["auth-signup"];
         delete?: never;
@@ -12145,6 +12153,11 @@ export interface components {
              * @description Where this deployment's terms of service live. Set, the account menu carries a Terms of service row pointing at them; null, no address is configured and the menu carries no such row. A link target an operator configured, validated at startup as an absolute http(s) URL carrying no credential, since this response is unauthenticated.
              */
             terms_url: string | null;
+            /**
+             * Turnstile Site Key
+             * @description The Cloudflare Turnstile site key, where this deployment requires a captcha on signup and on resending a verification link. Set, the dashboard renders the Turnstile widget on those pages and sends its token as captcha_token; null, neither page asks for one. A public key, not a credential.
+             */
+            turnstile_site_key: string | null;
         };
         /**
          * DeploymentProviderMigrationPublic
@@ -18879,6 +18892,11 @@ export interface components {
         /** ResendVerificationRequest */
         ResendVerificationRequest: {
             /**
+             * Captcha Token
+             * @description A Cloudflare Turnstile token from the widget rendered with the bootstrap's turnstile_site_key and the action 'resend_verification'. Required where the bootstrap publishes a turnstile_site_key, and ignored otherwise.
+             */
+            captcha_token?: string | null;
+            /**
              * Email
              * @description The address to resend a verification link to.
              */
@@ -19760,6 +19778,11 @@ export interface components {
          * @description Set a password for an address, claiming or registering it.
          */
         SignupRequest: {
+            /**
+             * Captcha Token
+             * @description A Cloudflare Turnstile token from the widget rendered with the bootstrap's turnstile_site_key and the action 'signup'. Required where the bootstrap publishes a turnstile_site_key, and ignored otherwise.
+             */
+            captcha_token?: string | null;
             /**
              * Email
              * @description The address to sign in with. An address an admin added or invited where this deployment keeps signup closed; any address where the bootstrap reports open_signup.

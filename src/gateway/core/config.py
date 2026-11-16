@@ -16,7 +16,16 @@ from any_llm import AnyLLM, LLMProvider
 from any_llm.exceptions import AnyLLMError
 from botocore.config import Config as BotocoreConfig
 from dotenv import load_dotenv
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from gateway.core.addresses import normalized_address
@@ -2686,7 +2695,7 @@ def _coerce_scalar_env(value: str, annotation: Any) -> Any:
         return int(value)
     if annotation is float:
         return float(value)
-    if annotation is str:
+    if annotation is str or annotation is SecretStr:
         return value
     raise _NonScalarField
 

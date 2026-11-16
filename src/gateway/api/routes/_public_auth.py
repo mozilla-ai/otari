@@ -6,11 +6,14 @@ request being their whole proof of anything here, the same shape
 ``invitations.py`` already established for its own two routes. This module is
 what keeps their two identical needs (a shared throttle, a shared mail-not-
 configured rendering) from drifting: previously each route file carried its
-own copy of both.
+own copy of both. It also holds the captcha check signup and resend share.
 """
 
 from fastapi import HTTPException, Request, status
 
+from gateway.core.error_codes import error_headers
+from gateway.exceptions.identity_exceptions import CaptchaUnavailableError
+from gateway.services.identity import CaptchaAction, CaptchaVerifier
 from gateway.services.mail import MailNotConfiguredError
 
 
@@ -30,6 +33,24 @@ def throttle_public_auth(request: Request) -> None:
     if client_ip is None:
         return
     limiter.check(client_ip)
+
+
+async def require_captcha(captcha: CaptchaVerifier, token: str | None, *, action: CaptchaAction) -> None:
+    """Refuse a public auth request without a valid captcha token, where the deployment requires one.
+
+    Called before anything reads the address, so neither refusal says anything
+    about it. A token that could not be checked answers 503 with its own message,
+    for the reason ``mail_unavailable`` gives: the central handler would replace
+    it with a generic one, and "try again" is what the caller needs to read.
+    """
+    try:
+        await captcha.verify(token, action=action)
+    except CaptchaUnavailableError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.message,
+            headers=error_headers(exc.error_code) if exc.error_code else None,
+        ) from None
 
 
 def refuse_exhausted_verification_attempts(request: Request) -> None:
@@ -78,5 +99,6 @@ __all__ = [
     "count_failed_verification",
     "mail_unavailable",
     "refuse_exhausted_verification_attempts",
+    "require_captcha",
     "throttle_public_auth",
 ]

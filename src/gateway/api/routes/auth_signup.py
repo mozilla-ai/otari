@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
+    CaptchaVerifierDep,
     GrowthSignalPortDep,
     IdentityServiceDep,
     MembershipOrganizationServiceDep,
@@ -36,12 +37,14 @@ from gateway.api.routes._public_auth import (
     count_failed_verification,
     mail_unavailable,
     refuse_exhausted_verification_attempts,
+    require_captcha,
     throttle_public_auth,
 )
 from gateway.core.addresses import MAX_STORED_ADDRESS_LENGTH
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.identity_exceptions import VerificationTokenInvalidError
 from gateway.models.tenancy import MAX_FULL_NAME_LENGTH
+from gateway.services.identity import CaptchaAction
 from gateway.services.mail import MailNotConfiguredError
 from gateway.services.tenancy import report_new_account
 from gateway.services.tenancy.user_service import (
@@ -60,6 +63,12 @@ _MAX_SUBMITTED_PASSWORD = 1024
 # sanity ceiling on the request body, not a format, matching the master key
 # bound in ``auth_session.CreateSessionRequest``.
 _MAX_SUBMITTED_TOKEN = 512
+# Cloudflare's own ceiling on a Turnstile token.
+_MAX_CAPTCHA_TOKEN = 2048
+_CAPTCHA_TOKEN_DESCRIPTION = (
+    "A Cloudflare Turnstile token from the widget rendered with the bootstrap's turnstile_site_key and the "
+    "action '{action}'. Required where the bootstrap publishes a turnstile_site_key, and ignored otherwise."
+)
 
 
 class SignupRequest(BaseModel):
@@ -94,6 +103,11 @@ class SignupRequest(BaseModel):
             "account is verified at once and no verification email is sent."
         ),
     )
+    captcha_token: str | None = Field(
+        default=None,
+        max_length=_MAX_CAPTCHA_TOKEN,
+        description=_CAPTCHA_TOKEN_DESCRIPTION.format(action=CaptchaAction.SIGNUP.value),
+    )
 
 
 class SignupResponse(BaseModel):
@@ -125,6 +139,11 @@ class ResendVerificationRequest(BaseModel):
     email: str = Field(
         max_length=MAX_STORED_ADDRESS_LENGTH, description="The address to resend a verification link to."
     )
+    captcha_token: str | None = Field(
+        default=None,
+        max_length=_MAX_CAPTCHA_TOKEN,
+        description=_CAPTCHA_TOKEN_DESCRIPTION.format(action=CaptchaAction.RESEND_VERIFICATION.value),
+    )
 
 
 class ResendVerificationResponse(BaseModel):
@@ -153,6 +172,7 @@ async def signup(
     uow: UnitOfWorkDep,
     organizations: MembershipOrganizationServiceDep,
     identities: IdentityServiceDep,
+    captcha: CaptchaVerifierDep,
 ) -> SignupResponse:
     """Claim a roster identity, register a new one, or do nothing: the response never says which.
 
@@ -168,8 +188,14 @@ async def signup(
     With an ``invite`` that names this address, the account is verified as it is
     created and ``verified`` says so: the invitation reached the mailbox, so a
     verification email would prove nothing more. Only the token's holder learns that.
+
+    Where the bootstrap publishes a ``turnstile_site_key``, ``captcha_token`` is
+    required too, invitation or not, and checked before anything else: 400
+    (``captcha_failed``) when it is missing or refused, 503 (``captcha_unavailable``)
+    when it could not be checked.
     """
     throttle_public_auth(request)
+    await require_captcha(captcha, body.captcha_token, action=CaptchaAction.SIGNUP)
     invited = await invites.invited_email(body.invite) if body.invite else None
     address_proven = invited is not None and invited.strip().lower() == body.email.strip().lower()
     try:
@@ -236,9 +262,15 @@ async def resend_verification(
     config: Annotated[GatewayConfig, Depends(get_config)],
     organizations: OrganizationServiceDep,
     identities: IdentityServiceDep,
+    captcha: CaptchaVerifierDep,
 ) -> ResendVerificationResponse:
-    """Mail a fresh verification link, or do nothing: the response never says which."""
+    """Mail a fresh verification link, or do nothing: the response never says which.
+
+    Where the bootstrap publishes a ``turnstile_site_key``, ``captcha_token`` is
+    required and checked first, refused the way signup refuses it.
+    """
     throttle_public_auth(request)
+    await require_captcha(captcha, body.captcha_token, action=CaptchaAction.RESEND_VERIFICATION)
     try:
         await resend_verification_email(
             db,

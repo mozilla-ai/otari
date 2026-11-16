@@ -63,5 +63,7 @@ export function normalizeBootstrap(wire: WireBootstrap): DeploymentBootstrap {
     // a visitor, and guessing open would render pages that then 401.
     public_catalog: wire.public_catalog ?? false,
     open_signup: wire.open_signup ?? false,
+    // No captcha: a gateway old enough to omit this checks none.
+    turnstile_site_key: wire.turnstile_site_key ?? null,
   }
 }

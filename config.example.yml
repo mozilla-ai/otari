@@ -105,6 +105,15 @@ providers:
 # mail_from_email: "otari@example.com"
 # mail_from_name: "Otari"
 
+# Optional Cloudflare Turnstile captcha on signup and on resending a
+# verification link. Set both keys or neither: with both, those two forms need a
+# solved captcha, and with neither (the default) nothing changes. Cloudflare's
+# always-pass test keys suit local development: site key
+# 1x00000000000000000000AA, secret key 1x0000000000000000000000000000000AA.
+# See docs/configuration.md#a-captcha-on-signup.
+# turnstile_site_key: "0x4AAAAAAAAAAAAAAAAAAAAA"
+# turnstile_secret_key: ${TURNSTILE_SECRET_KEY}
+
 # Passkeys are on by default; set passkeys_enabled: false (OTARI_PASSKEYS_ENABLED)
 # to switch them off. They default to the host of public_base_url. Set these only for a parent
 # relying-party domain or multiple permitted dashboard origins.

@@ -189,6 +189,11 @@ provider instead". With `privacy_url` set too, the box links the privacy policy
 beside the terms. A provider sign-in that would create an account without
 them stops on the return page, asks for the terms, and starts the sign-in again.
 
+With `turnstile_site_key` and `turnstile_secret_key` set, the signup page and
+the page that resends a verification link show a Cloudflare Turnstile captcha,
+and their button stays disabled until it is solved. See
+[A captcha on signup](configuration.md#a-captcha-on-signup).
+
 Mail is optional: when an invitation email does not go out, the inviter gets
 the accept link to share. See [Mail](configuration.md#mail).
 

@@ -147,7 +147,13 @@ from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, reso
 from gateway.services.feedback import FeedbackService
 from gateway.services.files import FileBackends, FileService, SandboxFileBridge, StagedFile
 from gateway.services.health_checks import HealthCheckService, UnavailableModelListener
-from gateway.services.identity import EmailBlocklist, IdentityService, OAuthAppService, OIDCConnectionService
+from gateway.services.identity import (
+    CaptchaVerifier,
+    EmailBlocklist,
+    IdentityService,
+    OAuthAppService,
+    OIDCConnectionService,
+)
 from gateway.services.inference import (
     CompletedVideoUsage,
     DeploymentCharge,
@@ -1886,6 +1892,14 @@ def get_identity_service(
 IdentityServiceDep = Annotated[IdentityService, Depends(get_identity_service)]
 
 
+def get_captcha_verifier(config: Annotated[GatewayConfig, Depends(get_config)]) -> CaptchaVerifier:
+    """Build the captcha check the public signup and resend-verification routes run first."""
+    return CaptchaVerifier(secret_key=config.turnstile_secret_key)
+
+
+CaptchaVerifierDep = Annotated[CaptchaVerifier, Depends(get_captcha_verifier)]
+
+
 def get_oidc_connection_service(
     db: Annotated[AsyncSession, Depends(get_db)],
     uow: UnitOfWorkDep,
@@ -3278,6 +3292,7 @@ __all__ = [
     "PersonGrowthSignalPortDep",
     "IdentityProviderPortDep",
     "IdentityServiceDep",
+    "CaptchaVerifierDep",
     "InferenceServiceDep",
     "MaintenanceModeDep",
     "OIDCConnectionServiceDep",

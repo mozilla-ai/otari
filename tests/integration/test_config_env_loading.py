@@ -117,6 +117,26 @@ def test_load_config_reads_otari_prefixed_env_aliases(tmp_path: Path, monkeypatc
     assert config.bootstrap_api_key is False
 
 
+def test_load_config_takes_the_turnstile_keys_from_env_over_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The secret is a SecretStr, which the scalar env layer must still treat as a string
+    # so the variable outranks the file as every other scalar's does.
+    config_file = tmp_path / "gateway.yml"
+    config_file.write_text(
+        'turnstile_site_key: "from-yaml"\nturnstile_secret_key: "secret-from-yaml"\n', encoding="utf-8"
+    )
+
+    monkeypatch.setenv("OTARI_TURNSTILE_SITE_KEY", "1x00000000000000000000AA")
+    monkeypatch.setenv("OTARI_TURNSTILE_SECRET_KEY", "1x0000000000000000000000000000000AA")
+
+    config = load_config(str(config_file))
+
+    assert config.turnstile_site_key == "1x00000000000000000000AA"
+    assert config.turnstile_secret_key is not None
+    assert config.turnstile_secret_key.get_secret_value() == "1x0000000000000000000000000000000AA"
+
+
 def test_load_config_treats_empty_otari_scalar_env_as_unset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A blank OTARI_MASTER_KEY (common from container templating) must read as
     # unset, not "". An empty master key otherwise lets an empty bearer token

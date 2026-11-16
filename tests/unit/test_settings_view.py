@@ -18,6 +18,7 @@ CREDENTIALS = (
     "smtp_password",
     "oauth_google_client_secret",
     "oauth_github_client_secret",
+    "turnstile_secret_key",
     "web_search_provider_api_key",
     "api_keys",
 )

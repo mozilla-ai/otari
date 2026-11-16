@@ -7,7 +7,8 @@ it.
 Unauthenticated by necessity: this is what tells a browser whether a sign-in
 screen is even the right thing to show. It therefore carries no secret:
 ``docs_url``, ``terms_url``, ``privacy_url`` and ``site_url`` are addresses an
-operator configured, not credentials.
+operator configured, not credentials, and ``turnstile_site_key`` is the public
+half of a captcha key pair.
 """
 
 from typing import Annotated, Literal
@@ -221,6 +222,13 @@ class DeploymentBootstrap(BaseModel):
             "federation_member_rules setting), so the dashboard offers workload identity on their keys."
         )
     )
+    turnstile_site_key: str | None = Field(
+        description=(
+            "The Cloudflare Turnstile site key, where this deployment requires a captcha on signup and on "
+            "resending a verification link. Set, the dashboard renders the Turnstile widget on those pages and "
+            "sends its token as captcha_token; null, neither page asks for one. A public key, not a credential."
+        )
+    )
     mail_ready: bool = Field(
         description=(
             "Whether this deployment can deliver a message carrying a link back to itself "
@@ -272,6 +280,7 @@ async def get_bootstrap(
         # has no transport would otherwise get a page inviting registrations
         # that every visitor's submit answers with a 503.
         open_signup=config.open_signup and config.mail_ready,
+        turnstile_site_key=config.turnstile_site_key if config.captcha_required else None,
     )
 
 

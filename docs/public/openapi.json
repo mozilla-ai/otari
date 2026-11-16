@@ -7617,6 +7617,18 @@
             ],
             "description": "Where this deployment's terms of service live. Set, the account menu carries a Terms of service row pointing at them; null, no address is configured and the menu carries no such row. A link target an operator configured, validated at startup as an absolute http(s) URL carrying no credential, since this response is unauthenticated.",
             "title": "Terms Url"
+          },
+          "turnstile_site_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Cloudflare Turnstile site key, where this deployment requires a captcha on signup and on resending a verification link. Set, the dashboard renders the Turnstile widget on those pages and sends its token as captcha_token; null, neither page asks for one. A public key, not a credential.",
+            "title": "Turnstile Site Key"
           }
         },
         "required": [
@@ -7633,6 +7645,7 @@
           "open_signup",
           "feedback_enabled",
           "federation_member_rules",
+          "turnstile_site_key",
           "mail_ready"
         ],
         "title": "DeploymentBootstrap",
@@ -21610,6 +21623,19 @@
       },
       "ResendVerificationRequest": {
         "properties": {
+          "captcha_token": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A Cloudflare Turnstile token from the widget rendered with the bootstrap's turnstile_site_key and the action 'resend_verification'. Required where the bootstrap publishes a turnstile_site_key, and ignored otherwise.",
+            "title": "Captcha Token"
+          },
           "email": {
             "description": "The address to resend a verification link to.",
             "maxLength": 255,
@@ -23565,6 +23591,19 @@
       "SignupRequest": {
         "description": "Set a password for an address, claiming or registering it.",
         "properties": {
+          "captcha_token": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A Cloudflare Turnstile token from the widget rendered with the bootstrap's turnstile_site_key and the action 'signup'. Required where the bootstrap publishes a turnstile_site_key, and ignored otherwise.",
+            "title": "Captcha Token"
+          },
           "email": {
             "description": "The address to sign in with. An address an admin added or invited where this deployment keeps signup closed; any address where the bootstrap reports open_signup.",
             "maxLength": 255,
@@ -33117,7 +33156,7 @@
     },
     "/api/v1/auth/resend-verification": {
       "post": {
-        "description": "Mail a fresh verification link, or do nothing: the response never says which.",
+        "description": "Mail a fresh verification link, or do nothing: the response never says which.\n\nWhere the bootstrap publishes a ``turnstile_site_key``, ``captcha_token`` is\nrequired and checked first, refused the way signup refuses it.",
         "operationId": "auth-resend_verification",
         "requestBody": {
           "content": {
@@ -33214,7 +33253,7 @@
     },
     "/api/v1/auth/signup": {
       "post": {
-        "description": "Claim a roster identity, register a new one, or do nothing: the response never says which.\n\nWhich of the three this deployment will do is ``open_signup``, published in\nthe bootstrap so the page can say so before anyone types an address.\n\nNo session is minted. A newly claimed or registered identity is hard-blocked\nfrom signing in until it verifies, so there is nothing yet to sign it into.\n\nRefused with a 400 where the deployment publishes terms and ``terms_accepted``\nis not set, whatever the address.\n\nWith an ``invite`` that names this address, the account is verified as it is\ncreated and ``verified`` says so: the invitation reached the mailbox, so a\nverification email would prove nothing more. Only the token's holder learns that.",
+        "description": "Claim a roster identity, register a new one, or do nothing: the response never says which.\n\nWhich of the three this deployment will do is ``open_signup``, published in\nthe bootstrap so the page can say so before anyone types an address.\n\nNo session is minted. A newly claimed or registered identity is hard-blocked\nfrom signing in until it verifies, so there is nothing yet to sign it into.\n\nRefused with a 400 where the deployment publishes terms and ``terms_accepted``\nis not set, whatever the address.\n\nWith an ``invite`` that names this address, the account is verified as it is\ncreated and ``verified`` says so: the invitation reached the mailbox, so a\nverification email would prove nothing more. Only the token's holder learns that.\n\nWhere the bootstrap publishes a ``turnstile_site_key``, ``captcha_token`` is\nrequired too, invitation or not, and checked before anything else: 400\n(``captcha_failed``) when it is missing or refused, 503 (``captcha_unavailable``)\nwhen it could not be checked.",
         "operationId": "auth-signup",
         "requestBody": {
           "content": {

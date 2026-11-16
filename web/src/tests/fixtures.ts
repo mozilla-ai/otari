@@ -212,6 +212,8 @@ export function bootstrap(
     // clearing a list it does not care about.
     oauth_providers: [],
     mail_ready: false,
+    // No captcha, the setting default: the Turnstile tests publish a site key.
+    turnstile_site_key: null,
     feedback_enabled: true,
     // Off, so a page test sends no connect read: the connect tests turn it on.
     platform_connect: false,

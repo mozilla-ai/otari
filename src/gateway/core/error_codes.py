@@ -76,6 +76,10 @@ PROVIDER_ERROR = "provider_error"
 PROVIDER_STREAM_INTERRUPTED = "provider_stream_interrupted"
 # Creating or first claiming an account needs the terms of service the deployment publishes.
 TERMS_NOT_ACCEPTED = "terms_not_accepted"
+# A public auth route that requires a captcha got no token, or one Cloudflare Turnstile did not accept.
+CAPTCHA_FAILED = "captcha_failed"
+# A public auth route that requires a captcha could not have its token checked; trying again may succeed.
+CAPTCHA_UNAVAILABLE = "captcha_unavailable"
 # A workspace with web access (fetch or search) turned off refused a request that declared a web tool.
 WEB_ACCESS_DISABLED = "web_access_disabled"
 

@@ -181,6 +181,8 @@ _SETTING_NAMES = frozenset(
         "trace_session_max_age_days",
         "trace_shutdown_flush_s",
         "trace_write_timeout_s",
+        "turnstile_secret_key",
+        "turnstile_site_key",
         "ui_base_url",
         "update_check",
         "update_check_url",

@@ -1759,6 +1759,32 @@ address an organization of its own. The signup form needs [mail](#mail)
 configured either way, because it sends a verification link; a provider sign-in
 does not. See [Signup](sign-in.md#signup).
 
+### A captcha on signup
+
+Set `turnstile_site_key` and `turnstile_secret_key` (`OTARI_TURNSTILE_SITE_KEY`,
+`OTARI_TURNSTILE_SECRET_KEY`) to require a solved
+[Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) captcha on
+signup and on resending a verification link. Set both or neither: Otari does
+not start with only one. With neither, the default, nothing asks for a captcha.
+
+- The dashboard renders the widget on those two pages and sends its token as
+  `captcha_token`. A client of the API does the same, rendering the widget with
+  the site key `GET /api/v1/bootstrap` publishes as `turnstile_site_key`, and
+  the action `signup` or `resend_verification`.
+- A missing or refused token is answered `400` with the code `captcha_failed`,
+  before the address is read, so the refusal says nothing about it. An
+  invitation does not stand in for the captcha.
+- When Cloudflare cannot be reached, or refuses the secret key, the request is
+  answered `503` with the code `captcha_unavailable` and the cause is logged:
+  the check fails closed rather than letting the request through.
+- Sign-in, password reset and provider sign-in never ask for one.
+
+The secret key is never published or logged. For local development,
+Cloudflare's test keys always pass: site key `1x00000000000000000000AA`, secret
+key `1x0000000000000000000000000000000AA`. Otari sets no Content-Security-Policy;
+one put in front of the dashboard must allow `https://challenges.cloudflare.com`
+in `script-src` and `frame-src`.
+
 ## Built-in tools and guardrails variables
 
 `GET /api/v1/tool-settings` shows effective sandbox, web-search, and guardrail

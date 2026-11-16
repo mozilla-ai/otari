@@ -2,7 +2,7 @@
 
 from fastapi import status
 
-from gateway.core.error_codes import TERMS_NOT_ACCEPTED
+from gateway.core.error_codes import CAPTCHA_FAILED, CAPTCHA_UNAVAILABLE, TERMS_NOT_ACCEPTED
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyError,
@@ -684,6 +684,33 @@ class TermsNotAcceptedError(TenancyValidationError):
         super().__init__("Accept the terms of service to continue")
 
 
+class CaptchaFailedError(TenancyValidationError):
+    """A public auth request that carried no captcha token, or one Cloudflare did not accept.
+
+    One message for a missing, invalid, expired, spent or mismatched token. It is
+    checked before anything reads the address, so it says nothing about one.
+    """
+
+    error_code = CAPTCHA_FAILED
+
+    def __init__(self) -> None:
+        super().__init__("Complete the captcha and try again")
+
+
+class CaptchaUnavailableError(TenancyError):
+    """A captcha token that could not be checked, because Cloudflare could not be asked or refused this deployment.
+
+    The request is refused rather than let through: a captcha that admits every
+    request while Cloudflare is unreachable is no bound on a signup farm.
+    """
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    error_code = CAPTCHA_UNAVAILABLE
+
+    def __init__(self) -> None:
+        super().__init__("The captcha could not be checked right now. Try again in a moment")
+
+
 class EmailNotVerifiedError(TenancyForbiddenError):
     """A password sign-in on an identity that has not verified its address.
 
@@ -750,6 +777,8 @@ __all__ = [
     "BlockedEmailEntryNotFoundError",
     "BlockedEmailError",
     "BootstrapOperatorProtectedError",
+    "CaptchaFailedError",
+    "CaptchaUnavailableError",
     "CurrentPasswordIncorrectError",
     "CurrentPasswordRequiredError",
     "DeploymentAdministrationUnavailableError",

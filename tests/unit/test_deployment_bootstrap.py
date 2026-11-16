@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.routing import iter_route_contexts
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from gateway.api.deps import reset_config
@@ -95,6 +95,7 @@ def test_the_bootstrap_reports_the_full_surface_set(tmp_path: Path) -> None:
         "mail_ready": False,
         "public_catalog": False,
         "open_signup": False,
+        "turnstile_site_key": None,
     }
 
 
@@ -272,6 +273,22 @@ def test_open_signup_is_published_only_with_mail_to_carry_the_verification(tmp_p
 
     with TestClient(create_app(ready)) as client:
         assert client.get(f"{API_ROOT}/bootstrap").json()["open_signup"] is True
+
+
+def test_the_turnstile_site_key_is_published_and_its_secret_is_not(tmp_path: Path) -> None:
+    """The page renders the widget from the site key; the secret stays on the server."""
+    config = GatewayConfig(
+        database_url=f"sqlite:///{tmp_path / 'bootstrap.db'}",
+        master_key=MASTER_KEY,
+        turnstile_site_key="1x00000000000000000000AA",
+        turnstile_secret_key=SecretStr("1x0000000000000000000000000000000AA"),  # pragma: allowlist secret
+    )
+
+    with TestClient(create_app(config)) as client:
+        response = client.get(f"{API_ROOT}/bootstrap")
+
+    assert response.json()["turnstile_site_key"] == "1x00000000000000000000AA"
+    assert "1x0000000000000000000000000000000AA" not in response.text
 
 
 # A surface names its router's ``/api/v1/`` prefix, so the prefix is derived from the
