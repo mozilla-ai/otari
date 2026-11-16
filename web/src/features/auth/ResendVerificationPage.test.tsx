@@ -8,12 +8,13 @@ import {
   readSignInAddress,
   rememberSignInAddress,
 } from "@/features/auth/signInAddress"
-import { apiFetch } from "@/shared/api/client"
+import { ApiError, apiFetch } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { ThemeProvider } from "@/shared/hooks/useTheme"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { bootstrap } from "@/tests/fixtures"
 import { recordEvent, resetTelemetrySpy } from "@/tests/telemetry"
+import { installTurnstile, uninstallTurnstile } from "@/tests/turnstile"
 
 // The network boundary, not the hooks: the real hooks, their query keys, and
 // the mutation state the page branches on all stay live.
@@ -30,13 +31,15 @@ vi.mock("@/shared/telemetry/overlayTelemetry", async () => {
   return { useTelemetry: vi.fn(() => telemetrySpy) }
 })
 
-function renderPage() {
+function renderPage(turnstileSiteKey: string | null = null) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   })
   return render(
     <QueryClientProvider client={client}>
-      <DeploymentProvider value={bootstrap()}>
+      <DeploymentProvider
+        value={bootstrap({ turnstile_site_key: turnstileSiteKey })}
+      >
         <ThemeProvider>
           <ResendVerificationPage />
         </ThemeProvider>
@@ -54,6 +57,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  uninstallTurnstile()
   window.location.hash = ""
 })
 
@@ -83,9 +87,14 @@ describe("ResendVerificationPage", () => {
     await vi.waitFor(() => {
       expect(window.location.hash).toBe("#/check-email?type=resend")
     })
-    expect(vi.mocked(apiFetch).mock.calls[0]?.[0]).toBe(
-      "/auth/resend-verification",
-    )
+    const [path, init] = vi.mocked(apiFetch).mock.calls[0] ?? []
+    expect(path).toBe("/auth/resend-verification")
+    expect(JSON.parse(String(init?.body))).toEqual({
+      email: "ada@example.com",
+    })
+    expect(
+      document.querySelector('script[src*="challenges.cloudflare.com"]'),
+    ).toBeNull()
   })
 
   it("starts from the address the page before handed over, and passes it on", async () => {
@@ -136,5 +145,69 @@ describe("the telemetry the resend page records", () => {
       expect(apiFetch).toHaveBeenCalled()
     })
     expect(recordEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe("the captcha on the resend page", () => {
+  const SITE_KEY = "1x00000000000000000000AA"
+
+  it("sends the widget's token once there is one", async () => {
+    const turnstile = installTurnstile()
+    vi.mocked(apiFetch).mockResolvedValue({ message: "…" } as never)
+    const user = userEvent.setup()
+    renderPage(SITE_KEY)
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await vi.waitFor(() => {
+      expect(turnstile.rendered).toHaveLength(1)
+    })
+    expect(turnstile.rendered[0]).toMatchObject({
+      sitekey: SITE_KEY,
+      action: "resend_verification",
+    })
+    expect(screen.getByRole("button", { name: "Send link" })).toBeDisabled()
+
+    turnstile.solve("token-1")
+    await user.click(screen.getByRole("button", { name: "Send link" }))
+
+    await vi.waitFor(() => {
+      expect(window.location.hash).toBe("#/check-email?type=resend")
+    })
+    const [, init] = vi.mocked(apiFetch).mock.calls[0] ?? []
+    expect(JSON.parse(String(init?.body))).toEqual({
+      email: "ada@example.com",
+      captcha_token: "token-1",
+    })
+  })
+
+  it("renders a fresh widget after the gateway refuses the send", async () => {
+    const turnstile = installTurnstile()
+    vi.mocked(apiFetch).mockRejectedValue(
+      new ApiError(
+        503,
+        "The captcha could not be checked right now. Try again in a moment",
+        "captcha_unavailable",
+      ),
+    )
+    const user = userEvent.setup()
+    renderPage(SITE_KEY)
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await vi.waitFor(() => {
+      expect(turnstile.rendered).toHaveLength(1)
+    })
+    turnstile.solve("token-1")
+    await user.click(screen.getByRole("button", { name: "Send link" }))
+
+    expect(
+      await screen.findByText(
+        "The captcha could not be checked right now. Try again in a moment",
+      ),
+    ).toBeInTheDocument()
+    expect(turnstile.api.remove).toHaveBeenCalledWith("widget-1")
+    await vi.waitFor(() => {
+      expect(turnstile.rendered).toHaveLength(2)
+    })
+    expect(screen.getByRole("button", { name: "Send link" })).toBeDisabled()
   })
 })

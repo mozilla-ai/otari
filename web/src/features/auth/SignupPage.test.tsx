@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { AuthProvider } from "@/features/auth/AuthContext"
@@ -11,6 +11,7 @@ import { ThemeProvider } from "@/shared/hooks/useTheme"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { bootstrap } from "@/tests/fixtures"
 import { recordEvent, resetTelemetrySpy } from "@/tests/telemetry"
+import { installTurnstile, uninstallTurnstile } from "@/tests/turnstile"
 
 // The network boundary, not the hooks: the real hooks, their query keys, and
 // the mutation state the page branches on all stay live.
@@ -40,6 +41,7 @@ function renderPage(
     termsUrl?: string | null
     privacyUrl?: string | null
     oauthProviders?: string[]
+    turnstileSiteKey?: string | null
   } = {},
 ) {
   const client = new QueryClient({
@@ -53,6 +55,7 @@ function renderPage(
           terms_url: deployment.termsUrl ?? null,
           privacy_url: deployment.privacyUrl ?? null,
           oauth_providers: deployment.oauthProviders ?? [],
+          turnstile_site_key: deployment.turnstileSiteKey ?? null,
         })}
       >
         <ThemeProvider>
@@ -74,6 +77,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  uninstallTurnstile()
   window.location.hash = ""
 })
 
@@ -717,5 +721,108 @@ describe("the password reveal", () => {
 
     await user.click(screen.getByRole("button", { name: "Hide password" }))
     expect(field).toHaveAttribute("type", "password")
+  })
+})
+
+describe("the captcha on the signup form", () => {
+  const SITE_KEY = "1x00000000000000000000AA"
+
+  async function fillForm(user: ReturnType<typeof userEvent.setup>) {
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+  }
+
+  it("renders no widget and loads nothing from Cloudflare without a site key", async () => {
+    // No stand-in either: a page that asked for the widget would add the script.
+    vi.mocked(apiFetch).mockResolvedValue({ message: "…" } as never)
+    const user = userEvent.setup()
+    renderPage()
+
+    await fillForm(user)
+    await user.click(screen.getByRole("button", { name: "Claim account" }))
+
+    await vi.waitFor(() => {
+      expect(window.location.hash).toBe("#/check-email?type=signup")
+    })
+    expect(
+      document.querySelector('script[src*="challenges.cloudflare.com"]'),
+    ).toBeNull()
+    const [, init] = vi.mocked(apiFetch).mock.calls[0] ?? []
+    expect(JSON.parse(String(init?.body))).not.toHaveProperty("captcha_token")
+  })
+
+  it("holds the button until the widget hands over a token, then sends it", async () => {
+    const turnstile = installTurnstile()
+    vi.mocked(apiFetch).mockResolvedValue({ message: "…" } as never)
+    const user = userEvent.setup()
+    renderPage("#/signup", { turnstileSiteKey: SITE_KEY })
+
+    await fillForm(user)
+    await vi.waitFor(() => {
+      expect(turnstile.rendered).toHaveLength(1)
+    })
+    expect(turnstile.rendered[0]).toMatchObject({
+      sitekey: SITE_KEY,
+      action: "signup",
+    })
+    expect(screen.getByRole("button", { name: "Claim account" })).toBeDisabled()
+
+    turnstile.solve("token-1")
+    await user.click(screen.getByRole("button", { name: "Claim account" }))
+
+    await vi.waitFor(() => {
+      expect(window.location.hash).toBe("#/check-email?type=signup")
+    })
+    const [, init] = vi.mocked(apiFetch).mock.calls[0] ?? []
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      email: "ada@example.com",
+      captcha_token: "token-1",
+    })
+  })
+
+  it("disables the button again when the token expires", async () => {
+    const turnstile = installTurnstile()
+    const user = userEvent.setup()
+    renderPage("#/signup", { turnstileSiteKey: SITE_KEY })
+
+    await fillForm(user)
+    await vi.waitFor(() => {
+      expect(turnstile.rendered).toHaveLength(1)
+    })
+    turnstile.solve("token-1")
+    expect(screen.getByRole("button", { name: "Claim account" })).toBeEnabled()
+
+    act(() => turnstile.rendered[0]?.["expired-callback"]())
+
+    expect(screen.getByRole("button", { name: "Claim account" })).toBeDisabled()
+  })
+
+  it("shows the refusal and renders a fresh widget after a failed submit", async () => {
+    const turnstile = installTurnstile()
+    vi.mocked(apiFetch).mockRejectedValue(
+      new ApiError(400, "Complete the captcha and try again", "captcha_failed"),
+    )
+    const user = userEvent.setup()
+    renderPage("#/signup", { turnstileSiteKey: SITE_KEY })
+
+    await fillForm(user)
+    await vi.waitFor(() => {
+      expect(turnstile.rendered).toHaveLength(1)
+    })
+    turnstile.solve("token-1")
+    await user.click(screen.getByRole("button", { name: "Claim account" }))
+
+    expect(
+      await screen.findByText("Complete the captcha and try again"),
+    ).toBeInTheDocument()
+    // The spent token's widget is gone and a new one asks for another.
+    expect(turnstile.api.remove).toHaveBeenCalledWith("widget-1")
+    await vi.waitFor(() => {
+      expect(turnstile.rendered).toHaveLength(2)
+    })
+    expect(screen.getByRole("button", { name: "Claim account" })).toBeDisabled()
+
+    turnstile.solve("token-2")
+    expect(screen.getByRole("button", { name: "Claim account" })).toBeEnabled()
   })
 })

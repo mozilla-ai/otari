@@ -74,6 +74,7 @@ export type SignupRequest = Defaulted<
 export type SignupResponse = Schemas["SignupResponse"]
 export type VerifyEmailRequest = Schemas["VerifyEmailRequest"]
 export type VerifyEmailResponse = Schemas["VerifyEmailResponse"]
+export type ResendVerificationRequest = Schemas["ResendVerificationRequest"]
 export type ResendVerificationResponse = Schemas["ResendVerificationResponse"]
 export type RequestPasswordResetResponse =
   Schemas["RequestPasswordResetResponse"]

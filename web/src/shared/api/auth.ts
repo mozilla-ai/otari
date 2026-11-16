@@ -13,6 +13,7 @@ import type {
   PasswordResponse,
   RenamePasskeyRequest,
   RequestPasswordResetResponse,
+  ResendVerificationRequest,
   ResendVerificationResponse,
   ResetPasswordRequest,
   RotateMasterKeyResponse,
@@ -348,10 +349,10 @@ export function useVerifyEmail() {
 
 export function useResendVerification() {
   return useMutation({
-    mutationFn: (email: string) =>
+    mutationFn: (body: ResendVerificationRequest) =>
       apiFetch<ResendVerificationResponse>("/auth/resend-verification", {
         method: "POST",
-        body: JSON.stringify({ email }),
+        body: JSON.stringify(body),
       }),
   })
 }

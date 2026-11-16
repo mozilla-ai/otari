@@ -36,6 +36,7 @@ import {
 } from "./PublicAuthLayout"
 import { rememberSignInAddress } from "./signInAddress"
 import { TermsAcceptanceField } from "./TermsAcceptanceField"
+import { TurnstileWidget } from "./TurnstileWidget"
 
 /**
  * `#/signup`: register an address, or claim one an admin already added.
@@ -84,11 +85,19 @@ import { TermsAcceptanceField } from "./TermsAcceptanceField"
  * provider. The footer offers the plain page for anyone who does need another
  * address. Not a credential and not treated as one: `POST /v1/auth/signup`
  * checks this address against the roster itself.
+ *
+ * Where the bootstrap publishes a `turnstile_site_key`, the form carries a
+ * Turnstile widget above its button, which stays disabled until the widget
+ * hands over a token. The gateway spends a token whatever it answers, so any
+ * refusal remounts the widget for a fresh one. With no key the form is as it
+ * was and nothing is fetched from Cloudflare. The provider rows ask for no
+ * captcha: the gateway requires one on this form only.
  */
 export function SignupPage({ hash }: { hash: string }) {
   const signup = useSignup()
   const { recordEvent } = useTelemetry()
-  const { open_signup, terms_url, oauth_providers } = useDeployment()
+  const { open_signup, terms_url, oauth_providers, turnstile_site_key } =
+    useDeployment()
   const providers = open_signup ? renderableOAuthProviders(oauth_providers) : []
   // Read straight from the prop rather than held in state: `PublicAuthPage` is
   // keyed on the whole hash, so a second link pasted into an open tab remounts
@@ -109,13 +118,17 @@ export function SignupPage({ hash }: { hash: string }) {
   const [isTermsAccepted, setIsTermsAccepted] = useState(false)
   const [pendingProvider, setPendingProvider] = useState<string>()
   const [providerError, setProviderError] = useState<unknown>(null)
+  const [captchaToken, setCaptchaToken] = useState("")
+  // Bumped after a refused submit, which remounts the widget for a new token.
+  const [captchaAttempt, setCaptchaAttempt] = useState(0)
 
   const problem = newPasswordProblem(password, "")
   const isComplete =
     email.trim() !== "" &&
     password !== "" &&
     (terms_url === null || isTermsAccepted)
-  const canSubmit = isComplete && problem === null
+  const hasCaptcha = turnstile_site_key === null || captchaToken !== ""
+  const canSubmit = isComplete && problem === null && hasCaptcha
   const isBusy = signup.isPending || pendingProvider !== undefined
   const awaitsTerms = terms_url !== null && !isTermsAccepted
 
@@ -150,6 +163,7 @@ export function SignupPage({ hash }: { hash: string }) {
         // terms published means it was ticked.
         ...(terms_url !== null ? { terms_accepted: true } : {}),
         ...(invite !== null ? { invite } : {}),
+        ...(turnstile_site_key !== null ? { captcha_token: captchaToken } : {}),
       },
       {
         onSuccess: async (response) => {
@@ -187,6 +201,10 @@ export function SignupPage({ hash }: { hash: string }) {
             authentication_method: "password",
             status: error instanceof ApiError ? error.status : undefined,
           })
+          if (turnstile_site_key !== null) {
+            setCaptchaToken("")
+            setCaptchaAttempt((attempt) => attempt + 1)
+          }
         },
       },
     )
@@ -338,6 +356,15 @@ export function SignupPage({ hash }: { hash: string }) {
             />
 
             {terms}
+
+            {turnstile_site_key !== null ? (
+              <TurnstileWidget
+                key={captchaAttempt}
+                siteKey={turnstile_site_key}
+                action="signup"
+                onToken={setCaptchaToken}
+              />
+            ) : null}
 
             <ErrorBanner error={signup.error} />
 
