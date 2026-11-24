@@ -53,6 +53,7 @@ class _App:
     scopes: KeyScopeSet
     verified: bool
     credential: AppCredential
+    accept_client_user: bool = False
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,11 @@ class OAuthAppService:
         if app is not None:
             if any(redirect_matches(uri, redirect_uri) for uri in app.redirect_uris):
                 return _App(
-                    app.name, KeyScopeSet.checked(app.scopes, is_service_key=False), True, APP_CREDENTIAL_API_KEY
+                    app.name,
+                    KeyScopeSet.checked(app.scopes, is_service_key=False),
+                    True,
+                    APP_CREDENTIAL_API_KEY,
+                    accept_client_user=app.accept_client_user,
                 )
         elif self.dynamic_clients and client_id.startswith(_DYNAMIC_CLIENT_PREFIX):
             async with self.uow:
@@ -357,6 +362,7 @@ class OAuthAppService:
                 scopes=held,
                 key_format=self.key_format,
                 expires_at=None if lifetime is None else now + lifetime,
+                accept_client_user=app.accept_client_user,
             )
             if grant.spend_limit is not None:
                 await self.budgets.cap_app_key(
