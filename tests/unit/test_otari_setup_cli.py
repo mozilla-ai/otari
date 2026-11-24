@@ -181,3 +181,26 @@ def test_logout_removes_what_setup_wrote(home: Path, monkeypatch: pytest.MonkeyP
     assert revoked == [KEY]
     assert store.load() is None
     assert not item.files[0].exists()
+
+
+class _BudgetClient:
+    def __init__(self, remaining: float, limit: float) -> None:
+        self._limits = [{"scope": "api_token", "remaining_usd": remaining, "limit_usd": limit}]
+
+    def get(self, url: str, headers: dict[str, str]) -> httpx.Response:
+        return httpx.Response(200, json={"limits": self._limits})
+
+
+def test_the_amount_left_moves_after_one_small_request() -> None:
+    line = otari_setup._limit_line(_BudgetClient(9.999988, 10), URL, KEY)  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert line == "$9.999988 of $10.00 left on this key"
+
+
+def test_a_stored_key_with_another_limit_is_not_passed_off_as_the_one_asked_for() -> None:
+    client = _BudgetClient(10, 10)
+
+    assert "asked for $3.00" in (otari_setup._asks_for_other_key(client, URL, KEY, "3", False) or "")  # type: ignore[arg-type]  # noqa: SLF001
+    assert otari_setup._asks_for_other_key(client, URL, KEY, "10", False) is None  # type: ignore[arg-type]  # noqa: SLF001
+    assert otari_setup._asks_for_other_key(client, URL, KEY, "", False) is None  # type: ignore[arg-type]  # noqa: SLF001
+    assert otari_setup._asks_for_other_key(client, URL, KEY, "", True) is not None  # type: ignore[arg-type]  # noqa: SLF001

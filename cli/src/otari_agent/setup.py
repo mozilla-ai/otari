@@ -341,13 +341,44 @@ def pick_models(served: list[str], wanted: str | None) -> list[str]:
     return offered[:OFFERED_MODELS]
 
 
-def _limit_line(client: httpx.Client, url: str, key: str) -> str | None:
+def _usd(amount: float) -> str:
+    # Whole cents read as money. Anything finer keeps six places, so one small
+    # request visibly moves the amount left.
+    if round(amount, 2) == round(amount, 6):
+        return f"${amount:.2f}"
+    return f"${amount:.6f}"
+
+
+def _key_limit(client: httpx.Client, url: str, key: str) -> tuple[float, float] | None:
+    """Return (remaining, limit) in USD for the key's own spending limit."""
     response = client.get(f"{url}{API_ROOT}/key/budget", headers=_auth(key))
     if response.status_code != httpx.codes.OK:
         return None
     for limit in response.json().get("limits", []):
         if limit.get("scope") == "api_token" and limit.get("limit_usd") is not None:
-            return f"${limit['remaining_usd']:.2f} of ${limit['limit_usd']:.2f} left on this key"
+            return float(limit["remaining_usd"]), float(limit["limit_usd"])
+    return None
+
+
+def _limit_line(client: httpx.Client, url: str, key: str) -> str | None:
+    found = _key_limit(client, url, key)
+    if found is None:
+        return None
+    remaining, limit = found
+    return f"{_usd(remaining)} of {_usd(limit)} left on this key"
+
+
+def _asks_for_other_key(client: httpx.Client, url: str, key: str, limit: str, expiration_given: bool) -> str | None:
+    """Say why a stored key does not match what the caller asked for, if it does not."""
+    if expiration_given:
+        return "You asked for a specific key lifetime"
+    try:
+        wanted = float(limit)
+    except ValueError:
+        return None
+    found = _key_limit(client, url, key)
+    if found is not None and abs(found[1] - wanted) > 1e-9:
+        return f"The stored key has a {_usd(found[1])} limit and you asked for {_usd(wanted)}"
     return None
 
 
@@ -603,8 +634,25 @@ def setup(
 
         say("Otari setup")
         say()
-        key = None if new_key else store.load()
-        reused = key is not None and _key_works(client, base, key)
+        stored = store.load()
+        working = stored is not None and _key_works(client, base, stored)
+        key = None if new_key else stored
+        reused = key is not None and working
+        replaced = working and new_key
+        if reused and key is not None:
+            source = click.get_current_context().get_parameter_source
+            unset = click.core.ParameterSource.DEFAULT
+            mismatch = _asks_for_other_key(
+                client,
+                base,
+                key,
+                limit if source("limit") is not unset else "",
+                source("expiration") is not unset,
+            )
+            if mismatch:
+                say(f"{mismatch}, so this asks for a new key.")
+                say("The stored key keeps working until you approve the new one.")
+                reused, replaced = False, True
         manage_url = ""
         if reused:
             say(f"Using the key already stored in {store.where}.")
@@ -615,6 +663,8 @@ def setup(
             )
             store.save(key)
             say(f"Approved. The key ending in {key[-4:]} is stored in {store.where}.")
+            if replaced:
+                say("  The key it replaced is still active. Revoke it in the dashboard if you no longer need it.")
         assert key is not None  # noqa: S101
         limit_line = _limit_line(client, base, key)
         if limit_line:
@@ -655,7 +705,7 @@ def setup(
                 say(f'  It worked. The model replied: "{result.reply[:200]}"')
                 details = []
                 if result.cost_usd is not None:
-                    details.append(f"cost ${result.cost_usd:.6f}")
+                    details.append(f"cost {_usd(result.cost_usd)}")
                 after = _limit_line(client, base, key)
                 if after:
                     details.append(after)
