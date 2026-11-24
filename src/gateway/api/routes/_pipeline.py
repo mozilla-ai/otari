@@ -4908,18 +4908,25 @@ def _implementation_for(ctx: RequestContext, instance: str) -> LLMProvider | Non
 
 
 async def _copy_provider_files(
-    ctx: RequestContext, files_bridge: SandboxFileBridge | None, files: list[ProviderFile], *, instance: Any
+    ctx: RequestContext,
+    files_bridge: SandboxFileBridge | None,
+    files: list[ProviderFile],
+    *,
+    instance: Any,
+    call_kwargs: Mapping[str, Any],
 ) -> None:
     """Copy the files a provider's own sandbox produced for this request into ``/v1/files``.
 
-    ``instance`` is the configured entry that served, whose credential is the one that can read the files.
+    ``instance`` is the entry that served and ``call_kwargs`` what it was sent, whose credential can read the files.
     """
     if files_bridge is None or not files or not isinstance(instance, str):
         return
     provider = _implementation_for(ctx, instance)
     if provider is None:
         return
-    await files_bridge.copy_provider_files(files, provider=provider.value, provider_instance=instance)
+    await files_bridge.copy_provider_files(
+        files, provider=provider.value, provider_instance=instance, call_kwargs=call_kwargs
+    )
 
 
 async def _copying_produced_files(
@@ -7280,8 +7287,9 @@ async def run_single_attempt_stream(
     ``streaming_first_chunk_hold_ms`` the stream is committed and keeps waiting
     (see the first-chunk regression test).
     """
-    # The tools of the candidate last opened, which is the one that served once the walk returns.
+    # The tools and kwargs of the candidate last opened, which is the one that served once the walk returns.
     served_tools = tool_ctx
+    served_kwargs = call_kwargs
     # Provided by the caller only for a plan, whose walk names each candidate's own implementation; the
     # single-attempt path records the one it resolved to, which a hosted alternate region's name is not.
     streamed_provider_type = provider_type
@@ -7300,10 +7308,11 @@ async def run_single_attempt_stream(
                 attempt_kwargs: dict[str, Any],
                 mark_locked_in: Callable[[], None],
             ) -> AsyncIterator[ChunkT]:
-                nonlocal served_tools, observation, streamed_provider_type
+                nonlocal served_tools, served_kwargs, observation, streamed_provider_type
                 if attempt.position > 1:
                     await top_up_reservation_for_attempt(ctx, attempt)
                 served_tools = tool_ctx.for_candidate(attempt.provider.value, attempt.model)
+                served_kwargs = attempt_kwargs
                 # The candidate that serves is the one whose settlement prices it, whatever the caller named.
                 streamed_provider_type = attempt.provider.value
                 observation = ctx.plan.automatic.start(attempt) if ctx.plan and ctx.plan.automatic else None
@@ -7375,6 +7384,7 @@ async def run_single_attempt_stream(
             served_by = _served_by_headers(ctx, provider, model, chosen, sent)
         else:
             call_kwargs = await _admitted_and_prepared(ctx, adapter, prepare_kwargs, provider, model, call_kwargs)
+            served_kwargs = call_kwargs
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
             # What the dispatch resolved to, which a hosted alternate region's instance name is not.
             streamed_provider_type = ctx.served_provider_type
@@ -7444,7 +7454,7 @@ async def run_single_attempt_stream(
     if files_bridge is not None or file_report is not None:
 
         async def _copy(files: list[ProviderFile]) -> None:
-            await _copy_provider_files(ctx, files_bridge, files, instance=provider)
+            await _copy_provider_files(ctx, files_bridge, files, instance=provider, call_kwargs=served_kwargs)
 
         stream = _copying_produced_files(stream, adapter.name, _copy, files_bridge, file_report)
 
@@ -7804,8 +7814,9 @@ async def run_non_stream(
     request payload each candidate's kwargs are built from; without it, only the
     prebuilt ``call_kwargs`` can be dispatched and no fallover is possible.
     """
-    # The tools of the candidate last dispatched, which is the one that served once the walk returns.
+    # The tools and kwargs of the candidate last dispatched, which is the one that served once the walk returns.
     served_tools = tool_ctx
+    served_kwargs = call_kwargs
     # Set once a plan's failure row has billed what its loop ran, so the release below does not bill it again.
     exhausted_logged = False
     # What the provider served, once it answered, and whether its settlement has committed: a
@@ -7828,10 +7839,11 @@ async def run_non_stream(
                 attempt_kwargs: dict[str, Any],
                 mark_locked_in: Callable[[], None],
             ) -> ResultT:
-                nonlocal served_tools
+                nonlocal served_tools, served_kwargs
                 if attempt.position > 1:
                     await top_up_reservation_for_attempt(ctx, attempt)
                 served_tools = tool_ctx.for_candidate(attempt.provider.value, attempt.model)
+                served_kwargs = attempt_kwargs
                 observation = ctx.plan.automatic.start(attempt) if ctx.plan and ctx.plan.automatic else None
                 try:
                     _mark_dispatched(
@@ -7903,6 +7915,7 @@ async def run_non_stream(
             served_by = _served_by_headers(ctx, provider, model, chosen, sent)
         else:
             call_kwargs = await _admitted_and_prepared(ctx, adapter, prepare_kwargs, provider, model, call_kwargs)
+            served_kwargs = call_kwargs
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
             result = await dispatch_non_stream(
                 adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs, on_dispatch=_on_dispatch(ctx)
@@ -8034,7 +8047,7 @@ async def run_non_stream(
                 file_report.record(files)
             if bridge is not None:
                 await bridge.store_inline_outputs(adapter.name, result)
-                await _copy_provider_files(ctx, bridge, files, instance=provider)
+                await _copy_provider_files(ctx, bridge, files, instance=provider, call_kwargs=served_kwargs)
             if file_report is not None:
                 await file_report.add_header(response)
         if display_model is not None:
