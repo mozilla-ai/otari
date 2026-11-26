@@ -53,6 +53,7 @@ from gateway.core.config import (
     CONVERSATION_HEADER,
     COST_USD_HEADER,
     DEPLOYMENT_PAID_HEADER,
+    KEY_LIFETIME_CAPPED_HEADER,
     PRICING_SOURCE_HEADER,
     REPORT_UNAVAILABLE_FILES_HEADER,
     TAGS_HEADER,
@@ -819,6 +820,9 @@ _CORS_EXPOSE_HEADERS = (
     COST_USD_HEADER,
     DEPLOYMENT_PAID_HEADER,
     ERROR_CODE_HEADER,
+    # A clamped key write tells the browser what it was clamped to, and the
+    # dashboard is the client that has to show it.
+    KEY_LIFETIME_CAPPED_HEADER,
     PRICING_SOURCE_HEADER,
     UNAVAILABLE_FILES_HEADER,
     USAGE_UNIT_HEADER,

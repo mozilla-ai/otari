@@ -77,7 +77,7 @@ from gateway.repositories.users_repository import (
     lock_live_users,
     provision_attribution_users,
 )
-from gateway.services.api_keys import key_refusal
+from gateway.services.api_keys import ApiKeyService, key_refusal
 from gateway.services.tenancy import authorization
 from gateway.services.tenancy.organization_service import OrganizationService
 from gateway.types.key_scope import DEFAULT_KEY_SCOPES, KeyScopeSet
@@ -335,6 +335,10 @@ class WorkspaceActivationService:
         leaves one key on the Keys page rather than two. Any other key the guide
         issued is left as it is, and the caller gets a new one: another manager's,
         one switched off or expired, or one an operator made a service key.
+
+        The key obeys the deployment's ``max_api_key_lifetime_days`` like any other
+        mint: it arrives with an expiry at the cap, and a rotation restarts the
+        lifetime from that moment.
 
         Refuses once the workspace has activated or the guide was dismissed: a
         retired flow does not get to keep handing out credentials, and a stale
@@ -734,12 +738,18 @@ class WorkspaceActivationService:
                 or key_refusal(record, datetime.now(UTC)) is not None
             ):
                 record = None
+        now = datetime.now(UTC)
+        # The deployment's lifetime cap, if set, binds this key like any other mint: the
+        # guide must not hand a workspace manager a key the cap forbids. A rotation
+        # restarts the lifetime, so the ceiling is measured from this presentation.
+        expires_at, _ceiling = ApiKeyService.cap_key_expiry(self.config, None, created_at=now, now=now)
         if record is not None:
             record.key_hash = hash_key(plaintext)
             record.key_prefix = self.key_format.fingerprint(plaintext)
             record.key_suffix = key_suffix(plaintext)
             # Issued before the guide recorded it, or not: the caller made it.
             record.self_service = True
+            record.expires_at = expires_at
             return record, False
         record = APIKey(
             id=str(uuid.uuid4()),
@@ -755,6 +765,7 @@ class WorkspaceActivationService:
             # Made by the caller for themselves, which is what a demotion to viewer and a
             # deactivation switch off.
             self_service=True,
+            expires_at=expires_at,
         )
         self.db.add(record)
         # Written before the state row names it: nothing tells the flush that
