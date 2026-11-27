@@ -96,6 +96,23 @@ def _other_tenant(session_factory: Callable[[], Session]) -> tuple[uuid.UUID, uu
         session.close()
 
 
+def _invite(
+    client: TestClient,
+    headers: dict[str, str],
+    *,
+    email: str,
+    workspace_assignments: list[dict[str, Any]] | None = None,
+) -> Any:
+    """Issue an invitation, and answer with the response rather than its body.
+
+    Several callers here assert a refusal, so the status is what they read.
+    """
+    body: dict[str, Any] = {"email": email, "role": "member"}
+    if workspace_assignments is not None:
+        body["workspace_assignments"] = workspace_assignments
+    return client.post(f"{API_ROOT}/organizations/me/member-invitations", json=body, headers=headers)
+
+
 # =============================================================================
 # First boot
 # =============================================================================
@@ -619,25 +636,23 @@ def test_workspace_assignments_are_applied_with_the_member(
     assert assigned["role"] == "admin"
 
 
-def test_an_assignment_naming_another_organizations_workspace_adds_nobody(
+def test_an_assignment_naming_another_organizations_workspace_invites_nobody(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
 ) -> None:
-    """The whole add fails, rather than silently dropping one grant."""
+    """The whole invitation fails, rather than silently dropping one grant."""
     _context(client, master_key_header)
     _, elsewhere = _other_tenant(db_session_factory)
 
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={
-            "email": "ada@example.com",
-            "workspace_assignments": [{"workspace_id": str(elsewhere), "role": "member"}],
-        },
-        headers=master_key_header,
+    invited = _invite(
+        client,
+        master_key_header,
+        email="ada@example.com",
+        workspace_assignments=[{"workspace_id": str(elsewhere), "role": "member"}],
     )
 
-    assert added.status_code == 404
+    assert invited.status_code == 404
     roster = client.get(f"{API_ROOT}/organizations/me/members", headers=master_key_header).json()
     assert roster["count"] == 1
 
@@ -662,17 +677,13 @@ def test_an_address_resolves_to_one_identity_however_it_is_cased(
         status="suspended",
     )
 
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com"},
-        headers=master_key_header,
-    )
+    invited = _invite(client, master_key_header, email="ada@example.com")
 
-    assert added.status_code == 201, added.text
-    assert added.json()["user_id"] == str(existing)
+    assert invited.status_code == 201, invited.text
     session = db_session_factory()
     try:
-        assert session.query(User).filter(col(User.email).ilike("ada@example.com")).count() == 1
+        held = session.query(User).filter(col(User.email).ilike("ada@example.com")).all()
+        assert [row.id for row in held] == [existing]
     finally:
         session.close()
 
@@ -682,7 +693,7 @@ def test_a_workspace_assignment_revives_a_suspended_membership(
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
 ) -> None:
-    """Re-adding a removed member with a grant must not leave them listed but refused.
+    """Readmitting a removed member with a grant must not leave them listed but refused.
 
     A suspended workspace membership reads as membership and grants nothing, so
     skipping the row because it exists would hand back access that is not there.
@@ -707,14 +718,18 @@ def test_a_workspace_assignment_revives_a_suspended_membership(
     member_id = next(row["organization_member_id"] for row in roster["data"] if row["email"] == "ada@example.com")
     client.delete(f"{API_ROOT}/organizations/me/members/{member_id}", headers=master_key_header)
 
-    client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={
-            "email": "ada@example.com",
-            "workspace_assignments": [{"workspace_id": workspace["id"], "role": "admin"}],
-        },
-        headers=master_key_header,
+    invited = _invite(
+        client,
+        master_key_header,
+        email="ada@example.com",
+        workspace_assignments=[{"workspace_id": workspace["id"], "role": "admin"}],
     )
+    assert invited.status_code == 201, invited.text
+    accepted = client.post(
+        f"{API_ROOT}/invitations/accept",
+        json={"token": invited.json()["accept_link"].split("token=")[1]},
+    )
+    assert accepted.status_code == 200, accepted.text
 
     session = db_session_factory()
     try:
@@ -728,15 +743,13 @@ def test_an_assignment_list_is_bounded(client: TestClient, master_key_header: di
     """An unbounded list would be an unbounded write inside one transaction."""
     workspace = client.post(f"{API_ROOT}/workspaces", json={"name": "Research"}, headers=master_key_header).json()
 
-    response = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={
-            "email": "ada@example.com",
-            "workspace_assignments": [
-                {"workspace_id": workspace["id"], "role": "member"} for _ in range(MAX_WORKSPACE_ASSIGNMENTS + 1)
-            ],
-        },
-        headers=master_key_header,
+    response = _invite(
+        client,
+        master_key_header,
+        email="ada@example.com",
+        workspace_assignments=[
+            {"workspace_id": workspace["id"], "role": "member"} for _ in range(MAX_WORKSPACE_ASSIGNMENTS + 1)
+        ],
     )
 
     assert response.status_code == 422
@@ -748,11 +761,7 @@ def test_an_address_that_could_not_be_a_handle_is_refused(
     master_key_header: dict[str, str],
     email: str,
 ) -> None:
-    response = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": email},
-        headers=master_key_header,
-    )
+    response = _invite(client, master_key_header, email=email)
 
     assert response.status_code == 400
     assert "not a valid email address" in response.json()["detail"]
