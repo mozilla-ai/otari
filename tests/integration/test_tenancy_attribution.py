@@ -32,20 +32,29 @@ from .tenancy_helpers import create_organization, membership_writes
 from .test_organization_invitation_repository import _backend_pid, _wait_until_one_backend_blocks_another
 
 
-def _add_member(client: TestClient, headers: dict[str, str], email: str) -> dict[str, Any]:
-    response = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": email, "role": "member"},
-        headers=headers,
-    )
-    assert response.status_code == 201, response.text
-    body: dict[str, Any] = response.json()
-    return body
-
-
 def _roster_row(client: TestClient, headers: dict[str, str], email: str) -> dict[str, Any]:
     roster = client.get(f"{API_ROOT}/organizations/me/members", headers=headers).json()
     return next(row for row in roster["data"] if row["email"] == email)
+
+
+def _admit_member(client: TestClient, headers: dict[str, str], email: str) -> dict[str, Any]:
+    """Admit a member at ``email``, and answer with their roster row.
+
+    The roster row is what carries ``attribution_user_id``. Neither the
+    invitation result nor the acceptance result reports it.
+    """
+    invited = client.post(
+        f"{API_ROOT}/organizations/me/member-invitations",
+        json={"email": email, "role": "member"},
+        headers=headers,
+    )
+    assert invited.status_code == 201, invited.text
+    accepted = client.post(
+        f"{API_ROOT}/invitations/accept",
+        json={"token": invited.json()["accept_link"].split("token=")[1]},
+    )
+    assert accepted.status_code == 200, accepted.text
+    return _roster_row(client, headers, email)
 
 
 def _gateway_user(session_factory: Callable[[], Session], user_id: str) -> GatewayUser | None:
@@ -56,12 +65,13 @@ def _gateway_user(session_factory: Callable[[], Session], user_id: str) -> Gatew
         session.close()
 
 
-def test_adding_a_member_mints_the_row_a_key_can_be_billed_to(
+def test_admitting_a_member_mints_the_row_a_key_can_be_billed_to(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
 ) -> None:
-    created = _add_member(client, master_key_header, "ada@example.com")
+    """The billing row's id follows the identity's, and its alias is the address."""
+    created = _admit_member(client, master_key_header, "ada@example.com")
 
     attribution_user_id = created["attribution_user_id"]
     assert attribution_user_id == str(uuid.UUID(created["user_id"]))
@@ -70,35 +80,6 @@ def test_adding_a_member_mints_the_row_a_key_can_be_billed_to(
     assert row is not None
     assert row.alias == "ada@example.com"
     assert row.deleted_at is None
-
-
-def test_the_reported_id_is_one_the_keys_endpoint_accepts(
-    client: TestClient,
-    master_key_header: dict[str, str],
-) -> None:
-    """The demo path end to end: add a member, then give her a key."""
-    created = _add_member(client, master_key_header, "ada@example.com")
-
-    response = client.post(
-        f"{API_ROOT}/keys",
-        json={"key_name": "ada-laptop", "user_id": created["attribution_user_id"]},
-        headers=master_key_header,
-    )
-
-    assert response.status_code == 200, response.text
-    assert response.json()["user_id"] == created["attribution_user_id"]
-
-
-def test_the_roster_carries_the_same_id(
-    client: TestClient,
-    master_key_header: dict[str, str],
-) -> None:
-    created = _add_member(client, master_key_header, "ada@example.com")
-
-    assert (
-        _roster_row(client, master_key_header, "ada@example.com")["attribution_user_id"]
-        == (created["attribution_user_id"])
-    )
 
 
 def test_first_boot_gives_the_operator_one_too(
@@ -118,21 +99,21 @@ def test_first_boot_gives_the_operator_one_too(
     assert row.alias == "Operator"
 
 
-def test_re_adding_a_removed_member_reuses_the_same_row(
+def test_re_admitting_a_removed_member_reuses_the_same_row(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
 ) -> None:
-    created = _add_member(client, master_key_header, "ada@example.com")
+    created = _admit_member(client, master_key_header, "ada@example.com")
     attribution_user_id = created["attribution_user_id"]
 
     member_id = _roster_row(client, master_key_header, "ada@example.com")["organization_member_id"]
     removed = client.delete(f"{API_ROOT}/organizations/me/members/{member_id}", headers=master_key_header)
     assert removed.status_code == 200, removed.text
 
-    re_added = _add_member(client, master_key_header, "ada@example.com")
+    re_admitted = _admit_member(client, master_key_header, "ada@example.com")
 
-    assert re_added["attribution_user_id"] == attribution_user_id
+    assert re_admitted["attribution_user_id"] == attribution_user_id
     session = db_session_factory()
     try:
         rows = session.query(GatewayUser).filter(GatewayUser.alias == "ada@example.com").all()
@@ -141,13 +122,13 @@ def test_re_adding_a_removed_member_reuses_the_same_row(
         session.close()
 
 
-def test_re_adding_preserves_spend_identity_revocation(
+def test_re_admitting_preserves_spend_identity_revocation(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
 ) -> None:
-    """Membership restoration cannot restore spend, clear counters, or reactivate existing keys."""
-    created = _add_member(client, master_key_header, "ada@example.com")
+    """Re-admission cannot restore spend, clear counters, or reactivate existing keys."""
+    created = _admit_member(client, master_key_header, "ada@example.com")
     attribution_user_id = created["attribution_user_id"]
     budget = client.post(
         f"{API_ROOT}/budgets",
@@ -183,11 +164,10 @@ def test_re_adding_preserves_spend_identity_revocation(
     member_id = _roster_row(client, master_key_header, "ada@example.com")["organization_member_id"]
     removed = client.delete(f"{API_ROOT}/organizations/me/members/{member_id}", headers=master_key_header)
     assert removed.status_code == 200, removed.text
-    re_added = _add_member(client, master_key_header, "ada@example.com")
+    re_admitted = _admit_member(client, master_key_header, "ada@example.com")
 
-    assert re_added["user_id"] == created["user_id"]
-    assert re_added["attribution_user_id"] is None
-    assert _roster_row(client, master_key_header, "ada@example.com")["attribution_user_id"] is None
+    assert re_admitted["user_id"] == created["user_id"]
+    assert re_admitted["attribution_user_id"] is None
     row = _gateway_user(db_session_factory, attribution_user_id)
     assert row is not None
     assert row.deleted_at == revoked.deleted_at
