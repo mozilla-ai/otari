@@ -1,19 +1,19 @@
-"""What ``seed_member`` writes, held against what adding a member writes.
+"""What ``seed_member`` writes, held against what admitting a member writes.
 
 The fixture exists so a test that merely needs a member does not drive the
-endpoint to get one. That is only safe while the two agree, because a fixture
-free to invent a state the application never produces would let every test
-built on it assert against one.
+application to get one. That is only safe while the two agree, because a
+fixture free to invent a state the application never produces would let every
+test built on it assert against one.
 
 Compared here: every column that says what the address proved, whether the
 account can sign in, which organization it belongs to, what it may do there,
 and whether it can own a key. Ids and timestamps differ by construction and
 are not compared.
 
-NOTE: Each comparison needs an endpoint that adds a member to compare against.
-Where none remains, they go, and what is left is the invariant stated outright
-below, which names the seeded shape rather than deriving it from a second
-writer.
+NOTE: The comparison admits its member by accepting an invitation and choosing
+no password. That is the one admission that records nothing about the address,
+which is the state a seeded member must be in. An admission that sets a
+password proves the address and would not compare.
 """
 
 from collections.abc import Callable
@@ -32,7 +32,7 @@ from gateway.models.tenancy import User as TenancyUser
 from gateway.models.users import User as AttributionUser
 
 SEEDED = "seeded@example.com"
-ADDED = "added@example.com"
+ADMITTED = "admitted@example.com"
 
 
 def _identity(db_session: Session, email: str) -> TenancyUser:
@@ -44,28 +44,33 @@ def _membership(db_session: Session, user_id: Any) -> OrganizationMember:
 
 
 @pytest.fixture
-def added(client: TestClient, master_key_header: dict[str, str]) -> dict[str, Any]:
-    response = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": ADDED, "role": "member"},
+def admitted(client: TestClient, master_key_header: dict[str, str]) -> dict[str, Any]:
+    invited = client.post(
+        f"{API_ROOT}/organizations/me/member-invitations",
+        json={"email": ADMITTED, "role": "member"},
         headers=master_key_header,
     )
-    assert response.status_code == 201, response.text
-    body: dict[str, Any] = response.json()
+    assert invited.status_code == 201, invited.text
+    accepted = client.post(
+        f"{API_ROOT}/invitations/accept",
+        json={"token": invited.json()["accept_link"].split("token=")[1]},
+    )
+    assert accepted.status_code == 200, accepted.text
+    body: dict[str, Any] = accepted.json()
     return body
 
 
-def test_a_seeded_identity_matches_one_the_endpoint_adds(
-    seed_member: Callable[..., SeededMember], added: dict[str, Any], db_session: Session
+def test_a_seeded_identity_matches_one_an_admission_writes(
+    seed_member: Callable[..., SeededMember], admitted: dict[str, Any], db_session: Session
 ) -> None:
     """Every column that says what the address proved, and whether it can sign in."""
     seed_member(email=SEEDED)
 
-    seeded, endpoint = _identity(db_session, SEEDED), _identity(db_session, ADDED)
+    seeded, written = _identity(db_session, SEEDED), _identity(db_session, ADMITTED)
 
-    assert (seeded.email_verified_at, seeded.email_proven_at) == (endpoint.email_verified_at, endpoint.email_proven_at)
-    assert (seeded.hashed_password, seeded.is_active) == (endpoint.hashed_password, endpoint.is_active)
-    assert (seeded.full_name, seeded.is_superuser) == (endpoint.full_name, endpoint.is_superuser)
+    assert (seeded.email_verified_at, seeded.email_proven_at) == (written.email_verified_at, written.email_proven_at)
+    assert (seeded.hashed_password, seeded.is_active) == (written.hashed_password, written.is_active)
+    assert (seeded.full_name, seeded.is_superuser) == (written.full_name, written.is_superuser)
 
 
 def test_a_seeded_identity_proves_nothing_about_the_address(
@@ -97,30 +102,30 @@ def test_a_seeded_identity_can_own_a_key(seed_member: Callable[..., SeededMember
 
 
 def test_a_seeded_identity_lands_in_the_same_organization(
-    seed_member: Callable[..., SeededMember], added: dict[str, Any], db_session: Session
+    seed_member: Callable[..., SeededMember], admitted: dict[str, Any], db_session: Session
 ) -> None:
     """The two organization columns an identity carries, which decide what it sees on sign-in."""
     seed_member(email=SEEDED)
 
-    seeded, endpoint = _identity(db_session, SEEDED), _identity(db_session, ADDED)
+    seeded, written = _identity(db_session, SEEDED), _identity(db_session, ADMITTED)
 
-    assert seeded.active_organization_id == endpoint.active_organization_id
-    assert seeded.default_organization_id == endpoint.default_organization_id
+    assert seeded.active_organization_id == written.active_organization_id
+    assert seeded.default_organization_id == written.default_organization_id
 
 
-def test_a_seeded_membership_matches_one_the_endpoint_adds(
-    seed_member: Callable[..., SeededMember], added: dict[str, Any], db_session: Session
+def test_a_seeded_membership_matches_one_an_admission_writes(
+    seed_member: Callable[..., SeededMember], admitted: dict[str, Any], db_session: Session
 ) -> None:
     """The organization a member lands in, the role they hold, and whether they are active."""
     seeded_member: SeededMember = seed_member(email=SEEDED)
 
     seeded = _membership(db_session, seeded_member.user_id)
-    endpoint = _membership(db_session, _identity(db_session, ADDED).id)
+    written = _membership(db_session, _identity(db_session, ADMITTED).id)
 
     assert (seeded.organization_id, seeded.role, seeded.status) == (
-        endpoint.organization_id,
-        endpoint.role,
-        endpoint.status,
+        written.organization_id,
+        written.role,
+        written.status,
     )
 
 
