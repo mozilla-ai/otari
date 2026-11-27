@@ -53,7 +53,6 @@ from gateway.exceptions.organizations_exceptions import (
     LastWorkspaceError,
     MembershipUpdateError,
     NotAuthorizedError,
-    OrganizationMemberAlreadyExistsError,
     SignupRegistrationUnresolvedError,
     WorkspaceActivationSpendIdentityRevokedError,
     WorkspaceAlreadyExistsError,
@@ -64,7 +63,6 @@ from gateway.models.api_keys import APIKey, DisabledReason
 from gateway.models.budgets import SCOPE_WORKSPACE, SCOPE_WORKSPACE_MEMBER, ScopedBudget, ScopeType
 from gateway.models.identity import AddressAuthority, EmailAssertion, ProviderIdentity
 from gateway.models.tenancy import (
-    ActiveOrganizationMemberCreateRequest,
     ActiveOrganizationMemberUpdateRequest,  # noqa: E402
     InviteOrganizationMemberRequest,
     Organization,
@@ -173,6 +171,29 @@ async def _seed_owner(db: AsyncSession) -> tuple[Organization, User]:
     )
     await db.commit()
     return organization, owner
+
+
+async def _seed_member(
+    db: AsyncSession,
+    organization: Organization,
+    *,
+    email: str,
+    status: str = "active",
+) -> User:
+    """Write the rows a member is made of, for a race whose subject is something else."""
+    member = await UserRepository(db).create_local_identity(
+        full_name=None,
+        active_organization_id=organization.id,
+        email=email,
+    )
+    await OrganizationMemberRepository(db).create_membership(
+        organization_id=organization.id,
+        user_id=member.id,
+        role="member",
+        status=status,
+    )
+    await db.commit()
+    return member
 
 
 async def _race(
@@ -335,54 +356,58 @@ async def test_concurrent_claims_of_one_address_leave_exactly_one_holder(
     assert len(holders) == 1
 
 
-async def test_concurrent_member_adds_create_one_identity(
+async def test_concurrent_invites_of_one_new_address_create_one_identity(
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
 ) -> None:
-    """The email unique index decides, and the losers report the conflict."""
+    """One organization inviting one new address at once leaves one invitation and one identity.
+
+    Several organizations inviting one address is a different race, and there
+    every racer succeeds, because each is admitting the address somewhere else.
+
+    NOTE: The outcome counts do not say whether the racers overlapped. A
+    serialized run refuses each loser at the pending-invitation check and
+    produces the same counts, so this holds the outcome and not the mechanism
+    that reached it.
+    """
     _, owner = await _seed_owner(async_db)
+    config = GatewayConfig()
 
     async def attempt(session: AsyncSession) -> object:
         user = await UserRepository(session).get(owner.id)
         assert user is not None
         return await OrganizationService(
             session, **membership_writes(session)
-        ).create_active_organization_member_for_user(
+        ).invite_active_organization_member_for_user(
             user=user,
-            request=ActiveOrganizationMemberCreateRequest(email="ada@example.com"),
-            open_signup=False,
+            request=InviteOrganizationMemberRequest(email="ada@example.com"),
+            config=config,
+            mail_limit=NO_MAIL_LIMIT,
             blocked_addresses=NO_BLOCKED_ADDRESSES,
         )
 
     outcomes = await _race(sessions, attempt)
 
-    added = [outcome for outcome in outcomes if not isinstance(outcome, Exception)]
-    conflicts = [outcome for outcome in outcomes if isinstance(outcome, OrganizationMemberAlreadyExistsError)]
-    assert len(added) == 1
+    invited = [outcome for outcome in outcomes if not isinstance(outcome, Exception)]
+    conflicts = [outcome for outcome in outcomes if isinstance(outcome, InvitationAlreadyPendingError)]
+    assert len(invited) == 1
     assert len(conflicts) == _RACERS - 1
-    assert await UserRepository(async_db).get_by_email("ada@example.com") is not None
+    assert len(await _identities_with_email(async_db, "ada@example.com")) == 1
 
 
 async def test_concurrent_workspace_member_adds_conflict(
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
 ) -> None:
-    _, owner = await _seed_owner(async_db)
-    service = OrganizationService(async_db, **membership_writes(async_db))
+    organization, owner = await _seed_owner(async_db)
     owner_row = await UserRepository(async_db).get(owner.id)
     assert owner_row is not None
-    added = await service.create_active_organization_member_for_user(
-        user=owner_row,
-        request=ActiveOrganizationMemberCreateRequest(email="ada@example.com"),
-        open_signup=False,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
-    )
+    added = await _seed_member(async_db, organization, email="ada@example.com")
     workspace_service = WorkspaceService(async_db, **membership_writes(async_db))
     workspace = await workspace_service.create_workspace(
         user=owner_row,
         workspace_create=WorkspaceCreate(name="Research"),
     )
-    assert added.user_id is not None
 
     async def attempt(session: AsyncSession) -> object:
         user = await UserRepository(session).get(owner.id)
@@ -390,7 +415,7 @@ async def test_concurrent_workspace_member_adds_conflict(
         return await WorkspaceService(session, **membership_writes(session)).add_member(
             user=user,
             workspace_id=workspace.id,
-            user_id=added.user_id,  # type: ignore[arg-type]
+            user_id=added.id,
         )
 
     outcomes = await _race(sessions, attempt)
@@ -1127,22 +1152,7 @@ async def test_concurrent_invites_to_a_suspended_membership_produce_one_pending_
     invitation for the one membership.
     """
     organization, owner = await _seed_owner(async_db)
-    owner_row = await UserRepository(async_db).get(owner.id)
-    assert owner_row is not None
-    added = await OrganizationService(
-        async_db, **membership_writes(async_db)
-    ).create_active_organization_member_for_user(
-        user=owner_row,
-        request=ActiveOrganizationMemberCreateRequest(email="grace@example.com"),
-        open_signup=False,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
-    )
-    assert added.organization_member_id is not None
-    assert added.user_id is not None
-    await OrganizationService(async_db, **membership_writes(async_db)).remove_active_organization_member_for_user(
-        user=owner_row,
-        organization_member_id=added.organization_member_id,
-    )
+    invitee = await _seed_member(async_db, organization, email="grace@example.com", status="suspended")
     config = GatewayConfig()
 
     async def attempt(session: AsyncSession) -> object:
@@ -1170,9 +1180,7 @@ async def test_concurrent_invites_to_a_suspended_membership_produce_one_pending_
     assert len(invited) == 1
     assert len(conflicts) == _RACERS - 1
 
-    membership = await OrganizationMemberRepository(async_db).get_by_organization_and_user(
-        organization.id, added.user_id
-    )
+    membership = await OrganizationMemberRepository(async_db).get_by_organization_and_user(organization.id, invitee.id)
     assert membership is not None
     pending = await InvitationRepository(async_db).get_pending_by_organization_members([membership.id])
     assert len(pending) == 1
