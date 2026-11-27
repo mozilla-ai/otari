@@ -774,13 +774,15 @@ field:
 - `max_uses` caps how many fetches Otari runs for the request, across model turns
   and routing attempts. `max_uses: 0` refuses every fetch, and a negative or
   non-integer value is rejected with a 400. A failed fetch does not count against
-  it. It sits beside the request's `web_search_max_calls` allowance below, and
-  whichever is reached first ends the fetches. Past the cap, the model gets a `[tool error]` it can answer without, and a
-  Chat Completions client sees the fetch in `otari_tool_calls` as `failed`, with
-  the tag `call_limit`.
+  it. It sits beside the deployment's `web_search_max_calls` limit below, and
+  whichever is reached first ends the fetches. Past the cap, the model gets a
+  `[tool error]` it can answer without, and a Chat Completions client sees the
+  fetch in `otari_tool_calls` as `failed`, with the tag `call_limit`.
 - `allowed_domains` and `blocked_domains` each hold up to 100 bare hostnames, and
-  a fetch's redirects are held to them too. They narrow the workspace's
-  [domain lists](#per-workspace-web-access-policy) and never widen them: the
+  the built-in fetcher holds each redirect to them too, while a provider fetch
+  has the URL and where the page was found checked. An empty list means no list,
+  so `allowed_domains: []` leaves the workspace's allow-list as it is. The lists
+  narrow the workspace's [domain lists](#per-workspace-web-access-policy) and never widen them: the
   allow-list keeps only what the workspace's also allows, and the block-list is
   added to the workspace's. An allow-list that shares no domain with the
   workspace's is refused with a 403. Declared beside `otari_web_search`, the
