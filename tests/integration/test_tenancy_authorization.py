@@ -332,25 +332,30 @@ async def test_an_admin_can_add_members(async_db: AsyncSession) -> None:
     assert result.user_id is not None
 
 
-async def test_an_added_member_lands_in_the_adding_organization_only(async_db: AsyncSession) -> None:
-    """A new identity's active organization is the one it was added to."""
+async def test_an_invited_account_lands_in_the_inviting_organization_only(async_db: AsyncSession) -> None:
+    """A new account's active organization is the one that invited it, from the moment the invitation is written.
+
+    Nothing is accepted here. The organization is on the account before anyone
+    follows the link, so an account that is never claimed still belongs nowhere
+    else.
+    """
     organization = await _organization(async_db, slug="acme")
     elsewhere = await _organization(async_db, slug="globex")
     owner = await _member(async_db, organization, role="owner", full_name="Owner")
     service = OrganizationService(async_db, **membership_writes(async_db))
 
-    result = await service.create_active_organization_member_for_user(
+    await service.invite_active_organization_member_for_user(
         user=owner,
-        request=ActiveOrganizationMemberCreateRequest(email="ada@example.com"),
-        open_signup=False,
+        request=InviteOrganizationMemberRequest(email="ada@example.com"),
+        config=_TEST_CONFIG,
+        mail_limit=NO_MAIL_LIMIT,
         blocked_addresses=NO_BLOCKED_ADDRESSES,
     )
 
-    assert result.user_id is not None
-    added = await UserRepository(async_db).get(result.user_id)
-    assert added is not None
-    assert added.active_organization_id == organization.id
-    assert not await service.user_has_active_membership(organization_id=elsewhere.id, user_id=added.id)
+    invited = await UserRepository(async_db).get_by_email("ada@example.com")
+    assert invited is not None
+    assert invited.active_organization_id == organization.id
+    assert not await service.user_has_active_membership(organization_id=elsewhere.id, user_id=invited.id)
 
 
 async def test_an_owner_can_demote_another_owner(async_db: AsyncSession) -> None:

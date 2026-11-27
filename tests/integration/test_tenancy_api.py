@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
+from _roster_support import SeededMember
 from gateway.core.config import API_ROOT
 from gateway.models.platform import RuntimeSetting
 from gateway.models.tenancy import (
@@ -773,6 +774,7 @@ def test_the_last_workspace_cannot_be_deleted(client: TestClient, master_key_hea
 def test_a_member_cannot_be_parked_in_a_status_by_patch(
     client: TestClient,
     master_key_header: dict[str, str],
+    seed_member: Callable[..., SeededMember],
 ) -> None:
     """``invited`` is a real stored status, but ``PATCH`` is not how it is produced.
 
@@ -781,14 +783,10 @@ def test_a_member_cannot_be_parked_in_a_status_by_patch(
     let an admin park a member in that state with no invitation behind it to
     accept, which is a state with no way to leave.
     """
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com"},
-        headers=master_key_header,
-    ).json()
+    seeded = seed_member(email="ada@example.com")
 
     response = client.patch(
-        f"{API_ROOT}/organizations/me/members/{added['organization_member_id']}",
+        f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}",
         json={"status": "invited"},
         headers=master_key_header,
     )
@@ -799,6 +797,7 @@ def test_a_member_cannot_be_parked_in_a_status_by_patch(
 def test_a_null_role_or_status_leaves_the_membership_alone(
     client: TestClient,
     master_key_header: dict[str, str],
+    seed_member: Callable[..., SeededMember],
 ) -> None:
     """Both columns are NOT NULL, and the generated client types both as nullable.
 
@@ -806,14 +805,10 @@ def test_a_null_role_or_status_leaves_the_membership_alone(
     ``{"role": null}`` patch reached the column as an integrity error and
     answered 500 rather than leaving the field alone.
     """
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com", "role": "admin"},
-        headers=master_key_header,
-    ).json()
+    seeded = seed_member(email="ada@example.com", role="admin")
 
     response = client.patch(
-        f"{API_ROOT}/organizations/me/members/{added['organization_member_id']}",
+        f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}",
         json={"role": None, "status": None},
         headers=master_key_header,
     )
