@@ -749,6 +749,7 @@ class WorkspaceActivationService:
             record.key_suffix = key_suffix(plaintext)
             # Issued before the guide recorded it, or not: the caller made it.
             record.self_service = True
+            record.created_at = now
             record.expires_at = expires_at
             return record, False
         record = APIKey(
@@ -765,6 +766,7 @@ class WorkspaceActivationService:
             # Made by the caller for themselves, which is what a demotion to viewer and a
             # deactivation switch off.
             self_service=True,
+            created_at=now,
             expires_at=expires_at,
         )
         self.db.add(record)
