@@ -12,6 +12,10 @@
 [OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
 {% endopenapi-operation %}
 
+{% openapi-operation spec="otari-openapi-spec-preview" path="/api/v1/organizations/me/mcp-servers/same-url" method="post" %}
+[OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
+{% endopenapi-operation %}
+
 {% openapi-operation spec="otari-openapi-spec-preview" path="/api/v1/organizations/me/mcp-servers/{server_id}" method="get" %}
 [OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
 {% endopenapi-operation %}
@@ -165,6 +169,10 @@
 {% endopenapi-operation %}
 
 {% openapi-operation spec="otari-openapi-spec-preview" path="/api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/override" method="delete" %}
+[OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
+{% endopenapi-operation %}
+
+{% openapi-operation spec="otari-openapi-spec-preview" path="/api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/promote" method="post" %}
 [OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
 {% endopenapi-operation %}
 
