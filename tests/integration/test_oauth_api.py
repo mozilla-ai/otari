@@ -438,8 +438,9 @@ def test_a_provider_cannot_claim_an_identity_the_roster_no_longer_holds(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     ending: str,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
-    """Inviting or adding an address creates its identity, and ending that leaves the identity behind.
+    """Inviting an address creates its identity, and ending the membership leaves the identity behind.
 
     The signup form refuses to claim it where signup is closed, and a provider
     sign-in is the same claim by another route.
@@ -452,14 +453,9 @@ def test_a_provider_cannot_claim_an_identity_the_roster_no_longer_holds(
         )
         assert revoked.status_code == 200, revoked.text
     else:
-        added = client.post(
-            f"{API_ROOT}/organizations/me/members",
-            json={"email": "ada@example.com", "role": "member"},
-            headers=master_key_header,
-        )
-        assert added.status_code == 201, added.text
+        seeded = seed_member(email="ada@example.com")
         removed = client.delete(
-            f"{API_ROOT}/organizations/me/members/{added.json()['organization_member_id']}",
+            f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}",
             headers=master_key_header,
         )
         assert removed.status_code == 200, removed.text
@@ -481,19 +477,15 @@ def test_a_removed_member_who_already_signed_in_with_a_provider_still_can(
     master_key_header: dict[str, str],
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
     """The rule is about claiming an account, not signing in to one: a password sign-in is not refused here either."""
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com", "role": "member"},
-        headers=master_key_header,
-    )
-    assert added.status_code == 201, added.text
+    seeded = seed_member(email="ada@example.com")
     stub_exchange(monkeypatch)
     assert client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"}).status_code == 200
     client.cookies.clear()
     removed = client.delete(
-        f"{API_ROOT}/organizations/me/members/{added.json()['organization_member_id']}",
+        f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}",
         headers=master_key_header,
     )
     assert removed.status_code == 200, removed.text
@@ -808,15 +800,10 @@ def test_a_provider_sign_in_after_removal_names_no_organization(
     master_key_header: dict[str, str],
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
     """The same answer a password sign-in gives, rather than the organization the member was removed from."""
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com", "role": "member"},
-        headers=master_key_header,
-    )
-    assert added.status_code == 201, added.text
-    member_id = added.json()["organization_member_id"]
+    member_id = seed_member(email="ada@example.com").organization_member_id
     stub_exchange(monkeypatch)
     first = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c1", "state": "s"})
     assert first.status_code == 200, first.text
