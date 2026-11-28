@@ -378,7 +378,7 @@ class OAuthIdentityUnknownError(TenancyError):
     still on file.
 
     This is the base build's roster policy speaking, not a property of OAuth.
-    Otari's signup claims an identity an operator already added and never
+    Otari's signup claims an identity an organization still wants and never
     creates one from nothing (``user_service.create_user_for_signup``), and
     social sign-in does not get to be the exception that lets any holder of a
     Google account in. An overlay that provisions on first sight binds its own
@@ -790,10 +790,10 @@ class SsoSignInRequiredError(TenancyForbiddenError):
 
 
 class BlockedEmailError(TenancyValidationError):
-    """An address the deployment's operator has blocked, given to a surface that would add or invite it."""
+    """An address the deployment's operator has blocked, given to a surface that would admit it."""
 
     def __init__(self, email: str) -> None:
-        super().__init__(f"'{email}' is blocked on this deployment and cannot be added or invited")
+        super().__init__(f"'{email}' is blocked on this deployment")
 
 
 class InvalidBlockedEmailEntryError(TenancyValidationError):

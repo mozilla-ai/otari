@@ -263,7 +263,7 @@ describe("AccountMenu", () => {
     expect(await screen.findByText("Operator")).toBeInTheDocument()
   })
 
-  // A member added to the roster by address has no name until they claim the
+  // A member invited by address has no name until they claim the
   // identity, so the address is what identifies them.
   it("falls back to the address of a member who has not claimed a name", async () => {
     mockCaller({

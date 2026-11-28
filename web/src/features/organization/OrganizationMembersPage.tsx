@@ -1092,9 +1092,9 @@ export function OrganizationMembersPage() {
         // suspended, and suspending is exactly what Remove does one column
         // over, with a confirmation in front of it; a dropdown offering the
         // same thing would be an unconfirmed removal. The other direction has
-        // no subject either: a suspended membership leaves the roster
+        // no subject either: a suspended membership is not listed
         // (LISTABLE_STATUSES), so there is no row here to reactivate, and
-        // re-adding the address revives the membership instead. "invited" has
+        // re-inviting the address brings it back as invited. "invited" has
         // its own control in the Actions column (Revoke) rather than a status
         // a picker could set, for the same reason.
         cell: (member) => {

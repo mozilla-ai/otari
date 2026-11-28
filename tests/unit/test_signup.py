@@ -348,7 +348,7 @@ def test_signup_without_mail_configured_is_refused_and_writes_nothing(tmp_path: 
 
 
 # =============================================================================
-# Open signup: registering an address nobody put on the roster
+# Open signup: registering an address no organization invited
 # =============================================================================
 
 

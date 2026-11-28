@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from _mail_support import RecordingTransport, configure_mail
+from _roster_support import SeedMember
 from gateway.api.deps.ports import get_signup_address_port, get_signup_invite_port
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.tenancy import Organization, User, Workspace
@@ -41,9 +42,9 @@ async def test_refusal_precedes_lookup_and_writes_nothing(
     client: TestClient,
     async_db: AsyncSession,
     test_config: GatewayConfig,
-    master_key_header: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
     recorded_mail: RecordingTransport,
+    seed_member: SeedMember,
     existing: bool,
     invited: bool,
 ) -> None:
@@ -51,12 +52,7 @@ async def test_refusal_precedes_lookup_and_writes_nothing(
     monkeypatch.setattr(test_config, "open_signup", True)
     monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
     if existing:
-        response = client.post(
-            f"{API_ROOT}/organizations/me/members",
-            json={"email": "ada@example.com", "role": "member"},
-            headers=master_key_header,
-        )
-        assert response.status_code == 201, response.text
+        seed_member(email="ada@example.com")
 
     async def counts() -> tuple[int, int, int]:
         users = (await async_db.execute(select(func.count()).select_from(User))).scalar_one()

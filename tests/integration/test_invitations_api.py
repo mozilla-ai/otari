@@ -171,7 +171,12 @@ def test_accepting_mints_the_attribution_user_so_the_member_can_own_a_key(
     client: TestClient,
     master_key_header: dict[str, str],
 ) -> None:
-    """A new invitee gets a spend identity on acceptance, just like a directly added member."""
+    """An accepted invitee must be offerable as a key owner.
+
+    Keys, budgets and usage hang off a request-plane row that nothing joins to
+    the identity, so an accepted invitee without one is listed but cannot be
+    given a key.
+    """
     result = _invite(client, master_key_header, email="nadia@example.com")
     accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": _token_from(result["accept_link"])})
     assert accept.status_code == 200, accept.text
@@ -1029,12 +1034,6 @@ def test_bulk_invite_refuses_an_empty_list(client: TestClient, master_key_header
 # ---------- the lifecycle of a link once its membership moves on ----------
 
 
-def _add_directly(client: TestClient, headers: dict[str, str], *, email: str, role: str = "member") -> str:
-    added = client.post(f"{API_ROOT}/organizations/me/members", json={"email": email, "role": role}, headers=headers)
-    assert added.status_code == 201, added.text
-    return str(added.json()["organization_member_id"])
-
-
 def _members(client: TestClient, headers: dict[str, str]) -> list[dict[str, Any]]:
     members: list[dict[str, Any]] = client.get(f"{API_ROOT}/organizations/me/members", headers=headers).json()["data"]
     return members
@@ -1052,21 +1051,6 @@ def _admin_session(client: TestClient, headers: dict[str, str], db_session: Sess
     cookie = signed_in.cookies[SESSION_COOKIE_NAME]
     client.cookies.clear()
     return cookie
-
-
-def test_a_stale_link_cannot_readmit_a_member_who_was_removed(
-    client: TestClient, master_key_header: dict[str, str]
-) -> None:
-    """Invite, add directly, remove: the first link must not bring the member back."""
-    result = _invite(client, master_key_header, email="sam@example.com")
-    member_id = _add_directly(client, master_key_header, email="sam@example.com")
-    removed = client.delete(f"{API_ROOT}/organizations/me/members/{member_id}", headers=master_key_header)
-    assert removed.status_code in (200, 204), removed.text
-
-    accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": _token_from(result["accept_link"])})
-
-    assert accept.status_code == 400, accept.text
-    assert all(row["email"] != "sam@example.com" for row in _members(client, master_key_header))
 
 
 def test_a_pending_link_on_a_membership_that_left_invited_is_refused(
@@ -1239,7 +1223,7 @@ def test_a_deactivated_account_cannot_be_invited(
 
     assert invited.status_code == 409
     # Refused without the reason: the admin asking may be another tenant's.
-    assert invited.json()["detail"] == "dee@example.com cannot be added to or invited into this organization"
+    assert invited.json()["detail"] == "dee@example.com cannot be invited into this organization"
 
 
 @pytest.mark.parametrize("name", ["Acme\r\nBcc: x@example.com", "Acme\x07", "Acme\u2028Bcc: x@example.com"])

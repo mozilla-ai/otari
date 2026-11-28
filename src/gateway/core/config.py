@@ -1024,7 +1024,8 @@ class GatewayConfig(
         description=(
             "Whether an unknown address may create an account with its own organization and "
             "workspace. It applies to POST /api/v1/auth/signup and to a first OAuth sign-in. "
-            "False (the default) limits both to addresses an admin already added. A single-tenant "
+            "False (the default) limits both to an address an organization still wants: an active member, "
+            "or an invitee with a pending invitation. A single-tenant "
             "deployment needs this, because otherwise anyone who can reach the dashboard can "
             "register. True suits a deployment that serves many tenants. The signup form also "
             "requires mail, because a new account cannot sign in until its address is verified. "

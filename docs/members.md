@@ -84,8 +84,8 @@ limits under [Mail](configuration.md#invitations).
   Where the deployment publishes terms, they accept them here too.
 - An address that can already sign in just accepts; the link cannot set or
   replace its password.
-- If another organization has already added or invited the address, the link
-  cannot set a password either, and the accept page says so. The person accepts,
+- If another organization has already invited the address, the link cannot set
+  a password either, and the accept page says so. The person accepts,
   then signs in with Google or GitHub, uses "Forgot your password?", or asks the
   gateway's administrator, whichever the deployment offers.
 - If the address signed up with a password and has not verified itself yet, the
@@ -104,32 +104,52 @@ verified for signing in, but Otari records that the organization supplied the
 address rather than that the person proved it. Until the person proves it, by a
 Google or GitHub sign-in or a password reset by email, such an address does not
 trigger [email-domain auto-join](#email-domain-auto-join), and other
-organizations cannot add or invite it.
+organizations cannot invite it.
 
 **When a link stops working.**
 
 - A link works once, and expires after seven days unless a self-hosted deployment
   [changes that](configuration.md#invitations).
-- A pending invitation closes when the person is added directly, removed, or
-  accepts or declines from their dashboard.
+- A pending invitation closes when the person is removed, or accepts or
+  declines from their dashboard.
 - Revoking an invitation removes access only while it is still pending; someone
   who became a member another way keeps their access.
-- An address whose account an operator deactivated cannot be invited or added,
-  and its pending invitations stop working until it is reactivated.
+- An address whose account an operator deactivated cannot be invited, and its
+  pending invitations stop working until it is reactivated.
 - Refusals never reveal another organization's details.
 
 Treat invitation links like passwords: whoever holds an unused link can join as
 that address, and may choose its first password. Send it only to that person.
 
-**Adding without an invitation.** The API can add a member directly
-(`POST /api/v1/organizations/me/members`), active at once, with no email. A new
-address added that way has no password and must sign up, reset its password, or
-use Google or GitHub. Invite instead when you can, since the link sets the first
-password. Where [signup is open](configuration.md#signup), anyone can create an
-organization, so only a deployment operator can add members this way, and
-everyone else invites. For the same reason, only an operator can set to active
-someone who never accepted an invitation, such as one whose invitation was
-revoked; anyone who once joined can be reactivated as usual.
+**Inviting is the only way an admin admits somebody.** An admin cannot put an
+address into their organization in one step. Every membership an admin creates
+starts as an invitation, which records who offered it and, once accepted, when.
+
+Memberships also arrive without an admin choosing the address:
+[email-domain auto-join](#email-domain-auto-join), a first sign-in through an
+organization's own connection, a first sign-in that founds an organization,
+creating an organization, and the deployment's own first boot. Those are the
+holder's own act or the operator's, not one organization reaching for somebody
+else's address.
+
+Two things an invitation does not promise. Where the deployment cannot email the
+link, the response hands it to the admin on the terms **Delivery** above sets,
+and they can open it as the invitee; what survives is the record that the
+invitation existed. And an owner or admin can set an invited membership to
+active without the person accepting, which the next paragraph bounds. That
+activation cancels the invitation, and three things follow from it: the
+membership holds none of the workspaces the invitation offered, nobody can
+accept it to apply them, and the membership counts as never accepted, so it
+cannot be reactivated after a suspension. A manager assigns those workspaces
+from [Manage existing members](#manage-existing-members) instead. A plain member
+cannot own an API key until they hold a workspace; an owner or admin reaches
+every workspace anyway, as
+[Who manages which keys](api-keys.md#who-manages-which-keys) describes.
+
+Where [signup is open](configuration.md#signup), anyone can create an
+organization, so only a deployment operator can set to active someone who never
+accepted an invitation, such as one whose invitation was revoked; anyone who
+accepted theirs can be reactivated as usual.
 
 **Which organization you act in.** After signing in, it is the one you last used,
 or the oldest you still belong to if you were removed from it. Being removed,

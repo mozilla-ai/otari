@@ -47,7 +47,7 @@ export interface paths {
          * Block Email
          * @description Block an address, or a domain and its subdomains, from holding an account on this deployment.
          *
-         *     A blocked address cannot sign up, be added to or invited into an organization, or sign in by password,
+         *     A blocked address cannot sign up, be invited into an organization, or sign in by password,
          *     passkey or provider, and nothing is mailed to it for signup, verification or a password reset. Every
          *     existing account the entry matches has its dashboard sessions ended now, and its API keys are refused with 401
          *     while the entry stands. The account and its keys are kept, so removing the entry lets it sign in and its keys
@@ -4654,12 +4654,12 @@ export interface paths {
          * Invite Active Organization Member
          * @description Invite an address to the caller's active organization by email.
          *
-         *     Organization owners and admins only. Unlike ``POST /me/members``, the
-         *     membership lands ``invited`` rather than ``active``: it becomes active
-         *     once the recipient accepts (``POST /api/v1/invitations/accept``). When the
-         *     email did not go out (``mail_sent`` is false: mail is not configured, the
-         *     send failed, or the invitation mail limit was reached), the response
-         *     carries the accept link so the caller can share it themselves, except under
+         *     Organization owners and admins only. The membership lands ``invited``
+         *     rather than ``active``: it becomes active once the recipient accepts
+         *     (``POST /api/v1/invitations/accept``). When the email did not go out
+         *     (``mail_sent`` is false: mail is not configured, the send failed, or the
+         *     invitation mail limit was reached), the response carries the accept link so
+         *     the caller can share it themselves, except under
          *     ``open_signup`` to a caller who is not a deployment operator, whose invitee
          *     accepts from their pending invitations once signed in. An address whose
          *     invitation is still pending is refused; reissue that invitation to send a
@@ -4765,23 +4765,7 @@ export interface paths {
          */
         get: operations["organizations-list_active_organization_members"];
         put?: never;
-        /**
-         * Create Active Organization Member
-         * @description Add a member to the caller's active organization, by email address.
-         *
-         *     Organization owners and admins only. The member is active immediately, with
-         *     no invitation to accept and no email sent, so the person has to be told
-         *     some other way. An address that belongs to no identity yet creates one,
-         *     which gets in by signing up, by "Forgot your password?" or by a Google or
-         *     GitHub sign-in; on a deployment with no mail and no provider it waits for
-         *     an operator's password link, so invite it instead
-         *     (``POST /me/member-invitations``), whose link can set its first password.
-         *
-         *     On a deployment with ``open_signup`` on, only a deployment operator may add
-         *     members this way (403 for anyone else, who invites instead). An address at an
-         *     email domain another organization has verified is refused with 409.
-         */
-        post: operations["organizations-create_active_organization_member"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -10245,61 +10229,6 @@ export interface components {
             key_suffix: string | null;
         };
         /**
-         * ActiveOrganizationMemberCreateRequest
-         * @description Add someone to the caller's organization, optionally into workspaces at once.
-         */
-        ActiveOrganizationMemberCreateRequest: {
-            /**
-             * Email
-             * Format: email
-             */
-            email: string;
-            /**
-             * Role
-             * @default member
-             * @enum {string}
-             */
-            role: "owner" | "admin" | "member" | "viewer";
-            /** Workspace Assignments */
-            workspace_assignments?: components["schemas"]["WorkspaceAssignmentRequest"][] | null;
-        };
-        /**
-         * ActiveOrganizationMemberCreateResultPublic
-         * @description The outcome of adding a member directly.
-         *
-         *     The platform answers ``invited`` on both its branches, because being added
-         *     there always needs acceptance. A direct add here needs none, so it answers
-         *     on the other arm of the same union, ``active``, and the invitation fields
-         *     stay null; inviting answers ``InviteOrganizationMemberResultPublic``.
-         */
-        ActiveOrganizationMemberCreateResultPublic: {
-            /** Attribution User Id */
-            attribution_user_id?: string | null;
-            /** Created At */
-            created_at?: string | null;
-            /** Email */
-            email: string;
-            /** Expires At */
-            expires_at?: string | null;
-            /** Full Name */
-            full_name?: string | null;
-            /** Invitation Id */
-            invitation_id?: string | null;
-            /** Organization Member Id */
-            organization_member_id?: string | null;
-            /** Role */
-            role: string;
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "active" | "invited";
-            /** Updated At */
-            updated_at?: string | null;
-            /** User Id */
-            user_id?: string | null;
-        };
-        /**
          * ActiveOrganizationMemberPublic
          * @description A member row joined to the identity behind it, as the roster shows it.
          *
@@ -11898,9 +11827,9 @@ export interface components {
          *
          *     ``email`` and ``full_name`` are nullable for opposite reasons. A local
          *     operator identity has no address, because first boot provisions it with a
-         *     name and nothing to sign in with but the master key; a member added by
-         *     address has no name until they claim the identity and supply one. So a shell
-         *     has to be ready to draw either one alone.
+         *     name and nothing to sign in with but the master key; an invited member has
+         *     no name until they claim the identity and supply one. So a shell has to be
+         *     ready to draw either one alone.
          */
         CallerIdentityPublic: {
             /**
@@ -13876,7 +13805,7 @@ export interface components {
             oauth_providers: string[];
             /**
              * Open Signup
-             * @description Whether POST /api/v1/auth/signup creates an account for an address nobody has added yet, each with an organization of its own, or only lets an address an admin already put on the roster set its password. The signup page reads as registration or as claiming an invitation accordingly, and the sign-in screen links to it with the wording that matches.
+             * @description Whether POST /api/v1/auth/signup creates an account for an address no organization wants, each with an organization of its own, or only lets an address an organization still wants set its password. The signup page reads as registration or as claiming an invitation accordingly, and the sign-in screen links to it with the wording that matches.
              */
             open_signup: boolean;
             /**
@@ -16627,11 +16556,6 @@ export interface components {
         /**
          * InviteOrganizationMemberRequest
          * @description Invite an address to the caller's organization, optionally into workspaces at once.
-         *
-         *     Field-for-field ``ActiveOrganizationMemberCreateRequest``'s twin: the two
-         *     requests ask for the same thing and differ only in what creating one
-         *     produces (this lands ``invited`` and emails a link; that lands ``active``
-         *     immediately).
          */
         InviteOrganizationMemberRequest: {
             /**
@@ -23405,7 +23329,7 @@ export interface components {
             challenge_token?: string | null;
             /**
              * Email
-             * @description The address to sign in with. An address an admin added or invited where this deployment keeps signup closed; any address where the bootstrap reports open_signup.
+             * @description The address to sign in with. Where this deployment keeps signup closed, an address an organization still wants: an active member, or an invitee with a pending invitation. Any address where the bootstrap reports open_signup.
              */
             email: string;
             /**
@@ -25877,7 +25801,7 @@ export interface components {
         };
         /**
          * WorkspaceAssignmentRequest
-         * @description A workspace and the role to grant in it, applied when a member is added.
+         * @description A workspace and the role to grant in it, applied when a member joins.
          */
         WorkspaceAssignmentRequest: {
             /**
@@ -35029,39 +34953,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ActiveOrganizationMembersPublic"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    "organizations-create_active_organization_member": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ActiveOrganizationMemberCreateRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActiveOrganizationMemberCreateResultPublic"];
                 };
             };
             /** @description Validation Error */
