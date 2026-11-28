@@ -659,3 +659,14 @@ export function credentialLabel(
       return "deployment"
   }
 }
+
+export const SOVEREIGNTY_LABELS: Readonly<Record<number, string>> = {
+  1: "Not sovereign",
+  2: "Canadian hosted",
+  3: "Sovereign hosting",
+  4: "Sovereign model",
+}
+
+export function sovereigntyLabel(level: number): string {
+  return SOVEREIGNTY_LABELS[level] ?? "Not sovereign"
+}

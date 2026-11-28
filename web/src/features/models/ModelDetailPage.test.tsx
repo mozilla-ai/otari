@@ -432,6 +432,64 @@ describe("ModelDetailPage", () => {
     expect(marked[0]).toHaveTextContent("Fireworks")
   })
 
+  it("shows a sovereignty badge and tooltip for an attested offering, and none when unattested", async () => {
+    mockApi({
+      detail: {
+        ...GLM_DETAIL,
+        offerings: [
+          offering({
+            sovereignty: {
+              level: 3,
+              hosted_in: "CA",
+              operator_jurisdiction: "CA",
+              model_origin: "CA",
+              vetted: true,
+            },
+          }),
+          offering({
+            selector: "fireworks:accounts/fireworks/models/glm-5p3",
+            short_selector: "fireworks:z-ai/glm-5.3",
+            provider: "fireworks",
+            provider_type: "fireworks",
+            sovereignty: null,
+          }),
+        ],
+      },
+    })
+    renderPage(<ModelDetailPage modelId="z-ai/glm-5.3" />)
+
+    const offerings = await screen.findByRole("grid", {
+      name: "Offerings of GLM-5.3",
+    })
+    const rows = within(offerings).getAllByRole("row").slice(1)
+    const nebiusRow = rows.find((row) => row.textContent?.includes("Nebius"))!
+    const fireworksRow = rows.find((row) =>
+      row.textContent?.includes("Fireworks"),
+    )!
+
+    expect(within(nebiusRow).getByText("Sovereign hosting")).toBeInTheDocument()
+    expect(
+      within(fireworksRow).queryByText(
+        /Not sovereign|Canadian hosted|Sovereign hosting|Sovereign model/,
+      ),
+    ).toBeNull()
+
+    const trigger = within(nebiusRow)
+      .getByText("Sovereign hosting")
+      .closest<HTMLElement>("[data-slot='tooltip-trigger']")!
+    act(() => {
+      offerings.focus()
+    })
+    act(() => {
+      trigger.focus()
+    })
+    expect(
+      await screen.findByText(
+        "Hosted in CA · operator jurisdiction CA · model origin CA",
+      ),
+    ).toBeInTheDocument()
+  })
+
   it("names each offering's model ID under its provider", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input)

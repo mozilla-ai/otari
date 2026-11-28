@@ -12227,6 +12227,8 @@ export interface components {
              * @description The pinned spelling the gateway also accepts for this offering: the instance with the model's catalog id (`fireworks:openai/gpt-oss-120b`), which pins the instance and reaches the model's best offering on it. Null for another build on the same instance, or until the gateway has indexed the catalog.
              */
             short_selector?: string | null;
+            /** @description The deployment's sovereignty attestation for this offering (`providers.<instance>.sovereignty` in config or a stored attestation row). Null when unattested, which the residency gate treats as level 1 (`not_sovereign`, fail-closed against any residency bar above level 1). */
+            sovereignty?: components["schemas"]["OfferingSovereignty"] | null;
             speed_7d?: components["schemas"]["OfferingSpeedInfo"] | null;
             usage_30d?: components["schemas"]["OfferingUsage"] | null;
             /**
@@ -18411,6 +18413,38 @@ export interface components {
              * @description The identity provider's issuer URL, as the organization's own claim.
              */
             issuer: string;
+        };
+        /**
+         * OfferingSovereignty
+         * @description The deployment's attestation of where an offering is served from.
+         */
+        OfferingSovereignty: {
+            /**
+             * Hosted In
+             * @description Jurisdiction code where the offering's inference compute runs, as attested by the deployment.
+             */
+            hosted_in: string;
+            /**
+             * Level
+             * @description The deployment's attestation of the offering's residency level, from a `providers.<instance>.sovereignty` config block or a stored attestation row (the viewer's organization's row wins over a deployment-wide row, and a model-specific row wins over a provider row). The four levels are 1 (`not_sovereign`, also the unattested fail-closed default), 2 (`canadian_hosted`), 3 (`sovereign_hosting`), and 4 (`sovereign_model`).
+             */
+            level: number;
+            /**
+             * Model Origin
+             * @description Origin jurisdiction of the model weights when attested; null otherwise.
+             */
+            model_origin?: string | null;
+            /**
+             * Operator Jurisdiction
+             * @description Legal jurisdiction of the entity operating the offering, as attested by the deployment.
+             */
+            operator_jurisdiction: string;
+            /**
+             * Vetted
+             * @description Whether the attestation has been formally vetted against supporting evidence.
+             * @default false
+             */
+            vetted: boolean;
         };
         /**
          * OfferingSpeedInfo

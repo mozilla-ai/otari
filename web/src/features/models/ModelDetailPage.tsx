@@ -22,6 +22,7 @@ import {
   credentialLabel,
   MODALITY_LABELS,
   priceSourceLabel,
+  sovereigntyLabel,
 } from "@/features/models/catalog"
 import { ModelDetailsDialog } from "@/features/models/ModelDetailsDialog"
 import { OfferingPriceRules } from "@/features/models/OfferingPriceRules"
@@ -304,17 +305,36 @@ function offeringColumns({
             label={providerDisplayName(row.provider)}
           />
           <span className="flex flex-col">
-            <span>
-              {providerDisplayName(row.provider)}
-              <span className="text-caption">
-                {" · "}
-                {row.provider_type !== row.provider
-                  ? `${providerDisplayName(row.provider_type)} · `
-                  : ""}
-                {credentialLabel(row.credential)}
-                {row.zero_data_retention ? " · Zero data retention" : ""}
-                {row.quantization ? ` · ${row.quantization}` : ""}
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>
+                {providerDisplayName(row.provider)}
+                <span className="text-caption">
+                  {" · "}
+                  {row.provider_type !== row.provider
+                    ? `${providerDisplayName(row.provider_type)} · `
+                    : ""}
+                  {credentialLabel(row.credential)}
+                  {row.zero_data_retention ? " · Zero data retention" : ""}
+                  {row.quantization ? ` · ${row.quantization}` : ""}
+                </span>
               </span>
+              {row.sovereignty ? (
+                <Tooltip
+                  content={
+                    <span className="break-normal">
+                      {`Hosted in ${row.sovereignty.hosted_in} · operator jurisdiction ${row.sovereignty.operator_jurisdiction}${
+                        row.sovereignty.model_origin
+                          ? ` · model origin ${row.sovereignty.model_origin}`
+                          : ""
+                      }`}
+                    </span>
+                  }
+                >
+                  <Badge tone="muted">
+                    {sovereigntyLabel(row.sovereignty.level)}
+                  </Badge>
+                </Tooltip>
+              ) : null}
             </span>
             <code className="text-caption font-mono max-md:[overflow-wrap:anywhere]">
               {providerModelId(row.selector)}

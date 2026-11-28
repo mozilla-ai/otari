@@ -21,6 +21,8 @@ import {
   modelTypeOptions,
   priceSourceLabel,
   providerOptions,
+  SOVEREIGNTY_LABELS,
+  sovereigntyLabel,
   vendorOptions,
 } from "@/features/models/catalog"
 
@@ -366,6 +368,22 @@ describe("priceSourceLabel", () => {
     expect(priceSourceLabel("deployment")).toBe("custom")
     expect(priceSourceLabel("defaults")).toBe("default")
     expect(priceSourceLabel(null)).toBe("not priced")
+  })
+})
+
+describe("sovereigntyLabel", () => {
+  it("names each sovereignty level and falls back to Not sovereign", () => {
+    expect(SOVEREIGNTY_LABELS).toEqual({
+      1: "Not sovereign",
+      2: "Canadian hosted",
+      3: "Sovereign hosting",
+      4: "Sovereign model",
+    })
+    expect(sovereigntyLabel(1)).toBe("Not sovereign")
+    expect(sovereigntyLabel(2)).toBe("Canadian hosted")
+    expect(sovereigntyLabel(3)).toBe("Sovereign hosting")
+    expect(sovereigntyLabel(4)).toBe("Sovereign model")
+    expect(sovereigntyLabel(0)).toBe("Not sovereign")
   })
 })
 
