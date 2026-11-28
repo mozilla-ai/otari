@@ -10,6 +10,7 @@ second identity, and what is here is the route wiring.
 """
 
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -20,6 +21,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail
+from _roster_support import SeededMember
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.tenancy import Invitation, Organization, OrganizationMember, User
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
@@ -448,19 +450,15 @@ def test_a_link_from_another_organization_cannot_claim_an_address_already_on_a_r
     client: TestClient,
     master_key_header: dict[str, str],
     db_session: Session,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
     """Any session can create an organization and invite any address, so its link must not claim one.
 
-    Kay is added to the deployment's organization and has never signed in. A
+    Kay is a member of the deployment's organization and has never signed in. A
     second organization, created by the same caller as anyone could, invites her
     and holds the accept link it gets back: that link must not choose her password.
     """
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "kay@example.com", "role": "owner"},
-        headers=master_key_header,
-    )
-    assert added.status_code == 201, added.text
+    kay = seed_member(email="kay@example.com", role="owner")
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Mallory"}, headers=master_key_header)
     assert created.status_code == 201, created.text
     _switch(client, master_key_header, created.json()["id"])
@@ -471,7 +469,7 @@ def test_a_link_from_another_organization_cannot_claim_an_address_already_on_a_r
     refused = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "password": PASSWORD})
     assert refused.status_code == 400, refused.text
 
-    invitee = db_session.get(User, uuid.UUID(added.json()["user_id"]))
+    invitee = db_session.get(User, kay.user_id)
     assert invitee is not None
     db_session.refresh(invitee)
     assert invitee.hashed_password is None
@@ -667,13 +665,9 @@ def test_inviting_an_address_with_a_live_membership_conflicts(
 def test_inviting_an_address_who_is_already_an_active_member_conflicts(
     client: TestClient,
     master_key_header: dict[str, str],
+    seed_member: Callable[..., SeededMember],
 ) -> None:
-    add = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "iris@example.com", "role": "member"},
-        headers=master_key_header,
-    )
-    assert add.status_code == 201, add.text
+    seed_member(email="iris@example.com")
 
     conflict = _invite_raw(client, master_key_header, email="iris@example.com")
     assert conflict.status_code == 409
@@ -1141,9 +1135,9 @@ def test_a_revoked_invitation_elsewhere_does_not_stop_a_link_setting_a_first_pas
 
 
 def test_a_refused_first_password_names_the_way_in_this_deployment_offers(
-    client: TestClient, master_key_header: dict[str, str]
+    client: TestClient, master_key_header: dict[str, str], seed_member: Callable[..., SeededMember]
 ) -> None:
-    _add_directly(client, master_key_header, email="kay@example.com")
+    seed_member(email="kay@example.com")
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Mallory"}, headers=master_key_header)
     _switch(client, master_key_header, created.json()["id"])
     token = _token_from(_invite(client, master_key_header, email="kay@example.com")["accept_link"])
@@ -1158,9 +1152,13 @@ def test_a_refused_first_password_names_the_way_in_this_deployment_offers(
 
 
 def test_a_refused_first_password_offers_the_provider_and_the_reset_this_deployment_has(
-    client: TestClient, master_key_header: dict[str, str], test_config: GatewayConfig, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
-    _add_directly(client, master_key_header, email="kay@example.com")
+    seed_member(email="kay@example.com")
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Mallory"}, headers=master_key_header)
     _switch(client, master_key_header, created.json()["id"])
     # Invited while no mail goes out, so the link comes back to share; the ways in are switched on afterwards.
