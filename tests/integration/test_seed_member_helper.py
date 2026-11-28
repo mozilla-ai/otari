@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
@@ -33,6 +33,35 @@ from gateway.models.users import User as AttributionUser
 
 SEEDED = "seeded@example.com"
 ADMITTED = "admitted@example.com"
+
+COMPARED = {
+    "active_organization_id",
+    "default_organization_id",
+    "email_proven_at",
+    "email_verified_at",
+    "full_name",
+    "hashed_password",
+    "is_active",
+    "is_superuser",
+}
+"""The identity columns the comparisons below hold the two writers to."""
+
+NOT_COMPARED = {
+    "avatar_face": "Supplied by the person, so neither writer sets it.",
+    "created_at": "Differs by construction.",
+    "email": "Each writer is given its own address, so equality would never hold.",
+    "email_verification_token": "Minted by a send, which neither writer performs.",
+    "email_verification_token_expires_at": "Minted by a send, which neither writer performs.",
+    "email_verification_token_hash": "Minted by a send, which neither writer performs.",
+    "id": "Differs by construction.",
+    "last_sign_in_at": "Written by a sign-in, which neither writer performs.",
+    "oauth_provider": "Written by a provider sign-in, which neither writer performs.",
+    "password_reset_token_expires_at": "Minted by a reset request, which neither writer performs.",
+    "password_reset_token_hash": "Minted by a reset request, which neither writer performs.",
+    "terms_accepted_at": "Written by whoever accepts the terms, which neither writer performs.",
+    "updated_at": "Differs by construction.",
+}
+"""Each identity column the comparisons leave out, against why leaving it out is safe."""
 
 
 def _identity(db_session: Session, email: str) -> TenancyUser:
@@ -58,6 +87,23 @@ def admitted(client: TestClient, master_key_header: dict[str, str]) -> dict[str,
     assert accepted.status_code == 200, accepted.text
     body: dict[str, Any] = accepted.json()
     return body
+
+
+def test_every_identity_column_is_compared_or_excused_by_name() -> None:
+    """A column neither set answers for is the drift these comparisons exist to catch.
+
+    Without this, a column an admission starts stamping and ``write_member_rows``
+    does not would pass every comparison here, and each test built on the
+    fixture would then assert against a state the application never produces.
+    """
+    columns = {column.key for column in inspect(TenancyUser).columns}
+
+    assert COMPARED | set(NOT_COMPARED) == columns, {
+        "unclassified": columns - COMPARED - set(NOT_COMPARED),
+        "gone from the model": (COMPARED | set(NOT_COMPARED)) - columns,
+    }
+    assert not COMPARED & set(NOT_COMPARED)
+    assert all(reason.endswith(".") for reason in NOT_COMPARED.values())
 
 
 def test_a_seeded_identity_matches_one_an_admission_writes(
