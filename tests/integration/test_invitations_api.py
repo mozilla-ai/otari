@@ -481,16 +481,16 @@ def test_a_link_from_another_organization_cannot_claim_an_address_already_on_a_r
     assert accept.status_code == 200, accept.text
 
 
-def test_an_address_another_organization_only_recorded_cannot_be_added_until_it_is_proved(
+def test_an_address_another_organization_only_recorded_cannot_be_invited_until_it_is_proved(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session: Session,
 ) -> None:
-    """Pre-claiming: record an address nobody holds yet, then wait for a real organization to add it.
+    """Pre-claiming: record an address nobody holds yet, then wait for a real organization to invite it.
 
     Mallory invites a fresh address and chooses its password through her own
-    link. The deployment's organization adding or inviting that address later
-    would hand Mallory a seat in it, so both are refused until the address is
+    link. The deployment's organization inviting that address later would hand
+    Mallory a seat in it, so the invitation is refused until the address is
     proven.
     """
     home = client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).json()["organization"]["id"]
@@ -502,30 +502,24 @@ def test_an_address_another_organization_only_recorded_cannot_be_added_until_it_
     assert claimed.status_code == 200, claimed.text
     _switch(client, master_key_header, home)
 
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "lin@example.com", "role": "member"},
-        headers=master_key_header,
-    )
-    assert added.status_code == 409, added.text
-    invited = client.post(
+    refused = client.post(
         f"{API_ROOT}/organizations/me/member-invitations",
         json={"email": "lin@example.com", "role": "member"},
         headers=master_key_header,
     )
-    assert invited.status_code == 409, invited.text
+    assert refused.status_code == 409, refused.text
 
     # Once the address is proved (a reset by email, a provider sign-in), it is an ordinary identity.
     identity = db_session.query(User).filter(col(User.email) == "lin@example.com").one()
     identity.email_proven_at = identity.email_verified_at
     db_session.add(identity)
     db_session.commit()
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
+    accepted = client.post(
+        f"{API_ROOT}/organizations/me/member-invitations",
         json={"email": "lin@example.com", "role": "member"},
         headers=master_key_header,
     )
-    assert added.status_code == 201, added.text
+    assert accepted.status_code == 201, accepted.text
 
 
 def test_a_password_that_breaks_the_policy_is_refused_before_anything_is_accepted(
@@ -1224,10 +1218,13 @@ def test_an_unknown_link_answers_in_a_sentence_with_a_next_step(client: TestClie
     assert "Ask whoever invited you" in response.json()["detail"]
 
 
-def test_a_deactivated_account_cannot_be_invited_or_added(
-    client: TestClient, master_key_header: dict[str, str], db_session: Session
+def test_a_deactivated_account_cannot_be_invited(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
-    _add_directly(client, master_key_header, email="dee@example.com")
+    seed_member(email="dee@example.com")
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Second"}, headers=master_key_header)
     _switch(client, master_key_header, created.json()["id"])
     identity = db_session.execute(select(User).where(col(User.email) == "dee@example.com")).scalar_one()
@@ -1239,16 +1236,10 @@ def test_a_deactivated_account_cannot_be_invited_or_added(
         json={"email": "dee@example.com", "role": "member"},
         headers=master_key_header,
     )
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "dee@example.com", "role": "member"},
-        headers=master_key_header,
-    )
 
-    assert invited.status_code == added.status_code == 409
+    assert invited.status_code == 409
     # Refused without the reason: the admin asking may be another tenant's.
     assert invited.json()["detail"] == "dee@example.com cannot be added to or invited into this organization"
-    assert "deactivated" not in added.json()["detail"]
 
 
 @pytest.mark.parametrize("name", ["Acme\r\nBcc: x@example.com", "Acme\x07", "Acme\u2028Bcc: x@example.com"])
