@@ -418,6 +418,28 @@ def test_a_capability_another_offering_reports_wins_over_the_identitys_entry(
     assert row.supported_parameters == ["tools", "tool_choice"]
 
 
+def test_an_offering_that_disabled_reasoning_keeps_its_negative(
+    config: GatewayConfig, no_index: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An override of False wins over models.dev's efforts, so the row's list and object agree."""
+    monkeypatch.setattr(_served, "_served", {})
+    monkeypatch.setattr(_overrides, "_overrides", {(None, "nebius"): {"GLM-5.3": MetadataOverride(reasoning=False)}})
+    model = ModelsDevModel(
+        id="GLM-5.3", name="GLM-5.3", tool_call=True, reasoning=True, reasoning_efforts=("none", "high")
+    )
+    catalog = ModelsDevCatalog(
+        providers={"nebius": ModelsDevProvider(id="nebius", name="Nebius", doc=None, models={model.id: model})}
+    )
+    offering = _offering("nebius:GLM-5.3", 0.5)
+    selectors.apply_model_metadata(config, catalog, offering)
+    assert (offering.supported_parameters, offering.reasoning) == (["tools", "tool_choice"], None)
+
+    (row,) = models_by_identity(config, catalog, [offering])
+
+    assert row.supported_parameters == ["tools", "tool_choice"]
+    assert row.reasoning is None
+
+
 def test_a_model_models_dev_does_not_list_stays_undescribed(config: GatewayConfig, no_index: None) -> None:
     catalog = _deepseek_catalog()
     org = _offering("chat-proxy:house-model-7b", 0.3)
