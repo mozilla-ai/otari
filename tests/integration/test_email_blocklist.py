@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail, token_in
+from _roster_support import SeededMember
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
@@ -88,13 +89,14 @@ def _session_count(session_factory: Callable[[], Session], user_id: uuid.UUID) -
 
 
 def _signed_up_and_verified(
-    client: TestClient, master_key_header: dict[str, str], mail: RecordingTransport, *, email: str
+    client: TestClient,
+    seed_member: Callable[..., SeededMember],
+    mail: RecordingTransport,
+    *,
+    email: str,
 ) -> None:
-    """An account added by an admin, claimed through signup and verified, so it can sign in by password."""
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members", json={"email": email, "role": "member"}, headers=master_key_header
-    )
-    assert added.status_code == 201, added.text
+    """An account an admission recorded, claimed through signup and verified, so a password signs it in."""
+    seed_member(email=email)
     assert client.post(f"{API_ROOT}/auth/signup", json={"email": email, "password": PASSWORD}).status_code == 200
     verified = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token_in(mail.last), "password": PASSWORD})
     assert verified.status_code == 200, verified.text
@@ -194,9 +196,13 @@ def test_blocking_a_domain_ends_the_sessions_of_the_accounts_under_it_and_no_oth
 
 
 def test_a_blocked_account_cannot_sign_in_until_it_is_unblocked(
-    client: TestClient, master_key_header: dict[str, str], mail: None, recorded_mail: RecordingTransport
+    client: TestClient,
+    master_key_header: dict[str, str],
+    mail: None,
+    recorded_mail: RecordingTransport,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
-    _signed_up_and_verified(client, master_key_header, recorded_mail, email="ada@example.com")
+    _signed_up_and_verified(client, seed_member, recorded_mail, email="ada@example.com")
     entry = _block(client, master_key_header, "ada@example.com")
 
     refused = client.post(f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": PASSWORD})
@@ -250,14 +256,13 @@ def test_a_blocked_accounts_keys_stop_until_the_entry_is_removed_and_no_others_d
 
 
 def test_signup_resend_and_reset_send_nothing_to_a_blocked_address(
-    client: TestClient, master_key_header: dict[str, str], mail: None, recorded_mail: RecordingTransport
+    client: TestClient,
+    master_key_header: dict[str, str],
+    mail: None,
+    recorded_mail: RecordingTransport,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@spam.example", "role": "member"},
-        headers=master_key_header,
-    )
-    assert added.status_code == 201, added.text
+    seed_member(email="ada@spam.example")
     _block(client, master_key_header, "spam.example")
     already_sent = len(recorded_mail.sent)
 
@@ -317,14 +322,13 @@ def test_an_invitation_sent_before_the_block_cannot_be_accepted(
 
 
 def test_a_verification_link_mailed_before_the_block_verifies_nothing(
-    client: TestClient, master_key_header: dict[str, str], mail: None, recorded_mail: RecordingTransport
+    client: TestClient,
+    master_key_header: dict[str, str],
+    mail: None,
+    recorded_mail: RecordingTransport,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@spam.example", "role": "member"},
-        headers=master_key_header,
-    )
-    assert added.status_code == 201, added.text
+    seed_member(email="ada@spam.example")
     signed_up, signup_mail = recorded_mail.sent_during(
         lambda: client.post(f"{API_ROOT}/auth/signup", json={"email": "ada@spam.example", "password": PASSWORD})
     )
@@ -338,17 +342,12 @@ def test_a_verification_link_mailed_before_the_block_verifies_nothing(
 
 
 def test_an_operator_cannot_send_a_blocked_account_a_password_link(
-    client: TestClient, master_key_header: dict[str, str]
+    client: TestClient, master_key_header: dict[str, str], seed_member: Callable[..., SeededMember]
 ) -> None:
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@spam.example", "role": "member"},
-        headers=master_key_header,
-    )
-    assert added.status_code == 201, added.text
+    blocked = seed_member(email="ada@spam.example")
     _block(client, master_key_header, "spam.example")
 
-    link = client.post(f"{API_ROOT}/admin/users/{added.json()['user_id']}/password-link", headers=master_key_header)
+    link = client.post(f"{API_ROOT}/admin/users/{blocked.user_id}/password-link", headers=master_key_header)
 
     assert link.status_code == 409, link.text
     assert "blocked" in link.json()["detail"]
