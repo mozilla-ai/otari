@@ -15,6 +15,7 @@ at A is the "never moves the pointer" rule observed from outside.
 
 import re
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -25,6 +26,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail, token_in
+from _roster_support import SeededMember
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.tenancy import DOMAIN_VERIFICATION_TXT_PREFIX, OrganizationMember
 from gateway.repositories.identity import DashboardSessionRepository
@@ -116,22 +118,21 @@ def _switch_to(client: TestClient, master_key_header: dict[str, str], organizati
     assert response.status_code == 200, response.text
 
 
-def _rostered_identity(client: TestClient, master_key_header: dict[str, str], *, not_in: str) -> str:
-    """Put ADDRESS on the roster of wherever the operator is pointed.
+def _seeded_identity(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    seed_member: Callable[..., SeededMember],
+    *,
+    not_in: str,
+) -> str:
+    """Put ADDRESS into the operator's own organization, and answer with its identity id.
 
     ``not_in`` is the claiming organization, and it is asserted rather than
-    assumed: this endpoint adds to the caller's *active* organization, so an
-    operator still switched into the claiming one would seed the very membership
+    assumed: a member written into the claiming one would be the very membership
     these tests exist to observe auto-join creating.
     """
     assert _active_organization(client, master_key_header) != not_in
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": ADDRESS, "role": "member"},
-        headers=master_key_header,
-    )
-    assert added.status_code == 201, added.text
-    return str(added.json()["user_id"])
+    return str(seed_member(email=ADDRESS).user_id)
 
 
 def _claim_password(
@@ -189,9 +190,10 @@ def test_a_password_sign_in_joins_the_organization_that_proved_the_domain(
     mail_configured: None,
     claiming_organization: str,
     recorded_mail: RecordingTransport,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
     home = _active_organization(client, master_key_header)
-    _rostered_identity(client, master_key_header, not_in=claiming_organization)
+    _seeded_identity(client, master_key_header, seed_member, not_in=claiming_organization)
     _claim_password(client, recorded_mail)
     client.cookies.clear()
 
@@ -236,6 +238,7 @@ def test_an_oauth_sign_in_joins_the_organization_that_proved_the_domain(
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
     claiming_organization: str,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
     from gateway.models.identity import EmailAssertion, ProviderIdentity
 
@@ -257,7 +260,7 @@ def test_an_oauth_sign_in_joins_the_organization_that_proved_the_domain(
 
     monkeypatch.setattr("gateway.api.routes.auth_oauth.exchange_code", _exchange)
     home = _active_organization(client, master_key_header)
-    _rostered_identity(client, master_key_header, not_in=claiming_organization)
+    _seeded_identity(client, master_key_header, seed_member, not_in=claiming_organization)
     client.cookies.clear()
 
     signed_in = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "the-code", "state": "s"})
@@ -271,9 +274,10 @@ def test_a_passkey_sign_in_joins_the_organization_that_proved_the_domain(
     mail_configured: None,
     claiming_organization: str,
     recorded_mail: RecordingTransport,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
     home = _active_organization(client, master_key_header)
-    _rostered_identity(client, master_key_header, not_in=claiming_organization)
+    _seeded_identity(client, master_key_header, seed_member, not_in=claiming_organization)
     _claim_password(client, recorded_mail)
     client.cookies.clear()
 
@@ -308,6 +312,7 @@ def test_a_membership_does_not_survive_a_sign_in_that_fails_after_it_is_staged(
     mail_configured: None,
     claiming_organization: str,
     recorded_mail: RecordingTransport,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
     """The transactional claim, which nothing else exercises.
 
@@ -315,7 +320,7 @@ def test_a_membership_does_not_survive_a_sign_in_that_fails_after_it_is_staged(
     row fails after that, the membership has to go with it: a caller who was
     told their sign-in failed must not have quietly gained access to a tenant.
     """
-    user_id = _rostered_identity(client, master_key_header, not_in=claiming_organization)
+    user_id = _seeded_identity(client, master_key_header, seed_member, not_in=claiming_organization)
     _claim_password(client, recorded_mail)
     client.cookies.clear()
 
