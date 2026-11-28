@@ -269,7 +269,7 @@ describe("Login", () => {
       </Mounted>,
     )
 
-    // Signup still stands: a member an admin added by address claims it here.
+    // Signup still stands: a member an organization invited claims it here.
     // Asserted before Help opens, because the open popover is a dialog and
     // takes the rest of the page out of the accessibility tree behind it.
     expect(

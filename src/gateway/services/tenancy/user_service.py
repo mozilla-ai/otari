@@ -31,10 +31,9 @@ Departures from the port, each for a reason that belongs to this edition:
   ``create_user_for_signup`` always inserts a new user into a brand-new
   organization; a deployment with no overlay is one tenant with several people in
   it (`organization_service`'s own docstring), so this edition's signup
-  completes an identity `organization_service.create_active_organization_member_for_user`
-  or ``invite_active_organization_member_for_user`` already added to an organization,
-  password-less. An address nobody has touched is refused rather than
-  onboarded from nothing.
+  completes an identity ``organization_service.invite_active_organization_member_for_user``
+  already recorded against an organization, password-less. An address nobody has
+  touched is refused rather than onboarded from nothing.
 - **Verification and reset tokens are opaque and hashed at rest, not JWTs.**
   ``gateway.core.tokens`` mirrors the shape
   ``organization_service`` already uses for an invitation token: a random
@@ -45,8 +44,8 @@ Departures from the port, each for a reason that belongs to this edition:
   until it expires; this port closes that gap rather than carrying it over.
 
 An identity with an address and no password is the normal state for someone an
-admin added to an organization (`organization_service`); ``create_user_for_signup``
-below is what gives it a way to sign in.
+organization invited (`organization_service`); ``create_user_for_signup`` below
+is what gives it a way to sign in.
 """
 
 import uuid
@@ -304,9 +303,9 @@ async def update_full_name(db: AsyncSession, identity: User, *, full_name: str |
     """Set the name an identity goes by, or clear it, and commit.
 
     Whitespace is collapsed to single spaces and a value that holds nothing else
-    becomes NULL, which is the same state an identity starts in: a member
-    added by address has no name until somebody supplies one, and going back to
-    that has to be reachable from the surface that supplies it. Every reader
+    becomes NULL, which is the same state an identity starts in: an invited
+    member has no name until somebody supplies one, and going back to that has
+    to be reachable from the surface that supplies it. Every reader
     already falls back to the address, so clearing is a choice rather than a
     broken row.
     """
@@ -443,16 +442,16 @@ async def create_user_for_signup(
     submission: SignupSubmission,
     uow: UnitOfWork,
 ) -> User | None:
-    """Claim an identity ``organization_service`` already added to an organization, create the one
-    an invitation allows, register a new one where the deployment allows it, or do nothing.
+    """Claim an identity ``organization_service`` already recorded against an organization, create
+    the one an invitation allows, register a new one where the deployment allows it, or do nothing.
 
     An invitation that allows an account answers ahead of the other three, which depend on
     ``open_signup`` (otari-ai#2100). Off, the
     default and the single-tenant posture, this only ever completes an identity
-    an admin already added or invited by address (password-less, per
+    an organization already invited (password-less, per
     ``organization_service``'s own docstrings) and creates nothing from nothing,
     because on a deployment with one tenant anybody who can reach the dashboard
-    could otherwise join it. On, an address nobody has added is registered
+    could otherwise join it. On, an address nobody has invited is registered
     instead, with an organization and workspace of its own
     (``OrganizationService.provision_signup_tenancy``), which is how a control
     plane serving many tenants takes its first member of each.
@@ -755,7 +754,7 @@ async def request_password_reset(
     a password predates ever verifying it, so gating this on
     ``email_verified_at`` would strand exactly the caller it exists to help.
 
-    Works on an identity an admin added or invited and nobody has claimed (no
+    Works on an identity an organization invited and nobody has claimed (no
     password, unverified), since the link proves the mailbox and "forgot my
     password" is what that person tries. Completing it verifies the address.
     An unverified identity is held to ``unverified_identity_is_claimable``. A verified

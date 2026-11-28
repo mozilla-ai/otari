@@ -79,7 +79,7 @@ def test_surrounding_and_inner_whitespace_is_collapsed(tmp_path: Path) -> None:
 
 
 def test_null_clears_the_name(tmp_path: Path) -> None:
-    """Back to the state a roster entry added by address starts in, which readers handle."""
+    """Back to the state an invited member's entry starts in, which readers handle."""
     with _client(tmp_path) as client:
         _sign_in(client)
         client.patch(f"{API_ROOT}/auth/profile", json={"full_name": "Ada Lovelace"})

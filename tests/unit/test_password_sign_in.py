@@ -347,7 +347,7 @@ def test_a_second_identity_without_a_password_cannot_be_given_one_by_anyone(tmp_
     an unclaimed deployment can only have been minted by the master key. Once
     #650 mints sessions another way that stops being self-evident, so the other
     half of the guarantee is pinned here: the endpoint only ever acts on the
-    caller's own identity, so a member added by address is not reachable through
+    caller's own identity, so an invited member is not reachable through
     it at all, whoever is calling.
     """
     with _client(tmp_path) as client:
