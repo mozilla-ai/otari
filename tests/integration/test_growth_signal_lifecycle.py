@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail, token_in
+from _roster_support import SeededMember
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.identity import EmailAssertion, ProviderIdentity
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace, WorkspaceMember
@@ -153,23 +154,14 @@ def mail(test_config: GatewayConfig, monkeypatch: pytest.MonkeyPatch, recorded_m
     monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
 
 
-def _add_member(client: TestClient, master_key_header: dict[str, str], *, email: str) -> None:
-    response = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": email, "role": "member"},
-        headers=master_key_header,
-    )
-    assert response.status_code == status.HTTP_201_CREATED, response.text
-
-
 def test_claiming_a_roster_identity_notifies_the_signup(
     client: TestClient,
-    master_key_header: dict[str, str],
     growth: RecordingGrowthAdapter,
     mail: None,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
     """The whole record a vendor needs to create a contact crosses the seam."""
-    _add_member(client, master_key_header, email="ada@example.com")
+    seed_member(email="ada@example.com")
 
     response = client.post(
         f"{API_ROOT}/auth/signup",
@@ -209,12 +201,12 @@ def test_signup_on_an_untouched_address_notifies_nothing(
 
 def test_a_second_signup_on_a_claimed_address_notifies_nothing(
     client: TestClient,
-    master_key_header: dict[str, str],
     growth: RecordingGrowthAdapter,
     mail: None,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
     """A replayed signup is one of the enumeration-safe returns, so it is silent."""
-    _add_member(client, master_key_header, email="grace@example.com")
+    seed_member(email="grace@example.com")
     for _ in range(2):
         response = client.post(
             f"{API_ROOT}/auth/signup",
@@ -265,14 +257,14 @@ def test_a_provider_registration_notifies_the_signup_and_a_later_sign_in_does_no
     assert signups[0]["full_name"] == "Ada Lovelace"
 
 
-def test_a_provider_sign_in_that_claims_an_added_address_notifies_the_signup(
+def test_a_provider_sign_in_that_claims_an_unclaimed_address_notifies_the_signup(
     client: TestClient,
-    master_key_header: dict[str, str],
     growth: RecordingGrowthAdapter,
     oauth: None,
     monkeypatch: pytest.MonkeyPatch,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
-    _add_member(client, master_key_header, email="ada@example.com")
+    seed_member(email="ada@example.com")
 
     _sign_in_with_google(client, monkeypatch, email="ada@example.com")
 
@@ -312,14 +304,14 @@ def _complete_a_reset(client: TestClient, mail: RecordingTransport, *, email: st
     assert confirmed.status_code == status.HTTP_204_NO_CONTENT, confirmed.text
 
 
-def test_a_reset_that_claims_an_added_address_notifies_the_signup_and_a_later_reset_does_not(
+def test_a_reset_that_claims_an_unclaimed_address_notifies_the_signup_and_a_later_reset_does_not(
     client: TestClient,
-    master_key_header: dict[str, str],
     growth: RecordingGrowthAdapter,
     mail: None,
     recorded_mail: RecordingTransport,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
-    _add_member(client, master_key_header, email="ada@example.com")
+    seed_member(email="ada@example.com")
 
     _complete_a_reset(client, recorded_mail, email="ada@example.com")
     _complete_a_reset(client, recorded_mail, email="ada@example.com")

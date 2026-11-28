@@ -15,12 +15,14 @@ after the app has booted is enough.
 """
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from _mail_support import RecordingTransport, configure_mail, token_in
+from _roster_support import SeededMember
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 
@@ -500,6 +502,7 @@ def test_one_identitys_registration_challenge_is_not_another_identitys(
     monkeypatch: pytest.MonkeyPatch,
     passkeys_configured: None,
     recorded_mail: RecordingTransport,
+    seed_member: Callable[..., SeededMember],
 ) -> None:
     """A registration challenge names its identity, and that is checked on the way back.
 
@@ -510,12 +513,7 @@ def test_one_identitys_registration_challenge_is_not_another_identitys(
     configure_mail(monkeypatch, test_config)
 
     # A second identity, signed in with its own password.
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com", "role": "member"},
-        headers=master_key_header,
-    )
-    assert added.status_code == 201, added.text
+    seed_member(email="ada@example.com")
     signed_up = client.post(f"{API_ROOT}/auth/signup", json={"email": "ada@example.com", "password": PASSWORD})
     assert signed_up.status_code == 200, signed_up.text
     token = token_in(recorded_mail.last)
