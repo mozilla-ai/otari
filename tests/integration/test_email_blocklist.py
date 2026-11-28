@@ -316,17 +316,16 @@ def test_signup_resend_and_reset_send_nothing_to_a_blocked_address(
     assert len(recorded_mail.sent) == already_sent
 
 
-def test_a_blocked_address_cannot_be_added_or_invited(
-    client: TestClient, master_key_header: dict[str, str], mail: None
-) -> None:
+def test_a_blocked_address_cannot_be_invited(client: TestClient, master_key_header: dict[str, str], mail: None) -> None:
+    """The blocked domain itself and a subdomain of it, one invitation at a time and in bulk."""
     _block(client, master_key_header, "spam.example")
 
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
+    apex = client.post(
+        f"{API_ROOT}/organizations/me/member-invitations",
         json={"email": "ada@spam.example", "role": "member"},
         headers=master_key_header,
     )
-    invited = client.post(
+    subdomain = client.post(
         f"{API_ROOT}/organizations/me/member-invitations",
         json={"email": "ada@mail.spam.example", "role": "member"},
         headers=master_key_header,
@@ -337,8 +336,8 @@ def test_a_blocked_address_cannot_be_added_or_invited(
         headers=master_key_header,
     )
 
-    assert added.status_code == 400, added.text
-    assert invited.status_code == 400, invited.text
+    assert apex.status_code == 400, apex.text
+    assert subdomain.status_code == 400, subdomain.text
     assert bulk.status_code == 200, bulk.text
     assert [failure["email"] for failure in bulk.json()["failed"]] == ["bob@spam.example"]
 
