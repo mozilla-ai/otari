@@ -73,7 +73,7 @@ const TENANT_UNAVAILABLE = "Not available on this deployment."
 const EXECUTOR_NEEDS_SANDBOX =
   "Takes effect once a sandbox is configured. Until then provider code tools are always forwarded."
 
-// Fields only the `protocol` provider reads; E2B ignores both.
+// Fields the page shows only for the `protocol` provider.
 const PROTOCOL_ONLY_KEYS = new Set(["sandbox_url", "sandbox_session_image"])
 
 interface ManagedToolSpec {
@@ -209,20 +209,28 @@ const SERVICES: ServiceSpec[] = [
 
 const toolsDocs = (anchor?: string) => docsSourceHref("tools.md", anchor)
 
+const HOSTED_SANDBOX_NAMES = { e2b: "E2B", boxd: "boxd" } as const
+
 /** Which sandbox runs the code. Chosen at startup, so it is stated, not edited. */
-function SandboxProviderRow({ provider }: { provider: "protocol" | "e2b" }) {
+function SandboxProviderRow({
+  provider,
+}: {
+  provider: "protocol" | keyof typeof HOSTED_SANDBOX_NAMES
+}) {
   return (
     <SettingRow
       label="Provider"
       configKey="sandbox_provider"
       help={
-        provider === "e2b"
-          ? "E2B runs the code. Set with sandbox_provider at startup."
-          : "A sandbox you run. To use E2B instead, set sandbox_provider: e2b and restart."
+        provider === "protocol"
+          ? "A sandbox you run. To use E2B instead, set sandbox_provider: e2b and restart."
+          : `${HOSTED_SANDBOX_NAMES[provider]} runs the code. Set with sandbox_provider at startup.`
       }
       control={
         <span className="text-caption text-foreground">
-          {provider === "e2b" ? "E2B" : "Self-hosted"}
+          {provider === "protocol"
+            ? "Self-hosted"
+            : HOSTED_SANDBOX_NAMES[provider]}
         </span>
       }
     />
@@ -296,12 +304,11 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
   const data = query.data
   const disabled = !data
   const sandboxProvider = data?.sandbox_provider ?? undefined
+  const hostedSandbox =
+    sandboxProvider !== undefined && sandboxProvider !== "protocol"
   const byKey = new Map(
     (data?.fields ?? [])
-      .filter(
-        (field) =>
-          sandboxProvider !== "e2b" || !PROTOCOL_ONLY_KEYS.has(field.key),
-      )
+      .filter((field) => !hostedSandbox || !PROTOCOL_ONLY_KEYS.has(field.key))
       .map((field) => [field.key, field]),
   )
   const shown = SERVICES.filter((service) => service.key === only)
@@ -356,7 +363,7 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
               // forwarded whatever this says.
               note={
                 field.key === "code_execution_executor" &&
-                sandboxProvider !== "e2b" &&
+                !hostedSandbox &&
                 !urlField?.value
                   ? EXECUTOR_NEEDS_SANDBOX
                   : undefined

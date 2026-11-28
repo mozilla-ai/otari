@@ -573,6 +573,21 @@ describe("ToolsGuardrailsPage", () => {
     ).not.toBeInTheDocument()
   })
 
+  it("names boxd and drops the fields only a self-hosted sandbox reads", async () => {
+    mockApi({ settings: { ...RESPONSE, sandbox_provider: "boxd" } })
+    const user = userEvent.setup()
+    await renderWithClient(<ToolsGuardrailsPage only="sandbox" />)
+
+    expect(await screen.findByText("boxd")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Advanced" }))
+    expect(screen.queryByLabelText(SANDBOX_URL)).not.toBeInTheDocument()
+    expect(screen.queryByText("sandbox_session_image")).not.toBeInTheDocument()
+    expect(selectTrigger(EXECUTOR)).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Takes effect once a sandbox is configured/),
+    ).not.toBeInTheDocument()
+  })
+
   it("renders a backend field no group lists (fallback)", async () => {
     // A field the backend reports for a service that no group in SERVICES names
     // must still render, so a backend addition is not hidden.

@@ -1,10 +1,10 @@
 """Running model-generated code in a sandbox.
 
 The seam between the gateway's code-execution tool and whatever actually runs
-the code. Two implementations ship in the core: the published
+the code. The core ships the published
 `code-execution protocol <../../docs/code-execution-protocol.md>`_ spoken over
-HTTP to a backend the operator runs, and a hosted provider driven through its
-own SDK in this process. That second one is what the port exists for
+HTTP to a backend the operator runs, and hosted providers (E2B, boxd) driven
+through their own SDKs in this process. Those are what the port exists for
 (``ARCHITECTURE.md``, rule 7): a deployment that cannot run the reference
 container with the isolation untrusted code needs should not have to stand up
 a translating service to use a hosted sandbox instead.
