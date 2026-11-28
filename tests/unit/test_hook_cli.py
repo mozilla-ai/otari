@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
@@ -405,6 +406,7 @@ def test_a_forbidden_phrase_inside_a_long_heredoc_body_is_not_a_command(repo: Pa
         pytest.param(("echo step\n" * 500) + "git push --force", id="many-lines"),
         pytest.param(_heredoc_then("git push --force", filler="é"), id="unicode-heredoc"),
         pytest.param(_heredoc_then("git -C repo push --force"), id="git-global-option"),
+        pytest.param("git -c alias.unused=" + "x" * 5000 + " push --force", id="oversize-git-global-option"),
         pytest.param("word " * 900 + "git push --force", id="phrase-past-the-old-cut"),
     ],
 )
@@ -420,6 +422,80 @@ def test_pretooluse_blocks_a_forbidden_command_past_the_length_cap(repo: Path, c
     result = _invoke(payload, harness="claude-code")
     assert result.exit_code == 2, result.output
     assert "no-force-push" in result.output
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("command_count", [998, 1000])
+def test_prepare_hook_commands_checks_comparison_budget(
+    split: bool, command_count: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = parse_policy(
+        _FORCE_PUSH_GATE.replace(
+            '["git push --force"]', json.dumps(["git push --force", *(f"forbidden{i}" for i in range(500))])
+        ),
+        source="test.yml",
+    )
+    commands = ["git push --force", *(f"echo item{i}" for i in range(command_count - 1))]
+    submitted = [*commands, commands[-1], commands[-2]]
+    if split:
+        submitted[0] += " " + "x" * 5000
+
+    prepared = hook_cli._prepare_hook_commands(submitted, spec)
+
+    if command_count == 1000:
+        assert prepared is None
+        assert "501,000 phrase/command comparisons" in capsys.readouterr().err
+    else:
+        assert prepared == [*commands, commands[-1], commands[-2]]
+
+
+@pytest.mark.parametrize("token_count", [1999, 2001])
+def test_prepare_hook_commands_checks_match_work(token_count: int, capsys: pytest.CaptureFixture[str]) -> None:
+    phrase = " ".join(["a"] * 500)
+    spec = parse_policy(
+        _FORCE_PUSH_GATE.replace("git push --force", phrase) + "  - id: run-after-change\n"
+        "    type: command_if_changed\n"
+        "    runs: [stop.session]\n"
+        "    enforcement: required\n"
+        "    when_changed: ['spec.yml']\n"
+        f"    require: [{phrase!r}]\n",
+        source="test.yml",
+    )
+    commands = [" ".join(["b"] * 1000), " ".join(["b"] * (token_count - 1000))]
+
+    prepared = hook_cli._prepare_hook_commands(commands, spec)
+
+    if token_count == 2001:
+        assert prepared is None
+        assert "2,001,000 command match operations" in capsys.readouterr().err
+    else:
+        assert prepared == commands
+
+
+@pytest.mark.parametrize("limit", ["command", "character"])
+def test_prepare_hook_commands_stops_generating_pieces_at_budget(
+    limit: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    phrase = " ".join(["a"] * 2048)
+    spec = parse_policy(_FORCE_PUSH_GATE.replace("git push --force", phrase), source="test.yml")
+    if limit == "command":
+        monkeypatch.setattr(hook_cli, "_HOOK_MAX_COMMANDS", 5)
+    pieces_of_segment = hook_cli._pieces_of_segment
+    produced = 0
+    max_pieces = min(hook_cli._HOOK_MAX_COMMANDS, hook_cli._HOOK_MAX_TOTAL_COMMAND_CHARS // len(phrase))
+
+    def counted_pieces(tokens: list[str], *, overlap: int) -> Iterator[str]:
+        nonlocal produced
+        for piece in pieces_of_segment(tokens, overlap=overlap):
+            produced += 1
+            assert produced <= max_pieces + 1
+            yield piece
+
+    monkeypatch.setattr(hook_cli, "_pieces_of_segment", counted_pieces)
+
+    assert hook_cli._prepare_hook_commands(["a " * 500_000], spec) is None
+    assert produced == max_pieces + 1
+    assert f"{limit} limit" in capsys.readouterr().err
 
 
 def test_a_phrase_longer_than_the_cap_does_not_pass_a_required_gate_silently(repo: Path) -> None:

@@ -19,7 +19,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from enum import Enum
@@ -30,9 +30,16 @@ import click
 import yaml
 
 from otari_agent.claude_code_paths import claude_user_settings_path
-from otari_agent.domain.check import PolicyCheckError, check_policy
+from otari_agent.domain.check import _MAX_COMMAND_COMPARISONS, _MAX_COMMAND_WORK, PolicyCheckError, check_policy
 from otari_agent.domain.definitions import GateDefinition, bounded, definition_digest
-from otari_agent.domain.evaluators import _command_segments, matched_changed_paths, tokenize_phrase
+from otari_agent.domain.evaluators import (
+    _command_segments,
+    _without_git_global_options,
+    matched_changed_paths,
+    tokenize_commands,
+    tokenize_phrase,
+    tokenize_phrases,
+)
 from otari_agent.domain.policy import (
     MAX_POLICY_FILES,
     PolicyError,
@@ -238,8 +245,8 @@ _HOOK_MAX_COMMANDS = 10_000
 _HOOK_MAX_TOTAL_COMMAND_CHARS = 2_000_000
 
 
-def _bound_commands_for_submission(commands: list[str]) -> list[str] | None:
-    """Keep a Stop event's collected commands within the evaluator's own bounds,
+def _bound_commands_for_submission(commands: Iterable[str], phrases: tuple[str, ...]) -> list[str] | None:
+    """Keep submitted command evidence within the evaluator's bounds,
     or submit no command evidence at all rather than an arbitrary subset of it.
 
     Dropping whole commands loses each one entirely: which commands survive is
@@ -252,41 +259,60 @@ def _bound_commands_for_submission(commands: list[str]) -> list[str] | None:
     then resolves `unknown` and blocks, rather than risking either outcome on
     data known to be incomplete.
 
-    Each command has already been split into pieces within
-    `_HOOK_MAX_COMMAND_LENGTH` (`_prepare_hook_commands`). This only applies
-    when that full set still does not fit.
+    Consume pieces lazily so the aggregate limits also bound piece generation.
     """
-    if len(commands) > _HOOK_MAX_COMMANDS:
-        _hook_not_enforcing(
-            f"session ran {len(commands):,} commands, over the {_HOOK_MAX_COMMANDS:,} "
-            "limit; submitting no command evidence rather than an arbitrary subset of it."
-        )
-        return None
+    bounded_commands: list[str] = []
+    total_chars = 0
+    for command in commands:
+        if len(bounded_commands) == _HOOK_MAX_COMMANDS:
+            _hook_not_enforcing(
+                f"session command evidence exceeds the {_HOOK_MAX_COMMANDS:,} command limit; "
+                "submitting no command evidence rather than an arbitrary subset of it."
+            )
+            return None
+        total_chars += len(command)
+        if total_chars > _HOOK_MAX_TOTAL_COMMAND_CHARS:
+            _hook_not_enforcing(
+                f"session command evidence exceeds the {_HOOK_MAX_TOTAL_COMMAND_CHARS:,} character limit; "
+                "submitting no command evidence rather than an arbitrary subset of it."
+            )
+            return None
+        bounded_commands.append(command)
 
-    total_chars = sum(len(command) for command in commands)
-    if total_chars > _HOOK_MAX_TOTAL_COMMAND_CHARS:
-        _hook_not_enforcing(
-            f"session command evidence totals {total_chars:,} characters, over the "
-            f"{_HOOK_MAX_TOTAL_COMMAND_CHARS:,} limit; submitting no command evidence rather than an "
-            "arbitrary subset of it."
-        )
-        return None
+    if phrases:
+        distinct_commands = tuple(dict.fromkeys(bounded_commands))
+        comparisons = len(phrases) * len(distinct_commands)
+        if comparisons > _MAX_COMMAND_COMPARISONS:
+            _hook_not_enforcing(
+                f"session command evidence requires {comparisons:,} phrase/command comparisons, over the "
+                f"{_MAX_COMMAND_COMPARISONS:,} limit; submitting no command evidence."
+            )
+            return None
 
-    return commands
+        phrase_cache = tokenize_phrases(tuple(dict.fromkeys(phrases)))
+        total_phrase_tokens = sum(len(phrase_cache[phrase]) for phrase in phrases)
+        segment_cache = tokenize_commands(distinct_commands)
+        total_command_tokens = sum(len(segment) for segments in segment_cache.values() for segment in segments)
+        work = total_phrase_tokens * total_command_tokens
+        if work > _MAX_COMMAND_WORK:
+            _hook_not_enforcing(
+                f"session command evidence requires an estimated {work:,} command match operations, over the "
+                f"{_MAX_COMMAND_WORK:,} limit; submitting no command evidence."
+            )
+            return None
+
+    return bounded_commands
 
 
 def _hook_command_phrases(spec: PolicySpec) -> tuple[str, ...]:
-    """Every phrase a command-evidence gate matches, in first-seen order."""
-    seen: dict[str, None] = {}
+    """Every command phrase, counted once per gate that matches it."""
+    phrases: list[str] = []
     for gate in spec.gates:
-        phrases: tuple[str, ...] = ()
         if isinstance(gate, CommandGate):
-            phrases = gate.forbidden
+            phrases.extend(gate.forbidden)
         elif isinstance(gate, CommandIfChangedGate):
-            phrases = gate.require
-        for phrase in phrases:
-            seen.setdefault(phrase, None)
-    return tuple(seen)
+            phrases.extend(gate.require)
+    return tuple(phrases)
 
 
 def _phrase_fits_in_command_limit(phrase: str) -> bool:
@@ -304,7 +330,7 @@ def _phrase_fits_in_command_limit(phrase: str) -> bool:
     return len(shlex.join(tokens)) <= _HOOK_MAX_COMMAND_LENGTH
 
 
-def _pieces_of_segment(tokens: list[str], *, overlap: int) -> list[str]:
+def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
     """Token runs of `tokens` that each fit the evaluator, covering every phrase that can.
 
     A token whose quoted form exceeds the cap is left out. No phrase that itself
@@ -323,7 +349,6 @@ def _pieces_of_segment(tokens: list[str], *, overlap: int) -> list[str]:
     if current:
         runs.append(current)
 
-    pieces: list[str] = []
     for run in runs:
         quoted_run = [shlex.quote(token) for token in run]
         start = 0
@@ -334,32 +359,33 @@ def _pieces_of_segment(tokens: list[str], *, overlap: int) -> list[str]:
             while end < count and total + 1 + len(quoted_run[end]) <= _HOOK_MAX_COMMAND_LENGTH:
                 total += 1 + len(quoted_run[end])
                 end += 1
-            pieces.append(" ".join(quoted_run[start:end]))
+            yield " ".join(quoted_run[start:end])
             if end == count:
                 break
             next_start = end - overlap
             if next_start <= start:
                 next_start = start + 1
             start = next_start
-    return pieces
 
 
-def _pieces_of_command(command: str, *, phrase_token_count: int) -> list[str]:
+def _pieces_of_command(command: str, *, phrase_token_count: int) -> Iterator[str]:
     """The command as pieces the evaluator will accept, covering what a gate matches.
 
     A command within the cap is returned unchanged. A longer one is split into
     the simple commands `_command_segments` already compares separately (so a
     heredoc body, which that split drops, is not matched, and a command after
-    the heredoc is). Each piece is rendered so it tokenizes back to the same
-    words.
+    the heredoc is). Git segments also contribute the spelling the evaluator
+    matches after removing global options.
     """
     if len(command) <= _HOOK_MAX_COMMAND_LENGTH:
-        return [command]
+        yield command
+        return
     overlap = max(phrase_token_count - 1, 0)
-    pieces: list[str] = []
     for segment in _command_segments(command):
-        pieces.extend(_pieces_of_segment(segment, overlap=overlap))
-    return pieces
+        yield from _pieces_of_segment(segment, overlap=overlap)
+        normalized = _without_git_global_options(segment)
+        if normalized is not None:
+            yield from _pieces_of_segment(normalized, overlap=overlap)
 
 
 def _prepare_hook_commands(commands: list[str], spec: PolicySpec) -> list[str] | None:
@@ -373,20 +399,21 @@ def _prepare_hook_commands(commands: list[str], spec: PolicySpec) -> list[str] |
     a required command gate resolves `unknown` and blocks, and the miss is
     reported where a person can see it.
     """
-    if all(len(command) <= _HOOK_MAX_COMMAND_LENGTH for command in commands):
-        return _bound_commands_for_submission(commands)
     phrases = _hook_command_phrases(spec)
-    if any(not _phrase_fits_in_command_limit(phrase) for phrase in phrases):
+    if all(len(command) <= _HOOK_MAX_COMMAND_LENGTH for command in commands):
+        return _bound_commands_for_submission(commands, phrases)
+    distinct_phrases = tuple(dict.fromkeys(phrases))
+    if any(not _phrase_fits_in_command_limit(phrase) for phrase in distinct_phrases):
         _hook_not_enforcing(
             f"a command exceeds {_HOOK_MAX_COMMAND_LENGTH:,} characters and a phrase is too long "
             "to match inside a shorter piece; submitting no command evidence rather than a partial check."
         )
         return None
-    phrase_token_count = max((len(tokenize_phrase(phrase)) for phrase in phrases), default=1)
-    pieces: list[str] = []
-    for command in commands:
-        pieces.extend(_pieces_of_command(command, phrase_token_count=phrase_token_count))
-    return _bound_commands_for_submission(pieces)
+    phrase_token_count = max((len(tokenize_phrase(phrase)) for phrase in distinct_phrases), default=1)
+    pieces = (
+        piece for command in commands for piece in _pieces_of_command(command, phrase_token_count=phrase_token_count)
+    )
+    return _bound_commands_for_submission(pieces, phrases)
 
 
 def _hook_find_repo_root(start: Path) -> Path | None:
