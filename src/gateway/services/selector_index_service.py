@@ -25,6 +25,7 @@ from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.services.catalog import (
     Identities,
     ModelArchitecture,
+    ModelReasoning,
     OfferingRow,
     OrganizationSelectors,
     apply_model_metadata,
@@ -204,6 +205,7 @@ _DESCRIBED_FIELDS = (
     "max_output_tokens",
     "supported_parameters",
     "architecture",
+    "reasoning",
     "description",
     "release_date",
     "knowledge_cutoff",
@@ -243,6 +245,10 @@ def _described_as_identity(
     Only the entry is read. The row's own offerings were already read under the
     selectors they are served by, so an override or served fact recorded for the
     vendor's own selector would describe an endpoint this row does not reach.
+    A row that reports its request parameters reported reasoning with them, so a
+    list without ``reasoning`` keeps its reasoning controls unset: an override
+    may disable reasoning, and the entry must not offer efforts the row's own
+    list says the endpoint does not take.
     """
     entries = _entries_by_identity(catalog).get(identity.key) if catalog is not None else None
     if not entries:
@@ -254,6 +260,8 @@ def _described_as_identity(
         return row
     described = _entry_fields(entry)
     update = {field: described[field] for field in _DESCRIBED_FIELDS if getattr(row, field) is None}
+    if row.supported_parameters is not None and "reasoning" not in row.supported_parameters:
+        update.pop("reasoning", None)
     window = row.context_window if row.context_window is not None else update.get("context_window")
     output = update.get("max_output_tokens")
     if window is not None and output is not None and output > window:
@@ -278,6 +286,7 @@ def _entry_fields(entry: ModelCatalogEntry) -> dict[str, Any]:
         "architecture": ModelArchitecture(
             input_modalities=list(entry.input_modalities), output_modalities=list(entry.output_modalities)
         ),
+        "reasoning": ModelReasoning.from_entry(entry) if entry.reasoning else None,
         "description": entry.description,
         "release_date": entry.release_date,
         "knowledge_cutoff": entry.knowledge_cutoff,
