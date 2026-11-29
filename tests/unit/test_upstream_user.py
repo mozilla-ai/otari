@@ -42,9 +42,11 @@ _FIELD_BY_PROVIDER: dict[LLMProvider, str | None] = {
     LLMProvider.BEDROCK: "requestMetadata",
     # Gemini API documents a ``safety_identifier`` label for aggregators.
     LLMProvider.GEMINI: "labels",
-    # Their chat APIs document ``safety_identifier`` and deprecate ``user``.
+    # Their chat APIs document ``safety_identifier`` and deprecate ``user``; Azure
+    # Foundry also serves third-party models that reject ``safety_identifier``, so
+    # without an OpenAI-native model name ``AZUREOPENAI`` falls back to ``user``.
     LLMProvider.OPENAI: "safety_identifier",
-    LLMProvider.AZUREOPENAI: "safety_identifier",
+    LLMProvider.AZUREOPENAI: "user",
     LLMProvider.META: "safety_identifier",
     # The SDK any-llm calls has no ``user`` argument, so the call would fail.
     LLMProvider.COHERE: None,
@@ -374,3 +376,29 @@ def test_messages_use_metadata_natively_and_the_chat_field_otherwise(
     provider: LLMProvider, native: bool, expected: dict[str, Any]
 ) -> None:
     assert messages_user_fields(provider, "id", native=native) == expected
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("Kimi-K3.1-Pro", {"user": "x"}),
+        ("gpt-4.1-mini", {"safety_identifier": "x"}),
+        ("gpt-5-mini", {"safety_identifier": "x"}),
+        ("o4-mini", {"safety_identifier": "x"}),
+        (None, {"user": "x"}),
+        ("azure_us:Kimi-K3.1-Pro", {"user": "x"}),
+        ("azure_us/Kimi-K3.1-Pro", {"user": "x"}),
+        ("azure_us:gpt-4.1-mini", {"safety_identifier": "x"}),
+        ("azure_us/gpt-4.1-mini", {"safety_identifier": "x"}),
+    ],
+)
+def test_azureopenai_uses_safety_identifier_for_openai_models_and_user_for_others(
+    model: str | None, expected: dict[str, Any]
+) -> None:
+    assert chat_user_fields(LLMProvider.AZUREOPENAI, "x", model=model) == expected
+    if model is not None:
+        assert messages_user_fields(LLMProvider.AZUREOPENAI, "x", native=False, model=model) == expected
+
+
+def test_openai_keeps_safety_identifier_regardless_of_model() -> None:
+    assert chat_user_fields(LLMProvider.OPENAI, "x", model="Kimi-K3.1-Pro") == {"safety_identifier": "x"}
