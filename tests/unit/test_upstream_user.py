@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 from any_llm import LLMProvider, acompletion
 
-from gateway.api.routes import chat
+from gateway.api.routes import chat, messages
 from gateway.services.inference import (
     UPSTREAM_USER_FIELD,
     UnidentifiedEndUserError,
@@ -42,9 +42,11 @@ _FIELD_BY_PROVIDER: dict[LLMProvider, str | None] = {
     LLMProvider.BEDROCK: "requestMetadata",
     # Gemini API documents a ``safety_identifier`` label for aggregators.
     LLMProvider.GEMINI: "labels",
-    # Their chat APIs document ``safety_identifier`` and deprecate ``user``.
+    # Their chat APIs document ``safety_identifier`` and deprecate ``user``; Azure
+    # Foundry also serves third-party models that reject ``safety_identifier``, so
+    # without an OpenAI-native model name ``AZUREOPENAI`` falls back to ``user``.
     LLMProvider.OPENAI: "safety_identifier",
-    LLMProvider.AZUREOPENAI: "safety_identifier",
+    LLMProvider.AZUREOPENAI: "user",
     LLMProvider.META: "safety_identifier",
     # The SDK any-llm calls has no ``user`` argument, so the call would fail.
     LLMProvider.COHERE: None,
@@ -374,3 +376,52 @@ def test_messages_use_metadata_natively_and_the_chat_field_otherwise(
     provider: LLMProvider, native: bool, expected: dict[str, Any]
 ) -> None:
     assert messages_user_fields(provider, "id", native=native) == expected
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("Kimi-K3.1-Pro", {"user": "x"}),
+        ("gpt-4.1-mini", {"safety_identifier": "x"}),
+        ("gpt-5-mini", {"safety_identifier": "x"}),
+        ("o4-mini", {"safety_identifier": "x"}),
+        (None, {"user": "x"}),
+        ("azure_us:Kimi-K3.1-Pro", {"user": "x"}),
+        ("azure_us/Kimi-K3.1-Pro", {"user": "x"}),
+        ("azure_us:gpt-4.1-mini", {"safety_identifier": "x"}),
+        ("azure_us/gpt-4.1-mini", {"safety_identifier": "x"}),
+    ],
+)
+def test_azureopenai_uses_safety_identifier_for_openai_models_and_user_for_others(
+    model: str | None, expected: dict[str, Any]
+) -> None:
+    assert chat_user_fields(LLMProvider.AZUREOPENAI, "x", model=model) == expected
+    if model is not None:
+        assert messages_user_fields(LLMProvider.AZUREOPENAI, "x", native=False, model=model) == expected
+
+
+def test_openai_keeps_safety_identifier_regardless_of_model() -> None:
+    assert chat_user_fields(LLMProvider.OPENAI, "x", model="Kimi-K3.1-Pro") == {"safety_identifier": "x"}
+
+
+def test_the_chat_route_threads_the_model_into_the_azure_field_choice() -> None:
+    """The adapter glue is what carries the model name to the field choice: a third-party
+    model on azureopenai must reach the SDK with ``user``, an OpenAI model with
+    ``safety_identifier``. A regression here passes every direct ``chat_user_fields`` test."""
+    kimi = chat._with_upstream_user({"model": "azureopenai:Kimi-K3.1-Pro", UPSTREAM_USER_FIELD: "id"})
+    assert kimi["user"] == "id"
+    assert "safety_identifier" not in kimi
+
+    gpt = chat._with_upstream_user({"model": "azureopenai:gpt-4.1-mini", UPSTREAM_USER_FIELD: "id"})
+    assert gpt["safety_identifier"] == "id"
+    assert "user" not in gpt
+
+
+def test_the_messages_route_threads_the_model_into_the_azure_field_choice() -> None:
+    kimi = messages._with_upstream_user({"model": "azureopenai:Kimi-K3.1-Pro", UPSTREAM_USER_FIELD: "id"})
+    assert kimi["user"] == "id"
+    assert "safety_identifier" not in kimi
+
+    gpt = messages._with_upstream_user({"model": "azureopenai:gpt-4.1-mini", UPSTREAM_USER_FIELD: "id"})
+    assert gpt["safety_identifier"] == "id"
+    assert "user" not in gpt
