@@ -470,7 +470,7 @@ describe("ModelDetailPage", () => {
     expect(within(nebiusRow).getByText("Sovereign hosting")).toBeInTheDocument()
     expect(
       within(fireworksRow).queryByText(
-        /Not sovereign|Canadian hosted|Sovereign hosting|Sovereign model/,
+        /Not sovereign|Domestic|Sovereign hosting|Sovereign model/,
       ),
     ).toBeNull()
 
