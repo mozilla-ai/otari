@@ -334,7 +334,7 @@ def test_pretooluse_blocks_a_forbidden_command_after_a_long_heredoc(repo: Path) 
     the line after the heredoc. Checking only the head used to exit 0.
     """
     _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
-    command = _heredoc_then("git push --force")
+    command = _heredoc_then("git push --force", filler="body\n", count=10_000)
     assert len(command) > hook_cli._HOOK_MAX_COMMAND_LENGTH
     payload = {
         "hook_event_name": "PreToolUse",
@@ -408,6 +408,8 @@ def test_a_forbidden_phrase_inside_a_long_heredoc_body_is_not_a_command(repo: Pa
         pytest.param(_heredoc_then("git -C repo push --force"), id="git-global-option"),
         pytest.param("git -c alias.unused=" + "x" * 5000 + " push --force", id="oversize-git-global-option"),
         pytest.param("word " * 900 + "git push --force", id="phrase-past-the-old-cut"),
+        pytest.param("word " * 817 + "git push --force", id="phrase-straddles-first-window"),
+        pytest.param("/" + "a/" * 2100 + "git push --force", id="oversize-executable-path"),
     ],
 )
 def test_pretooluse_blocks_a_forbidden_command_past_the_length_cap(repo: Path, command: str) -> None:
@@ -422,6 +424,26 @@ def test_pretooluse_blocks_a_forbidden_command_past_the_length_cap(repo: Path, c
     result = _invoke(payload, harness="claude-code")
     assert result.exit_code == 2, result.output
     assert "no-force-push" in result.output
+
+
+def test_prepare_hook_commands_bounds_raw_length(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = parse_policy(_FORCE_PUSH_GATE, source="test.yml")
+    command = _heredoc_then("git status", filler="body\n", count=10_000)
+    monkeypatch.setattr(hook_cli, "_HOOK_MAX_RAW_COMMAND_CHARS", len(command))
+
+    assert hook_cli._prepare_hook_commands([command], spec) == ["cat '<<EOF'", "git status"]
+    assert hook_cli._prepare_hook_commands([command, "git status"], spec) is None
+    assert f"exceeds the {len(command):,} raw character limit" in capsys.readouterr().err
+
+
+def test_prepare_hook_commands_rejects_an_oversize_executable_name(capsys: pytest.CaptureFixture[str]) -> None:
+    spec = parse_policy(_FORCE_PUSH_GATE, source="test.yml")
+    command = "/" + "a" * (hook_cli._HOOK_MAX_COMMAND_LENGTH + 1) + " push --force"
+
+    assert hook_cli._prepare_hook_commands([command], spec) is None
+    assert "executable basename cannot fit" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("split", [False, True])

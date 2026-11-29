@@ -33,6 +33,7 @@ from otari_agent.claude_code_paths import claude_user_settings_path
 from otari_agent.domain.check import _MAX_COMMAND_COMPARISONS, _MAX_COMMAND_WORK, PolicyCheckError, check_policy
 from otari_agent.domain.definitions import GateDefinition, bounded, definition_digest
 from otari_agent.domain.evaluators import (
+    _basename,
     _command_segments,
     _without_git_global_options,
     matched_changed_paths,
@@ -243,6 +244,11 @@ _HOOK_MAX_COMMAND_LENGTH = 4096
 # the command-evidence ones.
 _HOOK_MAX_COMMANDS = 10_000
 _HOOK_MAX_TOTAL_COMMAND_CHARS = 2_000_000
+_HOOK_MAX_RAW_COMMAND_CHARS = 8_000_000
+
+
+class _UnrepresentableCommandHead(Exception):
+    """An overlong executable token has no usable basename for submission."""
 
 
 def _bound_commands_for_submission(commands: Iterable[str], phrases: tuple[str, ...]) -> list[str] | None:
@@ -333,18 +339,23 @@ def _phrase_fits_in_command_limit(phrase: str) -> bool:
 def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
     """Token runs of `tokens` that each fit the evaluator, covering every phrase that can.
 
-    A token whose quoted form exceeds the cap is left out. No phrase that itself
-    fits in the cap can name that token, and leaving it out splits the runs on
-    either side so they are not matched as though the token were absent.
+    The evaluator compares the first token by basename. Overlong arguments
+    split the runs so phrases cannot match across an omitted token.
     """
     runs: list[list[str]] = []
     current: list[str] = []
-    for token in tokens:
+    for index, token in enumerate(tokens):
         if len(shlex.quote(token)) > _HOOK_MAX_COMMAND_LENGTH:
-            if current:
-                runs.append(current)
-                current = []
-            continue
+            if index == 0:
+                token = _basename(token)
+                quoted = shlex.quote(token)
+                if len(quoted) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted) != [[token]]:
+                    raise _UnrepresentableCommandHead
+            else:
+                if current:
+                    runs.append(current)
+                    current = []
+                continue
         current.append(token)
     if current:
         runs.append(current)
@@ -399,6 +410,12 @@ def _prepare_hook_commands(commands: list[str], spec: PolicySpec) -> list[str] |
     a required command gate resolves `unknown` and blocks, and the miss is
     reported where a person can see it.
     """
+    if sum(len(command) for command in commands) > _HOOK_MAX_RAW_COMMAND_CHARS:
+        _hook_not_enforcing(
+            f"session command evidence exceeds the {_HOOK_MAX_RAW_COMMAND_CHARS:,} raw character limit; "
+            "submitting no command evidence rather than an arbitrary subset of it."
+        )
+        return None
     phrases = _hook_command_phrases(spec)
     if all(len(command) <= _HOOK_MAX_COMMAND_LENGTH for command in commands):
         return _bound_commands_for_submission(commands, phrases)
@@ -413,7 +430,14 @@ def _prepare_hook_commands(commands: list[str], spec: PolicySpec) -> list[str] |
     pieces = (
         piece for command in commands for piece in _pieces_of_command(command, phrase_token_count=phrase_token_count)
     )
-    return _bound_commands_for_submission(pieces, phrases)
+    try:
+        return _bound_commands_for_submission(pieces, phrases)
+    except _UnrepresentableCommandHead:
+        _hook_not_enforcing(
+            f"an executable basename cannot fit as a command token within the {_HOOK_MAX_COMMAND_LENGTH:,} "
+            "character limit; submitting no command evidence rather than a partial check."
+        )
+        return None
 
 
 def _hook_find_repo_root(start: Path) -> Path | None:
