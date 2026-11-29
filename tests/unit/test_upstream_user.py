@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 from any_llm import LLMProvider, acompletion
 
-from gateway.api.routes import chat
+from gateway.api.routes import chat, messages
 from gateway.services.inference import (
     UPSTREAM_USER_FIELD,
     UnidentifiedEndUserError,
@@ -402,3 +402,26 @@ def test_azureopenai_uses_safety_identifier_for_openai_models_and_user_for_other
 
 def test_openai_keeps_safety_identifier_regardless_of_model() -> None:
     assert chat_user_fields(LLMProvider.OPENAI, "x", model="Kimi-K3.1-Pro") == {"safety_identifier": "x"}
+
+
+def test_the_chat_route_threads_the_model_into_the_azure_field_choice() -> None:
+    """The adapter glue is what carries the model name to the field choice: a third-party
+    model on azureopenai must reach the SDK with ``user``, an OpenAI model with
+    ``safety_identifier``. A regression here passes every direct ``chat_user_fields`` test."""
+    kimi = chat._with_upstream_user({"model": "azureopenai:Kimi-K3.1-Pro", UPSTREAM_USER_FIELD: "id"})
+    assert kimi["user"] == "id"
+    assert "safety_identifier" not in kimi
+
+    gpt = chat._with_upstream_user({"model": "azureopenai:gpt-4.1-mini", UPSTREAM_USER_FIELD: "id"})
+    assert gpt["safety_identifier"] == "id"
+    assert "user" not in gpt
+
+
+def test_the_messages_route_threads_the_model_into_the_azure_field_choice() -> None:
+    kimi = messages._with_upstream_user({"model": "azureopenai:Kimi-K3.1-Pro", UPSTREAM_USER_FIELD: "id"})
+    assert kimi["user"] == "id"
+    assert "safety_identifier" not in kimi
+
+    gpt = messages._with_upstream_user({"model": "azureopenai:gpt-4.1-mini", UPSTREAM_USER_FIELD: "id"})
+    assert gpt["safety_identifier"] == "id"
+    assert "user" not in gpt
