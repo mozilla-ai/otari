@@ -18,16 +18,10 @@ config.yml
 !.github/ISSUE_TEMPLATE/config.yml
 config.yaml
 service_account.json
-gateway.db
-otari-gateway.db
-otari.db
-otari-dev.db
-smoke.db
-otari-smoke.db
-cli-verify.db
-# SQLite WAL sidecars, which sit next to any of the *.db files above.
-*.db-shm
-*.db-wal
+# SQLite database files, WAL/shm sidecars, and snapshot variants such as
+# otari.db.pre-sovcheck — globs, not exact names, so no local DB can slip in.
+*.db
+*.db.*
 # The generated secret key a SQLite deployment keeps beside its database file.
 *.secret-key
 
