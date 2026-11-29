@@ -247,8 +247,11 @@ _HOOK_MAX_TOTAL_COMMAND_CHARS = 2_000_000
 _HOOK_MAX_RAW_COMMAND_CHARS = 8_000_000
 
 
-class _UnrepresentableCommandHead(Exception):
-    """An overlong executable token has no usable basename for submission."""
+_HOOK_COMMAND_PIECE_PREFIX = "'' "
+
+
+class _UnrepresentableCommandToken(Exception):
+    """A token cannot be represented in its original command position."""
 
 
 def _bound_commands_for_submission(commands: Iterable[str], phrases: tuple[str, ...]) -> list[str] | None:
@@ -324,8 +327,7 @@ def _hook_command_phrases(spec: PolicySpec) -> tuple[str, ...]:
 def _phrase_fits_in_command_limit(phrase: str) -> bool:
     """Whether `phrase` can match inside one command the evaluator will accept.
 
-    A phrase longer than `_HOOK_MAX_COMMAND_LENGTH`, once quoted the way a
-    submitted piece is, can never appear whole in a piece of that length.
+    Reserve space for the empty head when a phrase begins in the arguments.
     """
     if len(phrase) > _HOOK_MAX_COMMAND_LENGTH:
         return False
@@ -333,44 +335,46 @@ def _phrase_fits_in_command_limit(phrase: str) -> bool:
         tokens = tokenize_phrase(phrase)
     except ValueError:
         return False
-    return len(shlex.join(tokens)) <= _HOOK_MAX_COMMAND_LENGTH
+    return len(_HOOK_COMMAND_PIECE_PREFIX) + len(shlex.join(tokens)) <= _HOOK_MAX_COMMAND_LENGTH
 
 
 def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
     """Token runs of `tokens` that each fit the evaluator, covering every phrase that can.
 
-    The evaluator compares the first token by basename. Overlong arguments
-    split the runs so phrases cannot match across an omitted token.
+    Use the executable's basename and give later pieces an empty head to
+    preserve literal argument matching. Overlong arguments break the runs.
     """
     runs: list[list[str]] = []
     current: list[str] = []
     for index, token in enumerate(tokens):
-        if len(shlex.quote(token)) > _HOOK_MAX_COMMAND_LENGTH:
-            if index == 0:
-                token = _basename(token)
-                quoted = shlex.quote(token)
-                if len(quoted) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted) != [[token]]:
-                    raise _UnrepresentableCommandHead
-            else:
-                if current:
-                    runs.append(current)
-                    current = []
-                continue
+        if index == 0:
+            token = _basename(token)
+            quoted = shlex.quote(token)
+            if len(quoted) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted) != [[token]]:
+                raise _UnrepresentableCommandToken("an executable basename cannot fit as a command token")
+        elif len(shlex.quote(token)) > _HOOK_MAX_COMMAND_LENGTH:
+            if current:
+                runs.append(current)
+                current = []
+            continue
         current.append(token)
     if current:
         runs.append(current)
 
-    for run in runs:
+    for run_index, run in enumerate(runs):
         quoted_run = [shlex.quote(token) for token in run]
         start = 0
         count = len(quoted_run)
         while start < count:
-            total = len(quoted_run[start])
+            prefix = _HOOK_COMMAND_PIECE_PREFIX if run_index or start else ""
+            total = len(prefix) + len(quoted_run[start])
+            if total > _HOOK_MAX_COMMAND_LENGTH:
+                raise _UnrepresentableCommandToken("an argument cannot fit with its command piece prefix")
             end = start + 1
             while end < count and total + 1 + len(quoted_run[end]) <= _HOOK_MAX_COMMAND_LENGTH:
                 total += 1 + len(quoted_run[end])
                 end += 1
-            yield " ".join(quoted_run[start:end])
+            yield prefix + " ".join(quoted_run[start:end])
             if end == count:
                 break
             next_start = end - overlap
@@ -426,15 +430,21 @@ def _prepare_hook_commands(commands: list[str], spec: PolicySpec) -> list[str] |
             "to match inside a shorter piece; submitting no command evidence rather than a partial check."
         )
         return None
+    if any(tokenize_phrase(phrase)[:1] == [""] for phrase in distinct_phrases):
+        _hook_not_enforcing(
+            "a phrase starts with an empty token that can match a command piece prefix; "
+            "submitting no command evidence rather than a partial check."
+        )
+        return None
     phrase_token_count = max((len(tokenize_phrase(phrase)) for phrase in distinct_phrases), default=1)
     pieces = (
         piece for command in commands for piece in _pieces_of_command(command, phrase_token_count=phrase_token_count)
     )
     try:
         return _bound_commands_for_submission(pieces, phrases)
-    except _UnrepresentableCommandHead:
+    except _UnrepresentableCommandToken as exc:
         _hook_not_enforcing(
-            f"an executable basename cannot fit as a command token within the {_HOOK_MAX_COMMAND_LENGTH:,} "
+            f"{exc} within the {_HOOK_MAX_COMMAND_LENGTH:,} "
             "character limit; submitting no command evidence rather than a partial check."
         )
         return None

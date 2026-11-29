@@ -409,6 +409,8 @@ def test_a_forbidden_phrase_inside_a_long_heredoc_body_is_not_a_command(repo: Pa
         pytest.param("git -c alias.unused=" + "x" * 5000 + " push --force", id="oversize-git-global-option"),
         pytest.param("word " * 900 + "git push --force", id="phrase-past-the-old-cut"),
         pytest.param("word " * 817 + "git push --force", id="phrase-straddles-first-window"),
+        pytest.param("echo " + "x" * 5000 + " git push --force", id="phrase-after-oversize-argument"),
+        pytest.param("/" + "a/" * 2040 + "git push --force", id="executable-path-fits-alone"),
         pytest.param("/" + "a/" * 2100 + "git push --force", id="oversize-executable-path"),
     ],
 )
@@ -438,12 +440,54 @@ def test_prepare_hook_commands_bounds_raw_length(
     assert f"exceeds the {len(command):,} raw character limit" in capsys.readouterr().err
 
 
-def test_prepare_hook_commands_rejects_an_oversize_executable_name(capsys: pytest.CaptureFixture[str]) -> None:
-    spec = parse_policy(_FORCE_PUSH_GATE, source="test.yml")
-    command = "/" + "a" * (hook_cli._HOOK_MAX_COMMAND_LENGTH + 1) + " push --force"
-
+@pytest.mark.parametrize(
+    ("command", "phrase", "notice"),
+    [
+        pytest.param(
+            "/" + "a" * 4097 + " push --force", "git push --force", "executable basename cannot fit", id="head"
+        ),
+        pytest.param("echo " + "a" * 4096, "git push --force", "argument cannot fit", id="argument"),
+        pytest.param("echo " + "a" * 5000, "'' push", "phrase starts with an empty token", id="empty-phrase-head"),
+    ],
+)
+def test_prepare_hook_commands_rejects_unrepresentable_evidence(
+    command: str, phrase: str, notice: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = parse_policy(_FORCE_PUSH_GATE.replace("git push --force", phrase), source="test.yml")
     assert hook_cli._prepare_hook_commands([command], spec) is None
-    assert "executable basename cannot fit" in capsys.readouterr().err
+    assert notice in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("command", "exit_code"),
+    [
+        pytest.param("echo " + "x" * 5000 + " /usr/bin/make lint", 2, id="after-oversize-argument"),
+        pytest.param("echo " + "word " * 815 + "/usr/bin/make lint", 2, id="later-window"),
+        pytest.param("/usr/bin/make lint " + "word " * 900, 0, id="real-executable"),
+    ],
+)
+def test_stop_required_command_preserves_executable_position(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, tmp_path: Path, command: str, exit_code: int
+) -> None:
+    _guardrail_path(repo).write_text(
+        'schema_version: "1.0"\npolicy:\n  id: test\ngates:\n'
+        "  - id: require-lint\n"
+        "    type: command_if_changed\n"
+        "    runs: [stop.session]\n"
+        "    enforcement: required\n"
+        "    when_changed: [README.md]\n"
+        "    require: [make lint]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hook_cli, "_hook_collect_changed_paths", lambda root: ["README.md"])
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(_transcript_line(command=command) + "\n", encoding="utf-8")
+    payload = {"hook_event_name": "Stop", "cwd": str(repo), "transcript_path": str(transcript)}
+
+    result = _invoke(payload, harness="claude-code")
+
+    assert result.exit_code == exit_code, result.output
+    assert ("require-lint" in result.output) == (exit_code == 2)
 
 
 @pytest.mark.parametrize("split", [False, True])
@@ -498,7 +542,7 @@ def test_prepare_hook_commands_checks_match_work(token_count: int, capsys: pytes
 def test_prepare_hook_commands_stops_generating_pieces_at_budget(
     limit: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    phrase = " ".join(["a"] * 2048)
+    phrase = " ".join(["a"] * 2047)
     spec = parse_policy(_FORCE_PUSH_GATE.replace("git push --force", phrase), source="test.yml")
     if limit == "command":
         monkeypatch.setattr(hook_cli, "_HOOK_MAX_COMMANDS", 5)
