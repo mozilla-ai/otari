@@ -41,6 +41,7 @@ from gateway.api.deps import (
     OrganizationServiceDep,
     OrgProviderKeyServiceDep,
     RequestSessionModelProviderPortDep,
+    UnitOfWorkDep,
     UsageServiceDep,
     get_config,
     get_db,
@@ -51,6 +52,7 @@ from gateway.api.deps import (
 from gateway.api.key_scopes import key_scope
 from gateway.core.config import HOSTED_OFFERING_INSTANCE, GatewayConfig
 from gateway.core.metered_pricing import effective_rates
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import PriceSource, PricingSnapshot
 from gateway.models.tenancy import User as TenancyUser
@@ -110,6 +112,7 @@ from gateway.services.selector_index_service import (
     real_offerings,
     rebuild_selector_index,
 )
+from gateway.services.sovereignty import SovereigntyService
 from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
 from gateway.services.usage_and_telemetry import OfferingSpeed, UsageService
 from gateway.types.model_endpoint import ModelEndpoint
@@ -219,6 +222,37 @@ def _metadata_override(
     return ModelMetadataOverrideRequest.model_validate(asdict(override)) if override is not None else None
 
 
+class OfferingSovereignty(BaseModel):
+    """The deployment's attestation of where an offering is served from."""
+
+    level: int = Field(
+        ge=1,
+        le=4,
+        description=(
+            "The deployment's attestation of the offering's residency level, from a "
+            "`providers.<instance>.sovereignty` config block or a stored attestation row "
+            "(the viewer's organization's row wins over a deployment-wide row, and a "
+            "model-specific row wins over a provider row). The four levels are 1 "
+            "(`not_sovereign`, also the unattested fail-closed default), 2 (`canadian_hosted`), "
+            "3 (`sovereign_hosting`), and 4 (`sovereign_model`)."
+        ),
+    )
+    hosted_in: str = Field(
+        description="Jurisdiction code where the offering's inference compute runs, as attested by the deployment."
+    )
+    operator_jurisdiction: str = Field(
+        description="Legal jurisdiction of the entity operating the offering, as attested by the deployment."
+    )
+    model_origin: str | None = Field(
+        default=None,
+        description="Origin jurisdiction of the model weights when attested; null otherwise.",
+    )
+    vetted: bool = Field(
+        default=False,
+        description="Whether the attestation has been formally vetted against supporting evidence.",
+    )
+
+
 class CatalogOffering(BaseModel):
     """One way this deployment can call a model: a selector on a provider."""
 
@@ -255,6 +289,14 @@ class CatalogOffering(BaseModel):
         description=(
             "Where a `hosted` offering's provider keeps request data, one entry per place it may serve from, "
             "distinct and sorted; empty where it declares none and for every other offering."
+        ),
+    )
+    sovereignty: OfferingSovereignty | None = Field(
+        default=None,
+        description=(
+            "The deployment's sovereignty attestation for this offering (`providers.<instance>.sovereignty` in config "
+            "or a stored attestation row). Null when unattested, which the residency gate treats as level 1 "
+            "(`not_sovereign`, fail-closed against any residency bar above level 1)."
         ),
     )
     context_window: int | None = None
@@ -453,6 +495,7 @@ async def refresh_selector_index(
 
 async def _group(
     db: AsyncSession,
+    uow: UnitOfWork,
     config: GatewayConfig,
     merged: MergedCatalog,
     *,
@@ -471,6 +514,8 @@ async def _group(
     real = real_offerings(merged)
 
     organization_id = await viewer_organization(db, caller, session_identity)
+    rows = await SovereigntyService.attestations(uow, organization_id=organization_id)
+    smap = SovereigntyService.map_for(config, rows)
     overrides = (
         await load_organization_override_index(
             db, organization_id, (key for obj in real for key in pricing_key_forms(obj.id))
@@ -497,6 +542,18 @@ async def _group(
             hosted=obj.deployment_managed or served_on_deployment_key(merged.deployment_key_models, obj.id),
         )
         declared = zero_retention.declared(instance, credential.value)
+        record = smap.record_for(instance, model_id)
+        sovereignty = (
+            OfferingSovereignty(
+                level=record.level,
+                hosted_in=record.hosted_in or "",
+                operator_jurisdiction=record.operator_jurisdiction or "",
+                model_origin=record.model_origin,
+                vetted=record.vetted,
+            )
+            if record is not None
+            else None
+        )
         seeds.append(seed)
 
         pricing, source, reference = viewer_price(obj, overrides, instance=instance, model_id=model_id, as_of=now)
@@ -511,6 +568,7 @@ async def _group(
                 discovered=obj.id in merged.discovered_keys,
                 zero_data_retention=declared,
                 data_locations=hosted_locations.of(instance, credential.value),
+                sovereignty=sovereignty,
                 # From the merged catalog, so the flat listing reports the same limits.
                 context_window=obj.context_window,
                 max_output_tokens=obj.max_output_tokens,
@@ -719,6 +777,7 @@ async def _merged_for(
 @router.get("/models", openapi_extra=key_scope(None))
 async def list_catalog(
     db: Annotated[AsyncSession, Depends(get_db)],
+    uow: UnitOfWorkDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
     caller: Annotated[CatalogCaller, Depends(verify_catalog_reader_or_public)],
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
@@ -739,6 +798,7 @@ async def list_catalog(
     merged = await _merged_for(db, config, caller, session_identity, model_provider, query.workspace_id)
     grouped = await _group(
         db,
+        uow,
         config,
         merged,
         caller=caller,
@@ -771,6 +831,7 @@ async def list_catalog(
 async def get_catalog_model(
     model_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
+    uow: UnitOfWorkDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
     caller: Annotated[CatalogCaller, Depends(verify_catalog_reader_or_public)],
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
@@ -801,6 +862,7 @@ async def get_catalog_model(
     merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id)
     grouped = await _group(
         db,
+        uow,
         config,
         merged,
         caller=caller,
@@ -885,6 +947,7 @@ async def _provider_summaries(
 @router.get("/providers", openapi_extra=key_scope(None))
 async def list_catalog_providers(
     db: Annotated[AsyncSession, Depends(get_db)],
+    uow: UnitOfWorkDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
     caller: Annotated[CatalogCaller, Depends(verify_catalog_reader_or_public)],
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
@@ -906,6 +969,7 @@ async def list_catalog_providers(
     merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id)
     grouped = await _group(
         db,
+        uow,
         config,
         merged,
         caller=caller,
@@ -925,6 +989,7 @@ async def list_catalog_providers(
 async def get_catalog_provider(
     name: str,
     db: Annotated[AsyncSession, Depends(get_db)],
+    uow: UnitOfWorkDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
     caller: Annotated[CatalogCaller, Depends(verify_catalog_reader_or_public)],
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
@@ -946,6 +1011,7 @@ async def get_catalog_provider(
     merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id)
     grouped = await _group(
         db,
+        uow,
         config,
         merged,
         caller=caller,

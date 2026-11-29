@@ -659,3 +659,17 @@ export function credentialLabel(
       return "deployment"
   }
 }
+
+// Display labels for the attestation levels. Level 2 uses the caller-facing
+// wire word "Domestic" (hosted in the caller's jurisdiction) rather than the
+// internal Canada-absolute level name, matching the residency-bar vocabulary.
+export const SOVEREIGNTY_LABELS: Readonly<Record<number, string>> = {
+  1: "Not sovereign",
+  2: "Domestic",
+  3: "Sovereign hosting",
+  4: "Sovereign model",
+}
+
+export function sovereigntyLabel(level: number): string {
+  return SOVEREIGNTY_LABELS[level] ?? "Not sovereign"
+}

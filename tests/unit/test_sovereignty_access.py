@@ -6,11 +6,20 @@ value raises rather than passing everything), and an unattested provider
 must fail closed against any bar above level 1.
 """
 
-import pytest
+from types import SimpleNamespace
+from typing import Any, cast
 
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from gateway.api.routes.catalog import OfferingSovereignty, _group
 from gateway.core.config import GatewayConfig
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.routing import PolicySpec
+from gateway.services.merged_catalog_service import MergedCatalog, ModelObject
+from gateway.services.providers import HostedProviderService
 from gateway.services.routing import NoEligibleCandidatesError, compile_policy
+from gateway.services.sovereignty import SovereigntyService
 from gateway.services.sovereignty.access import (
     SovereigntyMap,
     SovereigntyRecord,
@@ -21,6 +30,7 @@ from gateway.services.sovereignty.access import (
     parse_residency_bar,
     residency_refusal_detail,
 )
+from gateway.services.tenancy import OrgProviderKeyService
 
 
 def _record(level: int) -> SovereigntyRecord:
@@ -262,3 +272,86 @@ class TestCompilerResidency:
                 required_sovereignty=3,
                 sovereignty=self._map(),
             )
+
+
+class TestCatalogOfferingSovereignty:
+    """An attested provider instance surfaces sovereignty on its catalog offering; an unattested one leaves it null."""
+
+    @pytest.mark.asyncio
+    async def test_group_populates_sovereignty_for_attested_offering_and_leaves_unattested_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[object] = []
+
+        async def _no_attestations(
+            cls: type[SovereigntyService], uow: Any, *, organization_id: Any = None
+        ) -> list[Any]:
+            calls.append(organization_id)
+            return []
+
+        monkeypatch.setattr(SovereigntyService, "attestations", classmethod(_no_attestations))
+        config = GatewayConfig(
+            master_key="k",
+            providers={
+                "nebius": {
+                    "api_key": "x",
+                    "sovereignty": {
+                        "level": 3,
+                        "hosted_in": "CA",
+                        "operator_jurisdiction": "CA",
+                        "model_origin": "CA",
+                        "vetted": True,
+                    },
+                },
+                "fireworks": {"api_key": "x"},
+            },
+        )
+        merged = MergedCatalog(
+            models={
+                "nebius:zai-org/GLM-5.3": ModelObject(id="nebius:zai-org/GLM-5.3", created=0, owned_by="nebius"),
+                "fireworks:accounts/fireworks/models/glm-5p3": ModelObject(
+                    id="fireworks:accounts/fireworks/models/glm-5p3", created=0, owned_by="fireworks"
+                ),
+            },
+            aliases={},
+            dynamic_policies={},
+            discovered_keys={"nebius:zai-org/GLM-5.3", "fireworks:accounts/fireworks/models/glm-5p3"},
+        )
+
+        async def _empty_set(*args: Any, **kwargs: Any) -> frozenset[str]:
+            return frozenset()
+
+        async def _empty_dict(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {}
+
+        async def _empty_locations(*args: Any, **kwargs: Any) -> Any:
+            return SimpleNamespace(providers={}, regions={})
+
+        hosted = cast(
+            HostedProviderService,
+            SimpleNamespace(zero_data_retention_names=_empty_set, data_locations=_empty_locations),
+        )
+        org_keys = cast(
+            OrgProviderKeyService,
+            SimpleNamespace(get_zero_data_retention_providers=_empty_set, slug_providers=_empty_dict),
+        )
+        grouped = await _group(
+            cast(AsyncSession, object()),
+            cast(UnitOfWork, object()),
+            config,
+            merged,
+            caller=None,
+            session_identity=None,
+            hosted_providers=hosted,
+            org_provider_keys=org_keys,
+        )
+
+        assert len(calls) == 1
+        assert grouped.offerings["nebius:zai-org/GLM-5.3"].wire.sovereignty == OfferingSovereignty(
+            level=3,
+            hosted_in="CA",
+            operator_jurisdiction="CA",
+            model_origin="CA",
+            vetted=True,
+        )
+        assert grouped.offerings["fireworks:accounts/fireworks/models/glm-5p3"].wire.sovereignty is None
