@@ -9,5 +9,8 @@ allowBuilds:
   esbuild: true
 
 # minimatch 10.2.6 is below the fixed 11.0.1. Leave the 5.x copy alone.
+# rehype-katex and micromark-extension-math-extended ask for katex 0.16, which
+# is below the fixed 0.18.2. Give them the same katex as the app.
 overrides:
   "minimatch@>=7 <11.0.1": 11.0.1
+  "katex@<0.18.2": 0.18.11
