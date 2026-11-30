@@ -76,3 +76,28 @@ it("finishes streamed answer math and keeps code and dollar amounts literal", ()
   ).toBeVisible()
   expect(screen.getByRole("button", { name: "Copy text" })).toBeVisible()
 })
+
+it.each(["Use $$ in a shell: echo $$ prints PID", "Costs $$5 and $$10"])(
+  "keeps dollar signs literal in %s",
+  (content) => {
+    render(
+      <MessageBubble model={MODEL} turn={{ role: "assistant", content }} />,
+    )
+
+    expect(screen.getByText(content)).toBeVisible()
+    expect(screen.queryByRole("math")).not.toBeInTheDocument()
+  },
+)
+
+it("renders absolute values in a table without splitting the cells", () => {
+  const content = String.raw`| Expression | Result |
+| --- | --- |
+| \(\lvert -2\rvert\) | 2 |`
+  render(<MessageBubble model={MODEL} turn={{ role: "assistant", content }} />)
+
+  const [, row] = screen.getAllByRole("row")
+  const cells = within(row).getAllByRole("cell")
+  expect(cells).toHaveLength(2)
+  expect(within(cells[0]).getByRole("math")).toBe(screen.getByRole("math"))
+  expect(cells[1]).toHaveTextContent(/^2$/)
+})
