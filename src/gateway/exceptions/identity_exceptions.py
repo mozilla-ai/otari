@@ -2,7 +2,7 @@
 
 from fastapi import status
 
-from gateway.core.error_codes import TERMS_NOT_ACCEPTED
+from gateway.core.error_codes import LAST_SIGN_IN_METHOD, REAUTHENTICATION_REQUIRED, TERMS_NOT_ACCEPTED
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyError,
@@ -232,6 +232,17 @@ class PasskeySignInFailedError(TenancyError):
 
     def __init__(self) -> None:
         super().__init__("That passkey did not sign you in")
+
+
+class PasskeyReauthenticationFailedError(TenancyValidationError):
+    """A signed-in caller's passkey did not confirm it is them.
+
+    A 400 rather than the 401 a failed sign-in is: the caller's session is still
+    valid, and a 401 reads to a browser client as "you were signed out".
+    """
+
+    def __init__(self) -> None:
+        super().__init__("That passkey did not confirm it's you. Try again, or use your password.")
 
 
 class OAuthNotConfiguredError(TenancyValidationError):
@@ -570,6 +581,54 @@ class SsoBreakGlassRouteRequiredError(TenancyValidationError):
         )
 
 
+class ReauthenticationRequiredError(TenancyForbiddenError):
+    """A sensitive account change from a session whose last proof of its holder is not recent.
+
+    403 and not 401, for the reason ``CurrentPasswordIncorrectError`` is a 400: the session is
+    valid, and a 401 reads to a browser client as "you were signed out". The code is what a
+    client maps it by, to ask for a passkey or the password and retry the same request.
+    """
+
+    error_code = REAUTHENTICATION_REQUIRED
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Confirm it's you before making this change: use a passkey or your password, or sign in again, "
+            "then try again."
+        )
+
+
+class LastSignInMethodError(TenancyConflictError):
+    """The change would leave the account with no way to sign in."""
+
+    error_code = LAST_SIGN_IN_METHOD
+
+    @classmethod
+    def for_password(cls) -> "LastSignInMethodError":
+        """Turning password sign-in off on an account with no passkey this deployment can verify."""
+        return cls(
+            "Add a passkey before turning off password sign-in. Without one this account would have no way to sign in."
+        )
+
+    @classmethod
+    def for_passkey(cls) -> "LastSignInMethodError":
+        """Removing the only passkey an account without a password can sign in with."""
+        return cls(
+            "This passkey is the only way this account can sign in. Set a password or add another "
+            "passkey before removing it."
+        )
+
+
+class OperatorPasswordRequiredError(TenancyConflictError):
+    """The deployment operator's password, which is what keeps master-key sign-in retired."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The deployment operator's password cannot be turned off: it is what keeps the master key "
+            "from signing in to the dashboard. Hand the operator role to another account first."
+        )
+
+
 class CurrentPasswordIncorrectError(TenancyValidationError):
     """The current password given with a password change does not match.
 
@@ -817,6 +876,9 @@ __all__ = [
     "PasskeyNameTakenError",
     "PasskeyNotFoundError",
     "PasskeySignInFailedError",
+    "LastSignInMethodError",
+    "OperatorPasswordRequiredError",
+    "PasskeyReauthenticationFailedError",
     "PasskeysNotConfiguredError",
     "PasswordLinkUnavailableError",
     "PasswordNotSetError",
@@ -826,6 +888,7 @@ __all__ = [
     "PersonalAccessTokenNoOrganizationError",
     "PersonalAccessTokenNotFoundError",
     "PersonalAccessTokenSessionEndedError",
+    "ReauthenticationRequiredError",
     "ResetTokenInvalidError",
     "InvalidBlockedEmailEntryError",
     "SignInAddressRequiredError",

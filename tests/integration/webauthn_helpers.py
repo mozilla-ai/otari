@@ -67,10 +67,17 @@ class SoftwareAuthenticator:
     # Reported back in the registration response and stored as a hint. "internal"
     # is what a laptop's own authenticator says.
     transports: tuple[str, ...] = ("internal",)
+    # Whether the authenticator reports that it verified the person (a PIN or a
+    # biometric). False is a hardware key with no PIN set.
+    user_verified: bool = True
 
     @property
     def credential_id_b64(self) -> str:
         return bytes_to_base64url(self.credential_id)
+
+    @property
+    def _uv_flag(self) -> int:
+        return FLAG_UV if self.user_verified else 0
 
     def _rp_id_hash(self, rp_id: str | None = None) -> bytes:
         return hashlib.sha256((rp_id or self.rp_id).encode()).digest()
@@ -116,7 +123,7 @@ class SoftwareAuthenticator:
         attested = _AAGUID + struct.pack(">H", len(self.credential_id)) + self.credential_id + cose_key
         auth_data = (
             self._rp_id_hash(rp_id)
-            + bytes([FLAG_UP | FLAG_UV | FLAG_BE | FLAG_BS | FLAG_AT])
+            + bytes([FLAG_UP | self._uv_flag | FLAG_BE | FLAG_BS | FLAG_AT])
             + struct.pack(">I", self.sign_count)
             + attested
         )
@@ -154,7 +161,7 @@ class SoftwareAuthenticator:
         client_data = self._client_data(ceremony_type="webauthn.get", challenge=challenge, origin=origin)
         auth_data = (
             self._rp_id_hash(rp_id)
-            + bytes([FLAG_UP | FLAG_UV | FLAG_BE | FLAG_BS])
+            + bytes([FLAG_UP | self._uv_flag | FLAG_BE | FLAG_BS])
             + struct.pack(">I", self.sign_count)
         )
         # The assertion signs authenticatorData concatenated with the *hash* of

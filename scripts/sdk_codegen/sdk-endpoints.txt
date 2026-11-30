@@ -268,6 +268,10 @@ DELETE /api/v1/auth/session                         # dashboard-only
 # flow. An SDK authenticates with the master key or an API key and never holds
 # a password, so there is nothing here for one to wrap.
 PUT /api/v1/auth/password                           # dashboard-only
+# Turning password sign-in off once a passkey signs the account in, and re-proving a
+# session with the password before a change to how it signs in: the same browser flow.
+DELETE /api/v1/auth/password                        # dashboard-only
+POST /api/v1/auth/password/reauthenticate           # dashboard-only
 # Who the signed-in identity is, its name and its avatar: the account page's own read and writes, beside
 # the credential ones. An SDK authenticates as a key rather than as a person and
 # has no account page to render, so there is nothing here for one to wrap.
@@ -305,6 +309,8 @@ POST /api/v1/auth/webauthn/register/options         # dashboard-only
 POST /api/v1/auth/webauthn/register                 # dashboard-only
 POST /api/v1/auth/webauthn/authenticate/options     # dashboard-only
 POST /api/v1/auth/webauthn/authenticate             # dashboard-only
+POST /api/v1/auth/webauthn/reauthenticate/options  # dashboard-only
+POST /api/v1/auth/webauthn/reauthenticate           # dashboard-only
 GET /api/v1/auth/access-tokens                      # dashboard-only
 POST /api/v1/auth/access-tokens                     # dashboard-only
 DELETE /api/v1/auth/access-tokens/{token_id}        # dashboard-only

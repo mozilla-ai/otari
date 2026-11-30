@@ -36,6 +36,16 @@ rather than a wall it cannot get past (mozilla-ai/otari-ai#2099). The dashboard
 renders that form from ``has_password`` on the membership context's ``caller``,
 which is the same question asked ahead of the request.
 
+**Gaining a password from a session needs a recent proof.** The third row of the
+table is a way in being added on the strength of a cookie, so it asks, like
+adding a passkey does, that the session was started or re-proved in the last few
+minutes (``AccountSecurityService``). The unclaimed deployment's first claim is
+exempt: its operator has nothing to re-prove with yet.
+
+**Turning password sign-in off.** ``DELETE`` removes the caller's password once
+they hold a passkey this deployment can verify, after the same recent proof.
+``POST /reauthenticate`` is how a caller re-proves a session with the password.
+
 The master key never has to present the current one because it is the
 deployment-wide credential: a caller holding it can already do anything the
 management API can, so demanding a password they have forgotten would lock the
@@ -46,16 +56,24 @@ before #650 ships one for people who hold no master key.
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.api.deps import CurrentIdentity, OIDCConnectionServiceDep, get_db, verify_master_key
+from gateway.api.deps import (
+    AccountSecurityServiceDep,
+    CallerSessionHash,
+    CurrentIdentity,
+    OIDCConnectionServiceDep,
+    get_db,
+    verify_master_key,
+)
+from gateway.api.routes._public_auth import throttle_public_auth
 from gateway.core.addresses import MAX_STORED_ADDRESS_LENGTH
 from gateway.exceptions.identity_exceptions import CurrentPasswordRequiredError, EmailChangeNotSupportedError
 from gateway.models.identity import AddressAuthority
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
-from gateway.services.password_service import MIN_PASSWORD_LENGTH
+from gateway.services.password_service import MAX_PASSWORD_BYTES, MIN_PASSWORD_LENGTH
 from gateway.services.tenancy.email_address import validated_email
 from gateway.services.tenancy.provisioning_service import load_bootstrap_identity
 from gateway.services.tenancy.user_service import set_password, update_password
@@ -138,6 +156,12 @@ class SetPasswordRequest(BaseModel):
     )
 
 
+class ReauthenticatePasswordRequest(BaseModel):
+    """The caller's current password, to re-prove their session with."""
+
+    current_password: str = Field(max_length=MAX_PASSWORD_BYTES, description="The account's current password.")
+
+
 class PasswordResponse(BaseModel):
     """What the identity signs in with now."""
 
@@ -160,6 +184,7 @@ async def set_dashboard_password(
     db: Annotated[AsyncSession, Depends(get_db)],
     master_key: Annotated[str | None, Depends(verify_master_key)],
     connections: OIDCConnectionServiceDep,
+    security: AccountSecurityServiceDep,
 ) -> PasswordResponse:
     """Set or change the password the caller signs in to the dashboard with.
 
@@ -181,6 +206,11 @@ async def set_dashboard_password(
 
     Every other session this identity holds ends, the caller's own excepted, so
     a cookie stolen before the change does not outlive it.
+
+    Setting a first password from a session needs that session to have been
+    started or re-proved in the last five minutes (403,
+    ``reauthentication_required``), except for the unclaimed deployment's first
+    claim.
     """
     # ``verify_master_key`` returns the raw key when the request was
     # header-authenticated and None when the session cookie authenticated it, so
@@ -232,6 +262,8 @@ async def set_dashboard_password(
             keep_session_token_hash=keep_session,
         )
     else:
+        if not (claims_the_deployment and not was_already_claimed):
+            await security.require_recent_authentication(identity, session_token_hash=keep_session)
         # An account with no address is not evidence of deployment authority: an account
         # provisioned by an organization's own connection holds none either. So the
         # authority is derived from what the caller actually proved rather than from the
@@ -255,6 +287,48 @@ async def set_dashboard_password(
     return PasswordResponse(
         email=identity.email,
         master_key_sign_in_retired=was_already_claimed or claims_the_deployment,
+    )
+
+
+@router.delete("", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_dashboard_password(
+    identity: CurrentIdentity,
+    security: AccountSecurityServiceDep,
+    session_hash: CallerSessionHash,
+) -> None:
+    """Turn password sign-in off for the caller's own account.
+
+    The account must hold a passkey this deployment can verify (409,
+    ``last_sign_in_method``), and the caller's session must have been started or
+    re-proved in the last five minutes (403, ``reauthentication_required``). The
+    deployment operator's password cannot be removed, because it is what keeps
+    master-key sign-in to the dashboard retired (409).
+
+    Every other session the account holds ends, the caller's own excepted. A
+    password can be set again with ``PUT``, or through an emailed reset link,
+    which is how an account that has lost its passkeys gets back in.
+    """
+    await security.remove_password(identity, session_token_hash=session_hash)
+
+
+@router.post("/reauthenticate", status_code=status.HTTP_204_NO_CONTENT)
+async def reauthenticate_with_password(
+    body: ReauthenticatePasswordRequest,
+    request: Request,
+    identity: CurrentIdentity,
+    security: AccountSecurityServiceDep,
+    session_hash: CallerSessionHash,
+) -> None:
+    """Confirm the signed-in caller with their password.
+
+    On success the caller's session counts as recently proved for the next five
+    minutes. A wrong password is a 400, not a 401, so a browser client does not
+    read it as having been signed out; the route is throttled per client IP, so a
+    session cannot be used to guess the password at speed.
+    """
+    throttle_public_auth(request)
+    await security.reauthenticate_with_password(
+        identity, session_token_hash=session_hash, password=body.current_password
     )
 
 

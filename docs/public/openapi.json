@@ -24829,6 +24829,38 @@
         "additionalProperties": true,
         "type": "object"
       },
+      "ReauthenticatePasskeyRequest": {
+        "description": "A completed re-authentication ceremony, answered with one of the caller's own passkeys.",
+        "properties": {
+          "credential": {
+            "additionalProperties": true,
+            "description": "The browser's PublicKeyCredential assertion, serialized.",
+            "title": "Credential",
+            "type": "object"
+          }
+        },
+        "required": [
+          "credential"
+        ],
+        "title": "ReauthenticatePasskeyRequest",
+        "type": "object"
+      },
+      "ReauthenticatePasswordRequest": {
+        "description": "The caller's current password, to re-prove their session with.",
+        "properties": {
+          "current_password": {
+            "description": "The account's current password.",
+            "maxLength": 72,
+            "title": "Current Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_password"
+        ],
+        "title": "ReauthenticatePasswordRequest",
+        "type": "object"
+      },
       "RecommendationRefusal": {
         "description": "The body of a recommendation request the gateway refuses.",
         "properties": {
@@ -37796,7 +37828,7 @@
     },
     "/api/v1/auth/account": {
       "delete": {
-        "description": "Delete the caller's account and sign them out.\n\nErases the account's sign-in identity, sessions, passkeys, Playground\nconversations, agent traces, telemetry, files and keys. Usage rows are\nkept for the deployment's totals under a new id that does not identify\nthe person, and an organization nobody else is active in is renamed, its\nkeys revoked and its stored credentials cleared. Invitations to the\naccount's address are withdrawn everywhere. Refused while the account is the last active owner of\nan organization other people are active in.",
+        "description": "Delete the caller's account and sign them out.\n\nErases the account's sign-in identity, sessions, passkeys, Playground\nconversations, agent traces, telemetry, files and keys. Usage rows are\nkept for the deployment's totals under a new id that does not identify\nthe person, and an organization nobody else is active in is renamed, its\nkeys revoked and its stored credentials cleared. Invitations to the\naccount's address are withdrawn everywhere. Refused while the account is the last active owner of\nan organization other people are active in.\n\nAn account with no password has no password to give, so its session must\nhave been started or re-proved in the last five minutes instead (403,\n``reauthentication_required``).",
         "operationId": "auth-delete_own_account",
         "requestBody": {
           "content": {
@@ -37940,8 +37972,29 @@
       }
     },
     "/api/v1/auth/password": {
+      "delete": {
+        "description": "Turn password sign-in off for the caller's own account.\n\nThe account must hold a passkey this deployment can verify (409,\n``last_sign_in_method``), and the caller's session must have been started or\nre-proved in the last five minutes (403, ``reauthentication_required``). The\ndeployment operator's password cannot be removed, because it is what keeps\nmaster-key sign-in to the dashboard retired (409).\n\nEvery other session the account holds ends, the caller's own excepted. A\npassword can be set again with ``PUT``, or through an emailed reset link,\nwhich is how an account that has lost its passkeys gets back in.",
+        "operationId": "auth-remove_dashboard_password",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Remove Dashboard Password",
+        "tags": [
+          "auth"
+        ]
+      },
       "put": {
-        "description": "Set or change the password the caller signs in to the dashboard with.\n\nAlways the caller's own identity. Supply ``email`` when it has no sign-in\naddress yet, which is the state first boot leaves the operator in, and\n``current_password`` when it already has a password and the request is\nauthenticated by the session cookie. The master key in a header is what\nexcuses ``current_password``, which is how a forgotten password is\nrecovered; it does not excuse ``email``, because an identity with no address\nhas nothing to sign in with whoever is asking. The operator setting a password\nfor the first time retires master-key sign-in on this deployment.\n\nWith the master key the caller is the deployment's operator, so an ``email``\nsent then is the operator's own sign-in address: on an unclaimed deployment it\nclaims the deployment with that address. This never sets another account's\npassword; an address another account holds is refused with 409. To help a\nmember who forgot their password, send them a link with\n``POST /api/v1/admin/users/{user_id}/password-link``.\n\nEvery other session this identity holds ends, the caller's own excepted, so\na cookie stolen before the change does not outlive it.",
+        "description": "Set or change the password the caller signs in to the dashboard with.\n\nAlways the caller's own identity. Supply ``email`` when it has no sign-in\naddress yet, which is the state first boot leaves the operator in, and\n``current_password`` when it already has a password and the request is\nauthenticated by the session cookie. The master key in a header is what\nexcuses ``current_password``, which is how a forgotten password is\nrecovered; it does not excuse ``email``, because an identity with no address\nhas nothing to sign in with whoever is asking. The operator setting a password\nfor the first time retires master-key sign-in on this deployment.\n\nWith the master key the caller is the deployment's operator, so an ``email``\nsent then is the operator's own sign-in address: on an unclaimed deployment it\nclaims the deployment with that address. This never sets another account's\npassword; an address another account holds is refused with 409. To help a\nmember who forgot their password, send them a link with\n``POST /api/v1/admin/users/{user_id}/password-link``.\n\nEvery other session this identity holds ends, the caller's own excepted, so\na cookie stolen before the change does not outlive it.\n\nSetting a first password from a session needs that session to have been\nstarted or re-proved in the last five minutes (403,\n``reauthentication_required``), except for the unclaimed deployment's first\nclaim.",
         "operationId": "auth-set_dashboard_password",
         "requestBody": {
           "content": {
@@ -37984,6 +38037,49 @@
           }
         ],
         "summary": "Set Dashboard Password",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/password/reauthenticate": {
+      "post": {
+        "description": "Confirm the signed-in caller with their password.\n\nOn success the caller's session counts as recently proved for the next five\nminutes. A wrong password is a 400, not a 401, so a browser client does not\nread it as having been signed out; the route is throttled per client IP, so a\nsession cannot be used to guess the password at speed.",
+        "operationId": "auth-reauthenticate_with_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReauthenticatePasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Reauthenticate With Password",
         "tags": [
           "auth"
         ]
@@ -38722,7 +38818,7 @@
     },
     "/api/v1/auth/webauthn/credentials/{credential_id}": {
       "delete": {
-        "description": "Remove one of the caller's passkeys.\n\nRemoving the last one is allowed: an email and password is still this\ndeployment's login, so this is not a lockout, and refusing would strand\nwhoever lost the authenticator.",
+        "description": "Remove one of the caller's passkeys.\n\nNeeds a recent sign-in or re-authentication, like registering one (403,\n``reauthentication_required``). Refused with 409 and the code\n``last_sign_in_method`` when the passkey is the account's only way in: no\npassword, no other passkey this deployment can verify, and no provider it can\nstill sign in through. A passkey registered under a relying party this\ndeployment no longer serves signs nobody in, so it can always be removed.",
         "operationId": "auth-delete_passkey",
         "parameters": [
           {
@@ -38825,6 +38921,79 @@
         ]
       }
     },
+    "/api/v1/auth/webauthn/reauthenticate": {
+      "post": {
+        "description": "Confirm the signed-in caller with one of their own passkeys.\n\nOn success the caller's session counts as recently proved for the next five\nminutes, which is what adding or removing a passkey and turning password\nsign-in off ask for. A passkey that is not the caller's, or an assertion that\ndoes not verify, is a 400 rather than a 401: the session is still valid.\nUnthrottled, unlike the password route: a signature cannot be guessed.",
+        "operationId": "auth-reauthenticate_with_passkey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReauthenticatePasskeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Reauthenticate With Passkey",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/webauthn/reauthenticate/options": {
+      "post": {
+        "description": "Start confirming, with a passkey, that the signed-in caller is still who they were.\n\nThe options name the caller's own passkeys, so a browser offers only those.\nRefused with 400 when the caller holds no passkey this deployment can verify;\nsuch a caller re-proves with ``POST /api/v1/auth/password/reauthenticate`` or by\nsigning in again.",
+        "operationId": "auth-reauthentication_options",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CeremonyOptions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Reauthentication Options",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/auth/webauthn/register": {
       "post": {
         "description": "Verify a registration ceremony and store the passkey it produced.",
@@ -38877,7 +39046,7 @@
     },
     "/api/v1/auth/webauthn/register/options": {
       "post": {
-        "description": "Start registering a passkey for the signed-in identity.\n\nA POST rather than a GET even though it reads like one: it issues a\nserver-side challenge and writes it, so it is not safe to repeat, cache, or\nprefetch.",
+        "description": "Start registering a passkey for the signed-in identity.\n\nA POST rather than a GET even though it reads like one: it issues a\nserver-side challenge and writes it, so it is not safe to repeat, cache, or\nprefetch.\n\nRefused with 403 and the code ``reauthentication_required`` when the caller's\nsession was neither started nor re-proved in the last five minutes. Only this\nhalf asks: the registration that follows needs a challenge issued here to the\nsame identity, so it cannot be reached without passing this check.",
         "operationId": "auth-registration_options",
         "responses": {
           "200": {

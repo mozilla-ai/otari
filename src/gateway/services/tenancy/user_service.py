@@ -729,9 +729,13 @@ async def request_password_reset(
     Works on an identity an admin added or invited and nobody has claimed (no
     password, unverified), since the link proves the mailbox and "forgot my
     password" is what that person tries. Completing it verifies the address.
-    An unverified identity is held to ``unverified_identity_is_claimable``. A verified
-    identity with no password signs in with a provider and adds a password from
-    its account, so it gets no link; it is mailed a notice saying how it signs in instead.
+    An unverified identity is held to ``unverified_identity_is_claimable``.
+
+    A verified identity with no password gets a link too. It signs in with a
+    provider or a passkey, and a passkey can be lost along with the device it
+    lived on: password sign-in may have been turned off on the strength of
+    one, so this link is that account's way back in, and the same mailbox proof
+    that resets anybody else's password is what it rests on.
     An identity some organization's own SSO enforcement refuses gets the same silent
     no-op, rather than a refusal that would confirm which address that is.
     """
@@ -742,10 +746,6 @@ async def request_password_reset(
     identity = (
         None if await blocked_addresses.blocked_among([address]) else await UserRepository(db).get_by_email(address)
     )
-    if identity is not None and identity.is_active and identity.sign_in_means is SignInMeans.WITHOUT_PASSWORD:
-        await verify_absent_password_async(_TIMING_EQUALIZER)
-        _schedule_account_exists_notice(mailer, identity, background_tasks=background_tasks, to=address)
-        return
     if (
         identity is None
         or not identity.is_active

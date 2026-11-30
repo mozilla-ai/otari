@@ -67,6 +67,8 @@ from gateway.api.deps.budgets import (
 )
 from gateway.api.deps.catalog import SelectorReindexDep, get_selector_reindex
 from gateway.api.deps.identity import (
+    AccountSecurityServiceDep,
+    CallerSessionHash,
     CurrentIdentity,
     DeploymentAdministrationAccessDep,
     DeploymentUserServiceDep,
@@ -74,6 +76,8 @@ from gateway.api.deps.identity import (
     OAuthAppServiceDep,
     OIDCConnectionServiceDep,
     PersonalAccessTokenServiceDep,
+    get_account_security_service,
+    get_caller_session_hash,
     get_current_identity,
     get_deployment_administration_access,
     get_deployment_user_service,
@@ -1220,6 +1224,8 @@ __all__ = [
     "CodeExecutionEnvironmentServiceDep",
     "CodeExecutionPortDep",
     "ContainerDep",
+    "AccountSecurityServiceDep",
+    "CallerSessionHash",
     "CurrentIdentity",
     "DatabaseSessionOwners",
     "DeploymentAdministrationAccessDep",
@@ -1331,6 +1337,8 @@ __all__ = [
     "get_code_execution_port",
     "get_config",
     "get_container",
+    "get_account_security_service",
+    "get_caller_session_hash",
     "get_current_identity",
     "get_db",
     "get_deployment_administration_access",

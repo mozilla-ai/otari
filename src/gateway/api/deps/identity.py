@@ -54,7 +54,9 @@ from gateway.repositories.tenancy import (
     UserRepository,
 )
 from gateway.services.api_keys import ApiKeyDeactivationListener
+from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.identity import (
+    AccountSecurityService,
     DeploymentAdministrationAccess,
     DeploymentUserService,
     IdentityService,
@@ -197,6 +199,45 @@ def get_identity_service(
 
 
 IdentityServiceDep = Annotated[IdentityService, Depends(get_identity_service)]
+
+
+def get_caller_session_hash(
+    request: Request,
+    master_key: Annotated[str | None, Depends(verify_master_key)],
+) -> str | None:
+    """The stored hash of the session cookie that authenticated this request, or None.
+
+    None for a caller authenticated by a header credential: a request carrying one is never
+    authenticated by its cookie (``get_session_identity`` refuses to look), so a cookie riding
+    along on it is not the caller's session.
+    """
+    if master_key is not None:
+        return None
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    return hash_session_token(token) if token else None
+
+
+CallerSessionHash = Annotated[str | None, Depends(get_caller_session_hash)]
+
+
+def get_account_security_service(
+    uow: UnitOfWorkDep,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+) -> AccountSecurityService:
+    """Build the service that holds an account's sign-in methods, on the request's Unit of Work."""
+    relying_party = config.webauthn_relying_party
+    return AccountSecurityService(
+        uow,
+        IdentityRepositories.on(uow),
+        bootstrap_operator=BootstrapOperatorMarker(OrganizationRepositories.on(uow).bootstrap_marker),
+        passkey_rp_id=relying_party.rp_id if relying_party else None,
+        offered_providers=frozenset(
+            provider for provider in OAUTH_PROVIDERS if config.oauth_client_credentials(provider) is not None
+        ),
+    )
+
+
+AccountSecurityServiceDep = Annotated[AccountSecurityService, Depends(get_account_security_service)]
 
 
 def get_oidc_connection_service(
