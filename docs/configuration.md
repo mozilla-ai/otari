@@ -823,8 +823,17 @@ deployments. An unknown field fails the whole call rather than being ignored,
 so recognized third-party models get no identifier by default. Set
 `model_end_user_fields` where you know which field a deployment accepts, or to
 override the automatic choice. Keys are `provider:model`, `provider/model`, or
-the bare model name; values are `default`, `none`, `safety_identifier`, or
-`user`:
+the bare model name, matched exactly against the provider and model a request
+sends, so a deployment name in another case is another key; a key that names
+both the provider and the model wins over a bare one. Values are:
+
+- `default`: no override, so the provider's own field applies, except that a
+  recognized third-party Azure deployment still gets nothing.
+- `none`: withhold the identifier from this model.
+- `safety_identifier`: send `safety_identifier`, whatever the provider's
+  default is. This is the value that restores the field on a third-party Azure
+  deployment.
+- `user`: send `user`.
 
 ```yaml
 model_end_user_fields:
@@ -832,8 +841,10 @@ model_end_user_fields:
   "azureopenai:customer-deployment": safety_identifier
 ```
 
-Azure deprecates `user` in favor of `safety_identifier`, so use it only where
-the deployment is known to accept it.
+The field-naming values are sent as written, without checking that the
+deployment accepts them, so a field the call does not support fails the
+request. Azure deprecates `user` in favor of `safety_identifier`, so use `user`
+only where the deployment is known to accept it.
 
 Bedrock's abuse detection reads no identifier, but `requestMetadata` lands in
 the account's invocation logs, where an AWS abuse report's prompt ids are
