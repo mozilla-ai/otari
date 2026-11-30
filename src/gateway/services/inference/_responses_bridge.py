@@ -52,7 +52,7 @@ from gateway.services.inference._upstream_errors import (
     upstream_exception_chain,
     upstream_exception_shape,
 )
-from gateway.services.inference._upstream_user import chat_user_fields
+from gateway.services.inference._upstream_user import chat_user_fields, end_user_fields
 from gateway.streaming import IncompleteStreamError
 
 # Same name and meaning on both APIs.
@@ -175,8 +175,14 @@ def uses_chat_completions_bridge(provider: str | LLMProvider | None) -> bool:
 _SAFETY_IDENTIFIER = frozenset({LLMProvider.OPENAI, LLMProvider.AZUREOPENAI})
 
 
-def responses_user_fields(provider: str | LLMProvider | None, identifier: str) -> dict[str, Any]:
-    """The Responses keyword arguments that carry an end-user identifier to ``provider``.
+def responses_user_fields(
+    provider: str | LLMProvider | None,
+    identifier: str,
+    *,
+    model: str | None = None,
+    overrides: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """The Responses keyword arguments that carry an end-user identifier to ``provider/model``.
 
     A provider served through the bridge gets ``safety_identifier`` too, which the
     bridge turns into the field that provider's chat API reads.
@@ -187,7 +193,9 @@ def responses_user_fields(provider: str | LLMProvider | None, identifier: str) -
         resolved = LLMProvider(provider) if provider is not None else None
     except ValueError:
         return {}
-    return {"safety_identifier": identifier} if resolved in _SAFETY_IDENTIFIER else {}
+    if resolved not in _SAFETY_IDENTIFIER:
+        return {}
+    return end_user_fields(resolved, model, identifier, overrides=overrides)
 
 
 def serves_responses(provider: str | LLMProvider) -> bool:
@@ -382,7 +390,7 @@ def _completion_kwargs(kwargs: dict[str, Any], provider: str) -> dict[str, Any]:
         else:
             del out["extra_body"]
     if isinstance(identifier := kwargs.get("safety_identifier"), str):
-        out.update(chat_user_fields(kwargs["provider"], identifier))
+        out.update(chat_user_fields(kwargs["provider"], identifier, model=kwargs.get("model")))
     out["provider"] = kwargs["provider"]
     out["model"] = kwargs["model"]
     out["messages"] = _messages(kwargs.get("input_data"), kwargs.get("instructions"), provider)

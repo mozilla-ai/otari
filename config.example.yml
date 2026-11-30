@@ -135,6 +135,10 @@ providers:
 #   "ollama:qwen2-vl":
 #     supports_image: true
 #     supports_pdf: false
+# Override the end-user identifier field where one deployment differs from its
+# provider. A non-OpenAI model on Azure defaults to no field; "user" restores it.
+# model_end_user_fields:
+#   "azureopenai:Kimi-K3.1-Pro": user
 
 # Managed Web Fetch permits model-directed outbound requests to public web
 # destinations. It is disabled by default. See docs/tools.md.
