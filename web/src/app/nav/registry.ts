@@ -5,6 +5,7 @@ import {
   FiCode,
   FiCpu,
   FiDollarSign,
+  FiFolder,
   FiGlobe,
   FiGrid,
   FiHome,
@@ -93,6 +94,9 @@ const BASE_NAV_SECTIONS = [
         // whether it is on; each one's settings open from it, and the row
         // stays selected there (the prefix match below).
       },
+      // The person's own skills and files, which every harness pointed
+      // at Otari reads.
+      { to: "/files", label: "Files", icon: FiFolder },
       // Create API key above the rail starts one; this lists and edits them.
       { to: "/keys", label: "API keys", surface: "keys", icon: FiKey },
     ],

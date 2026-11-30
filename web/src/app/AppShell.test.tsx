@@ -290,6 +290,7 @@ describe("AppShell responsive layout", () => {
       "Rules",
       "Models",
       "Tools",
+      "Files",
       "API keys",
     ])
 
@@ -771,6 +772,7 @@ describe("AppShell surface gating", () => {
       "Rules",
       "Models",
       "Tools",
+      "Files",
       "API keys",
     ])
     // One level: no row on this rail is a group.
@@ -921,6 +923,7 @@ describe("AppShell entitlement gating", () => {
       "Rules",
       "Models",
       "Tools",
+      "Files",
       "API keys",
     ])
   })
@@ -1766,6 +1769,7 @@ const WORKSPACE_RAIL = [
   "/rules",
   "/models",
   "/tools",
+  "/files",
   "/keys",
 ]
 

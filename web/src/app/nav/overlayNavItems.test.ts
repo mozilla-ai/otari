@@ -62,6 +62,7 @@ describe("a build that replaces the nav-item module", () => {
       "Rules",
       "Models",
       "Tools",
+      "Files",
       "API keys",
       "Reports",
     ])

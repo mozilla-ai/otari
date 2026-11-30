@@ -31,6 +31,11 @@ export const Pending: Story = {
   args: { isPending: true },
 }
 
+/** A dialog footer whose one other action is saving: the trigger is red too. */
+export const DangerTrigger: Story = {
+  args: { triggerVariant: "danger" },
+}
+
 /** Beside the thing it acts on, which is where it lives. */
 export const InRowActions: Story = {
   render: (args) => (
