@@ -10,7 +10,6 @@ import hashlib
 import hmac
 import json
 from collections.abc import Callable, Mapping
-from enum import Enum
 from typing import Any
 
 from any_llm import LLMProvider
@@ -18,6 +17,7 @@ from any_llm import LLMProvider
 from gateway.log_config import logger
 from gateway.services.model_catalog_service import cached_models_dev_catalog
 from gateway.services.model_identity import identity_key, infer_vendor
+from gateway.types.end_user_field import EndUserField
 
 _DIGEST_VERSION = "otari-upstream-user-v1"
 
@@ -54,19 +54,6 @@ _SAFETY_IDENTIFIER_MAX = 64
 # and a deployment that does not support a field rejects the whole call with a
 # 400 rather than ignoring it.
 _MODEL_SCOPED_FIELDS = {LLMProvider.AZUREOPENAI: "OpenAI"}
-
-
-class EndUserField(str, Enum):
-    """The end-user field a model's deployment is known to accept.
-
-    ``DEFAULT`` applies no override: the provider's own field, and nothing where
-    a provider serves another lab's model. ``NONE`` withholds the identifier.
-    """
-
-    DEFAULT = "default"
-    NONE = "none"
-    SAFETY_IDENTIFIER = "safety_identifier"
-    USER = "user"
 
 
 # Anthropic's API reads ``metadata.user_id`` and rejects ``user``.
@@ -128,7 +115,7 @@ def end_user_identifier(
     return upstream_user_identifier(workspace_id, user_id, key, tag=tag or None)
 
 
-_FIELD_OVERRIDES = "_otari_end_user_field_overrides"
+END_USER_OVERRIDES_FIELD = "_otari_end_user_field_overrides"
 """Carries the deployment's per-model field choices beside :data:`UPSTREAM_USER_FIELD`."""
 
 
@@ -139,11 +126,11 @@ def bind_upstream_user(
     request_fields.pop("user", None)
     request_fields.pop("safety_identifier", None)
     request_fields.pop(UPSTREAM_USER_FIELD, None)
-    request_fields.pop(_FIELD_OVERRIDES, None)
+    request_fields.pop(END_USER_OVERRIDES_FIELD, None)
     if identifier is not None:
         request_fields[UPSTREAM_USER_FIELD] = identifier
         if overrides:
-            request_fields[_FIELD_OVERRIDES] = overrides
+            request_fields[END_USER_OVERRIDES_FIELD] = overrides
     return request_fields
 
 
@@ -154,8 +141,8 @@ def with_upstream_user(
     """A copy of ``kwargs`` with the carried identifier in the fields ``fields_for`` names for this call."""
     if UPSTREAM_USER_FIELD not in kwargs:
         return kwargs
-    out = {key: value for key, value in kwargs.items() if key not in (UPSTREAM_USER_FIELD, _FIELD_OVERRIDES)}
-    out.update(fields_for(out, kwargs[UPSTREAM_USER_FIELD], kwargs.get(_FIELD_OVERRIDES)))
+    out = {key: value for key, value in kwargs.items() if key not in (UPSTREAM_USER_FIELD, END_USER_OVERRIDES_FIELD)}
+    out.update(fields_for(out, kwargs[UPSTREAM_USER_FIELD], kwargs.get(END_USER_OVERRIDES_FIELD)))
     return out
 
 
@@ -228,10 +215,11 @@ def end_user_fields(
         return {"metadata": {"user_id": identifier}}
     if _withholds_safety_identifier(resolved, model):
         logger.debug(
-            "no end-user identifier sent to %s:%s: a non-OpenAI deployment on this provider "
-            "rejects safety_identifier; set model_end_user_fields to restore scoping",
+            "no end-user identifier sent to %s:%s: a non-OpenAI deployment on this provider rejects "
+            "safety_identifier; set model_end_user_fields: {%r: user} to restore scoping",
             resolved.value,
             model,
+            f"{resolved.value}:{model}",
         )
         return {}
     return _provider_chat_fields(resolved, identifier)
