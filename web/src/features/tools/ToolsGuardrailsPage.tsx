@@ -174,7 +174,7 @@ const SERVICES: ServiceSpec[] = [
         urlBacked: true,
         unavailableSummary: "Unavailable · no sandbox",
         unavailableHelp:
-          "No sandbox is configured, so every call is rejected with 400.",
+          "No sandbox is configured, or a hosted provider has no key, so every call is rejected with 400.",
         help: "Lets the model run Python to do math, analyze data, and make charts or files.",
       },
     ],

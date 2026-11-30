@@ -1026,3 +1026,24 @@ class TestInterpreterServer:
             assert client.wait(timeout=30) == 0
         servers = subprocess.run(["pgrep", "-f", f"{home}/repl.py serve"], capture_output=True, text=True, check=False)
         assert len(servers.stdout.split()) == 1
+
+
+def test_a_hosted_provider_without_a_key_is_not_reported_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gateway.services.tools import _sandbox_credential
+    from gateway.services.tools._code_execution_tool import sandbox_ready
+
+    monkeypatch.delenv("BOXD_API_KEY", raising=False)
+    monkeypatch.setattr(_sandbox_credential, "_stored", {})
+    config = GatewayConfig(sandbox_provider=SandboxProvider.BOXD)
+    # The tool would otherwise be advertised, and every call would 502.
+    assert sandbox_ready(config) is False
+
+    monkeypatch.setenv("BOXD_API_KEY", "test-boxd-key")
+    assert sandbox_ready(config) is True
+
+
+def test_a_protocol_sandbox_is_ready_once_it_has_a_url() -> None:
+    from gateway.services.tools._code_execution_tool import sandbox_ready
+
+    assert sandbox_ready(GatewayConfig(sandbox_provider=SandboxProvider.PROTOCOL, sandbox_url="http://sandbox:8080"))
+    assert not sandbox_ready(GatewayConfig(sandbox_provider=SandboxProvider.PROTOCOL))

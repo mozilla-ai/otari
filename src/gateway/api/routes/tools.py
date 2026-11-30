@@ -40,8 +40,9 @@ from gateway.core.config import GatewayConfig
 from gateway.core.surface import Surface
 from gateway.models.api_keys import APIKey
 from gateway.models.tools import ResolvedWebSearchConfig
-from gateway.services.sandbox_backend import code_execution_tool_definition
+from gateway.services.sandbox_backend import CODE_EXECUTION_TOOL_NAME, code_execution_tool_definition
 from gateway.services.tools import (
+    BUILTIN_TOOLS,
     Tool,
     code_execution_declaration_forms,
     fetch_resolves,
@@ -194,10 +195,10 @@ def _managed_tools(
     web_search = web_search_tool_definition()["function"]
     web_fetch = web_fetch_tool_definition()["function"]
     code_execution = code_execution_tool_definition(languages)["function"]
-    # The same question the request path asks, asked the same way: a hosted
-    # provider needs no URL, so deriving this from sandbox_url would publish
-    # "unavailable" for a deployment that runs code perfectly well.
-    sandbox_configured = config.sandbox_configured()
+    # Asked through the registry, so this cannot disagree with the Playground's
+    # menu: a hosted provider with no key is unavailable in both.
+    code_tool = next((candidate for candidate in BUILTIN_TOOLS if candidate.name == CODE_EXECUTION_TOOL_NAME), None)
+    sandbox_configured = bool(code_tool is not None and code_tool.configured(config))
     deployment_searches = web_search_configured(config)
     policy = switches.search_policy
     can_web_fetch = config.web_fetch_enabled and (policy is None or fetch_resolves(config, policy))
