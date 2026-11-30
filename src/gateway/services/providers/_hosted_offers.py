@@ -22,6 +22,7 @@ walk runs off the loop and outside any block.
 """
 
 from collections.abc import Collection, Mapping, Sequence
+from datetime import UTC, datetime
 
 from any_llm.types.model import Model
 
@@ -31,6 +32,7 @@ from gateway.models.pricing import CONFIG_ORIGIN, LISTED_ORIGIN, SEED_ORIGIN, Ho
 from gateway.models.providers import DISABLED_BY_OPERATOR, DISABLED_UNAVAILABLE, DISABLED_UNPRICED, HostedProviderModel
 from gateway.repositories.providers import HostedModelConflict, HostedProviderModelRepository
 from gateway.schemas.providers import HostedModelCreateRequest, HostedModelRates, HostedModelUpdateRequest
+from gateway.services.model_discovery_service import ProviderDiscovery
 from gateway.services.pricing import DeploymentPricingService
 from gateway.services.pricing_service import default_pricing_enabled, normalize_effective_at
 
@@ -57,6 +59,18 @@ _SOURCES: Mapping[str | None, HostedPriceSource] = {
 
 def _key(provider: str, model: str) -> str:
     return f"{provider}:{model}"
+
+
+def listing_counts(discovery: ProviderDiscovery, *, serves_unlisted: bool) -> bool:
+    """Whether a model missing from ``discovery`` was delisted by its provider.
+
+    Not when the listing failed or came back empty, since one bad answer
+    would flag every model; not when configuration declared it for a provider
+    that cannot list; and not for a provider that serves models it does not list.
+    """
+    if serves_unlisted or discovery.error is not None or discovery.discovery_unsupported:
+        return False
+    return bool(discovery.models) and not discovery.declared_only
 
 
 def _hold_for_a_price(row: HostedProviderModel) -> None:
@@ -148,6 +162,27 @@ class HostedOffers:
             return await self.models.create_many(provider, names, disabled=dict.fromkeys(unpriced, DISABLED_UNPRICED))
         except HostedModelConflict as conflict:
             raise HostedModelAlreadyOfferedError(provider, conflict.model) from conflict
+
+    async def record_listing(self, provider: str, listed: Collection[str]) -> list[str]:
+        """Flag each offered model ``listed`` lacks as delisted, and clear the flag of each it names.
+
+        ``listed`` is a listing that counts: the provider's own, not empty,
+        and from a provider that serves only what it lists. Returns, sorted,
+        the models it lacks.
+        """
+        now = datetime.now(UTC)
+        missing: list[str] = []
+        for row in await self.models.list_all_for_provider(provider):
+            if row.model in listed:
+                row.delisted_since = None
+                row.delisted_misses = 0
+                continue
+            if row.delisted_since is None:
+                row.delisted_since = now
+            row.delisted_misses += 1
+            missing.append(row.model)
+        await self.models.flush()
+        return sorted(missing)
 
     def serve_once_priced(self, row: HostedProviderModel) -> None:
         """Switch back on a row that was off only for want of a rate, as a rate just given for it allows."""

@@ -2435,8 +2435,9 @@ export interface paths {
          * Refresh Hosted Models
          * @description Ask the provider again and offer whatever is newly listed.
          *
-         *     Nothing already offered is removed, even when the provider no longer lists
-         *     it. New models follow the offer rule, seeded with the community default
+         *     Nothing already offered is removed. A model the provider no longer lists
+         *     is flagged as delisted, and the flag clears when the provider lists it
+         *     again. New models follow the offer rule, seeded with the community default
          *     price and off when nothing prices them. A seeded price nobody changed moves
          *     with the default. An offered model whose stored price has since been
          *     deleted is seeded again, or switched off where the default does not price
@@ -15328,6 +15329,8 @@ export interface components {
              * @default false
              */
             credential_unreadable: boolean;
+            /** Delisted */
+            delisted?: string[];
             /**
              * Discovery Unsupported
              * @default false
@@ -15466,7 +15469,9 @@ export interface components {
          *     ``enabled`` is the serving switch; a model offered without a discoverable
          *     price starts off. ``disabled_reason`` says why a model is off: ``unpriced``
          *     while it waits for a rate, ``operator`` when an operator switched it off,
-         *     ``unavailable`` when its provider refused to serve it. ``type`` is the
+         *     ``unavailable`` when its provider refused to serve it. ``delisted_since``
+         *     is when a refresh first found the provider's listing without the model,
+         *     and None while the provider lists it. ``type`` is the
          *     kind of model, from models.dev, and None when it does not know.
          *     ``vendor`` is who makes the model, ``Other`` when nothing names one.
          *     ``default_rates`` is what the default rung (models.dev, or the provider's
@@ -15487,6 +15492,8 @@ export interface components {
              */
             created_at: string;
             default_rates?: components["schemas"]["HostedModelRates"] | null;
+            /** Delisted Since */
+            delisted_since?: string | null;
             /** Disabled Reason */
             disabled_reason?: ("unpriced" | "operator" | "unavailable") | null;
             /** Enabled */
@@ -15594,6 +15601,10 @@ export interface components {
          * HostedModelsRefreshPublic
          * @description What a refresh did: the models newly offered, the seeded rates it moved, and the list's new size.
          *
+         *     ``delisted`` names the offered models the provider's listing did not
+         *     name. It is empty where a missing model says nothing: a provider that
+         *     serves unlisted models, one that cannot list, and a failed or empty listing.
+         *
          *     Failure is a field rather than a status, for the reason
          *     ``HostedAvailableModelsPublic`` gives: the list is still standing, and the
          *     panel renders the reason beside it.
@@ -15603,6 +15614,8 @@ export interface components {
             added: string[];
             /** Count */
             count: number;
+            /** Delisted */
+            delisted?: string[];
             /**
              * Discovery Unsupported
              * @default false
@@ -16169,13 +16182,15 @@ export interface components {
          *     vendor, including ones offered later, and keeps each model's own switch.
          *     The counts cover the whole provider, whatever the list was narrowed to:
          *     ``serving`` the models served, ``unpriced`` those held off for want of a
-         *     rate, ``unavailable`` those the provider refused to serve, and
-         *     ``custom_differs`` those an operator priced where the default rate now
-         *     says something else.
+         *     rate, ``unavailable`` those the provider refused to serve, ``delisted``
+         *     those the provider no longer lists, and ``custom_differs`` those an
+         *     operator priced where the default rate now says something else.
          */
         HostedVendorPublic: {
             /** Custom Differs */
             custom_differs: number;
+            /** Delisted */
+            delisted: number;
             /** Enabled */
             enabled: boolean;
             /** Serving */
@@ -30128,6 +30143,8 @@ export interface operations {
                 enabled?: boolean | null;
                 /** @description Only models made by this vendor, `Other` for those nothing names one for */
                 vendor?: string | null;
+                /** @description Only models the provider no longer lists (`true`) or only models it still lists (`false`) */
+                delisted?: boolean | null;
             };
             header?: never;
             path: {

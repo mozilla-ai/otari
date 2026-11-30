@@ -26,7 +26,7 @@ from gateway.services.pricing import DeploymentPricingService
 from gateway.services.provider_kwargs import split_selector
 from gateway.services.providers._hosted_catalog import CATALOG_SAMPLE, classify_priced_keys, kept_groups
 from gateway.services.providers._hosted_credentials import ResolvedHostedProvider
-from gateway.services.providers._hosted_offers import HostedOffers
+from gateway.services.providers._hosted_offers import HostedOffers, listing_counts
 from gateway.services.providers._hosted_sources import HostedSource, HostedSources
 
 # A provider's name and implementation, the connection it serves on, and the
@@ -109,7 +109,9 @@ class HostedCatalogSweep:
             ]
 
         # One provider at a time, each bounded by the discovery timeout.
-        dialed = [await self._dial_one(source, credential, offered) for source, credential, offered in serving]
+        answers = [await self._dial_one(source, credential, offered) for source, credential, offered in serving]
+        dialed = [answer for answer, _ in answers]
+        listings = [listed for _, listed in answers]
         defaults: dict[str, dict[str, ModelPricing]] = {}
         if apply:
             for (source, _, offered), answer in zip(serving, dialed, strict=True):
@@ -142,12 +144,14 @@ class HostedCatalogSweep:
                 if source.serves_unlisted_models
                 for name in (source.name, *region_names[source.name])
             )
-            for (source, _, _), answer in zip(serving, dialed, strict=True):
+            for (source, _, _), answer, listed in zip(serving, dialed, listings, strict=True):
                 if present.get(answer.provider) != source.identity:
                     answer.added = []
                     answer.error = REMOVED_MID_SWEEP
                 elif apply:
                     serves_unlisted = source.serves_unlisted_models
+                    if listed is not None:
+                        answer.delisted = await self.offers.record_listing(answer.provider, listed)
                     answer.repriced = await self.offers.reseed(
                         answer.provider, defaults[answer.provider], serves_unlisted=serves_unlisted
                     )
@@ -237,13 +241,17 @@ class HostedCatalogSweep:
 
     async def _dial_one(
         self, source: HostedSource, credential: ResolvedHostedProvider | None, offered: set[str]
-    ) -> HostedCatalogProviderRefreshPublic:
-        """Ask one provider what it serves, reporting a refusal rather than raising."""
+    ) -> tuple[HostedCatalogProviderRefreshPublic, set[str] | None]:
+        """Ask one provider what it serves, reporting a refusal rather than raising.
+
+        The second item is what it listed, or None where a model missing from the
+        listing was not delisted (see ``listing_counts``).
+        """
         provider = source.name
         if credential is None:
             return HostedCatalogProviderRefreshPublic(
                 provider=provider, added=[], error=UNDECRYPTABLE, credential_unreadable=True, source=source.source
-            )
+            ), None
         discovery = await self.dial(provider, source.implementation, credential, source.declared_models)
         if discovery.error is not None or discovery.discovery_unsupported:
             return HostedCatalogProviderRefreshPublic(
@@ -252,7 +260,9 @@ class HostedCatalogSweep:
                 error=discovery.error,
                 discovery_unsupported=discovery.discovery_unsupported,
                 source=source.source,
-            )
+            ), None
+        listed = {model.id for model in discovery.models}
+        counts = listing_counts(discovery, serves_unlisted=source.serves_unlisted_models)
         return HostedCatalogProviderRefreshPublic(
-            provider=provider, added=sorted({model.id for model in discovery.models} - offered), source=source.source
-        )
+            provider=provider, added=sorted(listed - offered), source=source.source
+        ), (listed if counts else None)
