@@ -29,6 +29,7 @@
     "@heroui/styles": "3.2.7",
     "@tanstack/react-query": "^5.106.1",
     "@tanstack/react-router": "^1.170.46",
+    "katex": "^0.16.47",
     "react": "^19.3.1",
     "react-aria": "3.53.1",
     "react-aria-components": "1.22.1",
@@ -36,7 +37,9 @@
     "react-icons": "^5.7.0",
     "react-markdown": "^10.1.0",
     "recharts": "^3.10.1",
+    "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
+    "remark-math-extended": "^6.1.1",
     "thinking-orbs": "^0.3.2"
   },
   "devDependencies": {

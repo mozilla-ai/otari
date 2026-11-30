@@ -1,5 +1,9 @@
 import type { ComponentPropsWithoutRef, ReactNode } from "react"
-import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown"
+import ReactMarkdown, {
+  type Components,
+  type ExtraProps,
+  type Options,
+} from "react-markdown"
 import remarkGfm from "remark-gfm"
 
 /**
@@ -104,6 +108,8 @@ const PROSE: Components = {
 export function Markdown({
   children,
   components,
+  remarkPlugins = [],
+  rehypePlugins,
   className = "",
 }: {
   /** The Markdown source. */
@@ -116,6 +122,8 @@ export function Markdown({
    * arrives through this.
    */
   components?: Components
+  remarkPlugins?: NonNullable<Options["remarkPlugins"]>
+  rehypePlugins?: NonNullable<Options["rehypePlugins"]>
   /** Layout and measure at the call site. Not for restyling the prose. */
   className?: string
 }): ReactNode {
@@ -133,7 +141,8 @@ export function Markdown({
       className={`text-base leading-[1.625rem] text-foreground [&>*:first-child]:mt-0 ${className}`}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, ...remarkPlugins]}
+        rehypePlugins={rehypePlugins}
         components={{ ...PROSE, ...components }}
       >
         {children}
