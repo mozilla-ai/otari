@@ -164,6 +164,20 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         count, total = (await self.db.execute(stmt)).one()
         return int(count), int(total)
 
+    async def owner_usage(
+        self, user_id: str, workspace_ids: Collection[uuid.UUID], *, excluding_purpose: str
+    ) -> tuple[int, int]:
+        """Return one user's file count and bytes across ``workspace_ids``, counted as ``workspace_usage`` does."""
+        stmt = select(func.count(FileObject.id), func.coalesce(func.sum(FileObject.bytes), 0)).where(
+            FileObject.user_id == user_id,
+            FileObject.workspace_id.in_(list(workspace_ids)),
+            FileObject.purpose != excluding_purpose,
+            FileObject.deleted_at.is_(None),
+            or_(FileObject.expires_at.is_(None), FileObject.expires_at >= datetime.now(UTC)),
+        )
+        count, total = (await self.db.execute(stmt)).one()
+        return int(count), int(total)
+
     async def mark_stored(self, record: FileObject, size: int) -> bool:
         """Stage the file as served, and report whether a reservation was still there to serve.
 

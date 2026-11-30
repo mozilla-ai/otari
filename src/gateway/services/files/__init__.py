@@ -1,5 +1,6 @@
 """The files domain: uploaded files, their lifecycle, and the sweep that gives their storage back."""
 
+from gateway.services.files._owner_allowance import OwnerAllowance, OwnerAllowances
 from gateway.services.files._sandbox_bridge import SandboxFileBridge
 from gateway.services.files._service import (
     FileBackends,
@@ -26,6 +27,8 @@ __all__ = [
     "FileService",
     "NewFile",
     "NewOutput",
+    "OwnerAllowance",
+    "OwnerAllowances",
     "SandboxFileBridge",
     "StagedFile",
     "SweepBatch",
