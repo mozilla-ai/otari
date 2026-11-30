@@ -77,6 +77,15 @@ export const Disabled: Story = {
   },
 }
 
+/** Readable and selectable at full contrast, unlike `isDisabled`, but not editable. */
+export const ReadOnly: Story = {
+  args: {
+    value: "Shared by the workspace. Only an owner or admin changes it.",
+    isReadOnly: true,
+    className: "w-96",
+  },
+}
+
 /**
  * `isRequired` marks the field through HeroUI's own `[data-required]` rule.
  * No manual asterisk: writing one renders two.
