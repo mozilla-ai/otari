@@ -14,7 +14,7 @@ version = "0.0.0"
 description = "otari, an OpenAI-compatible AI gateway"
 requires-python = ">=3.13"
 dependencies = [
-    "any-llm-sdk[all]>=1.55.0",
+    "any-llm-sdk[all]>=1.55.2",
     # The web search and web fetch libraries, workspace members at any-search/
     # and any-fetch/. Each may not import the gateway back.
     "any-fetch",
@@ -146,6 +146,12 @@ fsspec = [
 e2b = [
     "e2b>=2.57.0",
     "e2b-code-interpreter>=2.11.1",
+]
+# Hosted sandboxes on boxd's isolated cloud machines, selected with
+# `sandbox_provider: boxd`; the adapter imports the SDK only then. The floor is
+# the release the adapter was written and tested against.
+boxd = [
+    "boxd>=0.3.7",
 ]
 # A rate-limit store every gateway process shares (`rate_limit_store: redis`),
 # so a limit holds across replicas rather than per process. The adapter imports
@@ -363,6 +369,12 @@ ignore_missing_imports = true
 # The E2B SDK ships no stubs and is an optional extra, so it is absent from the
 # default environment the type check runs in.
 module = ["e2b", "e2b.*", "e2b_code_interpreter", "e2b_code_interpreter.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# The boxd SDK is an optional extra, absent from the default environment the
+# type check runs in; the adapter drives it through an untyped namespace.
+module = ["boxd", "boxd.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

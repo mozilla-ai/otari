@@ -1859,9 +1859,9 @@ See [Built-in tools](tools.md), [MCP](mcp.md), and
 ### Sandbox environments
 
 An environment is the image a sandbox runs: a container image on a `protocol`
-backend, a template's name or id on `e2b`. `sandbox_session_image` is the
-default, and `sandbox_allowed_session_images` lists the others a workspace may
-pin and a direct run may name. `sandbox_environments` describes them for
+backend, a template's name or id on `e2b`, a snapshot's name on `boxd`.
+`sandbox_session_image` is the default, and `sandbox_allowed_session_images`
+lists the others a workspace may pin and a direct run may name. `sandbox_environments` describes them for
 `GET /api/v1/code/environments`; an image with no entry is listed under its own
 name.
 

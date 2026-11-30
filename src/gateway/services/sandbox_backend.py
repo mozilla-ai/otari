@@ -129,7 +129,7 @@ _MAX_SESSION_TTL_S = 3600.0
 _DEFAULT_PURPOSE_HINT = (
     "Prefer `code_execution` for any computation, data analysis, date "
     "arithmetic, statistics, or anything that benefits from exact output. "
-    "Python with numpy/pandas/scipy/sympy/matplotlib pre-installed. Files the "
+    "Python with the packages installed in its environment. Files the "
     "user attached are in the working directory under their own names. A file "
     "you write there comes back with a file_id; give the user that file_id so "
     "they can download it."

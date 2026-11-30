@@ -56,9 +56,11 @@ from gateway.models.users import User
 from gateway.repositories.tenancy import WorkspaceRepository
 from gateway.repositories.users_repository import get_or_create_attribution_user
 from gateway.services.model_access import resolve_request_mcp_access
+from gateway.services.sandbox_backend import CODE_EXECUTION_TOOL_NAME
 from gateway.services.tenancy import OrganizationService
 from gateway.services.tenancy.authorization import resolve_workspace_in_organization
 from gateway.services.tools import (
+    BUILTIN_TOOLS,
     McpSignedInServers,
     McpWorkspaceServers,
     WorkspaceCodeExecutionPolicies,
@@ -272,6 +274,17 @@ class WebAccessPolicies(Protocol):
         ...
 
 
+def _sandbox_ready(config: GatewayConfig) -> bool:
+    """Whether the code-execution tool can lease a sandbox now.
+
+    Asked through the registry rather than re-deriving it, so the menu and
+    ``GET /api/v1/tools`` cannot disagree: a hosted provider with no key is
+    unavailable there, and the menu must say the same.
+    """
+    tool = next((candidate for candidate in BUILTIN_TOOLS if candidate.name == CODE_EXECUTION_TOOL_NAME), None)
+    return bool(tool is not None and tool.configured(config))
+
+
 class LocalToolOffer:
     """A deployment that runs the Playground's completions itself, with its own sandbox and file store."""
 
@@ -281,7 +294,7 @@ class LocalToolOffer:
     def code_execution(self, workspace_enabled: bool | None) -> ToolAvailability:
         """The same question the request path asks, so the menu cannot hide a tool a request may use."""
         return _tool_availability(
-            self._config.sandbox_configured(),
+            _sandbox_ready(self._config),
             workspace_enabled,
             on_without_policy=self._config.code_execution_workspace_default,
         )
