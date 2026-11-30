@@ -268,8 +268,8 @@ def test_a_vendors_models_are_switched_together_and_an_unpriced_one_stays_off(
         f"{PATH}/models/switch", json={"vendor": "black-forest-labs", "enabled": True}, headers=master_key_header
     )
 
-    assert withheld.json() == {"changed": 2, "skipped_unpriced": 0, "skipped_unavailable": 0}
-    assert served.json() == {"changed": 0, "skipped_unpriced": 1, "skipped_unavailable": 0}
+    assert withheld.json() == {"changed": 2, "skipped_unpriced": 0, "skipped_unavailable": 0, "skipped_delisted": 0}
+    assert served.json() == {"changed": 0, "skipped_unpriced": 1, "skipped_unavailable": 0, "skipped_delisted": 0}
     rows = {row["model"]: row for row in _models(client, master_key_header)["data"]}
     assert rows[QWEN]["enabled"] is False
     assert rows[QWEN]["disabled_reason"] == "operator"
@@ -277,7 +277,7 @@ def test_a_vendors_models_are_switched_together_and_an_unpriced_one_stays_off(
 
     again = client.post(f"{PATH}/models/switch", json={"vendor": "Alibaba", "enabled": True}, headers=master_key_header)
 
-    assert again.json() == {"changed": 2, "skipped_unpriced": 0, "skipped_unavailable": 0}
+    assert again.json() == {"changed": 2, "skipped_unpriced": 0, "skipped_unavailable": 0, "skipped_delisted": 0}
 
 
 @pytest.mark.usefixtures("together")
@@ -297,7 +297,7 @@ def test_serving_all_of_a_vendor_leaves_a_model_its_provider_refused_off(
         f"{PATH}/models/switch", json={"vendor": "Alibaba", "enabled": True}, headers=master_key_header
     )
 
-    assert served.json() == {"changed": 1, "skipped_unpriced": 0, "skipped_unavailable": 1}
+    assert served.json() == {"changed": 1, "skipped_unpriced": 0, "skipped_unavailable": 1, "skipped_delisted": 0}
     rows = {row["model"]: row for row in _models(client, master_key_header)["data"]}
     assert rows[QWEN]["enabled"] is False
     assert rows[CODER]["enabled"] is True
@@ -331,7 +331,7 @@ def test_serving_all_of_a_vendor_sees_a_refusal_recorded_while_it_ran(
         f"{PATH}/models/switch", json={"vendor": "Alibaba", "enabled": True}, headers=master_key_header
     )
 
-    assert served.json() == {"changed": 1, "skipped_unpriced": 0, "skipped_unavailable": 1}
+    assert served.json() == {"changed": 1, "skipped_unpriced": 0, "skipped_unavailable": 1, "skipped_delisted": 0}
 
 
 @pytest.mark.usefixtures("together")
@@ -358,7 +358,7 @@ def test_serving_all_of_a_vendor_skips_a_model_whose_price_went_while_it_ran(
         f"{PATH}/models/switch", json={"vendor": "Alibaba", "enabled": True}, headers=master_key_header
     )
 
-    assert served.json() == {"changed": 1, "skipped_unpriced": 1, "skipped_unavailable": 0}
+    assert served.json() == {"changed": 1, "skipped_unpriced": 1, "skipped_unavailable": 0, "skipped_delisted": 0}
     with db_session_factory() as db:
         states = dict(
             db.execute(

@@ -1142,7 +1142,8 @@ class HostedModelPublic(SQLModel):
     ``enabled`` is the serving switch; a model offered without a discoverable
     price starts off. ``disabled_reason`` says why a model is off: ``unpriced``
     while it waits for a rate, ``operator`` when an operator switched it off,
-    ``unavailable`` when its provider refused to serve it. ``delisted_since``
+    ``unavailable`` when its provider refused to serve it, ``delisted`` when
+    its provider's listing went without it for three refreshes in a row. ``delisted_since``
     is when a refresh first found the provider's listing without the model,
     and None while the provider lists it. ``type`` is the
     kind of model, from models.dev, and None when it does not know.
@@ -1271,12 +1272,14 @@ class HostedVendorModelsSwitchPublic(SQLModel):
     """What a vendor-wide switch did: how many models it changed, and how many it left off.
 
     ``skipped_unpriced`` counts those left off for want of a rate, ``skipped_unavailable``
-    those the provider refused to serve, which an operator switches on one at a time.
+    those the provider refused to serve and ``skipped_delisted`` those it no longer lists,
+    which an operator switches on one at a time.
     """
 
     changed: int
     skipped_unpriced: int
     skipped_unavailable: int = 0
+    skipped_delisted: int = 0
 
 
 class HostedPriceResetRequest(SQLModel):
@@ -1323,7 +1326,8 @@ class HostedModelsRefreshPublic(SQLModel):
     """What a refresh did: the models newly offered, the seeded rates it moved, and the list's new size.
 
     ``delisted`` names the offered models the provider's listing did not
-    name. It is empty where a missing model says nothing: a provider that
+    name, and ``switched_off`` those among them this refresh stopped serving,
+    as the third listing in a row without them. Both are empty where a missing model says nothing: a provider that
     serves unlisted models, one that cannot list, and a failed or empty listing.
 
     Failure is a field rather than a status, for the reason
@@ -1334,6 +1338,7 @@ class HostedModelsRefreshPublic(SQLModel):
     added: list[str]
     repriced: list[str]
     delisted: list[str] = Field(default_factory=list)
+    switched_off: list[str] = Field(default_factory=list)
     count: int
     error: str | None = None
     discovery_unsupported: bool = False
@@ -1351,8 +1356,10 @@ class HostedCatalogProviderRefreshPublic(SQLModel):
     added: list[str]
     # Empty in a preview: moving a seeded price is a write.
     repriced: list[str] = Field(default_factory=list)
-    # The offered models the listing did not name. Empty in a preview: flagging one is a write.
+    # The offered models the listing did not name, and those among them this run
+    # switched off for it. Empty in a preview: flagging one is a write.
     delisted: list[str] = Field(default_factory=list)
+    switched_off: list[str] = Field(default_factory=list)
     error: str | None = None
     discovery_unsupported: bool = False
     # The stored key would not decrypt here, as against being refused upstream,

@@ -158,3 +158,150 @@ def test_the_catalog_update_flags_a_delisted_model_too(
         ("openai", ["retired"])
     ]
     assert _row(client, hosted, "retired")["delisted_since"] is not None
+
+
+def _miss(client: TestClient, headers: dict[str, str], times: int) -> dict[str, Any]:
+    """Refresh ``times`` times, and answer what the last one did."""
+    refreshed: dict[str, Any] = {}
+    for _ in range(times):
+        refreshed = _refresh(client, headers)
+    return refreshed
+
+
+def test_a_model_missing_from_three_listings_in_a_row_is_switched_off_as_delisted(
+    client: TestClient, hosted: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lists(monkeypatch, "gpt-4o")
+
+    assert _miss(client, hosted, 2)["switched_off"] == []
+    assert _row(client, hosted, "retired")["enabled"] is True
+    assert _refresh(client, hosted)["switched_off"] == ["retired"]
+
+    retired = _row(client, hosted, "retired")
+    assert (retired["enabled"], retired["disabled_reason"]) == (False, "delisted")
+    assert retired["input_price_per_million"] == 1
+    assert _row(client, hosted, "gpt-4o")["enabled"] is True
+
+
+def test_a_failed_listing_is_not_a_miss_and_does_not_break_the_run(
+    client: TestClient, hosted: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lists(monkeypatch, "gpt-4o")
+    _miss(client, hosted, 2)
+    _lists(monkeypatch, error="upstream said no")
+    _refresh(client, hosted)
+    assert _row(client, hosted, "retired")["enabled"] is True
+
+    _lists(monkeypatch, "gpt-4o")
+
+    assert _refresh(client, hosted)["switched_off"] == ["retired"]
+
+
+def test_a_listing_that_names_the_model_starts_the_count_again(
+    client: TestClient, hosted: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lists(monkeypatch, "gpt-4o")
+    _miss(client, hosted, 2)
+    _lists(monkeypatch, *MODELS)
+    _refresh(client, hosted)
+    _lists(monkeypatch, "gpt-4o")
+
+    assert _miss(client, hosted, 2)["switched_off"] == []
+    assert _row(client, hosted, "retired")["enabled"] is True
+
+
+def test_a_model_switched_off_as_delisted_is_served_again_once_listed(
+    client: TestClient, hosted: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lists(monkeypatch, "gpt-4o")
+    _miss(client, hosted, 3)
+    _lists(monkeypatch, *MODELS)
+
+    _refresh(client, hosted)
+
+    retired = _row(client, hosted, "retired")
+    assert (retired["enabled"], retired["disabled_reason"], retired["delisted_since"]) == (True, None, None)
+
+
+def test_a_model_an_operator_switched_off_stays_off_once_listed_again(
+    client: TestClient, hosted: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = _row(client, hosted, "retired")
+    assert client.patch(f"{PATH}/openai/models/{row['id']}", json={"enabled": False}, headers=hosted).status_code == 200
+    _lists(monkeypatch, "gpt-4o")
+    _miss(client, hosted, 3)
+    assert _row(client, hosted, "retired")["disabled_reason"] == "operator"
+    _lists(monkeypatch, *MODELS)
+
+    _refresh(client, hosted)
+
+    retired = _row(client, hosted, "retired")
+    assert (retired["enabled"], retired["disabled_reason"]) == (False, "operator")
+
+
+def test_an_operator_switches_a_delisted_model_back_on_and_a_refresh_leaves_it_on(
+    client: TestClient, hosted: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lists(monkeypatch, "gpt-4o")
+    _miss(client, hosted, 3)
+    row = _row(client, hosted, "retired")
+    assert client.patch(f"{PATH}/openai/models/{row['id']}", json={"enabled": True}, headers=hosted).status_code == 200
+
+    assert _miss(client, hosted, 3)["switched_off"] == []
+
+    retired = _row(client, hosted, "retired")
+    assert (retired["enabled"], retired["disabled_reason"]) == (True, None)
+    assert retired["delisted_since"] is not None
+
+
+def test_a_vendor_wide_switch_on_leaves_a_delisted_model_off(
+    client: TestClient, hosted: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lists(monkeypatch, "gpt-4o")
+    _miss(client, hosted, 3)
+    vendor = _row(client, hosted, "retired")["vendor"]
+
+    response = client.post(f"{PATH}/openai/models/switch", json={"vendor": vendor, "enabled": True}, headers=hosted)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["skipped_delisted"] == 1
+    assert _row(client, hosted, "retired")["enabled"] is False
+
+
+def test_a_vendor_wide_switch_on_leaves_off_a_flagged_model_an_operator_switched_off(
+    client: TestClient, hosted: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = _row(client, hosted, "retired")
+    assert client.patch(f"{PATH}/openai/models/{row['id']}", json={"enabled": False}, headers=hosted).status_code == 200
+    _lists(monkeypatch, "gpt-4o")
+    _miss(client, hosted, 1)
+
+    response = client.post(
+        f"{PATH}/openai/models/switch", json={"vendor": row["vendor"], "enabled": True}, headers=hosted
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["skipped_delisted"] == 1
+    assert _row(client, hosted, "retired")["enabled"] is False
+
+
+def test_an_unpriced_model_missing_from_three_listings_stays_off_once_it_is_priced(
+    client: TestClient, hosted: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lists(monkeypatch, *MODELS, "no-price-yet")
+    _refresh(client, hosted)
+    assert _row(client, hosted, "no-price-yet")["disabled_reason"] == "unpriced"
+    _lists(monkeypatch, *MODELS)
+
+    assert _miss(client, hosted, 3)["switched_off"] == []
+
+    assert _row(client, hosted, "no-price-yet")["disabled_reason"] == "delisted"
+    response = client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": "openai:no-price-yet", "input_price_per_million": 1, "output_price_per_million": 1},
+        headers=hosted,
+    )
+    assert response.status_code == 200, response.text
+    _refresh(client, hosted)
+    priced = _row(client, hosted, "no-price-yet")
+    assert (priced["enabled"], priced["disabled_reason"]) == (False, "delisted")
