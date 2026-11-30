@@ -43,7 +43,14 @@ from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import ERROR_CODE_HEADER, INSUFFICIENT_FUNDS, PROVIDER_NOT_CONFIGURED
 from gateway.core.settings.routing import AutomaticRouting
 from gateway.log_config import logger as gateway_logger
-from gateway.ports.billing_port import NO_TOOLS, BilledModel, BillingPort, InsufficientFundsError, ToolUse
+from gateway.ports.billing_port import (
+    NO_TOOLS,
+    BilledModel,
+    BillingPort,
+    FileAllowance,
+    InsufficientFundsError,
+    ToolUse,
+)
 from gateway.ports.model_provider_port import (
     NO_ORGANIZATION,
     HostedAccessDeniedError,
@@ -879,6 +886,9 @@ class RecordingBilling:
     async def concurrency_limit(
         self, *, organization_id: uuid.UUID, billed: BilledModel, actor_user_id: uuid.UUID | None
     ) -> int | None:
+        return None
+
+    async def file_allowance(self, *, organization_id: uuid.UUID, actor_user_id: uuid.UUID) -> FileAllowance | None:
         return None
 
     async def hold(self, *, organization_id: uuid.UUID, amount: Decimal) -> None:
