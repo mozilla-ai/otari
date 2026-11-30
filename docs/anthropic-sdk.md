@@ -69,7 +69,8 @@ Name the model the way Otari's catalog does, not the way Anthropic does:
 - `anthropic/claude-sonnet-4-6`, the catalog id, lets Otari pick the provider
   serving it, such as Bedrock or Vertex AI where your organization has a key for
   one.
-- A bare name such as `claude-sonnet-4-6` is read as the catalog id.
+- A bare name such as `claude-sonnet-4-6` is read as the catalog id, unless
+  your workspace has an alias of the same name, which wins.
 - A non-Claude model, such as `z-ai/glm-5.3`, works through the same Messages
   API, though it may not support Anthropic-specific features such as extended
   thinking or prompt caching.
@@ -111,11 +112,15 @@ default. Otari works with that rule:
 
 - A `5xx` that resending cannot fix, such as a provider account out of credit,
   carries `x-should-retry: false`, so the SDK stops after one attempt.
-- A request the provider or Otari refused is not billed, so retrying it costs
-  nothing extra.
+- A request the provider or Otari refused is not billed, except for the rounds
+  of a gateway tool loop the provider already answered. A retry runs those
+  rounds again and bills them again.
 - A non-streaming request whose response was lost after it succeeded is billed
   again on a retry, unless both carry the same `Idempotency-Key` header. Otari
-  then replays the stored response instead of calling the provider again.
+  then replays the stored response instead of calling the provider again. That
+  needs the response stored and still kept: a gateway without
+  `OTARI_SECRET_KEY` ignores the header, and a response over 8 MiB or past its
+  retention is not kept.
 
 ```python
 import uuid
@@ -158,9 +163,12 @@ by the message text. See [Error codes](api-reference.md#error-codes).
 
 ## Log Otari's request id
 
-Each Messages response carries an `Otari-Request-ID` header, streaming or not,
-and on its own refusals as well. Log it beside your own records, so a failure or
-a cost can be looked up in Otari by the same id. Read it from the raw response:
+A Messages response carries an `Otari-Request-ID` header, streaming or not,
+and so do Otari's own refusals. A failed authentication, a request body that
+does not validate, and an answer from a proxy in front of the gateway (such as a
+`504` page) carry none. Log the id beside your own records when it is present,
+so a failure or a cost can be looked up in Otari by the same id. Read it from
+the raw response:
 
 ```python
 raw = client.messages.with_raw_response.create(
