@@ -116,6 +116,7 @@ _SETTING_NAMES = frozenset(
         "mcp_server_enabled",
         "model_cache_ttl_seconds",
         "model_capabilities",
+        "model_end_user_fields",
         "model_discovery",
         "model_discovery_negative_ttl_seconds",
         "model_discovery_timeout_seconds",
