@@ -289,6 +289,10 @@ class HostedProviderModel(Base):
     has switched it off, ``unavailable`` since its provider refused to serve it
     on the deployment's credential. ``serves_unpriced`` marks a row switched on without a
     rate on purpose, so a refresh does not hold it for one.
+
+    ``delisted_since`` is when a refresh first found the provider's listing without the
+    model, and ``delisted_misses`` how many listings in a row have lacked it since. Both
+    are cleared by the first listing that names the model again.
     """
 
     __tablename__ = "hosted_provider_models"
@@ -300,6 +304,8 @@ class HostedProviderModel(Base):
     enabled: Mapped[bool] = mapped_column(default=True)
     disabled_reason: Mapped[HostedModelDisabledReason | None] = mapped_column(String(16), default=None)
     serves_unpriced: Mapped[bool] = mapped_column(default=False, server_default=false())
+    delisted_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    delisted_misses: Mapped[int] = mapped_column(default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None, onupdate=lambda: datetime.now(UTC)

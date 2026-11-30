@@ -298,6 +298,10 @@ async def list_hosted_models(
         str | None,
         Query(max_length=128, description="Only models made by this vendor, `Other` for those nothing names one for"),
     ] = None,
+    delisted: Annotated[
+        bool | None,
+        Query(description="Only models the provider no longer lists (`true`) or only models it still lists (`false`)"),
+    ] = None,
 ) -> HostedModelsPublic:
     """List the models offered on one provider, with the price each currently serves at.
 
@@ -305,7 +309,14 @@ async def list_hosted_models(
     across the whole provider, whatever the list was narrowed to, with the vendor's own switch.
     """
     return await service.list_models(
-        provider, skip=skip, limit=limit, model_type=model_type, search=search, enabled=enabled, vendor=vendor
+        provider,
+        skip=skip,
+        limit=limit,
+        model_type=model_type,
+        search=search,
+        enabled=enabled,
+        vendor=vendor,
+        delisted=delisted,
     )
 
 
@@ -368,8 +379,9 @@ async def refresh_hosted_models(
 ) -> HostedModelsRefreshPublic:
     """Ask the provider again and offer whatever is newly listed.
 
-    Nothing already offered is removed, even when the provider no longer lists
-    it. New models follow the offer rule, seeded with the community default
+    Nothing already offered is removed. A model the provider no longer lists
+    is flagged as delisted, and the flag clears when the provider lists it
+    again. New models follow the offer rule, seeded with the community default
     price and off when nothing prices them. A seeded price nobody changed moves
     with the default. An offered model whose stored price has since been
     deleted is seeded again, or switched off where the default does not price

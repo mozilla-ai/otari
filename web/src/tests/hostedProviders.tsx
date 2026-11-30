@@ -187,6 +187,7 @@ export function vendorFacets(
       unavailable: members.filter(
         (model) => model.disabled_reason === "unavailable",
       ).length,
+      delisted: members.filter((model) => model.delisted_since).length,
       custom_differs: members.filter((model) => model.default_rates).length,
     }
   })

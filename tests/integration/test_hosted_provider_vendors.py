@@ -152,6 +152,7 @@ def test_each_model_names_its_vendor_and_each_vendor_is_counted(
         "serving": 2,
         "unpriced": 0,
         "unavailable": 0,
+        "delisted": 0,
         "custom_differs": 0,
     }
     assert vendors["black-forest-labs"]["unpriced"] == 1
@@ -236,6 +237,7 @@ def test_a_switch_stored_under_a_name_no_model_goes_by_is_listed_and_can_be_clea
         "serving": 0,
         "unpriced": 0,
         "unavailable": 0,
+        "delisted": 0,
         "custom_differs": 0,
     }
     assert cleared["enabled"] is True
