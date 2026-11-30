@@ -30,6 +30,7 @@ export function TextArea({
   description,
   isRequired,
   isDisabled,
+  isReadOnly,
   isInvalid,
   errorMessage,
   shouldReserveMessage,
@@ -44,6 +45,8 @@ export function TextArea({
   description?: ReactNode
   isRequired?: boolean
   isDisabled?: boolean
+  /** Shown in full and selectable, but not editable: text the reader may not change. */
+  isReadOnly?: boolean
   isInvalid?: boolean
   errorMessage?: string
   shouldReserveMessage?: boolean
@@ -55,6 +58,7 @@ export function TextArea({
       onChange={onChange}
       isRequired={isRequired}
       isDisabled={isDisabled}
+      isReadOnly={isReadOnly}
       isInvalid={isInvalid}
       className={`flex flex-col gap-1 ${className}`}
     >
