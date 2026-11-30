@@ -5,8 +5,10 @@ with ``formats`` always ``["markdown"]``, since the Markdown is the text. ``None
 counts as not passed. ``parsers`` is ``[{"type": "pdf", "maxPages": 100}, "image"]``
 unless passed: Firecrawl's own default, ``["pdf", "image"]``, parses every page of
 a PDF at 1 Firecrawl credit each with no ceiling, while the cap still returns
-the text of the first 100 pages. ``parsers`` is operator-only so a request
-cannot lift that cost ceiling. Firecrawl has no length cap, so ``max_chars``
+the text of the first 100 pages. ``parsers`` is marked operator-only, so a host
+that enforces that metadata keeps the ceiling to trusted configuration; the
+library itself forwards whatever its caller passes. Firecrawl has no length cap,
+so ``max_chars``
 cuts the text. Firecrawl renders a page's scripts
 in a browser when the page needs them
 (https://docs.firecrawl.dev/features/scrape: "js-rendered sites").
@@ -170,8 +172,8 @@ class FirecrawlProvider(AnyFetch):
                 description=(
                     "How PDFs and images are read. A PDF adds 1 Firecrawl credit per page parsed, so the default "
                     "parses the first 100 pages; a higher maxPages, or a pdf parser without one, reads and bills "
-                    "more. A list turns off the parsers it leaves out. Only the operator sets it, since it sets "
-                    "the cost of a PDF."
+                    "more. A list turns off the parsers it leaves out. A host that enforces operator-only "
+                    "metadata lets only trusted configuration set it, since it sets the cost of a PDF."
                 ),
             ),
         ],
