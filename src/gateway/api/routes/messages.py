@@ -211,14 +211,8 @@ def _dispatched_natively(kwargs: dict[str, Any]) -> bool:
 
 
 def _user_fields(kwargs: dict[str, Any], identifier: str) -> dict[str, Any]:
-    raw_model = kwargs.get("model")
-    implementation, _, _ = str(raw_model).partition(":")
-    return messages_user_fields(
-        implementation,
-        identifier,
-        native=_dispatched_natively(kwargs),
-        model=raw_model if isinstance(raw_model, str) else None,
-    )
+    implementation, _, _ = str(kwargs.get("model")).partition(":")
+    return messages_user_fields(implementation, identifier, native=_dispatched_natively(kwargs))
 
 
 def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:

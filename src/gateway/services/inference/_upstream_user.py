@@ -51,34 +51,6 @@ _BEDROCK_METADATA_KEY = "otari_user"
 _GEMINI_LABEL_KEY = "safety_identifier"
 _GEMINI_LABEL_VALUE_MAX = 63
 
-_OPENAI_NATIVE_PREFIXES = (
-    "gpt",
-    "chatgpt",
-    "codex",
-    "o1",
-    "o2",
-    "o3",
-    "o4",
-    "text-embedding",
-    "dall-e",
-    "whisper",
-    "sora",
-    "computer-use",
-    "model-router",
-    "ft:gpt",
-)
-
-
-def is_openai_native_model(model: str | None) -> bool:
-    """True when ``model`` names one of OpenAI's own model families."""
-    if not model:
-        return False
-    lower = model.strip().lower()
-    if lower.startswith("ft:gpt"):
-        return True
-    name = lower.rpartition(":")[2].rpartition("/")[2]
-    return bool(name) and name.startswith(_OPENAI_NATIVE_PREFIXES)
-
 
 def upstream_user_identifier(workspace_id: str, user_id: str | None, key: str | None, *, tag: str | None = None) -> str:
     """The identifier for ``user_id`` within ``workspace_id``, or for a ``tag`` of that user's own.
@@ -146,9 +118,7 @@ def with_upstream_user(
     return out
 
 
-def chat_user_fields(
-    provider: LLMProvider | str | None, identifier: str, *, model: str | None = None
-) -> dict[str, Any]:
+def chat_user_fields(provider: LLMProvider | str | None, identifier: str) -> dict[str, Any]:
     """The chat-completion keyword arguments that carry ``identifier`` to ``provider``."""
     try:
         resolved = LLMProvider(provider) if provider is not None else None
@@ -157,8 +127,6 @@ def chat_user_fields(
     if resolved in _USER_FIELD:
         return {"user": identifier}
     if resolved in _SAFETY_IDENTIFIER_FIELD:
-        if resolved is LLMProvider.AZUREOPENAI and not is_openai_native_model(model):
-            return {"user": identifier}
         return {"safety_identifier": identifier}
     if resolved in _METADATA_USER_ID:
         return {"metadata": {"user_id": identifier}}
@@ -170,9 +138,7 @@ def chat_user_fields(
     return {}
 
 
-def messages_user_fields(
-    provider: LLMProvider | str | None, identifier: str, *, native: bool, model: str | None = None
-) -> dict[str, Any]:
+def messages_user_fields(provider: LLMProvider | str | None, identifier: str, *, native: bool) -> dict[str, Any]:
     """The Messages keyword arguments that carry ``identifier`` to ``provider``.
 
     ``native`` says the call's model is served by a Messages API of its own.
@@ -182,4 +148,4 @@ def messages_user_fields(
     """
     if native:
         return {"metadata": {"user_id": identifier}}
-    return chat_user_fields(provider, identifier, model=model)
+    return chat_user_fields(provider, identifier)

@@ -382,14 +382,7 @@ def _completion_kwargs(kwargs: dict[str, Any], provider: str) -> dict[str, Any]:
         else:
             del out["extra_body"]
     if isinstance(identifier := kwargs.get("safety_identifier"), str):
-        raw_model = kwargs.get("model")
-        out.update(
-            chat_user_fields(
-                kwargs["provider"],
-                identifier,
-                model=raw_model if isinstance(raw_model, str) else None,
-            )
-        )
+        out.update(chat_user_fields(kwargs["provider"], identifier))
     out["provider"] = kwargs["provider"]
     out["model"] = kwargs["model"]
     out["messages"] = _messages(kwargs.get("input_data"), kwargs.get("instructions"), provider)

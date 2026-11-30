@@ -455,9 +455,8 @@ class _ChatAdapter:
 
 
 def _user_fields(kwargs: dict[str, Any], identifier: str) -> dict[str, Any]:
-    raw_model = kwargs.get("model")
-    implementation, _, _ = str(raw_model or "").partition(":")
-    return chat_user_fields(implementation, identifier, model=raw_model if isinstance(raw_model, str) else None)
+    implementation, _, _ = str(kwargs.get("model", "")).partition(":")
+    return chat_user_fields(implementation, identifier)
 
 
 def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:
