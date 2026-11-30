@@ -147,6 +147,8 @@ _UNGATED_ROUTERS: dict[str, str] = {
     "decisions.router": _DATA_PLANE,
     "fetch.router": _DATA_PLANE,
     "files.router": _DATA_PLANE,
+    "file_tree.mcp_router": _DATA_PLANE,
+    "file_tree.router": _DATA_PLANE,
     "images.router": _DATA_PLANE,
     "mcp.router": _DATA_PLANE,
     "mcp_connections.callback_router": (

@@ -26,7 +26,7 @@ from sqlmodel import col
 
 from gateway.core.config import GatewayConfig
 from gateway.exceptions import TenancyConflictError, TenancyForbiddenError
-from gateway.exceptions.organizations_exceptions import WorkspaceNotFoundError
+from gateway.exceptions.organizations_exceptions import NotAuthorizedError, WorkspaceNotFoundError
 from gateway.exceptions.tools_exceptions import SearchToolMisconfiguredError
 from gateway.models.playground import (
     MAX_FAVORITE_MODELS,
@@ -57,7 +57,7 @@ from gateway.repositories.tenancy import WorkspaceRepository
 from gateway.repositories.users_repository import get_or_create_attribution_user
 from gateway.services.model_access import resolve_request_mcp_access
 from gateway.services.tenancy import OrganizationService
-from gateway.services.tenancy.authorization import resolve_workspace_in_organization
+from gateway.services.tenancy.authorization import has_workspace_management_access, resolve_workspace_in_organization
 from gateway.services.tools import (
     McpSignedInServers,
     McpWorkspaceServers,
@@ -192,6 +192,36 @@ async def resolve_playground_principal(
         workspace_id=resolved_workspace_id,
         allowed_models=owner.allowed_models,
     )
+
+
+async def session_files_writable(
+    db: AsyncSession,
+    *,
+    identity: TenancyUser,
+    workspace_id: uuid.UUID,
+    shared: bool,
+) -> bool:
+    """Whether a session may change a file tree in ``workspace_id``, already proved to be the caller's.
+
+    Their own tree takes what a completion takes, no viewer role here or in the
+    organization. The workspace's shared tree takes an owner or admin of either.
+    """
+    organizations = OrganizationService(db, membership_listener=None)
+    organization = await organizations.get_active_organization_for_user(identity)
+    workspace = await resolve_workspace_in_organization(
+        db, user=identity, workspace_id=workspace_id, organization=organization, organizations=organizations
+    )
+    if shared:
+        return await has_workspace_management_access(
+            db, user=identity, workspace=workspace, organizations=organizations
+        )
+    try:
+        await organizations.require_workspace_contributor_access(
+            user=identity, organization_id=organization.id, workspace_id=workspace.id
+        )
+    except NotAuthorizedError:
+        return False
+    return True
 
 
 # ==============================================================================

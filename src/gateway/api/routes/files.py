@@ -26,7 +26,6 @@ The Anthropic flavor is its GA shape only, so a request for the Files API beta i
 import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, Literal
-from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
@@ -40,7 +39,7 @@ from gateway.api.deps import (
     verify_api_key_or_master_key_for_upload,
 )
 from gateway.api.key_scopes import key_scope
-from gateway.api.routes._helpers import USER_MISMATCH_END_USER_DETAIL, bounded_body
+from gateway.api.routes._helpers import USER_MISMATCH_END_USER_DETAIL, attachment_disposition, bounded_body
 from gateway.api.routes._request_body import MULTIPART_OVERHEAD_BYTES, form_field
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import USER_MISMATCH, error_headers
@@ -221,22 +220,6 @@ async def _upload_chunks(file: UploadFile) -> AsyncIterator[bytes]:
     """Read the upload off the request a chunk at a time, so it is never held whole."""
     while chunk := await file.read(_READ_CHUNK_BYTES):
         yield chunk
-
-
-def _content_disposition(filename: str) -> str:
-    """Build a Content-Disposition header value that is safe from injection.
-
-    ``filename`` is user-controlled (set at upload), so interpolating it raw
-    would allow CRLF/quote header injection. We emit an ASCII-sanitized
-    ``filename`` for legacy clients plus an RFC 5987 percent-encoded
-    ``filename*`` for the real (possibly non-ASCII) name.
-    """
-    ascii_name = (
-        "".join(c for c in filename if c.isprintable() and c not in '"\\').encode("ascii", "ignore").decode("ascii")
-    )
-    ascii_name = ascii_name.strip() or "download"
-    encoded = quote(filename, safe="")
-    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"
 
 
 @router.post(
@@ -420,7 +403,7 @@ async def get_file_content(
     return StreamingResponse(
         content.chunks,
         media_type=content.mime_type,
-        headers={"Content-Disposition": _content_disposition(content.filename)},
+        headers={"Content-Disposition": attachment_disposition(content.filename)},
     )
 
 

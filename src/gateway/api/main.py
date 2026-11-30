@@ -29,6 +29,7 @@ from gateway.api.routes import (
     embeddings,
     end_users,
     fetch,
+    file_tree,
     files,
     health,
     hook_guardrails,
@@ -157,6 +158,9 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     rerank.router,
     moderations.router,
     files.router,
+    file_tree.router,
+    file_tree.mcp_router,
+    file_tree.session_router,
     decisions.router,
     # One decision call, billed here like a decisions call. Open to any key,
     # since the harness dispatches the subagent to its own provider.

@@ -22,7 +22,8 @@ class FileObject(Base):
     the ``storage_ref`` that store minted for them, which is allocated before
     the bytes are written so a partial write is always named by a row.
     ``pending_since`` is set while those bytes are still owed. Files are scoped to
-    ``user_id`` for tenant isolation and soft-deleted via ``deleted_at``.
+    ``user_id`` for tenant isolation (unset for a workspace's shared files) and
+    soft-deleted via ``deleted_at``.
     ``workspace_id`` is a second, independent axis: it says which workspace the
     upload was made in, so a key confined to one workspace never reaches
     another's files even when the same user holds keys in both.
@@ -49,12 +50,38 @@ class FileObject(Base):
             postgresql_where=text("pending_since IS NOT NULL"),
             sqlite_where=text("pending_since IS NOT NULL"),
         ),
+        # One served file per path in a user's workspace. Pending and deleted
+        # rows are left out, so a rewrite can land before the old version goes.
+        Index(
+            "uq_file_objects_served_path",
+            "user_id",
+            "workspace_id",
+            "path",
+            unique=True,
+            postgresql_where=text("path IS NOT NULL AND pending_since IS NULL AND deleted_at IS NULL"),
+            sqlite_where=text("path IS NOT NULL AND pending_since IS NULL AND deleted_at IS NULL"),
+        ),
+        # The same for a workspace's shared tree, whose rows have no owner and
+        # so are never equal to one another under the index above.
+        Index(
+            "uq_file_objects_served_shared_path",
+            "workspace_id",
+            "path",
+            unique=True,
+            postgresql_where=text(
+                "user_id IS NULL AND path IS NOT NULL AND pending_since IS NULL AND deleted_at IS NULL"
+            ),
+            sqlite_where=text("user_id IS NULL AND path IS NOT NULL AND pending_since IS NULL AND deleted_at IS NULL"),
+        ),
+        # A shared file is reached only by its path.
+        CheckConstraint("user_id IS NOT NULL OR path IS NOT NULL", name="ck_file_objects_shared_has_path"),
     )
 
     id: Mapped[str] = mapped_column(primary_key=True, default=new_file_id)
-    # Always set to the authenticated user; non-null enforces the user-scoping
-    # contract at the schema level. CASCADE removes a user's files on delete.
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), index=True)
+    # The owner, or None for a file in its workspace's shared tree, which every
+    # member reads. An ID-addressed read always names an owner, so a shared file
+    # is never reached through the Files API. CASCADE removes a user's files on delete.
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), index=True)
     # The workspace this row belongs to; see `APIKey.workspace_id` for why it is
     # NOT NULL and RESTRICT rather than nullable and cascading. Existing rows were
     # backfilled onto the deployment's default workspace, which is also where a
@@ -63,6 +90,12 @@ class FileObject(Base):
         Uuid, ForeignKey("workspace.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     filename: Mapped[str] = mapped_column()
+    # Where the file sits in its owner's tree, such as ``skills/review/SKILL.md``.
+    # None for a file addressed only by its ID.
+    path: Mapped[str | None] = mapped_column(nullable=True, default=None)
+    # When the path was first written, carried from version to version, since
+    # a rewrite is a new row. Unset on a path's first version and on an upload.
+    path_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     mime_type: Mapped[str] = mapped_column()
     bytes: Mapped[int] = mapped_column()
     purpose: Mapped[str] = mapped_column(default="user_data")
