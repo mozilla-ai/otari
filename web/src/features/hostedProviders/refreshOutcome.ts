@@ -16,6 +16,19 @@ function orphanedRosters(result: HostedCatalogRefresh): string | undefined {
   return orphaned.join(", ")
 }
 
+/** What a listing left out: how many offered models, and how many of them were switched off for it. */
+function delistedOutcome(
+  delisted: string[],
+  switchedOff: string[],
+  subject = "The provider no longer lists",
+): string | undefined {
+  if (delisted.length === 0) return undefined
+  const missing = `${subject} ${plural(delisted.length, "model", "models")}.`
+  return switchedOff.length > 0
+    ? `${missing} Switched off ${switchedOff.length} after three refreshes without ${switchedOff.length === 1 ? "it" : "them"}.`
+    : missing
+}
+
 /**
  * One sentence for what a refresh did. A refusal comes back in the body rather
  * than thrown, so it is worded here too.
@@ -29,6 +42,7 @@ export function refreshOutcome(result: HostedModelsRefresh): string {
     result.repriced.length > 0
       ? `Moved ${plural(result.repriced.length, "default price", "default prices")} to today's rate.`
       : undefined,
+    delistedOutcome(result.delisted ?? [], result.switched_off ?? []),
   ].filter((part) => part !== undefined)
   return parts.length > 0 ? parts.join(" ") : "The provider lists nothing new."
 }
@@ -54,6 +68,11 @@ export function catalogRefreshOutcome(result: HostedCatalogRefresh): string {
     repriced > 0
       ? `Moved ${plural(repriced, "default price", "default prices")} to today's rate.`
       : undefined,
+    delistedOutcome(
+      result.providers.flatMap((provider) => provider.delisted ?? []),
+      result.providers.flatMap((provider) => provider.switched_off ?? []),
+      "Providers no longer list",
+    ),
     result.removed_count > 0
       ? `Removed ${plural(result.removed_count, "model", "models")} nothing here serves.`
       : undefined,

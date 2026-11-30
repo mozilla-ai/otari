@@ -469,6 +469,7 @@ export type SwitchHostedVendorModelsRequest = Defaulted<
   "only_unpriced"
 >
 export type HostedVendorModelsSwitch = Schemas["HostedVendorModelsSwitchPublic"]
+export type HostedDelistedRemove = Schemas["HostedDelistedRemovePublic"]
 export type HostedPriceResetRequest = Defaulted<
   Schemas["HostedPriceResetRequest"],
   "dry_run"
