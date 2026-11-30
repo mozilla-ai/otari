@@ -66,7 +66,7 @@ def test_metadata() -> None:
     assert (metadata.query_in_url, metadata.key_in_url, metadata.reports_cost) == (False, False, False)
     assert metadata.max_results == MAX_RESULTS == 100
     assert not any(option.cost_tier for option in metadata.options)
-    assert not any(option.operator_only for option in metadata.options)
+    assert [option.name for option in metadata.options if option.operator_only] == ["scrapeOptions"]
     names = {option.name for option in metadata.options}
     # The query, the count, the origin and the sources the envelope cannot read are not options.
     assert not names & {"query", "limit", "origin", "integration", "sources"}

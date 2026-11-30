@@ -82,13 +82,17 @@ certain, as otari's domain policy, checks the results itself.
    CI runs them weekly and on every pull request that changes either library.
 4. **Try it from the CLI** against the real account, and note anything surprising. Check that
    `--describe <name>` prints the metadata and options as the documentation gives them.
-5. **In the gateway**, nothing in code, since the catalog routes and the settings validation read
-   the libraries' metadata. Add the provider's pricing note to `docs/tools.md`, under "Search
-   providers" or "Fetch providers", and a compose or `.env.example` line where a key is expected.
-   Then smoke-test it on a local gateway: a direct search and an in-loop search or fetch on an
-   instance, the price each bills (the instance's `price_per_call`) and a refused key. When the
-   provider's name is also an any-llm provider's, configure that provider's models too, and
-   check that the tool's price and access stay apart from the models'.
+5. **In the gateway**, the catalog routes and settings validation read the libraries' metadata.
+   Review each native option against the provider's pricing and add the ones a tenant may set on a
+   deployment-paid tool to `services/tools/_web_search/_tenant_options.py`. An unlisted option is
+   refused when the provider reports no cost; an option that only the deployment may set for a
+   reason other than cost stays out and takes `operator_only` in the library instead. Add the
+   provider's pricing note to `docs/tools.md`, under "Search providers" or "Fetch providers", and
+   a compose or `.env.example` line where a key is expected. Then smoke-test it on a local gateway:
+   a direct search and an in-loop search or fetch on an instance, the price each bills (the
+   instance's `price_per_call`), a safe option and a refused key. When the provider's name is also
+   an any-llm provider's, configure that provider's models too, and check that the tool's price and
+   access stay apart from the models'.
 6. **Update the learnings** below with what the provider taught, and this procedure if a step
    changed.
 
@@ -619,7 +623,8 @@ The first fetch provider that reports where it found the page.
   `[{"type": "pdf", "maxPages": 100}, "image"]` unless passed: Firecrawl's own default with a
   ceiling, since `parsers: []`, the cheapest, returns a PDF as base64 with no text. 100 is the page
   limit Otari's own fetch applies to a PDF. Keep `"image"` in the list: a list turns off the
-  parsers it leaves out.
+  parsers it leaves out. `parsers` is `operator_only`, since a safe default does not stop a request
+  from replacing it and lifting the cost ceiling.
 - An SDK can tag every call with its own name: firecrawl-py sends `origin: python-sdk@<version>`.
   The adapters send neither `origin` nor Firecrawl's `integration` field, so the request body holds
   only what the search or the scrape needs.
@@ -628,7 +633,7 @@ The first fetch provider that reports where it found the page.
   `origin`, so Firecrawl applies its own defaults (10 results, 60 seconds). The adapter sends
   `limit` only for `max_results` and cuts the hits to 10 otherwise.
 - An option that holds other options can carry a charge per page: `scrapeOptions` scrapes every
-  result at 1 credit each, plus whatever its own options cost. Its
+  result at 1 credit each, plus whatever its own options cost, so it is `operator_only`. Its
   `formats` always include `markdown`, and missing or empty `formats` become `["markdown"]`, since
   Firecrawl scrapes nothing without one.
 - A flag the envelope trusts is required: an answer without `success` raises
