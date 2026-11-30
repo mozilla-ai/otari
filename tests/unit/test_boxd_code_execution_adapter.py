@@ -257,8 +257,9 @@ async def test_a_session_is_one_isolated_machine_deleted_on_exit(monkeypatch: py
     # The code is untrusted, so the machine never joins the org's network.
     assert cloud.created_with["isolated"] is True
     assert cloud.created_with["labels"] == {"otari": "code-execution"}
-    # The deletion timer is the whole lease, never one execute's budget.
-    assert cloud.created_with["delete_after"] == 400
+    # Setup has a budget of its own, and the lease takes over once it is done.
+    assert cloud.created_with["delete_after"] == 400 + int(boxd_adapter._SETUP_BUDGET_S)
+    assert ("delete_after", 400) in cloud.calls
     assert cloud.created_with["name"].startswith("otari-sandbox-")
     assert "from_snapshot" not in cloud.created_with
     # The interpreter is in place before the first execute.
@@ -407,7 +408,7 @@ async def test_a_kept_session_is_held_even_when_the_release_cannot_renew_the_tim
         assert session.holds_across_requests
         opened = cloud.now()
         cloud.timer_error = _BoxdError("unavailable")
-    assert cloud.created_with["delete_after"] == 720
+    assert ("delete_after", 720) in cloud.calls
     machine = cloud.machines["m-1"]
     assert machine.delete_at is not None
     assert (machine.delete_at - opened).total_seconds() >= 600
@@ -419,7 +420,9 @@ async def test_a_zero_hold_is_one_second_never_a_cleared_timer(monkeypatch: pyte
     cloud = _Cloud()
     async with _adapter(monkeypatch, cloud).open_session(timeout_s=30, session_ttl_s=0, keep_alive_s=0):
         pass
-    assert cloud.created_with["delete_after"] == 1
+    # Setup gets its own budget, then a zero hold still means one second, never
+    # a cleared timer that would leave the machine forever.
+    assert cloud.created_with["delete_after"] == int(boxd_adapter._SETUP_BUDGET_S)
     assert ("delete_after", 1) in cloud.calls
 
 
@@ -570,6 +573,31 @@ async def test_an_unlistable_workspace_reports_nothing(monkeypatch: pytest.Monke
         cloud.exec_error = None
 
 
+def test_the_listing_walks_past_the_fifth_level_within_a_byte_cap() -> None:
+    deep = b"a/b/c/d/e/report.txt"
+    assert [entry.path for entry in boxd_adapter._parse_listing(b"1 1.0 " + deep + b"\x00")] == [deep.decode()]
+    assert "maxdepth" not in boxd_adapter._FIND_FILES
+
+
+@pytest.mark.asyncio
+async def test_a_listing_over_the_cap_keeps_only_complete_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    cloud = _Cloud()
+    cloud.listing = b"1 1.0 first.txt\x00" + b"9 2.0 incomplete" + b"x" * boxd_adapter._LIST_MAX_BYTES
+    async with _adapter(monkeypatch, cloud).open_session(timeout_s=30, session_ttl_s=120) as session:
+        entries = await session.list_files()
+    assert [(entry.path, entry.modified_at) for entry in entries] == [("first.txt", 1.0)]
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_listing_is_never_held_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    cloud = _Cloud()
+    cloud.listing = b"1 1.0 " + b"n" * 4096 + b".txt\x00"
+    cloud.listing = cloud.listing * (boxd_adapter._LIST_MAX_BYTES // len(cloud.listing) + 2)
+    async with _adapter(monkeypatch, cloud).open_session(timeout_s=30, session_ttl_s=120) as session:
+        entries = await session.list_files()
+    assert len(entries) < len(cloud.listing) // 4096
+
+
 def test_a_listing_skips_what_it_cannot_read() -> None:
     entries = boxd_adapter._parse_listing(b"\x00garbage\x00x 1.0 bad\x005 notatime ok.txt\x00")
     assert [(e.path, e.size_bytes, e.modified_at) for e in entries] == [("ok.txt", 5, None)]
@@ -624,6 +652,14 @@ def test_startup_refuses_boxd_without_the_extra(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(boxd_adapter, "_sdk", missing)
     with pytest.raises(ValueError, match="requires the boxd SDK"):
         verify_code_execution_ready(GatewayConfig(sandbox_provider=SandboxProvider.BOXD))
+
+
+def test_the_default_tool_prompt_does_not_invent_preinstalled_packages() -> None:
+    from gateway.services.sandbox_backend import SandboxBackend
+
+    backend = SandboxBackend(port=boxd_adapter.BoxdCodeExecutionAdapter())
+    assert "numpy" not in backend._purpose_hint
+    assert "packages installed in its environment" in backend._purpose_hint
 
 
 def test_the_interpreter_uploaded_is_this_module() -> None:
@@ -920,7 +956,8 @@ class TestInterpreterServer:
         assert self._run(home, "x + 1")["stdout"] == "42\n"
         result = self._run(home, "import os\nprint('before')\nos.system('echo child')\nprint('after')")
         assert result["stdout"] == "before\nchild\nafter\n"
-        assert self._run(home, "import os\nos.getcwd()")["stdout"] == f"{str(home / 'workspace')!r}\n"
+        expected = (home / "workspace").resolve()
+        assert self._run(home, "import os\nos.getcwd()")["stdout"] == f"{str(expected)!r}\n"
 
     def test_a_client_that_goes_away_does_not_end_the_session(self, home: Path) -> None:
         self._run(home, "kept = 'yes'")

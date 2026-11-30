@@ -218,9 +218,14 @@ const HOSTED_SANDBOX_NAMES = { e2b: "E2B", boxd: "boxd" } as const
 /** Which sandbox runs the code. Chosen at startup, so it is stated, not edited. */
 function SandboxProviderRow({
   provider,
+  needsKey = false,
 }: {
   provider: "protocol" | keyof typeof HOSTED_SANDBOX_NAMES
+  /** A hosted provider with no key is selected, but every lease is refused. */
+  needsKey?: boolean
 }) {
+  const name =
+    provider === "protocol" ? "Self-hosted" : HOSTED_SANDBOX_NAMES[provider]
   return (
     <SettingRow
       label="Provider"
@@ -228,13 +233,13 @@ function SandboxProviderRow({
       help={
         provider === "protocol"
           ? "A sandbox you run. To use E2B instead, set sandbox_provider: e2b and restart."
-          : `${HOSTED_SANDBOX_NAMES[provider]} runs the code. Set with sandbox_provider at startup.`
+          : needsKey
+            ? `${name} is selected but has no key, so every code execution is refused until one is set below.`
+            : `${name} runs the code. Set with sandbox_provider at startup.`
       }
       control={
         <span className="text-caption text-foreground">
-          {provider === "protocol"
-            ? "Self-hosted"
-            : HOSTED_SANDBOX_NAMES[provider]}
+          {needsKey ? `${name} · needs a key` : name}
         </span>
       }
     />
@@ -357,12 +362,21 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
             .filter((field): field is ToolSettingField => Boolean(field))
         const renderField = (field: ToolSettingField) => {
           const copy = copyFor(FIELD_COPY, field)
+          // On boxd the same setting is a snapshot name, not an image reference.
+          const providerCopy =
+            field.key === "sandbox_session_image" && sandboxProvider === "boxd"
+              ? {
+                  ...copy,
+                  help: "The boxd snapshot a sandbox starts from. Blank gives a fresh Ubuntu machine.",
+                  placeholder: "my-snapshot",
+                }
+              : copy
           return (
             <ToolSettingRow
               key={field.key}
               field={field}
-              copy={copy}
-              defaultLabel={copy.defaultLabel}
+              copy={providerCopy}
+              defaultLabel={providerCopy.defaultLabel}
               commit={(key, value) => update.mutateAsync(oneField(key, value))}
               disabled={disabled}
               readOnly={!isOperator}
@@ -460,7 +474,10 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
               const providerRow =
                 service.key === "sandbox" && sandboxProvider ? (
                   <>
-                    <SandboxProviderRow provider={sandboxProvider} />
+                    <SandboxProviderRow
+                      provider={sandboxProvider}
+                      needsKey={hostedSandbox && !sandboxCredential?.source}
+                    />
                     {sandboxCredential ? (
                       <SandboxCredentialRow credential={sandboxCredential} />
                     ) : null}

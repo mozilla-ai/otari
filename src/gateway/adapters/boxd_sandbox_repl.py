@@ -27,13 +27,13 @@ import site
 import socket
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 import traceback
 import types
 from collections.abc import Iterator
-from types import FrameType, TracebackType
-from typing import IO, Any
+from types import FrameType, SimpleNamespace, TracebackType
+from typing import Any
 
 HOME = os.path.dirname(os.path.abspath(__file__))
 SOCKET = os.path.join(HOME, "repl.sock")
@@ -71,31 +71,81 @@ def _user_traceback(exc: BaseException) -> str:
     return "".join(traceback.format_exception(type(exc), exc, tb))
 
 
+def _bounded_capture(reader: socket.socket, limit: int) -> Any:
+    """Drain ``reader`` in the background, keeping only the first ``limit`` bytes.
+
+    The rest is counted and dropped as it arrives, so a program that prints
+    without end cannot fill the machine's disk either. Returns an object with
+    ``limit``, ``read()`` (the kept text and the bytes written) and
+    ``finish()``.
+    """
+    data = bytearray()
+    written = 0
+    settled = False
+
+    def drain() -> None:
+        nonlocal written
+        with reader:
+            try:
+                while chunk := reader.recv(65536):
+                    written += len(chunk)
+                    remaining = limit - len(data)
+                    if remaining > 0:
+                        data.extend(chunk[:remaining])
+            except OSError:
+                # finish() closed the reader to stop a background descendant.
+                pass
+
+    thread = threading.Thread(target=drain, daemon=True)
+    thread.start()
+
+    def settle() -> None:
+        # A program's own output closes the writer, so EOF arrives at once. A
+        # background descendant may still hold it, and must not hang the call.
+        nonlocal settled
+        if settled:
+            return
+        thread.join(timeout=0.2)
+        if thread.is_alive():
+            with contextlib.suppress(OSError):
+                reader.shutdown(socket.SHUT_RD)
+            reader.close()
+            thread.join(timeout=0.2)
+        settled = True
+
+    def read() -> tuple[str, int]:
+        settle()
+        return bytes(data).decode("utf-8", errors="replace"), written
+
+    return SimpleNamespace(limit=limit, read=read, finish=settle)
+
+
 @contextlib.contextmanager
-def _captured(fd: int) -> Iterator[tuple[io.TextIOWrapper, IO[bytes]]]:
-    """Point ``fd`` at a temporary file for the block, so a subprocess's output is caught too."""
-    with tempfile.TemporaryFile() as capture:
-        saved = os.dup(fd)
-        os.dup2(capture.fileno(), fd)
-        stream = io.TextIOWrapper(
-            io.FileIO(fd, "w", closefd=False), encoding="utf-8", errors="replace", write_through=True
-        )
-        try:
-            yield stream, capture
-        finally:
-            stream.flush()
-            os.dup2(saved, fd)
-            os.close(saved)
+def _captured(fd: int) -> Iterator[tuple[io.TextIOWrapper, Any]]:
+    """Point ``fd`` at a bounded pipe for the block, so a subprocess's output is caught too."""
+    reader, writer = socket.socketpair()
+    saved = os.dup(fd)
+    try:
+        os.dup2(writer.fileno(), fd)
+    finally:
+        writer.close()
+    capture = _bounded_capture(reader, OUTPUT_LIMIT_BYTES)
+    stream = io.TextIOWrapper(io.FileIO(fd, "w", closefd=False), encoding="utf-8", errors="replace", write_through=True)
+    try:
+        yield stream, capture
+    finally:
+        stream.flush()
+        os.dup2(saved, fd)
+        os.close(saved)
+        capture.finish()
 
 
-def _read(capture: IO[bytes], name: str) -> tuple[str, str]:
+def _read(capture: Any, name: str) -> tuple[str, str]:
     """The first :data:`OUTPUT_LIMIT_BYTES` of ``capture``, and a note when that was not all of it."""
-    size = capture.seek(0, os.SEEK_END)
-    capture.seek(0)
-    text = capture.read(OUTPUT_LIMIT_BYTES).decode("utf-8", errors="replace")
-    if size <= OUTPUT_LIMIT_BYTES:
+    text, size = capture.read()
+    if size <= capture.limit:
         return text, ""
-    return text, f"The program wrote {size} bytes to {name}; only the first {OUTPUT_LIMIT_BYTES} are kept.\n"
+    return text, f"The program wrote {size} bytes to {name}; only the first {capture.limit} are kept.\n"
 
 
 def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dict[str, Any]:
@@ -112,6 +162,9 @@ def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dic
     _timed_out = False
     return_code = 0
     timeout_reported = False
+    # Kept outside the captures, so the note survives a program that filled
+    # stderr past the limit before its time ran out.
+    timeout_note = ""
     sys.stdout.flush()
     sys.stderr.flush()
     with _captured(1) as (out, out_capture), _captured(2) as (err, err_capture):
@@ -137,7 +190,7 @@ def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dic
                 return_code = 1
         except BaseException as exc:  # noqa: BLE001 - every failure of the program is its result
             if _timed_out:
-                err.write(f"Execution timed out after {int(timeout_s)}s\n")
+                timeout_note = f"Execution timed out after {int(timeout_s)}s\n"
                 return_code = TIMEOUT_EXIT_CODE
                 timeout_reported = True
             else:
@@ -147,13 +200,19 @@ def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dic
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
         if _timed_out and not timeout_reported:
-            err.write(f"Execution timed out after {int(timeout_s)}s\n")
+            timeout_note = f"Execution timed out after {int(timeout_s)}s\n"
             return_code = TIMEOUT_EXIT_CODE
         out.flush()
         err.flush()
-        stdout, stdout_note = _read(out_capture, "stdout")
-        stderr, stderr_note = _read(err_capture, "stderr")
-    return {"stdout": stdout, "stderr": stderr + stdout_note + stderr_note, "return_code": return_code}
+    # Read after the descriptors are restored, or the pipe's writer is still
+    # open and every call waits out the drain timeout.
+    stdout, stdout_note = _read(out_capture, "stdout")
+    stderr, stderr_note = _read(err_capture, "stderr")
+    return {
+        "stdout": stdout,
+        "stderr": timeout_note + stderr + stdout_note + stderr_note,
+        "return_code": return_code,
+    }
 
 
 def _receive(conn: socket.socket) -> bytes:
@@ -189,7 +248,10 @@ def serve() -> None:
     # Bound under a temporary name and renamed, so a client never connects to
     # a socket that is not listening yet.
     server.bind(SOCKET + ".tmp")
-    server.listen(1)
+    # A one-deep accept queue is full as soon as a second client connects, and
+    # macOS answers that with ECONNREFUSED rather than queueing it, which used
+    # to make a client start a second interpreter.
+    server.listen(64)
     os.rename(SOCKET + ".tmp", SOCKET)
     while True:
         conn, _ = server.accept()
@@ -253,6 +315,16 @@ def _connect_or_start() -> tuple[socket.socket, bool]:
         try:
             return _connect(), False
         except OSError:
+            # The path existing means a server is there or starting: a full
+            # accept queue clears as it accepts, so wait rather than replace it.
+            if os.path.exists(SOCKET):
+                deadline = time.monotonic() + _START_WAIT_S
+                while time.monotonic() < deadline:
+                    time.sleep(0.02)
+                    try:
+                        return _connect(), False
+                    except OSError:
+                        continue
             restarted = os.path.exists(_STARTED_MARKER)
             client = _start_server()
             with open(_STARTED_MARKER, "w"):

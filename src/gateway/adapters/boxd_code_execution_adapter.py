@@ -26,6 +26,7 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Mapping
 from contextlib import aclosing, asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -56,14 +57,21 @@ _MACHINE_LABELS = {"otari": "code-execution"}
 _REQUEST_SLACK_S = 30
 # How long a new or woken machine may take before exec answers.
 _READY_TIMEOUT_S = 180.0
-_LIST_DEPTH = 5
+# What a fresh machine may spend starting, resetting a snapshot's interpreter
+# and receiving the interpreter before its lease begins.
+_SETUP_BUDGET_S = _READY_TIMEOUT_S + _REQUEST_SLACK_S
+_LIST_MAX_BYTES = 256 * 1024
 _LIST_TIMEOUT_S = 60
 _TIMEOUT_EXIT_CODE = boxd_sandbox_repl.TIMEOUT_EXIT_CODE
 _RETRY_AFTER_S = "5"
 # The languages a session runs. The machine's own ``python3`` runs Python.
 _LANGUAGES = ("python",)
+# No depth limit: a generated report can sit in a nested output directory, and
+# a depth bound drops it from the artifact diff without saying so. The byte cap
+# is what bounds the listing instead.
 _FIND_FILES = (
-    f"find {WORKSPACE_ROOT} -mindepth 1 -maxdepth {_LIST_DEPTH} -type f -printf '%s %T@ %P\\0' 2>/dev/null; true"
+    f"find {WORKSPACE_ROOT} -mindepth 1 -type f -printf '%s %T@ %P\\0' 2>/dev/null | "
+    f"head -c {_LIST_MAX_BYTES + 1}; true"
 )
 # Killed outright, so code that ignores SIGTERM cannot keep a stuck interpreter
 # alive. The bracket keeps the pattern from matching this command's own shell.
@@ -72,7 +80,9 @@ _FIND_FILES = (
 # this session's.
 _STOP_REPL = (
     f"pkill -KILL -f {shlex.quote('[' + _REPL_PATH[0] + ']' + _REPL_PATH[1:] + ' serve')}; "
-    f"rm -f {_RUNTIME_DIR}/repl.sock; true"
+    # The exit status is the socket's removal, so a stop that could not free it
+    # is reported rather than looking like success.
+    f"rm -f {_RUNTIME_DIR}/repl.sock; test ! -e {_RUNTIME_DIR}/repl.sock"
 )
 _RESET_REPL = f"{_STOP_REPL}; rm -f {_RUNTIME_DIR}/repl.started"
 # Releases still in flight after the request that started them was cancelled.
@@ -101,8 +111,6 @@ class BoxdCodeExecutionAdapter(CodeExecutionPort):
         self._region = region
         self._name_prefix = name_prefix
         self._labels = {**_MACHINE_LABELS, **(labels or {})}
-        # Read once here, so no lease reads a file on the event loop.
-        self._repl = _repl_source()
 
     @property
     def label(self) -> str:
@@ -134,13 +142,18 @@ class BoxdCodeExecutionAdapter(CodeExecutionPort):
             logger.error("No boxd key: set one on the Tools settings page or in BOXD_API_KEY")
             raise SandboxNotReachableError("sandbox provider misconfigured")
         client = sdk.AsyncBoxd(api_key=api_key, region=self._region)
+        # A setup that already made a machine hands the client to its cleanup,
+        # which closes it after the delete. Closing it here would abort that
+        # delete when the request is cancelled a second time.
+        cleanup_owns_client = [False]
         try:
             if resume is not None:
                 machine_id = await self._resume(client, sdk, resume, lifetime_s)
             else:
-                machine_id = await self._create(client, sdk, image, lifetime_s)
+                machine_id = await self._create(client, sdk, image, lifetime_s, cleanup_owns_client)
         except BaseException:
-            await client.close()
+            if not cleanup_owns_client[0]:
+                await client.close()
             raise
         session = _BoxdSession(client, sdk, machine_id, holds_across_requests=keep_alive_s is not None)
         try:
@@ -150,7 +163,10 @@ class BoxdCodeExecutionAdapter(CodeExecutionPort):
             keep = keep_alive_s if session.holds_across_requests else None
             await _shielded(_release_and_close(client, machine_id, keep))
 
-    async def _create(self, client: Any, sdk: Any, image: str | None, lifetime_s: float) -> str:
+    async def _create(
+        self, client: Any, sdk: Any, image: str | None, lifetime_s: float, cleanup_owns_client: list[bool]
+    ) -> str:
+        """A new machine's id. A failed setup sets ``cleanup_owns_client`` before it cleans up."""
         name = f"{self._name_prefix}-{uuid.uuid4().hex[:12]}"
         snapshot: dict[str, str] = {"from_snapshot": image} if image else {}
         try:
@@ -158,7 +174,10 @@ class BoxdCodeExecutionAdapter(CodeExecutionPort):
                 name,
                 isolated=True,
                 labels=self._labels,
-                delete_after=_seconds(lifetime_s),
+                # Readiness, a snapshot's interpreter reset and the upload all
+                # happen before the lease starts, so they get a budget of their
+                # own rather than spending the lease's.
+                delete_after=_seconds(_SETUP_BUDGET_S + lifetime_s),
                 **snapshot,
             )
         except sdk.NotFoundError as exc:
@@ -171,11 +190,15 @@ class BoxdCodeExecutionAdapter(CodeExecutionPort):
                 # A snapshot taken while a session ran restores its interpreter
                 # too, with that session's variables.
                 await client.machines.exec(machine.id, _RESET_REPL, timeout=30)
-            await client.machines.fs.write(machine.id, _REPL_PATH, self._repl)
+            await client.machines.fs.write(machine.id, _REPL_PATH, _REPL_SOURCE)
+            # Setup is done, so the machine owes only the lease it serves next.
+            await client.machines.set_delete_after(machine.id, _seconds(lifetime_s))
         except BaseException as exc:
             # A machine nobody can use is released at once, also when the
-            # request is cancelled while it starts.
-            await _shielded(_release(client, machine.id, None))
+            # request is cancelled while it starts. Its cleanup owns the client
+            # so a second cancellation cannot abort the delete.
+            cleanup_owns_client[0] = True
+            await _shielded(_release_and_close(client, str(machine.id), None))
             if isinstance(exc, Exception):
                 raise _lease_error(sdk, exc, "start") from exc
             raise
@@ -344,11 +367,13 @@ class _BoxdSession(CodeExecutionSession):
 
     async def _stop_interpreter(self) -> None:
         try:
-            await self._client.machines.exec(self._machine_id, _STOP_REPL, timeout=30)
-            self._interpreter_stuck = False
+            result = await self._client.machines.exec(self._machine_id, _STOP_REPL, timeout=30)
+            self._interpreter_stuck = getattr(result, "exit_code", 0) != 0
         except Exception:  # noqa: BLE001 - the next execute stops it first
             self._interpreter_stuck = True
             logger.warning("boxd sandbox %s interpreter could not be stopped", self._machine_id, exc_info=True)
+        if self._interpreter_stuck:
+            logger.warning("boxd sandbox %s interpreter could not be freed", self._machine_id)
 
     async def put_file(self, path: str, data: bytes, *, mime_type: str) -> None:
         del mime_type  # boxd stores bytes; the type travels with the file row, not the sandbox.
@@ -365,7 +390,19 @@ class _BoxdSession(CodeExecutionSession):
         except Exception as exc:  # noqa: BLE001 - an unlistable workspace reports nothing, as over HTTP
             logger.debug("boxd sandbox %s workspace not listable: %s", self._machine_id, exc)
             return []
-        return _parse_listing(bytes(result.stdout))
+        raw = bytes(result.stdout)
+        if len(raw) <= _LIST_MAX_BYTES:
+            return _parse_listing(raw)
+        # The command emits one extra byte to make truncation observable. Parse
+        # only complete NUL-terminated records, never a path cut in half.
+        kept = raw[:_LIST_MAX_BYTES]
+        complete = kept[: kept.rfind(b"\0") + 1] if b"\0" in kept else b""
+        logger.warning(
+            "boxd sandbox %s workspace listing exceeded %d bytes and was truncated",
+            self._machine_id,
+            _LIST_MAX_BYTES,
+        )
+        return _parse_listing(complete)
 
     async def read_file(self, path: str, *, budget_bytes: int) -> AsyncGenerator[bytes, None]:
         absolute = self._absolute(path)
@@ -426,8 +463,14 @@ def _seconds(value: float) -> int:
     return max(1, int(value))
 
 
+@lru_cache(maxsize=1)
 def _repl_source() -> bytes:
     return Path(boxd_sandbox_repl.__file__).read_bytes()
+
+
+# Read when this module is imported, which is startup when boxd is configured,
+# so a lease never touches the filesystem.
+_REPL_SOURCE = _repl_source()
 
 
 def _result_block(*, stdout: str = "", stderr: str = "", return_code: int = 0) -> ResultBlock:

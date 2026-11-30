@@ -224,17 +224,20 @@ async def _held_across_requests(run: _Run, adapter: BoxdCodeExecutionAdapter, cl
     await run.check("released session is gone", released_is_gone)
 
 
-async def _delete_left_behind(client: Any, machines: list[str]) -> None:
+async def _delete_left_behind(client: Any, run: _Run) -> None:
     """Delete any machine this run made that a failed check left in place."""
     from boxd.errors import NotFoundError
 
-    for machine_id in machines:
+    for machine_id in dict.fromkeys(run.machines):
         try:
             await client.machines.delete(machine_id)
         except NotFoundError:
             continue
         except Exception as exc:  # noqa: BLE001 - reported, never in place of the run's own error
-            print(f"could not delete {machine_id}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            # A machine left behind is billable, so it fails the run rather than
+            # letting the last line say every check passed.
+            run.failed += 1
+            print(f"FAIL cleanup {machine_id}: {type(exc).__name__}: {exc}", file=sys.stderr)
             continue
         print(f"deleted {machine_id}, which a failed check left behind")
 
@@ -260,7 +263,7 @@ async def main() -> int:
             await _one_request(run, adapter)
             await _held_across_requests(run, adapter, client)
         finally:
-            await _delete_left_behind(client, run.machines)
+            await _delete_left_behind(client, run)
     print(f"machines: {' '.join(run.machines)}")
     print("all checks passed" if not run.failed else f"{run.failed} check(s) failed")
     return 1 if run.failed else 0
