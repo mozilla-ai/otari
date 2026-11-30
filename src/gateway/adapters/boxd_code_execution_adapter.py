@@ -23,9 +23,9 @@ import json
 import posixpath
 import shlex
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Mapping
 from contextlib import aclosing, asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -101,6 +101,8 @@ class BoxdCodeExecutionAdapter(CodeExecutionPort):
         self._region = region
         self._name_prefix = name_prefix
         self._labels = {**_MACHINE_LABELS, **(labels or {})}
+        # Read once here, so no lease reads a file on the event loop.
+        self._repl = _repl_source()
 
     @property
     def label(self) -> str:
@@ -123,6 +125,9 @@ class BoxdCodeExecutionAdapter(CodeExecutionPort):
         # ``timeout_s`` is one execute's budget; the machine's deletion timer
         # has to cover every execute a request makes and the file work around them.
         del timeout_s
+        # A kept machine's hold is on its timer from the start, so a session
+        # that reports it holds really does, whatever happens at release.
+        lifetime_s = session_ttl_s + keep_alive_s if keep_alive_s is not None else session_ttl_s
         sdk = _sdk()
         api_key = self._api_key() if self._api_key is not None else None
         if not api_key:
@@ -131,9 +136,9 @@ class BoxdCodeExecutionAdapter(CodeExecutionPort):
         client = sdk.AsyncBoxd(api_key=api_key, region=self._region)
         try:
             if resume is not None:
-                machine_id = await self._resume(client, sdk, resume, session_ttl_s)
+                machine_id = await self._resume(client, sdk, resume, lifetime_s)
             else:
-                machine_id = await self._create(client, sdk, image, session_ttl_s)
+                machine_id = await self._create(client, sdk, image, lifetime_s)
         except BaseException:
             await client.close()
             raise
@@ -143,12 +148,9 @@ class BoxdCodeExecutionAdapter(CodeExecutionPort):
         finally:
             # Shielded, so a request cancelled mid-run still releases its machine.
             keep = keep_alive_s if session.holds_across_requests else None
-            task = asyncio.ensure_future(_release_and_close(client, machine_id, keep))
-            _RELEASING.add(task)
-            task.add_done_callback(_RELEASING.discard)
-            await asyncio.shield(task)
+            await _shielded(_release_and_close(client, machine_id, keep))
 
-    async def _create(self, client: Any, sdk: Any, image: str | None, session_ttl_s: float) -> str:
+    async def _create(self, client: Any, sdk: Any, image: str | None, lifetime_s: float) -> str:
         name = f"{self._name_prefix}-{uuid.uuid4().hex[:12]}"
         snapshot: dict[str, str] = {"from_snapshot": image} if image else {}
         try:
@@ -156,7 +158,7 @@ class BoxdCodeExecutionAdapter(CodeExecutionPort):
                 name,
                 isolated=True,
                 labels=self._labels,
-                delete_after=_seconds(session_ttl_s),
+                delete_after=_seconds(lifetime_s),
                 **snapshot,
             )
         except sdk.NotFoundError as exc:
@@ -169,13 +171,17 @@ class BoxdCodeExecutionAdapter(CodeExecutionPort):
                 # A snapshot taken while a session ran restores its interpreter
                 # too, with that session's variables.
                 await client.machines.exec(machine.id, _RESET_REPL, timeout=30)
-            await client.machines.fs.write(machine.id, _REPL_PATH, _repl_source())
-        except Exception as exc:  # noqa: BLE001 - a machine nobody can use is released at once
-            await _release(client, machine.id, None)
-            raise _lease_error(sdk, exc, "start") from exc
+            await client.machines.fs.write(machine.id, _REPL_PATH, self._repl)
+        except BaseException as exc:
+            # A machine nobody can use is released at once, also when the
+            # request is cancelled while it starts.
+            await _shielded(_release(client, machine.id, None))
+            if isinstance(exc, Exception):
+                raise _lease_error(sdk, exc, "start") from exc
+            raise
         return str(machine.id)
 
-    async def _resume(self, client: Any, sdk: Any, machine_id: str, session_ttl_s: float) -> str:
+    async def _resume(self, client: Any, sdk: Any, machine_id: str, lifetime_s: float) -> str:
         try:
             machine = await client.machines.get(machine_id)
         except sdk.NotFoundError as exc:
@@ -187,7 +193,7 @@ class BoxdCodeExecutionAdapter(CodeExecutionPort):
         try:
             # The timer only ever moves later here, so this lease is covered
             # whatever was left of the last one.
-            await _extend_deletion(client, machine, session_ttl_s)
+            delete_at = await _extend_deletion(client, machine_id, getattr(machine, "delete_at", None), lifetime_s)
             if machine.status == "hibernated":
                 await client.machines.wake(machine_id)
             elif machine.status == "stopped":
@@ -196,6 +202,9 @@ class BoxdCodeExecutionAdapter(CodeExecutionPort):
                 await client.machines.resume(machine_id)
             if machine.status != "running":
                 await _wait_until_ready(client, machine_id)
+                # Again once it runs, so the time it took to wake is not taken
+                # from the lease.
+                await _extend_deletion(client, machine_id, delete_at, lifetime_s)
         except sdk.NotFoundError as exc:
             raise SandboxSessionGoneError(f"boxd machine {machine_id} is gone") from exc
         except Exception as exc:  # noqa: BLE001 - mapped onto the port's errors in one place
@@ -216,20 +225,29 @@ async def _release_and_close(client: Any, machine_id: str, keep_alive_s: float |
         await client.close()
 
 
-async def _extend_deletion(client: Any, machine: Any, seconds: float) -> None:
-    """Move the machine's deletion timer to ``seconds`` from now, unless it is already later."""
+async def _shielded(release: Coroutine[Any, Any, None]) -> None:
+    """Run ``release`` to the end even when the request awaiting it is cancelled."""
+    task = asyncio.ensure_future(release)
+    _RELEASING.add(task)
+    task.add_done_callback(_RELEASING.discard)
+    await asyncio.shield(task)
+
+
+async def _extend_deletion(client: Any, machine_id: str, delete_at: Any, seconds: float) -> datetime:
+    """Move the deletion timer to ``seconds`` from now, unless it is already later, and return when it fires."""
     wanted = _seconds(seconds)
-    delete_at = getattr(machine, "delete_at", None)
-    if isinstance(delete_at, datetime) and (delete_at - datetime.now(UTC)).total_seconds() >= wanted:
-        return
-    await client.machines.set_delete_after(machine.id, wanted)
+    now = _now()
+    if isinstance(delete_at, datetime) and (delete_at - now).total_seconds() >= wanted:
+        return delete_at
+    await client.machines.set_delete_after(machine_id, wanted)
+    return now + timedelta(seconds=wanted)
 
 
 async def _release(client: Any, machine_id: str, keep_alive_s: float | None) -> None:
     """Hold the machine for ``keep_alive_s`` on its deletion timer, or delete it now.
 
     Best effort either way: a failure leaves the timer the machine was created
-    or resumed with, which already bounds it.
+    or resumed with, which already covers the hold.
     """
     if keep_alive_s is not None:
         try:
@@ -266,6 +284,9 @@ class _BoxdSession(CodeExecutionSession):
         self._sdk = sdk
         self._machine_id = machine_id
         self._holds = holds_across_requests
+        # Set when a stuck interpreter could not be stopped, so the next
+        # execute stops it before running rather than queueing behind it.
+        self._interpreter_stuck = False
 
     @property
     def session_id(self) -> str:
@@ -294,9 +315,12 @@ class _BoxdSession(CodeExecutionSession):
             return _result_block(stderr="SyntaxError: the program is not valid UTF-8\n", return_code=1)
         program = f"{_RUNTIME_DIR}/cell-{uuid.uuid4().hex}.py"
         command = shlex.join(["python3", _REPL_PATH, "run", program, str(timeout_s)])
+        if self._interpreter_stuck:
+            command = f"{_STOP_REPL}; {command}"
         try:
             await self._client.machines.fs.write(self._machine_id, program, source)
             result = await self._client.machines.exec(self._machine_id, command, timeout=timeout_s + _REQUEST_SLACK_S)
+            self._interpreter_stuck = False
         except self._sdk.BoxdError as exc:
             if _is_exec_timeout(exc):
                 # The interpreter is stuck in code its own timer cannot
@@ -321,7 +345,9 @@ class _BoxdSession(CodeExecutionSession):
     async def _stop_interpreter(self) -> None:
         try:
             await self._client.machines.exec(self._machine_id, _STOP_REPL, timeout=30)
-        except Exception:  # noqa: BLE001 - the next execute replaces it either way
+            self._interpreter_stuck = False
+        except Exception:  # noqa: BLE001 - the next execute stops it first
+            self._interpreter_stuck = True
             logger.warning("boxd sandbox %s interpreter could not be stopped", self._machine_id, exc_info=True)
 
     async def put_file(self, path: str, data: bytes, *, mime_type: str) -> None:
@@ -389,6 +415,10 @@ def _parse_listing(raw: bytes) -> list[SandboxFileEntry]:
             )
         )
     return listed
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
 
 
 def _seconds(value: float) -> int:

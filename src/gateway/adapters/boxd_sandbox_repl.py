@@ -30,6 +30,7 @@ import sys
 import tempfile
 import time
 import traceback
+import types
 from collections.abc import Iterator
 from types import FrameType, TracebackType
 from typing import IO, Any
@@ -45,6 +46,9 @@ RESTARTED = "The interpreter was restarted, so variables from earlier calls are 
 _STARTED_MARKER = os.path.join(HOME, "repl.started")
 _CELL = "<cell>"
 _START_WAIT_S = 10.0
+# The most of each stream a result carries. The rest is dropped in the machine,
+# so a program that prints without end never reaches the gateway whole.
+OUTPUT_LIMIT_BYTES = 1024 * 1024
 
 # Set by the alarm when a program's time is up. The alarm raises
 # KeyboardInterrupt, which ``except Exception`` in the program does not catch,
@@ -84,23 +88,30 @@ def _captured(fd: int) -> Iterator[tuple[io.TextIOWrapper, IO[bytes]]]:
             os.close(saved)
 
 
-def _read(capture: IO[bytes]) -> str:
+def _read(capture: IO[bytes], name: str) -> tuple[str, str]:
+    """The first :data:`OUTPUT_LIMIT_BYTES` of ``capture``, and a note when that was not all of it."""
+    size = capture.seek(0, os.SEEK_END)
     capture.seek(0)
-    return capture.read().decode("utf-8", errors="replace")
+    text = capture.read(OUTPUT_LIMIT_BYTES).decode("utf-8", errors="replace")
+    if size <= OUTPUT_LIMIT_BYTES:
+        return text, ""
+    return text, f"The program wrote {size} bytes to {name}; only the first {OUTPUT_LIMIT_BYTES} are kept.\n"
 
 
 def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dict[str, Any]:
     """Run ``source`` in ``namespace`` and report what it printed and how it ended.
 
     What the program and any process it starts write to stdout and stderr is
-    reported, in the order written. A bare expression on the last line is
-    echoed, as a REPL does. A program that raises is reported with
-    ``return_code`` 1 and its traceback on stderr; one that runs past
-    ``timeout_s`` with 124.
+    reported, in the order written, up to :data:`OUTPUT_LIMIT_BYTES` of each.
+    A bare expression on the last line is echoed, as a REPL does. A program
+    that raises is reported with ``return_code`` 1 and its traceback on
+    stderr; one that runs past ``timeout_s`` with 124, even where it caught
+    the interrupt and ended some other way.
     """
     global _timed_out  # noqa: PLW0603 - reset before each program
     _timed_out = False
     return_code = 0
+    timeout_reported = False
     sys.stdout.flush()
     sys.stderr.flush()
     with _captured(1) as (out, out_capture), _captured(2) as (err, err_capture):
@@ -128,16 +139,21 @@ def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dic
             if _timed_out:
                 err.write(f"Execution timed out after {int(timeout_s)}s\n")
                 return_code = TIMEOUT_EXIT_CODE
+                timeout_reported = True
             else:
                 err.write(_user_traceback(exc))
                 return_code = 1
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
+        if _timed_out and not timeout_reported:
+            err.write(f"Execution timed out after {int(timeout_s)}s\n")
+            return_code = TIMEOUT_EXIT_CODE
         out.flush()
         err.flush()
-        stdout, stderr = _read(out_capture), _read(err_capture)
-    return {"stdout": stdout, "stderr": stderr, "return_code": return_code}
+        stdout, stdout_note = _read(out_capture, "stdout")
+        stderr, stderr_note = _read(err_capture, "stderr")
+    return {"stdout": stdout, "stderr": stderr + stdout_note + stderr_note, "return_code": return_code}
 
 
 def _receive(conn: socket.socket) -> bytes:
@@ -159,7 +175,13 @@ def serve() -> None:
     # same session: the user site is only on the path if it exists at startup.
     os.makedirs(site.getusersitepackages(), exist_ok=True)
     site.addsitedir(site.getusersitepackages())
-    namespace: dict[str, Any] = {"__name__": "__main__", "__builtins__": __builtins__}
+    # The programs' namespace is a module standing in as ``__main__``, so what
+    # one call defines is found by name in the next (``pickle`` looks classes
+    # up there). This file's own globals stay apart from it.
+    main = types.ModuleType("__main__")
+    namespace: dict[str, Any] = main.__dict__
+    namespace["__builtins__"] = __builtins__
+    sys.modules["__main__"] = main
     for stale in (SOCKET, SOCKET + ".tmp"):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(stale)

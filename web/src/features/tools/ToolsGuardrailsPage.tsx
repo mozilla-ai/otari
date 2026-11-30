@@ -73,8 +73,12 @@ const TENANT_UNAVAILABLE = "Not available on this deployment."
 const EXECUTOR_NEEDS_SANDBOX =
   "Takes effect once a sandbox is configured. Until then provider code tools are always forwarded."
 
-// Fields the page shows only for the `protocol` provider.
-const PROTOCOL_ONLY_KEYS = new Set(["sandbox_url", "sandbox_session_image"])
+// Fields a hosted provider does not read, so the page hides them for it.
+const UNREAD_BY_HOSTED_SANDBOX: Record<string, Set<string>> = {
+  e2b: new Set(["sandbox_url", "sandbox_session_image"]),
+  // boxd reads sandbox_session_image as the snapshot a machine starts from.
+  boxd: new Set(["sandbox_url"]),
+}
 
 interface ManagedToolSpec {
   toolId: string
@@ -308,7 +312,11 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
     sandboxProvider !== undefined && sandboxProvider !== "protocol"
   const byKey = new Map(
     (data?.fields ?? [])
-      .filter((field) => !hostedSandbox || !PROTOCOL_ONLY_KEYS.has(field.key))
+      .filter(
+        (field) =>
+          !hostedSandbox ||
+          !UNREAD_BY_HOSTED_SANDBOX[sandboxProvider]?.has(field.key),
+      )
       .map((field) => [field.key, field]),
   )
   const shown = SERVICES.filter((service) => service.key === only)

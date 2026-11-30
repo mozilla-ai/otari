@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -122,6 +123,8 @@ class _Machines:
 
     async def wait_until_ready(self, machine_id: str, *, timeout: float) -> _Machine:
         self._cloud.calls.append(("wait", machine_id))
+        if self._cloud.ready_gate is not None:
+            await self._cloud.ready_gate.wait()
         if self._cloud.ready_error is not None:
             raise self._cloud.ready_error
         machine = self._cloud.machine(machine_id)
@@ -130,6 +133,7 @@ class _Machines:
 
     async def wake(self, machine_id: str) -> None:
         self._cloud.calls.append(("wake", machine_id))
+        self._cloud.clock += timedelta(seconds=self._cloud.wake_s)
 
     async def start(self, machine_id: str) -> None:
         self._cloud.calls.append(("start", machine_id))
@@ -139,7 +143,9 @@ class _Machines:
 
     async def set_delete_after(self, machine_id: str, seconds: int) -> None:
         self._cloud.calls.append(("delete_after", seconds))
-        self._cloud.machine(machine_id).delete_at = datetime.now(UTC) + timedelta(seconds=seconds)
+        if self._cloud.timer_error is not None:
+            raise self._cloud.timer_error
+        self._cloud.machine(machine_id).delete_at = self._cloud.now() + timedelta(seconds=seconds)
 
     async def delete(self, machine_id: str) -> None:
         self._cloud.calls.append(("delete", machine_id))
@@ -153,8 +159,16 @@ class _Machines:
         if command.startswith("find "):
             listing = self._cloud.listing
             return SimpleNamespace(stdout=listing, stderr=b"", exit_code=0)
-        if command.startswith("pkill "):
-            return SimpleNamespace(stdout="", stderr="", exit_code=0)
+        if command.startswith(boxd_adapter._STOP_REPL):
+            # The interpreter is killed, so the next program starts a fresh one.
+            if self._cloud.stop_error is not None:
+                raise self._cloud.stop_error
+            machine.namespace = {"__name__": "__main__"}
+            command = command[len(boxd_adapter._STOP_REPL) :].removeprefix("; ")
+            if not command.startswith("python3 "):
+                return SimpleNamespace(stdout="", stderr="", exit_code=0)
+        if self._cloud.run_error is not None:
+            raise self._cloud.run_error
         argv = shlex.split(command)
         assert argv[:3] == ["python3", boxd_adapter._REPL_PATH, "run"]
         program = machine.tree.pop(argv[3]).decode()
@@ -174,6 +188,14 @@ class _Cloud:
         self.create_error: Exception | None = None
         self.ready_error: Exception | None = None
         self.exec_error: Exception | None = None
+        # Raised by a program's exec alone, and by a stop alone.
+        self.run_error: Exception | None = None
+        self.stop_error: Exception | None = None
+        self.ready_gate: asyncio.Event | None = None
+        self.timer_error: Exception | None = None
+        # The provider's clock, which a wake moves on by ``wake_s``.
+        self.clock = timedelta(0)
+        self.wake_s = 0.0
         self.write_error: Exception | None = None
         self.interpreter_output: str | None = None
         self.listing = b""
@@ -181,6 +203,9 @@ class _Cloud:
         # What a file holds by the time it is read, where it grew after its size was read.
         self.grown: dict[str, bytes] = {}
         self.streams_closed = 0
+
+    def now(self) -> datetime:
+        return datetime.now(UTC) + self.clock
 
     def machine(self, machine_id: str) -> _Machine:
         if machine_id not in self.machines:
@@ -217,6 +242,7 @@ def _adapter(
     monkeypatch: pytest.MonkeyPatch, cloud: _Cloud, key: str | None = "test-boxd-key"
 ) -> boxd_adapter.BoxdCodeExecutionAdapter:
     monkeypatch.setattr(boxd_adapter, "_sdk", cloud.sdk)
+    monkeypatch.setattr(boxd_adapter, "_now", cloud.now)
     return boxd_adapter.BoxdCodeExecutionAdapter(lambda: key, region="nyc")
 
 
@@ -323,11 +349,15 @@ async def test_a_call_the_sdk_gives_up_on_stops_the_interpreter_and_reports_a_ti
 ) -> None:
     cloud = _Cloud()
     async with _adapter(monkeypatch, cloud).open_session(timeout_s=5, session_ttl_s=60) as session:
-        cloud.exec_error = _BoxdError("exec timed out after 35s", code=None)
+        await session.execute("x = 1", language="python", timeout_s=5)
+        cloud.run_error = _BoxdError("exec timed out after 35s", code=None)
         block = await session.execute("while True: pass", language="python", timeout_s=5)
-        cloud.exec_error = None
+        cloud.run_error = None
+        after = await session.execute("x", language="python", timeout_s=5)
     assert block.content.return_code == 124
     assert "timed out after 5s" in block.content.stderr
+    # The stop took the old interpreter, and its variables, with it.
+    assert "NameError" in after.content.stderr
     # The interpreter's start marker stays, so the next call says the variables are gone.
     assert ("exec", boxd_adapter._STOP_REPL) in cloud.calls
     assert "repl.started" not in boxd_adapter._STOP_REPL
@@ -367,6 +397,23 @@ async def test_a_kept_session_is_held_on_the_deletion_timer_not_deleted(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_kept_session_is_held_even_when_the_release_cannot_renew_the_timer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The caller reads holds_across_requests when the lease opens, so the hold
+    # it promises is on the timer from then, not only after the release.
+    cloud = _Cloud()
+    async with _adapter(monkeypatch, cloud).open_session(timeout_s=30, session_ttl_s=120, keep_alive_s=600) as session:
+        assert session.holds_across_requests
+        opened = cloud.now()
+        cloud.timer_error = _BoxdError("unavailable")
+    assert cloud.created_with["delete_after"] == 720
+    machine = cloud.machines["m-1"]
+    assert machine.delete_at is not None
+    assert (machine.delete_at - opened).total_seconds() >= 600
+
+
+@pytest.mark.asyncio
 async def test_a_zero_hold_is_one_second_never_a_cleared_timer(monkeypatch: pytest.MonkeyPatch) -> None:
     # Zero clears a boxd deletion timer, which would leave the machine forever.
     cloud = _Cloud()
@@ -403,14 +450,14 @@ async def test_resume_reconnects_by_id_and_keeps_the_workspace(monkeypatch: pyte
 async def test_resume_never_shortens_the_deletion_timer(monkeypatch: pytest.MonkeyPatch) -> None:
     cloud = _Cloud()
     machine = _Machine("m-kept")
-    machine.delete_at = datetime.now(UTC) + timedelta(seconds=3600)
+    machine.delete_at = datetime.now(UTC) + timedelta(seconds=7200)
     cloud.machines[machine.id] = machine
     async with _adapter(monkeypatch, cloud).open_session(
         timeout_s=30, session_ttl_s=120, resume="m-kept", keep_alive_s=3600
     ):
         pass
     timers = [seconds for verb, seconds in cloud.calls if verb == "delete_after"]
-    # Only the release's hold: the resume found an hour left and left it.
+    # Only the release's hold: the resume found two hours left and left them.
     assert timers == [3600]
 
 
@@ -424,7 +471,8 @@ async def test_resume_lengthens_a_timer_shorter_than_the_lease(monkeypatch: pyte
         timeout_s=30, session_ttl_s=120, resume="m-kept", keep_alive_s=600
     ):
         pass
-    assert [seconds for verb, seconds in cloud.calls if verb == "delete_after"] == [120, 600]
+    # The lease and the hold after it, then the hold alone once released.
+    assert [seconds for verb, seconds in cloud.calls if verb == "delete_after"] == [720, 600]
 
 
 @pytest.mark.parametrize(("status", "verb"), [("hibernated", "wake"), ("stopped", "start"), ("suspended", "resume")])
@@ -627,6 +675,35 @@ class TestInterpreter:
         result = boxd_sandbox_repl.run_program({}, "raise SystemExit('bad input')", 5)
         assert result == {"stdout": "", "stderr": "bad input\n", "return_code": 1}
 
+    def test_a_timeout_the_program_swallows_is_still_a_timeout(self) -> None:
+        result = boxd_sandbox_repl.run_program(
+            {},
+            "def f():\n    try:\n        while True:\n            pass\n    finally:\n        return 'fallback'\nf()",
+            0.2,
+        )
+        assert result["return_code"] == 124
+        assert "timed out" in result["stderr"]
+
+    def test_a_timeout_the_program_turns_into_an_exit_is_still_a_timeout(self) -> None:
+        result = boxd_sandbox_repl.run_program(
+            {}, "try:\n    while True:\n        pass\nexcept KeyboardInterrupt:\n    raise SystemExit(0)", 0.2
+        )
+        assert result["return_code"] == 124
+
+    def test_output_past_the_limit_is_cut_and_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(boxd_sandbox_repl, "OUTPUT_LIMIT_BYTES", 100)
+        result = boxd_sandbox_repl.run_program(
+            {}, "import os, sys\nprint('x' * 500)\nos.system('yes e | head -c 300 >&2')", 5
+        )
+        assert result["stdout"] == "x" * 100
+        assert result["stderr"].startswith("e\n" * 50)
+        assert re.search(r"wrote \d+ bytes to stdout; only the first 100 are kept", result["stderr"])
+        assert re.search(r"wrote \d+ bytes to stderr; only the first 100 are kept", result["stderr"])
+        assert result["return_code"] == 0
+
+    def test_output_within_the_limit_has_no_note(self) -> None:
+        assert boxd_sandbox_repl.run_program({}, "print('ok')", 5) == {"stdout": "ok\n", "stderr": "", "return_code": 0}
+
     def test_stderr_is_kept_apart_from_stdout(self) -> None:
         result = boxd_sandbox_repl.run_program({}, "import sys\nprint('out')\nprint('err', file=sys.stderr)", 5)
         assert (result["stdout"], result["stderr"]) == ("out\n", "err\n")
@@ -716,6 +793,98 @@ def test_the_sdks_own_exec_timeout_is_recognized() -> None:
     assert not boxd_adapter._is_exec_timeout(errors.BoxdError("other", code="unavailable"))
 
 
+@pytest.mark.asyncio
+async def test_resume_does_not_spend_the_lease_on_waking_the_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    cloud = _Cloud()
+    cloud.wake_s = 30
+    machine = _Machine("m-kept", status="hibernated")
+    # Enough for the lease when the resume starts, not once the wake is done.
+    machine.delete_at = cloud.now() + timedelta(seconds=125)
+    cloud.machines[machine.id] = machine
+    async with _adapter(monkeypatch, cloud).open_session(timeout_s=30, session_ttl_s=120, resume="m-kept"):
+        assert machine.delete_at is not None
+        assert (machine.delete_at - cloud.now()).total_seconds() >= 119
+    assert ("delete_after", 120) in cloud.calls
+
+
+@pytest.mark.asyncio
+async def test_a_request_cancelled_while_its_machine_starts_deletes_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    cloud = _Cloud()
+    cloud.ready_gate = asyncio.Event()
+    adapter = _adapter(monkeypatch, cloud)
+
+    async def request() -> None:
+        async with adapter.open_session(timeout_s=30, session_ttl_s=120):
+            pass
+
+    task = asyncio.create_task(request())
+    while ("wait", "m-1") not in cloud.calls:
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.gather(*boxd_adapter._RELEASING)
+    assert ("delete", "m-1") in cloud.calls
+    assert cloud.machines == {}
+    assert cloud.clients[0].closed
+
+
+@pytest.mark.asyncio
+async def test_resume_cancelled_while_waking_never_deletes_the_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    cloud = _Cloud()
+    cloud.ready_gate = asyncio.Event()
+    cloud.machines["m-kept"] = _Machine("m-kept", status="hibernated")
+    adapter = _adapter(monkeypatch, cloud)
+
+    async def request() -> None:
+        async with adapter.open_session(timeout_s=30, session_ttl_s=120, resume="m-kept"):
+            pass
+
+    task = asyncio.create_task(request())
+    while ("wait", "m-kept") not in cloud.calls:
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert "m-kept" in cloud.machines
+
+
+@pytest.mark.asyncio
+async def test_after_a_failed_stop_the_next_execute_stops_the_old_interpreter_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cloud = _Cloud()
+    async with _adapter(monkeypatch, cloud).open_session(timeout_s=5, session_ttl_s=60) as session:
+        await session.execute("x = 1", language="python", timeout_s=5)
+        cloud.run_error = _BoxdError("exec timed out after 35s", code=None)
+        cloud.stop_error = _BoxdError("unavailable")
+        timed_out = await session.execute("while True: pass", language="python", timeout_s=5)
+        cloud.run_error = cloud.stop_error = None
+        after = await session.execute("x", language="python", timeout_s=5)
+        later = await session.execute("y = 2", language="python", timeout_s=5)
+    assert timed_out.content.return_code == 124
+    runs = [command for verb, command in cloud.calls if verb == "exec" and "/cell-" in command]
+    assert runs[-2].startswith(boxd_adapter._STOP_REPL + "; python3 ")
+    assert "NameError" in after.content.stderr
+    # Once a stop got through, executes go straight to the interpreter again.
+    assert runs[-1].startswith("python3 ")
+    assert later.content.return_code == 0
+
+
+@pytest.mark.asyncio
+async def test_a_lease_reads_no_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    cloud = _Cloud()
+    adapter = _adapter(monkeypatch, cloud)
+
+    def read() -> bytes:
+        raise AssertionError("the interpreter source was read during a lease")
+
+    monkeypatch.setattr(boxd_adapter, "_repl_source", read)
+    async with adapter.open_session(timeout_s=30, session_ttl_s=120):
+        pass
+    assert cloud.machines == {}
+
+
 class TestInterpreterServer:
     """The interpreter as the machine runs it: a server process and one client per execute."""
 
@@ -756,10 +925,14 @@ class TestInterpreterServer:
     def test_a_client_that_goes_away_does_not_end_the_session(self, home: Path) -> None:
         self._run(home, "kept = 'yes'")
         program = home / "slow.py"
-        program.write_text("import time\ntime.sleep(1)")
+        started = home / "started"
+        program.write_text(f"import time\nopen({str(started)!r}, 'w').close()\ntime.sleep(1)")
         env = {**os.environ, "OTARI_WORKSPACE": str(home / "workspace"), "HOME": str(home)}
         client = subprocess.Popen([sys.executable, str(home / "repl.py"), "run", str(program), "10"], env=env)
-        subprocess.run(["sleep", "0.3"], check=True)
+        deadline = time.monotonic() + 20
+        while not started.exists():
+            assert time.monotonic() < deadline, "the cell never started"
+            time.sleep(0.02)
         client.kill()
         client.wait()
         subprocess.run(["sleep", "1.2"], check=True)
@@ -784,6 +957,16 @@ class TestInterpreterServer:
         result = self._run(home, "x")
         assert result["stderr"].startswith(boxd_sandbox_repl.RESTARTED)
         assert "NameError" in result["stderr"]
+
+    def test_a_class_from_one_call_pickles_in_the_next(self, home: Path) -> None:
+        self._run(home, "class Point:\n    def __init__(self, x):\n        self.x = x")
+        result = self._run(home, "import pickle\npickle.loads(pickle.dumps(Point(3))).x")
+        assert result == {"stdout": "3\n", "stderr": "", "return_code": 0}
+
+    def test_a_program_cannot_reach_the_interpreters_own_globals(self, home: Path) -> None:
+        assert "NameError" in self._run(home, "run_program")["stderr"]
+        self._run(home, "json = None")
+        assert self._run(home, "1 + 1")["stdout"] == "2\n"
 
     def test_a_stale_socket_from_a_dead_server_does_not_block_a_new_one(self, home: Path) -> None:
         (home / "repl.sock.tmp").write_text("")

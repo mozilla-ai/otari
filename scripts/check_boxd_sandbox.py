@@ -4,13 +4,15 @@
 
 Drives ``BoxdCodeExecutionAdapter`` through what the gateway asks of a session:
 stateful executes, a failing program, a timeout, a child process's output,
-``pip install``, an interpreter the program killed, uploads, the workspace
-listing, a 5 MiB file read back and compared by hash, the output budget, a
-session held across requests and resumed (also after the machine hibernated),
-and a resume of a released session. Each lease creates a machine and the
+``pip install``, output over the limit, a class pickled across calls, an
+interpreter the program killed, uploads, the workspace listing, a 5 MiB file
+read back and compared by hash, the output budget, a session held across
+requests and resumed (also after the machine hibernated), and a resume of a
+released session. Each lease creates a machine and the
 adapter deletes it when the lease ends, as it does in the gateway, so a run
 leaves nothing behind. The key is the one the gateway would use; the machines
-count against that boxd organization.
+count against that boxd organization. A run that fails partway deletes the
+machines it made before it exits.
 """
 
 from __future__ import annotations
@@ -114,6 +116,19 @@ async def _one_request(run: _Run, adapter: BoxdCodeExecutionAdapter) -> None:
             await _stdout(session, "import math\nx = 41")
             return "137, then a fresh interpreter that says so"
 
+        async def large_output() -> str:
+            block = await session.execute("print('x' * (3 * 1024 * 1024))", language="python", timeout_s=30)
+            limit = 1024 * 1024
+            _expect(len(block.content.stdout) == limit, f"stdout of {len(block.content.stdout)} characters")
+            _expect("only the first" in block.content.stderr, f"stderr {block.content.stderr[-300:]!r}")
+            return f"3 MiB printed, {limit} bytes came back with a note"
+
+        async def pickled_class() -> str:
+            await _stdout(session, "class Point:\n    def __init__(self, x):\n        self.x = x")
+            out = await _stdout(session, "import pickle\npickle.loads(pickle.dumps(Point(3))).x")
+            _expect(out == "3\n", f"stdout {out!r}")
+            return "a class from one call pickles in the next"
+
         async def files() -> str:
             await session.put_file("inputs/data.csv", b"a,b\n1,2\n", mime_type="text/csv")
             out = await _stdout(
@@ -156,6 +171,8 @@ async def _one_request(run: _Run, adapter: BoxdCodeExecutionAdapter) -> None:
             ("timeout", timeout),
             ("subprocess output", subprocess_output),
             ("pip install", pip_install),
+            ("large output is cut", large_output),
+            ("class pickles across calls", pickled_class),
             ("interpreter killed and restarted", restarted),
             ("files", files),
             ("5 MiB round trip", big_file),
@@ -186,6 +203,8 @@ async def _held_across_requests(run: _Run, adapter: BoxdCodeExecutionAdapter, cl
             if (await client.machines.get(kept)).status == "hibernated":
                 break
             await asyncio.sleep(2)
+        else:
+            raise AssertionError(f"{kept} did not hibernate within 120s")
         started = time.monotonic()
         async with adapter.open_session(timeout_s=30, session_ttl_s=_TTL_S, resume=kept) as session:
             out = await _stdout(session, "carried, open('note.txt').read()")
@@ -205,6 +224,21 @@ async def _held_across_requests(run: _Run, adapter: BoxdCodeExecutionAdapter, cl
     await run.check("released session is gone", released_is_gone)
 
 
+async def _delete_left_behind(client: Any, machines: list[str]) -> None:
+    """Delete any machine this run made that a failed check left in place."""
+    from boxd.errors import NotFoundError
+
+    for machine_id in machines:
+        try:
+            await client.machines.delete(machine_id)
+        except NotFoundError:
+            continue
+        except Exception as exc:  # noqa: BLE001 - reported, never in place of the run's own error
+            print(f"could not delete {machine_id}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            continue
+        print(f"deleted {machine_id}, which a failed check left behind")
+
+
 async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--region", default=os.environ.get("BOXD_REGION"))
@@ -222,8 +256,11 @@ async def main() -> int:
 
     run = _Run()
     async with AsyncBoxd(api_key=key, region=args.region) as client:
-        await _one_request(run, adapter)
-        await _held_across_requests(run, adapter, client)
+        try:
+            await _one_request(run, adapter)
+            await _held_across_requests(run, adapter, client)
+        finally:
+            await _delete_left_behind(client, run.machines)
     print(f"machines: {' '.join(run.machines)}")
     print("all checks passed" if not run.failed else f"{run.failed} check(s) failed")
     return 1 if run.failed else 0

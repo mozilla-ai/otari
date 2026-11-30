@@ -512,7 +512,9 @@ standard library. The code can install what it needs (`pip install` works, and
 what it prints comes back with the result), or a
 [snapshot](#sandbox-environments) can carry it. Variables and imports persist
 from one call to the next, and files live in
-`/home/boxd/workspace`, the directory the code runs in. A machine is deleted
+`/home/boxd/workspace`, the directory the code runs in. A call returns at most
+the first 1 MiB of its stdout and of its stderr, and says on stderr when it cut
+one. A machine is deleted
 when its request ends, or held on a deletion timer when the request asked to
 keep its container, so one nothing resumes is deleted rather than left running.
 

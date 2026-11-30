@@ -212,7 +212,8 @@ class CodeExecutionPort(Protocol):
 
         ``image`` is the workspace's pinned image or the deployment's, in the
         vocabulary of the published protocol (a container image reference). An
-        adapter whose provider has no such notion, or names its workspaces in a
-        vocabulary of its own, ignores it.
+        adapter whose provider names its workspaces in a vocabulary of its own
+        reads it in that one (an E2B template, a boxd snapshot), and one whose
+        provider has no such notion ignores it.
         """
         ...
