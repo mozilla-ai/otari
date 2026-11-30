@@ -305,3 +305,39 @@ def test_an_unpriced_model_missing_from_three_listings_stays_off_once_it_is_pric
     _refresh(client, hosted)
     priced = _row(client, hosted, "no-price-yet")
     assert (priced["enabled"], priced["disabled_reason"]) == (False, "delisted")
+
+
+def test_removing_the_delisted_models_takes_them_off_the_roster_and_keeps_the_rest(
+    client: TestClient, hosted: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lists(monkeypatch, "gpt-4o")
+    _refresh(client, hosted)
+
+    response = client.post(f"{PATH}/openai/models/remove-delisted", json={}, headers=hosted)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"removed": ["retired"]}
+    assert [row["model"] for row in _listing(client, hosted)["data"]] == ["gpt-4o"]
+    prices = client.get(f"{API_ROOT}/pricing", headers=hosted).json()
+    assert "openai:retired" in str(prices)
+
+
+def test_removing_the_delisted_models_of_one_vendor_leaves_the_other_vendors_alone(
+    client: TestClient, hosted: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lists(monkeypatch, "gpt-4o")
+    _refresh(client, hosted)
+
+    response = client.post(f"{PATH}/openai/models/remove-delisted", json={"vendor": "Nobody"}, headers=hosted)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"removed": []}
+    assert len(_listing(client, hosted)["data"]) == 2
+
+
+def test_removing_the_delisted_models_of_a_provider_that_does_not_exist_is_a_404(
+    client: TestClient, hosted: dict[str, str]
+) -> None:
+    response = client.post(f"{PATH}/nowhere/models/remove-delisted", json={}, headers=hosted)
+
+    assert response.status_code == 404

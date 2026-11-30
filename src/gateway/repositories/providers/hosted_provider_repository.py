@@ -386,6 +386,12 @@ class HostedProviderModelRepository(BaseRepository[HostedProviderModel, Never, N
         await self.db.delete(row)
         await self.db.flush()
 
+    async def delete_rows(self, rows: Sequence[HostedProviderModel]) -> None:
+        """Remove several offered rows in one flush."""
+        for row in rows:
+            await self.db.delete(row)
+        await self.db.flush()
+
     async def delete_for_provider(self, provider: str) -> int:
         """Remove every offered row of one provider, returning how many went.
 

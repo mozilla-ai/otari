@@ -2451,6 +2451,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/hosted-providers/{provider}/models/remove-delisted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Delisted Hosted Models
+         * @description Stop offering every model the provider no longer lists, of one vendor or of all.
+         *
+         *     A model counts once a refresh found the provider's listing without it. Pricing history stays,
+         *     so a model offered again later is priced as it was.
+         */
+        post: operations["hosted-providers-remove_delisted_hosted_models"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hosted-providers/{provider}/models/reset-prices": {
         parameters: {
             query?: never;
@@ -15430,6 +15453,25 @@ export interface components {
              * @description The `digest` of the previewed prices, to apply them; 409 when the pending prices differ. Without it, no price changes.
              */
             digest?: string | null;
+        };
+        /**
+         * HostedDelistedRemovePublic
+         * @description The models a removal of delisted models stopped offering, by name.
+         */
+        HostedDelistedRemovePublic: {
+            /** Removed */
+            removed: string[];
+        };
+        /**
+         * HostedDelistedRemoveRequest
+         * @description Stop offering every model the provider no longer lists, narrowed to ``vendor`` when one is given.
+         * @example {
+         *       "vendor": "Mistral"
+         *     }
+         */
+        HostedDelistedRemoveRequest: {
+            /** Vendor */
+            vendor?: string | null;
         };
         /**
          * HostedModelCreateRequest
@@ -30241,6 +30283,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostedModelsRefreshPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "hosted-providers-remove_delisted_hosted_models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostedDelistedRemoveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedDelistedRemovePublic"];
                 };
             };
             /** @description Validation Error */
