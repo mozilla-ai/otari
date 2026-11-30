@@ -1,4 +1,7 @@
+import "katex/dist/katex.min.css"
 import type { Meta, StoryObj } from "@storybook/react-vite"
+import rehypeKatex from "rehype-katex"
+import remarkMath from "remark-math-extended"
 
 import { Markdown } from "./Markdown"
 
@@ -99,3 +102,17 @@ export const CallerOverride: Story = {
 
 /** The narrow case: the measure is the caller's, so it wraps rather than clipping. */
 export const Narrow: Story = { args: { className: "max-w-[20rem]" } }
+
+/** Callers can extend Markdown syntax and render the resulting nodes. */
+export const WithMath: Story = {
+  args: {
+    className: "max-w-[35rem]",
+    children: String.raw`The roots satisfy \(x^2 = 4\).
+
+\[
+x = \pm 2
+\]`,
+    remarkPlugins: [remarkMath],
+    rehypePlugins: [rehypeKatex],
+  },
+}
