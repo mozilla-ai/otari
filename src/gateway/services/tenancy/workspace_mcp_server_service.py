@@ -1667,12 +1667,6 @@ class WorkspaceMcpServerService:
             raise WorkspaceMcpServerNotFoundError(server_id)
         return views[0]
 
-    async def _get_or_404(self, workspace_id: uuid.UUID, server_id: uuid.UUID) -> WorkspaceMcpServer:
-        server = await self.db.get(WorkspaceMcpServer, server_id)
-        if server is None or server.workspace_id != workspace_id:
-            raise WorkspaceMcpServerNotFoundError(server_id)
-        return server
-
     def _connection_service(self) -> McpConnectionService:
         if self.connections is None:
             raise RuntimeError("WorkspaceMcpServerService was built without the connection service a sign-in needs")
@@ -2371,14 +2365,11 @@ class WorkspaceMcpServerService:
             or server.organization_id != scope.organization_id
         ):
             raise WorkspaceMcpServerNotFoundError(server_id)
-        organization_scope = _Scope(scope.organization_id, None)
         folding = await self._copies_to_fold(
-            organization_scope, server.url, request.fold_server_ids, enabled=server.enabled, promoted=server
+            scope, server.url, request.fold_server_ids, enabled=server.enabled, promoted=server
         )
-        await self._refuse_taken_name(
-            organization_scope, server.name, except_ids=[server.id, *(copy.id for copy in folding)]
-        )
-        await self._refuse_full(organization_scope)
+        await self._refuse_taken_name(scope, server.name, except_ids=[server.id, *(copy.id for copy in folding)])
+        await self._refuse_full(scope)
         server.workspace_id = None
         await self.db.flush()
         # Its id names it in its workspace as a folded copy's old id does, so a request there that skipped it while

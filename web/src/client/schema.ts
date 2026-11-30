@@ -7813,9 +7813,9 @@ export interface paths {
          * Set Sandbox Credential
          * @description Store the key this deployment's hosted sandbox provider leases sandboxes with.
          *
-         *     Wins over the provider's environment variable (``E2B_API_KEY``), on this
-         *     worker at once and on every other within 30 seconds, so a rotated key needs
-         *     no redeploy. Refused for the ``protocol`` provider, which takes no key of
+         *     Wins over the provider's environment variable (``E2B_API_KEY`` or
+         *     ``BOXD_API_KEY``), on this worker at once and on every other within 30
+         *     seconds, so a rotated key needs no redeploy. Refused for the ``protocol`` provider, which takes no key of
          *     its own. Operator-gated.
          */
         put: operations["tool-settings-set_sandbox_credential"];
@@ -22274,7 +22274,7 @@ export interface components {
          *     Values are read without regard to case or surrounding whitespace.
          * @enum {string}
          */
-        SandboxProvider: "protocol" | "e2b";
+        SandboxProvider: "protocol" | "e2b" | "boxd";
         /**
          * SavingsAmounts
          * @description What a group of subagent decisions comes to, in USD.
@@ -23902,7 +23902,7 @@ export interface components {
             fields: components["schemas"]["ToolSettingField"][];
             /** @description The key a hosted sandbox_provider leases with. Null for the protocol provider, which takes none, and for a reader who does not operate the deployment. */
             sandbox_credential?: components["schemas"]["SandboxCredentialPublic"] | null;
-            /** @description What runs generated code: 'protocol' (a sandbox at sandbox_url) or 'e2b'. Set at startup, not editable here. Null for a reader who does not operate the deployment. */
+            /** @description What runs generated code: 'protocol' (a sandbox at sandbox_url), 'e2b' or 'boxd'. Set at startup, not editable here. Null for a reader who does not operate the deployment. */
             sandbox_provider?: components["schemas"]["SandboxProvider"] | null;
         };
         /**

@@ -617,6 +617,8 @@ class SandboxProvider(StrEnum):
     """A backend at ``sandbox_url`` that speaks the published code-execution protocol."""
     E2B = "e2b"
     """E2B's hosted sandboxes, driven from this process."""
+    BOXD = "boxd"
+    """boxd's isolated cloud machines, driven from this process."""
 
     @classmethod
     def parse(cls, value: object) -> "SandboxProvider | None":

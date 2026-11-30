@@ -472,10 +472,11 @@ Request it with:
 
 The model calls the tool with a `language` and the `code`. `language` takes only
 the languages the deployment's sandbox runs, which the tool's definition lists,
-and so does `GET /api/v1/tools`. Both providers run `python`, in every
+and so does `GET /api/v1/tools`. Every provider runs `python`, in every
 [sandbox environment](#sandbox-environments): Otari takes a protocol backend's
-`code_execution` kind to run Python, as the bundled sandbox does, and on E2B it
-runs the sandbox's default Python context. A call naming another language, or
+`code_execution` kind to run Python, as the bundled sandbox does, on E2B it
+runs the sandbox's default Python context, and on boxd the machine's own
+`python3`. A call naming another language, or
 none, is refused before anything runs, with an error that names the languages
 to call the tool again with. Like a call with no code, it counts as a failed
 call and is not billed. The tool's description also asks the model, when asked
@@ -488,8 +489,9 @@ The sandbox speaks the [code-execution protocol](code-execution-protocol.md),
 which is what `sandbox_url` points at. A deployment that would rather not run
 one sets `sandbox_provider: e2b` instead and Otari runs the code on
 [E2B](https://e2b.dev) itself, with no backend of its own and no `sandbox_url`;
-everything below is the same either way. A runnable example lives under
-`demo/code-exec/`.
+or sets `sandbox_provider: boxd` to run each sandbox on an isolated
+[boxd](https://boxd.sh/?ref=otari) cloud machine. Everything below is the same whichever it
+is. A runnable example lives under `demo/code-exec/`.
 
 E2B needs an API key. Store it on the Tools page under Code execution, or with
 `PUT /api/v1/tool-settings/sandbox/credential`, and it is used for the next
@@ -499,6 +501,22 @@ none is stored; clearing the stored key falls back to it. The key is held
 encrypted with `OTARI_SECRET_KEY` and never shown again, only its last four
 characters. With no key in either place the gateway still starts, logs an
 error, and refuses each code-execution call until one is set.
+
+boxd works the same way with its own key: store it on the Tools page, or set
+`BOXD_API_KEY`, and `BOXD_REGION` (`fra` or `nyc`) to choose where machines run.
+Install the SDK with `uv sync --extra boxd`. Each sandbox is a new machine
+created isolated, so it reaches the internet but not your organization's private
+network, and gets no boxd credentials inside. Machines are the size your boxd
+organization makes by default. A machine runs Ubuntu's Python 3 with the
+standard library. The code can install what it needs (`pip install` works, and
+what it prints comes back with the result), or a
+[snapshot](#sandbox-environments) can carry it. Variables and imports persist
+from one call to the next, and files live in
+`/home/boxd/workspace`, the directory the code runs in. A call returns at most
+the first 1 MiB of its stdout and of its stderr, and says on stderr when it cut
+one. A machine is deleted
+when its request ends, or held on a deletion timer when the request asked to
+keep its container, so one nothing resumes is deleted rather than left running.
 
 ### Running code without a model
 
@@ -531,7 +549,11 @@ it contains and how big it is. The deployment's `sandbox_session_image` is the
 default, and `sandbox_allowed_session_images` lists the others
 ([Sandbox environments](configuration.md#sandbox-environments)). On `e2b`, each
 is the name or id of a template in the provider's account, and the sandbox is
-created from it.
+created from it. On `boxd`, each is the name of a snapshot in your boxd
+organization, for example a machine with your packages installed, and each
+sandbox is a new machine restored from it. A snapshot carries its machine's
+disk and memory, so take it from an isolated machine that holds nothing you
+would not hand to the code a model writes.
 
 `GET /api/v1/code/environments` lists the environments the caller's workspace
 may run code in, for any API key, as `GET /api/v1/models` lists models: each
@@ -1355,6 +1377,21 @@ refuse such a value when a tool is saved.
   request's top-level `search_domain_filter` and `country` are applied by Otari as
   for every provider but Exa. Perplexity refuses a `time_range` or a
   `search_recency_filter` together with a publication date filter.
+- **SearchApi** (`searchapi`) needs an API key, read from the tool's `api_key`, such as
+  `${SEARCHAPI_API_KEY}`. SearchApi returns Google's results; it takes the key in a
+  header and the query in the request URL, which Otari keeps out of its logs. It
+  reports no cost, so a search is billed at the tool's own rate (its
+  `price_per_call`, or a `search` price set on the dashboard's Web search page or
+  through the API). SearchApi's [pricing](https://www.searchapi.io/pricing), read
+  2026-11-23, is a monthly plan with a number of searches: from $40 for 10,000 ($4
+  per 1,000) down to $1 per 1,000 on the largest; only answers with a 200 are
+  billed, and a plan's searches are rate limited to 20% of the plan an hour. A
+  search returns at most 10 results, one page of Google's, and its hits carry a
+  snippet but no page text. Set `gl` and `hl` in the tool's `options`, such as
+  `gl: us` and `hl: en`, to pin the country and the interface language, the one
+  Google renders the page and the result dates in; SearchApi's defaults are those
+  two. `hl` does not limit which pages come back: for pages in a language, set
+  `lr`, such as `lr: lang_de`.
 - **Serply** (`serply`) needs an API key, read from the tool's `api_key`, such as
   `${SERPLY_API_KEY}`. Serply returns Google's results; it takes the key in a
   header and the query in the request URL, which Otari keeps out of its logs. Set

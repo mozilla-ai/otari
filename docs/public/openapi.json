@@ -26024,7 +26024,8 @@
         "description": "What runs the code a code-execution tool call asks for, chosen per deployment.\n\nValues are read without regard to case or surrounding whitespace.",
         "enum": [
           "protocol",
-          "e2b"
+          "e2b",
+          "boxd"
         ],
         "title": "SandboxProvider",
         "type": "string"
@@ -28995,7 +28996,7 @@
                 "type": "null"
               }
             ],
-            "description": "What runs generated code: 'protocol' (a sandbox at sandbox_url) or 'e2b'. Set at startup, not editable here. Null for a reader who does not operate the deployment."
+            "description": "What runs generated code: 'protocol' (a sandbox at sandbox_url), 'e2b' or 'boxd'. Set at startup, not editable here. Null for a reader who does not operate the deployment."
           }
         },
         "required": [
@@ -62059,7 +62060,7 @@
         ]
       },
       "put": {
-        "description": "Store the key this deployment's hosted sandbox provider leases sandboxes with.\n\nWins over the provider's environment variable (``E2B_API_KEY``), on this\nworker at once and on every other within 30 seconds, so a rotated key needs\nno redeploy. Refused for the ``protocol`` provider, which takes no key of\nits own. Operator-gated.",
+        "description": "Store the key this deployment's hosted sandbox provider leases sandboxes with.\n\nWins over the provider's environment variable (``E2B_API_KEY`` or\n``BOXD_API_KEY``), on this worker at once and on every other within 30\nseconds, so a rotated key needs no redeploy. Refused for the ``protocol`` provider, which takes no key of\nits own. Operator-gated.",
         "operationId": "tool-settings-set_sandbox_credential",
         "requestBody": {
           "content": {

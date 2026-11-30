@@ -823,12 +823,12 @@ export function useCreateWorkspaceMcpServer() {
       body: CreateWorkspaceMcpServerRequest
     }) =>
       apiFetch<WorkspaceMcpServer>(
-        `/workspaces/${encodeURIComponent(workspaceId)}/mcp-servers`,
+        mcpServersPath(workspaceMcpScope(workspaceId)),
         { method: "POST", body: JSON.stringify(body) },
       ),
     onSuccess: (_data, { workspaceId }) => {
       void queryClient.invalidateQueries({
-        queryKey: [WORKSPACES, workspaceId, "mcp-servers"],
+        queryKey: mcpServersKey(workspaceMcpScope(workspaceId)),
       })
       // Storing a server approves the members' requests for it.
       void queryClient.invalidateQueries({
@@ -1024,7 +1024,7 @@ export function useMcpServerProbes(workspaceId: string, urls: string[]) {
       retry: false,
       queryFn: () =>
         apiFetch<WorkspaceMcpServerHealth>(
-          `/workspaces/${encodeURIComponent(workspaceId)}/mcp-servers/check`,
+          `${mcpServersPath(workspaceMcpScope(workspaceId))}/check`,
           {
             method: "POST",
             body: JSON.stringify({ url, authorization_token: "" }),
@@ -1285,7 +1285,7 @@ export function useDisconnectMcp() {
       })
       // The list's `connected_users`; exact, as the keys under it are handled above.
       void queryClient.invalidateQueries({
-        queryKey: [WORKSPACES, workspaceId, "mcp-servers"],
+        queryKey: mcpServersKey(workspaceMcpScope(workspaceId)),
         exact: true,
       })
     },
@@ -1385,11 +1385,10 @@ export function useDeleteWorkspaceMcpServer() {
     onSuccess: (_data, { workspaceId, serverId }) => {
       // Dropped rather than refetched: the server's own page is still mounted
       // while it navigates away, and a refetch would only earn it a 404.
-      queryClient.removeQueries({
-        queryKey: [WORKSPACES, workspaceId, "mcp-servers", serverId],
-      })
+      const scope = workspaceMcpScope(workspaceId)
+      queryClient.removeQueries({ queryKey: mcpServerKey(scope, serverId) })
       void queryClient.invalidateQueries({
-        queryKey: [WORKSPACES, workspaceId, "mcp-servers"],
+        queryKey: mcpServersKey(scope),
         exact: true,
       })
       void queryClient.invalidateQueries({

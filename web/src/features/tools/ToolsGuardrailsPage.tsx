@@ -73,8 +73,12 @@ const TENANT_UNAVAILABLE = "Not available on this deployment."
 const EXECUTOR_NEEDS_SANDBOX =
   "Takes effect once a sandbox is configured. Until then provider code tools are always forwarded."
 
-// Fields only the `protocol` provider reads; E2B ignores both.
-const PROTOCOL_ONLY_KEYS = new Set(["sandbox_url", "sandbox_session_image"])
+// Fields a hosted provider does not read, so the page hides them for it.
+const UNREAD_BY_HOSTED_SANDBOX: Record<string, Set<string>> = {
+  e2b: new Set(["sandbox_url", "sandbox_session_image"]),
+  // boxd reads sandbox_session_image as the snapshot a machine starts from.
+  boxd: new Set(["sandbox_url"]),
+}
 
 interface ManagedToolSpec {
   toolId: string
@@ -170,7 +174,7 @@ const SERVICES: ServiceSpec[] = [
         urlBacked: true,
         unavailableSummary: "Unavailable · no sandbox",
         unavailableHelp:
-          "No sandbox is configured, so every call is rejected with 400.",
+          "No sandbox is configured, or a hosted provider has no key, so every call is rejected with 400.",
         help: "Lets the model run Python to do math, analyze data, and make charts or files.",
       },
     ],
@@ -209,20 +213,33 @@ const SERVICES: ServiceSpec[] = [
 
 const toolsDocs = (anchor?: string) => docsSourceHref("tools.md", anchor)
 
+const HOSTED_SANDBOX_NAMES = { e2b: "E2B", boxd: "boxd" } as const
+
 /** Which sandbox runs the code. Chosen at startup, so it is stated, not edited. */
-function SandboxProviderRow({ provider }: { provider: "protocol" | "e2b" }) {
+function SandboxProviderRow({
+  provider,
+  needsKey = false,
+}: {
+  provider: "protocol" | keyof typeof HOSTED_SANDBOX_NAMES
+  /** A hosted provider with no key is selected, but every lease is refused. */
+  needsKey?: boolean
+}) {
+  const name =
+    provider === "protocol" ? "Self-hosted" : HOSTED_SANDBOX_NAMES[provider]
   return (
     <SettingRow
       label="Provider"
       configKey="sandbox_provider"
       help={
-        provider === "e2b"
-          ? "E2B runs the code. Set with sandbox_provider at startup."
-          : "A sandbox you run. To use E2B instead, set sandbox_provider: e2b and restart."
+        provider === "protocol"
+          ? "A sandbox you run. To use E2B instead, set sandbox_provider: e2b and restart."
+          : needsKey
+            ? `${name} is selected but has no key, so every code execution is refused until one is set below.`
+            : `${name} runs the code. Set with sandbox_provider at startup.`
       }
       control={
         <span className="text-caption text-foreground">
-          {provider === "e2b" ? "E2B" : "Self-hosted"}
+          {needsKey ? `${name} · needs a key` : name}
         </span>
       }
     />
@@ -296,11 +313,14 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
   const data = query.data
   const disabled = !data
   const sandboxProvider = data?.sandbox_provider ?? undefined
+  const hostedSandbox =
+    sandboxProvider !== undefined && sandboxProvider !== "protocol"
   const byKey = new Map(
     (data?.fields ?? [])
       .filter(
         (field) =>
-          sandboxProvider !== "e2b" || !PROTOCOL_ONLY_KEYS.has(field.key),
+          !hostedSandbox ||
+          !UNREAD_BY_HOSTED_SANDBOX[sandboxProvider]?.has(field.key),
       )
       .map((field) => [field.key, field]),
   )
@@ -342,12 +362,21 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
             .filter((field): field is ToolSettingField => Boolean(field))
         const renderField = (field: ToolSettingField) => {
           const copy = copyFor(FIELD_COPY, field)
+          // On boxd the same setting is a snapshot name, not an image reference.
+          const providerCopy =
+            field.key === "sandbox_session_image" && sandboxProvider === "boxd"
+              ? {
+                  ...copy,
+                  help: "The boxd snapshot a sandbox starts from. Blank gives a fresh Ubuntu machine.",
+                  placeholder: "my-snapshot",
+                }
+              : copy
           return (
             <ToolSettingRow
               key={field.key}
               field={field}
-              copy={copy}
-              defaultLabel={copy.defaultLabel}
+              copy={providerCopy}
+              defaultLabel={providerCopy.defaultLabel}
               commit={(key, value) => update.mutateAsync(oneField(key, value))}
               disabled={disabled}
               readOnly={!isOperator}
@@ -356,7 +385,7 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
               // forwarded whatever this says.
               note={
                 field.key === "code_execution_executor" &&
-                sandboxProvider !== "e2b" &&
+                !hostedSandbox &&
                 !urlField?.value
                   ? EXECUTOR_NEEDS_SANDBOX
                   : undefined
@@ -445,7 +474,10 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
               const providerRow =
                 service.key === "sandbox" && sandboxProvider ? (
                   <>
-                    <SandboxProviderRow provider={sandboxProvider} />
+                    <SandboxProviderRow
+                      provider={sandboxProvider}
+                      needsKey={hostedSandbox && !sandboxCredential?.source}
+                    />
                     {sandboxCredential ? (
                       <SandboxCredentialRow credential={sandboxCredential} />
                     ) : null}
