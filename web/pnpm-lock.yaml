@@ -212,7 +212,7 @@ importers:
         specifier: ^4.0.1
         version: 4.0.1(supports-color@10.2.2)
       remark-math-extended:
-        specifier: ^6.1.1
+        specifier: 6.1.1
         version: 6.1.1(supports-color@10.2.2)
       thinking-orbs:
         specifier: ^0.3.2

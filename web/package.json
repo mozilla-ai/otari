@@ -39,7 +39,7 @@
     "recharts": "^3.10.1",
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
-    "remark-math-extended": "^6.1.1",
+    "remark-math-extended": "6.1.1",
     "thinking-orbs": "^0.3.2"
   },
   "devDependencies": {
