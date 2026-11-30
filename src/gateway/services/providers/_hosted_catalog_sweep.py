@@ -144,14 +144,23 @@ class HostedCatalogSweep:
                 if source.serves_unlisted_models
                 for name in (source.name, *region_names[source.name])
             )
-            for (source, _, _), answer, listed in zip(serving, dialed, listings, strict=True):
+            current = {source.name: source for source in sources}
+            for (source, credential, _), answer, listed in zip(serving, dialed, listings, strict=True):
                 if present.get(answer.provider) != source.identity:
                     answer.added = []
                     answer.error = REMOVED_MID_SWEEP
                 elif apply:
                     serves_unlisted = source.serves_unlisted_models
-                    if listed is not None:
-                        answer.delisted = await self.offers.record_listing(answer.provider, listed)
+                    # The provider as it is now: a listing dialed before it was
+                    # set to serve unlisted models, or on a connection it has
+                    # left since, must not count as a miss.
+                    if (
+                        listed is not None
+                        and answer.provider not in unlisted
+                        and current[answer.provider].credential(quiet=True) == credential
+                    ):
+                        delisting = await self.offers.record_listing(answer.provider, listed)
+                        answer.delisted, answer.switched_off = delisting.missing, delisting.switched_off
                     answer.repriced = await self.offers.reseed(
                         answer.provider, defaults[answer.provider], serves_unlisted=serves_unlisted
                     )

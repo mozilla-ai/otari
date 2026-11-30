@@ -265,10 +265,11 @@ class HostedProviderRegion(Base):
     )
 
 
-HostedModelDisabledReason = Literal["unpriced", "operator", "unavailable"]
+HostedModelDisabledReason = Literal["unpriced", "operator", "unavailable", "delisted"]
 DISABLED_UNPRICED: HostedModelDisabledReason = "unpriced"
 DISABLED_BY_OPERATOR: HostedModelDisabledReason = "operator"
 DISABLED_UNAVAILABLE: HostedModelDisabledReason = "unavailable"
+DISABLED_DELISTED: HostedModelDisabledReason = "delisted"
 
 
 class HostedProviderModel(Base):
@@ -287,7 +288,8 @@ class HostedProviderModel(Base):
     ``disabled_reason`` says why a row is off, and is null exactly when it is
     on: ``unpriced`` while it waits for a rate, ``operator`` while an operator
     has switched it off, ``unavailable`` since its provider refused to serve it
-    on the deployment's credential. ``serves_unpriced`` marks a row switched on without a
+    on the deployment's credential, ``delisted`` since its provider's listing went
+    without it for several refreshes in a row. ``serves_unpriced`` marks a row switched on without a
     rate on purpose, so a refresh does not hold it for one.
 
     ``delisted_since`` is when a refresh first found the provider's listing without the
