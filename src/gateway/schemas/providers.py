@@ -1282,6 +1282,20 @@ class HostedVendorModelsSwitchPublic(SQLModel):
     skipped_delisted: int = 0
 
 
+class HostedDelistedRemoveRequest(SQLModel):
+    """Stop offering every model the provider no longer lists, narrowed to ``vendor`` when one is given."""
+
+    model_config = {"json_schema_extra": {"example": {"vendor": "Mistral"}}}
+
+    vendor: str | None = Field(default=None, max_length=128)
+
+
+class HostedDelistedRemovePublic(SQLModel):
+    """The models a removal of delisted models stopped offering, by name."""
+
+    removed: list[str]
+
+
 class HostedPriceResetRequest(SQLModel):
     """Put models an operator priced back on the default rate.
 

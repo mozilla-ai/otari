@@ -11799,6 +11799,45 @@
         "title": "HostedCatalogUpdateRequest",
         "type": "object"
       },
+      "HostedDelistedRemovePublic": {
+        "description": "The models a removal of delisted models stopped offering, by name.",
+        "properties": {
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "HostedDelistedRemovePublic",
+        "type": "object"
+      },
+      "HostedDelistedRemoveRequest": {
+        "description": "Stop offering every model the provider no longer lists, narrowed to ``vendor`` when one is given.",
+        "example": {
+          "vendor": "Mistral"
+        },
+        "properties": {
+          "vendor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vendor"
+          }
+        },
+        "title": "HostedDelistedRemoveRequest",
+        "type": "object"
+      },
       "HostedModelCreateRequest": {
         "description": "Offer a model on a hosted provider, optionally at a custom price.\n\nOmitting the rates means the deployment serves the model at whatever the\nprice ladder already answers: a stored deployment price, else the community\ndefault, which the offer stores as the deployment's own rate. ``unit`` is\nwhat the rates are per, as on ``POST /pricing``: a request or image rate is\nstill stored per million.",
         "example": {
@@ -43114,6 +43153,67 @@
           }
         ],
         "summary": "Refresh Hosted Models",
+        "tags": [
+          "hosted-providers"
+        ]
+      }
+    },
+    "/api/v1/hosted-providers/{provider}/models/remove-delisted": {
+      "post": {
+        "description": "Stop offering every model the provider no longer lists, of one vendor or of all.\n\nA model counts once a refresh found the provider's listing without it. Pricing history stays,\nso a model offered again later is priced as it was.",
+        "operationId": "hosted-providers-remove_delisted_hosted_models",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "title": "Provider",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedDelistedRemoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedDelistedRemovePublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Remove Delisted Hosted Models",
         "tags": [
           "hosted-providers"
         ]

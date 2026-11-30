@@ -66,6 +66,8 @@ from gateway.schemas.providers import (
     DeploymentProviderMigrationPublic,
     HostedAvailableModelsPublic,
     HostedCatalogRefreshPublic,
+    HostedDelistedRemovePublic,
+    HostedDelistedRemoveRequest,
     HostedModelCreateRequest,
     HostedModelPublic,
     HostedModelRates,
@@ -851,6 +853,28 @@ class HostedProviderService:
             provider = (await self._provider_or_raise(provider)).name
             model = await self._model_or_raise(provider, model_id)
             await self.models.delete_row(model)
+
+    async def remove_delisted(self, provider: str, request: HostedDelistedRemoveRequest) -> HostedDelistedRemovePublic:
+        """Stop offering every model flagged as delisted, of one vendor or of all. Pricing history stays.
+
+        Raises:
+            HostedProviderNotFoundError: no such provider.
+        """
+        async with self.uow:
+            source = await self._provider_or_raise(provider)
+            # Locked, so a refresh cannot list a model again between the read and the delete.
+            rows = [
+                row
+                for row in await self.models.list_all_for_provider(source.name, lock=True)
+                if row.delisted_since is not None
+            ]
+            if request.vendor is not None:
+                vendors = vendors_of(source.implementation, [row.model for row in rows])
+                rows = [row for row in rows if vendors[row.model] == request.vendor]
+            removed = [row.model for row in rows]
+            await self.models.delete_rows(rows)
+        get_model_cache().clear(source.name)
+        return HostedDelistedRemovePublic(removed=removed)
 
     async def refresh_models(self, provider: str) -> HostedModelsRefreshPublic:
         """Ask the provider again, offer what is newly listed, and move seeded rates.

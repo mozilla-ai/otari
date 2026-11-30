@@ -45,6 +45,8 @@ from gateway.schemas.providers import (
     HostedCatalogUpdatePreviewRequest,
     HostedCatalogUpdatePublic,
     HostedCatalogUpdateRequest,
+    HostedDelistedRemovePublic,
+    HostedDelistedRemoveRequest,
     HostedModelCreateRequest,
     HostedModelPublic,
     HostedModelsPublic,
@@ -392,6 +394,20 @@ async def refresh_hosted_models(
     refreshed = await service.refresh_models(provider)
     await reindex()
     return refreshed
+
+
+@router.post("/{provider}/models/remove-delisted")
+async def remove_delisted_hosted_models(
+    service: HostedProviderServiceDep, reindex: SelectorReindexDep, provider: str, body: HostedDelistedRemoveRequest
+) -> HostedDelistedRemovePublic:
+    """Stop offering every model the provider no longer lists, of one vendor or of all.
+
+    A model counts once a refresh found the provider's listing without it. Pricing history stays,
+    so a model offered again later is priced as it was.
+    """
+    removed = await service.remove_delisted(provider, body)
+    await reindex()
+    return removed
 
 
 @router.get("/{provider}/available-models", dependencies=[Depends(refuse_access_tokens)])
