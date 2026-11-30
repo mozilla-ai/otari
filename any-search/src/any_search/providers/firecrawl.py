@@ -12,8 +12,8 @@ default, the site's own description under ``highlights=False``. ``markdown``,
 present only when ``scrapeOptions`` scrapes the results, is the text, so
 ``markdown`` is added to ``scrapeOptions.formats`` when they lack it, and they
 are ``["markdown"]`` when missing or empty: Firecrawl scrapes nothing without
-a format. ``scrapeOptions`` is not a cost tier, so a request can set it; each
-page it scrapes adds to the cost of the search. Firecrawl dates no web result,
+a format. ``scrapeOptions`` is operator-only because its contents add to the
+cost of each page scraped. Firecrawl dates no web result,
 so ``published`` is ``None``. ``sources`` is not offered: the adapter reads
 web results, while news, images and Firecrawl Alexandria's data tools come back
 in fields of their own.
@@ -162,9 +162,11 @@ class FirecrawlProvider(AnySearch):
             OptionSpec(
                 name="scrapeOptions",
                 type="object",
+                operator_only=True,
                 description=(
                     'Scrape each result too, as {"formats": ["markdown"]}; its Markdown is the text, and markdown '
-                    "is always among the formats. Each page scraped adds 1 Firecrawl credit, plus the options' own."
+                    "is always among the formats. Each page scraped adds 1 Firecrawl credit, plus the options' own, "
+                    "so only the operator sets it."
                 ),
             ),
         ],

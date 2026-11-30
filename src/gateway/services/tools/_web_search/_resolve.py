@@ -34,7 +34,9 @@ layers name is taken out of the options, for the caller to apply as its door
 does. Each option is checked as the instance's are: a
 request's option the provider does not take, or takes only from the
 deployment, is refused, and the other layers' are dropped with a warning that
-names the layer and the key, never the value.
+names the layer and the key, never the value. On a deployment-paid tool whose
+provider reports no cost, a native tenant option must also be on that provider's
+allowlist, so an option not reviewed for its cost fails closed.
 """
 
 import functools
@@ -59,6 +61,7 @@ from gateway.core.settings.tools import (
     effective_search_instances,
     inherits_web_search_engines,
     option_problems,
+    shared_parameters,
     validate_search_tool_transport,
 )
 from gateway.exceptions.tools_exceptions import (
@@ -77,6 +80,7 @@ from gateway.models.tools import (
 from gateway.services.tools._web_names import WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME
 from gateway.services.tools._web_search._cost_tier import refused_cost_tier
 from gateway.services.tools._web_search._default import direct_search_fallback, in_loop_default
+from gateway.services.tools._web_search._tenant_options import tenant_options
 from gateway.services.web_retrieval_network import NETWORK_DEADLINE_SECONDS
 from gateway.types.tool_charges import (
     ORGANIZATION_KEY_LABEL_PREFIX,
@@ -347,6 +351,7 @@ def _search_on_instance(
         "search",
         instance.provider,
         checked=True,
+        deployment_paid=True,
         instance=(f"search instance '{instance.name}'", own, instance.dropped_options),
         workspace=workspace,
         request=request,
@@ -405,6 +410,7 @@ def _search_on_synthesized(
         "search",
         synthesized.provider,
         checked=True,
+        deployment_paid=True,
         instance=("legacy search settings", legacy, frozenset()),
         workspace=workspace,
         request=request,
@@ -444,6 +450,7 @@ def _search_on_credential(
         "search",
         provider,
         checked=True,
+        deployment_paid=False,
         credential=(_CREDENTIAL_LAYER, credential.options),
         workspace=workspace,
         request=request,
@@ -482,6 +489,7 @@ def _fetch_on_instance(
         "fetch",
         instance.provider,
         checked=True,
+        deployment_paid=True,
         instance=(f"fetch instance '{instance.name}'", instance.options, instance.dropped_options),
         request=request,
     )
@@ -532,6 +540,7 @@ def _fetch_on_credential(
         "fetch",
         provider,
         checked=True,
+        deployment_paid=False,
         credential=(_CREDENTIAL_LAYER, credential.options),
         request=request,
     )
@@ -592,6 +601,7 @@ def _layered(
     provider: str,
     *,
     checked: bool,
+    deployment_paid: bool = True,
     instance: tuple[str, Mapping[str, Any], frozenset[str]] | None = None,
     credential: tuple[str, Mapping[str, Any]] | None = None,
     workspace: Mapping[str, Any] = _NO_OPTIONS,
@@ -600,16 +610,19 @@ def _layered(
     """The options a call runs with, layered lowest first.
 
     ``instance`` is the instance's layer with the keys its load recorded as
-    breaking the rules; ``credential`` is a credential's. Unless ``checked``,
-    the layers pass as they are. Each dropped option is warned about once, not
-    on every call.
+    breaking the rules; ``credential`` is a credential's. ``deployment_paid``
+    applies the native-option allowlist to tenant layers and is false only for
+    an organization-owned credential. Unless ``checked``, the layers pass as
+    they are. Each dropped option is warned about once, not on every call.
     """
     instance_name, instance_options, broken = instance or ("", _NO_OPTIONS, frozenset())
     credential_name, credential_options = credential or ("", _NO_OPTIONS)
     if not checked:
         return {**instance_options, **credential_options, **workspace, **request}
-    operator_only = configuration_only_options(_metadata(kind, provider))
-    if refused := _tenant_problems(kind, provider, request, operator_only):
+    metadata = _metadata(kind, provider)
+    operator_only = configuration_only_options(metadata)
+    allowed = tenant_options(kind, provider, reports_cost=metadata.reports_cost) if deployment_paid else None
+    if refused := _tenant_problems(kind, provider, request, operator_only, allowed):
         key, problem = next(iter(refused.items()))
         raise WebSearchOptionRefusedError(key, problem)
     return {
@@ -624,7 +637,7 @@ def _layered(
             workspace,
             "the workspace's provider_options",
             provider,
-            _tenant_problems(kind, provider, workspace, operator_only),
+            _tenant_problems(kind, provider, workspace, operator_only, allowed),
         ),
         **request,
     }
@@ -655,16 +668,24 @@ def configuration_only_options(metadata: any_search.ProviderMetadata | any_fetch
 
 
 def _tenant_problems(
-    kind: ToolKind, provider: str, options: Mapping[str, Any], operator_only: frozenset[str]
+    kind: ToolKind,
+    provider: str,
+    options: Mapping[str, Any],
+    operator_only: frozenset[str],
+    allowed: frozenset[str] | None,
 ) -> dict[str, str]:
     """Why each of a workspace's or a request's options cannot reach the provider.
 
-    The provider does not take it or its value, or only the deployment sets it.
+    The provider does not take it or its value, only the deployment sets it, or a deployment-paid
+    tool whose provider reports no cost does not allowlist it for tenants.
     """
     problems = option_problems(kind, provider, options)
+    shared = shared_parameters(kind)
     for key in options:
         if key in operator_only and key not in problems:
             problems[key] = f"option '{key}' is set only by the deployment"
+        elif allowed is not None and key not in shared and key not in allowed and key not in problems:
+            problems[key] = f"option '{key}' is not allowed on a deployment-paid tool"
     return problems
 
 

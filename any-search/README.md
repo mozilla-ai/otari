@@ -250,7 +250,9 @@ over the `tbs` option. The other native options are Firecrawl's own: `categories
 `ignoreInvalidURLs`, `timeout` (milliseconds) and `scrapeOptions`; `--describe firecrawl` lists
 them. Each page `scrapeOptions` scrapes adds a Firecrawl credit, and its
 `formats` always include `markdown`: missing or empty `formats` become `["markdown"]`, because
-Firecrawl scrapes nothing without one. An option set to `None` is not sent. `sources` is not offered: the adapter reads web results,
+Firecrawl scrapes nothing without one. `scrapeOptions` is marked operator-only for hosts that enforce
+that metadata, since its contents can add per-page charges. An option set to `None` is not sent.
+`sources` is not offered: the adapter reads web results,
 while news, images and [Firecrawl Alexandria](https://alexandria.firecrawl.dev/) data tools
 come back in fields of their own.
 

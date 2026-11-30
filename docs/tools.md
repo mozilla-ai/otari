@@ -893,10 +893,10 @@ Each provider's limits are in the
   a page at 1 Firecrawl credit, and a Firecrawl credit on the published plans costs
   from $0.0006 (Scale, billed yearly) to $0.005 (the Hobby plan's extra credits). A PDF adds 1 Firecrawl credit per page
   parsed, so Otari sends `parsers: [{type: pdf, maxPages: 100}, image]` unless the
-  instance's `options` or the request set `parsers`: a fetch then parses at most the
+  instance's or an organization key's `options` set `parsers`: a fetch then parses at most the
   first 100 pages of a PDF, the page limit Otari's own fetch applies, and costs at
-  most 101 Firecrawl credits. `parsers` is not a cost tier, so a workspace or a
-  request can set it, a higher `maxPages` included; set the instance's rate with
+  most 101 Firecrawl credits. `parsers` is operator-only, so a workspace or a
+  request cannot replace it. Price an instance whose options raise the cap with
   that in mind. Firecrawl answers with the URL it
   found the page at after redirects, so the domain policy holds on the page a
   redirect led to. A page Firecrawl cannot read, such as a zero-byte file or a
@@ -1220,6 +1220,14 @@ price. `GET /api/v1/search-tools/providers` marks such an option `cost_tier`, an
 `operator_only` while it is set only this way; `?kind=fetch` lists the fetch
 providers'.
 
+A deployment-paid tool on a provider that reports no cost also allowlists the
+native options a tenant may set. A request's unlisted option is refused with a
+400, and a workspace's is left out with a warning. A provider or option not yet
+reviewed for its cost is therefore refused rather than forwarded. Shared
+parameters keep their own rules. Calls on an organization key do not use this
+allowlist, since the organization pays for them; their `operator_only` and cost
+tier rules still apply.
+
 A tool whose cost tier has a value the provider does not take, such as
 Perplexity's `search_type: Fast`, does not run, and the startup log says so: a
 search on it answers 400 `Search tool '<name>' is not configured correctly.`, the in-loop
@@ -1278,8 +1286,9 @@ refuse such a value when a tool is saved.
   and the search adapter sets no page ceiling. `scrapeOptions`, which returns
   each result's page as text, adds 1 Firecrawl credit per page scraped, plus the
   scrape options' own, so a scraped search for 10 results costs 12 Firecrawl
-  credits. `scrapeOptions` is not a cost tier, so a workspace or a request can set
-  it; set the tool's rate with that in mind. A search returns 10 results
+  credits. `scrapeOptions` is operator-only, so only a tool's or an organization
+  key's options set it; a workspace or a request cannot override it. Price a tool
+  that sets it for the pages it scrapes. A search returns 10 results
   unless asked for more, and at most 100,
   and its hits carry query-relevant highlights as the snippet, which Otari cuts
   before a model or a direct search sees them; `highlights: false` returns each
@@ -1425,8 +1434,11 @@ refuse such a value when a tool is saved.
   `extraction: {extraction_mode: full_page}`, which returns each page as text,
   adds $1 per 1,000 pages You.com crawls live rather than serves from its
   cache, so a full-page search for 10 results costs from $0.005 to $0.015.
-  `extraction` is not a cost tier, so a workspace or a request can set it; set
-  the tool's rate with that in mind. A search returns at most 100 results, 50
+  `extraction` changes the per-page cost, so a deployment-paid tool takes it
+  only from the tool's own options, not from a workspace or a request. On an
+  organization key they may set it, since the organization pays. Set a
+  deployment-paid tool's rate for the extraction its options choose. A search
+  returns at most 100 results, 50
   under highlights, the default, and its hits carry the highlights as a snippet
   and page text only under `full_page`. Highlights share 8,192 tokens across a
   search's results, so a search for few results returns long snippets, which
