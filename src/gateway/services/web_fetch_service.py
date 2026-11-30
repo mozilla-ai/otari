@@ -9,8 +9,6 @@ from typing import TYPE_CHECKING, Literal
 import httpx
 from opentelemetry import trace
 
-from gateway.core.config import parse_bool_env
-from gateway.core.env import otari_env
 from gateway.services.web_extraction import ExtractionError, ExtractionSupervisor, get_extraction_supervisor
 from gateway.services.web_retrieval_network import (
     PINNED_TARGET_EXTENSION,
@@ -90,10 +88,6 @@ class WebFetchResult:
     extraction_truncated: bool = False
 
 
-def _search_allows_private_hosts() -> bool:
-    return parse_bool_env(otari_env("WEB_SEARCH_ALLOW_PRIVATE_HOSTS", "false"))
-
-
 def _normalized_content_type(response: httpx.Response) -> str:
     return str(response.headers.get("content-type", "")).split(";", 1)[0].strip().lower()
 
@@ -153,15 +147,6 @@ class WebFetchService:
         self._client = client
         self._resolver = resolver
         self._extraction_supervisor = extraction_supervisor
-
-    async def fetch_for_search(
-        self,
-        url: str,
-        *,
-        policy: DomainPolicy | None = None,
-    ) -> WebFetchResult:
-        """Retrieve a Search result, honoring its private-host compatibility flag."""
-        return await self.fetch(url, policy=policy, allow_private=_search_allows_private_hosts())
 
     async def fetch(
         self,
