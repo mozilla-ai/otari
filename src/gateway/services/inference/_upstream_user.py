@@ -9,10 +9,15 @@ personal data) nor an Otari id reaches the provider.
 import hashlib
 import hmac
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from any_llm import LLMProvider
+
+from gateway.log_config import logger
+from gateway.services.model_catalog_service import cached_models_dev_catalog
+from gateway.services.model_identity import identity_key, infer_vendor
+from gateway.types.end_user_field import EndUserField
 
 _DIGEST_VERSION = "otari-upstream-user-v1"
 
@@ -38,6 +43,19 @@ _USER_FIELD = frozenset(
 )
 # Chat APIs that document ``safety_identifier`` and deprecate ``user``.
 _SAFETY_IDENTIFIER_FIELD = frozenset({LLMProvider.OPENAI, LLMProvider.AZUREOPENAI, LLMProvider.META})
+# Azure's OpenAI v1 API documents ``safety_identifier`` with ``maxLength: 64`` on its
+# chat and Responses bodies: exactly the digest's length, with no room to spare.
+_SAFETY_IDENTIFIER_MAX = 64
+
+# The one provider whose ``safety_identifier`` decision is per model rather than
+# per provider. Its v1 endpoint serves OpenAI's models and other labs' models on
+# one base URL, one credential and one request shape (Microsoft's api-version
+# lifecycle guide shows a DeepSeek deployment through the plain OpenAI client),
+# and a deployment that does not support a field rejects the whole call with a
+# 400 rather than ignoring it.
+_MODEL_SCOPED_FIELDS = {LLMProvider.AZUREOPENAI: "OpenAI"}
+
+
 # Anthropic's API reads ``metadata.user_id`` and rejects ``user``.
 _METADATA_USER_ID = frozenset({LLMProvider.ANTHROPIC, LLMProvider.AZUREANTHROPIC, LLMProvider.VERTEXAIANTHROPIC})
 # Bedrock's abuse detection reads no end-user id, but ``requestMetadata`` reaches the
@@ -50,34 +68,6 @@ _BEDROCK_METADATA_KEY = "otari_user"
 # Vertex AI documents the same ``labels`` for billing only, so it is left out.
 _GEMINI_LABEL_KEY = "safety_identifier"
 _GEMINI_LABEL_VALUE_MAX = 63
-
-_OPENAI_NATIVE_PREFIXES = (
-    "gpt",
-    "chatgpt",
-    "codex",
-    "o1",
-    "o2",
-    "o3",
-    "o4",
-    "text-embedding",
-    "dall-e",
-    "whisper",
-    "sora",
-    "computer-use",
-    "model-router",
-    "ft:gpt",
-)
-
-
-def is_openai_native_model(model: str | None) -> bool:
-    """True when ``model`` names one of OpenAI's own model families."""
-    if not model:
-        return False
-    lower = model.strip().lower()
-    if lower.startswith("ft:gpt"):
-        return True
-    name = lower.rpartition(":")[2].rpartition("/")[2]
-    return bool(name) and name.startswith(_OPENAI_NATIVE_PREFIXES)
 
 
 def upstream_user_identifier(workspace_id: str, user_id: str | None, key: str | None, *, tag: str | None = None) -> str:
@@ -125,41 +115,135 @@ def end_user_identifier(
     return upstream_user_identifier(workspace_id, user_id, key, tag=tag or None)
 
 
-def bind_upstream_user(request_fields: dict[str, Any], identifier: str | None) -> dict[str, Any]:
+END_USER_OVERRIDES_FIELD = "_otari_end_user_field_overrides"
+"""Carries the deployment's per-model field choices beside :data:`UPSTREAM_USER_FIELD`."""
+
+
+def bind_upstream_user(
+    request_fields: dict[str, Any], identifier: str | None, *, overrides: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     """Replace the caller's ``user`` and ``safety_identifier`` with ``identifier``, in place."""
     request_fields.pop("user", None)
     request_fields.pop("safety_identifier", None)
     request_fields.pop(UPSTREAM_USER_FIELD, None)
+    request_fields.pop(END_USER_OVERRIDES_FIELD, None)
     if identifier is not None:
         request_fields[UPSTREAM_USER_FIELD] = identifier
+        if overrides:
+            request_fields[END_USER_OVERRIDES_FIELD] = overrides
     return request_fields
 
 
 def with_upstream_user(
-    kwargs: dict[str, Any], fields_for: Callable[[dict[str, Any], str], dict[str, Any]]
+    kwargs: dict[str, Any],
+    fields_for: Callable[[dict[str, Any], str, Mapping[str, str] | None], dict[str, Any]],
 ) -> dict[str, Any]:
     """A copy of ``kwargs`` with the carried identifier in the fields ``fields_for`` names for this call."""
     if UPSTREAM_USER_FIELD not in kwargs:
         return kwargs
-    out = {key: value for key, value in kwargs.items() if key != UPSTREAM_USER_FIELD}
-    out.update(fields_for(out, kwargs[UPSTREAM_USER_FIELD]))
+    out = {key: value for key, value in kwargs.items() if key not in (UPSTREAM_USER_FIELD, END_USER_OVERRIDES_FIELD)}
+    out.update(fields_for(out, kwargs[UPSTREAM_USER_FIELD], kwargs.get(END_USER_OVERRIDES_FIELD)))
     return out
 
 
-def chat_user_fields(
-    provider: LLMProvider | str | None, identifier: str, *, model: str | None = None
+def _model_vendor(provider: LLMProvider, model: str) -> str | None:
+    """The lab behind ``model``, or None where nothing names one.
+
+    models.dev's canonical id first, then the id's own org segment, then the
+    model family, as the catalog reads it. A custom deployment name answers
+    None, which is the case the caller must not guess about.
+    """
+    catalog = cached_models_dev_catalog()
+    entry = catalog.model_for(provider.value, model) if catalog is not None else None
+    name = entry.name if entry is not None else None
+    canonical = entry.canonical_model_id if entry is not None else None
+    key = identity_key(provider.value, model, name)
+    return infer_vendor(model, key, canonical)
+
+
+def _withholds_safety_identifier(provider: LLMProvider, model: str | None) -> bool:
+    """Whether ``safety_identifier`` would be rejected as unknown by this model's deployment.
+
+    True only where a vendor other than the provider's own is positively named.
+    An unrecognizable deployment (an operator-chosen name, a fine-tune) keeps the
+    provider's field, because that is today's behavior and an OpenAI deployment
+    is what such a name most likely hides.
+    """
+    if provider not in _MODEL_SCOPED_FIELDS:
+        return False
+    if not model:
+        return False
+    vendor = _model_vendor(provider, model)
+    if vendor is None:
+        return False
+    return vendor != _MODEL_SCOPED_FIELDS[provider]
+
+
+def end_user_fields(
+    provider: LLMProvider | str | None,
+    model: str | None,
+    identifier: str,
+    *,
+    overrides: Mapping[str, str] | None = None,
+    native_messages: bool = False,
 ) -> dict[str, Any]:
-    """The chat-completion keyword arguments that carry ``identifier`` to ``provider``."""
+    """The keyword arguments that carry ``identifier`` to ``provider/model``.
+
+    The operator's ``model_end_user_fields`` entry wins, matched on
+    ``provider:model``, ``provider/model``, then the bare model. Without one,
+    the provider's own field applies, except that a provider which serves other
+    labs' models sends nothing to a deployment known not to be its own: such a
+    deployment rejects the unknown field instead of ignoring it.
+
+    ``native_messages`` selects a model's own Messages API, whose field is
+    ``metadata.user_id``; the operator's override still wins there.
+    """
     try:
         resolved = LLMProvider(provider) if provider is not None else None
     except ValueError:
         return {}
+    if resolved is None:
+        return {}
+    override = _resolve_override(overrides, resolved, model)
+    if override is EndUserField.NONE:
+        return {}
+    if override is EndUserField.USER:
+        return {"user": identifier}
+    if override is EndUserField.SAFETY_IDENTIFIER:
+        return {"safety_identifier": identifier[:_SAFETY_IDENTIFIER_MAX]}
+    if native_messages:
+        return {"metadata": {"user_id": identifier}}
+    if _withholds_safety_identifier(resolved, model):
+        logger.debug(
+            "no end-user identifier sent to %s:%s: a non-OpenAI deployment on this provider rejects "
+            "safety_identifier; set model_end_user_fields: {%r: user} to restore scoping",
+            resolved.value,
+            model,
+            f"{resolved.value}:{model}",
+        )
+        return {}
+    return _provider_chat_fields(resolved, identifier)
+
+
+def _resolve_override(
+    overrides: Mapping[str, str] | None, provider: LLMProvider, model: str | None
+) -> EndUserField | None:
+    """The operator's declared field for this model, most specific key first."""
+    if not overrides or not model:
+        return None
+    keys = (f"{provider.value}:{model}", f"{provider.value}/{model}", model)
+    for key in keys:
+        if key in overrides:
+            return EndUserField(overrides[key])
+    return None
+
+
+def _provider_chat_fields(resolved: LLMProvider, identifier: str) -> dict[str, Any]:
+    """The field ``resolved``'s own chat API reads."""
     if resolved in _USER_FIELD:
         return {"user": identifier}
     if resolved in _SAFETY_IDENTIFIER_FIELD:
-        if resolved is LLMProvider.AZUREOPENAI and not is_openai_native_model(model):
-            return {"user": identifier}
-        return {"safety_identifier": identifier}
+        return {"safety_identifier": identifier[:_SAFETY_IDENTIFIER_MAX]}
     if resolved in _METADATA_USER_ID:
         return {"metadata": {"user_id": identifier}}
     if resolved == LLMProvider.BEDROCK:
@@ -170,8 +254,24 @@ def chat_user_fields(
     return {}
 
 
+def chat_user_fields(
+    provider: LLMProvider | str | None,
+    identifier: str,
+    *,
+    model: str | None = None,
+    overrides: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """The chat-completion keyword arguments that carry ``identifier`` to ``provider/model``."""
+    return end_user_fields(provider, model, identifier, overrides=overrides)
+
+
 def messages_user_fields(
-    provider: LLMProvider | str | None, identifier: str, *, native: bool, model: str | None = None
+    provider: LLMProvider | str | None,
+    identifier: str,
+    *,
+    native: bool,
+    model: str | None = None,
+    overrides: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The Messages keyword arguments that carry ``identifier`` to ``provider``.
 
@@ -180,6 +280,4 @@ def messages_user_fields(
     and forwards extra keyword arguments to that call, so the provider's chat
     field is used instead.
     """
-    if native:
-        return {"metadata": {"user_id": identifier}}
-    return chat_user_fields(provider, identifier, model=model)
+    return end_user_fields(provider, model, identifier, overrides=overrides, native_messages=native)

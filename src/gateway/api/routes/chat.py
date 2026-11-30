@@ -1,6 +1,6 @@
 import json
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Annotated, Any
 
 from any_llm.types.completion import (
@@ -454,10 +454,9 @@ class _ChatAdapter:
         return provider_attempt_kwargs(attempt.call_kwargs(base_request_fields))
 
 
-def _user_fields(kwargs: dict[str, Any], identifier: str) -> dict[str, Any]:
-    raw_model = kwargs.get("model")
-    implementation, _, _ = str(raw_model or "").partition(":")
-    return chat_user_fields(implementation, identifier, model=raw_model if isinstance(raw_model, str) else None)
+def _user_fields(kwargs: dict[str, Any], identifier: str, overrides: Mapping[str, str] | None) -> dict[str, Any]:
+    implementation, _, model = str(kwargs.get("model", "")).partition(":")
+    return chat_user_fields(implementation, identifier, model=model, overrides=overrides)
 
 
 def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -730,7 +729,7 @@ async def run_chat_completion(
         )
         fields.pop("metadata", None)
         scope_prompt_cache_key(fields, ctx)
-        bind_upstream_user(fields, ctx.upstream_user)
+        bind_upstream_user(fields, ctx.upstream_user, overrides=config.model_end_user_fields)
         # Dispatch one cap, under the name any-llm understands and knows how to map to
         # any provider (via BaseOpenAIProvider._convert_completion_params). Popped
         # unconditionally so exactly one spelling reaches the provider call, whether

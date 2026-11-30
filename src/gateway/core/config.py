@@ -40,6 +40,7 @@ from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 from gateway.log_config import logger
 from gateway.models.routing import RoutingConfig
 from gateway.models.tools import CodeExecutor, SandboxProvider
+from gateway.types.end_user_field import EndUserField
 from gateway.types.models_dev import MODELS_DEV_BASE_URL, normalize_models_dev_base_url
 
 API_KEY_HEADER = "Otari-Key"
@@ -1402,6 +1403,13 @@ class GatewayConfig(
             "local models behind OpenAI-compatible servers."
         ),
     )
+    model_end_user_fields: Annotated[dict[str, EndUserField], OMITTED] = Field(
+        default_factory=dict,
+        description=(
+            "Per-model end-user field overrides (provider:model -> default, none, safety_identifier "
+            "or user). Use when a deployment accepts a different field than its provider's default."
+        ),
+    )
     sandbox_url: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
         default=None,
         description=(
@@ -2424,6 +2432,13 @@ class GatewayConfig(
             msg = f"code_execution_executor must be one of {[e.value for e in CodeExecutor]}, got '{value}'"
             raise ValueError(msg)
         return executor.value
+
+    @field_validator("model_end_user_fields", mode="before")
+    @classmethod
+    def _normalize_end_user_fields(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        return {key: field.strip().lower() if isinstance(field, str) else field for key, field in value.items()}
 
     @field_validator("vision_strategy")
     @classmethod

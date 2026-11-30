@@ -210,14 +210,10 @@ def _dispatched_natively(kwargs: dict[str, Any]) -> bool:
     return _serves_messages_natively(model)
 
 
-def _user_fields(kwargs: dict[str, Any], identifier: str) -> dict[str, Any]:
-    raw_model = kwargs.get("model")
-    implementation, _, _ = str(raw_model).partition(":")
+def _user_fields(kwargs: dict[str, Any], identifier: str, overrides: Mapping[str, str] | None) -> dict[str, Any]:
+    implementation, _, model = str(kwargs.get("model")).partition(":")
     return messages_user_fields(
-        implementation,
-        identifier,
-        native=_dispatched_natively(kwargs),
-        model=raw_model if isinstance(raw_model, str) else None,
+        implementation, identifier, native=_dispatched_natively(kwargs), model=model, overrides=overrides
     )
 
 
@@ -1147,7 +1143,7 @@ async def create_message(
         fields.update(conversation_cache_key(raw_request.headers, session_label=request.session_label))
         scope_prompt_cache_key(fields, ctx)
         scope_prompt_cache_key(fields, ctx, field=CONVERSATION_CACHE_KEY_FIELD)
-        bind_upstream_user(fields, ctx.upstream_user)
+        bind_upstream_user(fields, ctx.upstream_user, overrides=config.model_end_user_fields)
         if fields.get("tools"):
             fields["tools"] = openai_to_anthropic_tools(fields["tools"])
         if tools.use_sandbox:

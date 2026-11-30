@@ -439,7 +439,12 @@ class _ResponsesAdapter:
 
 def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:
     """Put the carried end-user identifier in the field this call's provider reads."""
-    return with_upstream_user(kwargs, lambda out, identifier: responses_user_fields(out.get("provider"), identifier))
+    return with_upstream_user(
+        kwargs,
+        lambda out, identifier, overrides: responses_user_fields(
+            out.get("provider"), identifier, model=out.get("model"), overrides=overrides
+        ),
+    )
 
 
 _ADAPTER = _ResponsesAdapter()
@@ -625,7 +630,7 @@ async def create_response(
         input_payload, codex_extra_body = _codex_extra_body(request_fields.pop("input"), client_metadata)
         request_fields.pop("stream", None)
         request_fields.pop("model", None)
-        bind_upstream_user(request_fields, ctx.upstream_user)
+        bind_upstream_user(request_fields, ctx.upstream_user, overrides=config.model_end_user_fields)
 
         # What gets merged with per-attempt creds; it includes ``provider`` and
         # ``input_data`` so each attempt has the full call shape.
