@@ -195,6 +195,10 @@ export const ACTIVATION = "workspace-activation"
 // whole history.
 export const PLAYGROUND = "playground"
 
+// Otari Files, the signed-in person's own files in one workspace. Its own root:
+// the tree is written from outside the dashboard too (an agent, the CLI).
+export const WORKSPACE_FILES = "workspace-files"
+
 // The signed-in identity's own passkeys. Its own key and not a child of any
 // organization key: a passkey belongs to a person, not to the organization they
 // happen to be acting in, and switching organizations does not change the list.

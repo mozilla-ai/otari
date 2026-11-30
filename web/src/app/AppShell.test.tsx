@@ -308,6 +308,7 @@ describe("AppShell responsive layout", () => {
       "Models",
       "Tools",
       "MCP servers",
+      "Files",
       "API keys",
     ])
 
@@ -799,6 +800,7 @@ describe("AppShell surface gating", () => {
       "Models",
       "Tools",
       "MCP servers",
+      "Files",
       "API keys",
     ])
     // One level: no row on this rail is a group.
@@ -926,6 +928,7 @@ describe("AppShell surface gating", () => {
       "Models",
       "Tools",
       "MCP servers",
+      "Files",
       "API keys",
     ])
     expect(await rowsOf(everything.filter((one) => one !== "routing"))).toEqual(
@@ -937,6 +940,7 @@ describe("AppShell surface gating", () => {
         "Models",
         "Tools",
         "MCP servers",
+        "Files",
         "API keys",
       ],
     )
@@ -947,6 +951,7 @@ describe("AppShell surface gating", () => {
       "Guardrails",
       "Routing",
       "Models",
+      "Files",
       "API keys",
     ])
   })
@@ -1002,6 +1007,7 @@ describe("AppShell entitlement gating", () => {
       "Models",
       "Tools",
       "MCP servers",
+      "Files",
       "API keys",
     ])
   })
@@ -1910,6 +1916,7 @@ const WORKSPACE_RAIL = [
   "/models",
   "/tools",
   "/mcp-servers",
+  "/files",
   "/keys",
 ]
 

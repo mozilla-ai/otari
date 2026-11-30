@@ -58,6 +58,7 @@ describe("nav registry", () => {
       "/models",
       "/tools",
       "/mcp-servers",
+      "/files",
       "/keys",
     ])
     expect(items.flatMap((item) => item.children ?? [])).toEqual([])
@@ -98,6 +99,7 @@ describe("nav registry", () => {
       "Models",
       "Tools",
       "MCP servers",
+      "Files",
       "API keys",
       "Workspaces",
       "Members & roles",
@@ -483,6 +485,7 @@ describe("nav registry", () => {
       "Models",
       "Tools",
       "MCP servers",
+      "Files",
       "API keys",
     ])
     const general = ORG_NAV_SECTIONS.find(
@@ -998,6 +1001,7 @@ const WORKSPACE = [
   "/models",
   "/tools",
   "/mcp-servers",
+  "/files",
   "/keys",
   "/members",
 ]
