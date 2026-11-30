@@ -19,11 +19,13 @@ def _providers() -> dict[str, type["AnySearch"]]:
     from any_search.providers.deepseek import DeepSeekProvider
     from any_search.providers.exa import ExaProvider
     from any_search.providers.fake import FakeProvider
+    from any_search.providers.firecrawl import FirecrawlProvider
     from any_search.providers.keenable import KeenableProvider
     from any_search.providers.mojeek import MojeekProvider
     from any_search.providers.perplexity import PerplexityProvider
     from any_search.providers.searxng import SearxngProvider
     from any_search.providers.serply import SerplyProvider
+    from any_search.providers.specstream import SpecStreamProvider
     from any_search.providers.synthetic import SyntheticProvider
     from any_search.providers.tavily import TavilyProvider
     from any_search.providers.youdotcom import YouDotComProvider
@@ -35,11 +37,13 @@ def _providers() -> dict[str, type["AnySearch"]]:
             DeepSeekProvider,
             ExaProvider,
             FakeProvider,
+            FirecrawlProvider,
             KeenableProvider,
             MojeekProvider,
             PerplexityProvider,
             SearxngProvider,
             SerplyProvider,
+            SpecStreamProvider,
             SyntheticProvider,
             TavilyProvider,
             YouDotComProvider,

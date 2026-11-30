@@ -223,6 +223,57 @@ that does not parse, raises `ProviderError` with the tag `unexpected_response`. 
 cost as optional, so an answer without one reports none; the live tests check that it reports
 one. Fields the adapter does not read are ignored, so a field Exa adds breaks nothing.
 
+## Firecrawl
+
+`firecrawl` calls Firecrawl's [Search API](https://docs.firecrawl.dev/api-reference/endpoint/search),
+`POST /v2/search`, with the key as a Bearer token, read from `FIRECRAWL_API_KEY` when not passed.
+The query travels in the JSON body. Its base URL is `https://api.firecrawl.dev`; `api_base` points
+it at another Firecrawl deployment, such as a self-hosted one.
+
+It sends the query and the native options passed. `max_results` becomes `limit`, sent only when
+passed, as in Firecrawl's Python SDK;
+Firecrawl's own default is 10 results. Firecrawl spends up to 60 seconds on a search unless the
+`timeout` option says otherwise.
+
+| `SearchHit` | From Firecrawl |
+|---|---|
+| `url`, `title` | `url`, `title` of each item in `data.web`; a result without an http or https `url` is dropped |
+| `snippet` | `description`: query-relevant highlights of the page by default, the site's own description under `highlights=False` |
+| `text` | `markdown`, the page as Markdown, only when `scrapeOptions` asks Firecrawl to scrape the results; `markdown` is always among their `formats` |
+| `published` | always `None`: Firecrawl dates no web result |
+
+Firecrawl reports Firecrawl credits (`creditsUsed`), not dollars, so it reports no cost; the figure
+stays in `raw`. `max_results` is at most 100, and the hits are cut to it,
+or to 10 when it is unset. `time_range` becomes `tbs` (`qdr:d`, `qdr:w`, `qdr:m` or `qdr:y`) and wins
+over the `tbs` option. The other native options are Firecrawl's own: `categories`,
+`includeDomains`, `excludeDomains`, `location`, `country`, `safe`, `highlights`,
+`ignoreInvalidURLs`, `timeout` (milliseconds) and `scrapeOptions`; `--describe firecrawl` lists
+them. Each page `scrapeOptions` scrapes adds a Firecrawl credit, and its
+`formats` always include `markdown`: missing or empty `formats` become `["markdown"]`, because
+Firecrawl scrapes nothing without one. An option set to `None` is not sent. `sources` is not offered: the adapter reads web results,
+while news, images and [Firecrawl Alexandria](https://alexandria.firecrawl.dev/) data tools
+come back in fields of their own.
+
+Highlights can run to a few thousand characters a result, so pass `highlights=False` for the
+shorter description, or `scrapeOptions` for each page's full text:
+
+```python
+await engine.search(query, highlights=False)
+await engine.search(query, scrapeOptions={"formats": ["markdown"]})  # 1 more Firecrawl credit per page scraped
+```
+
+Any status from 400 raises `ProviderError`: `unauthorized` (401), `payment_required` (402) and
+`rate_limited` (429) by status, since those bodies are a sentence; any other status takes the
+body's `code` when it has one, such as `CATEGORY_REMOVED`, else `http_error`. The `error`
+sentence, which can quote the request, never reaches the error. `success: false` in a 200 is
+`SearchResult.error`, tagged with its `code`, else `unsuccessful`.
+
+Every field read from a successful answer is checked: a `success` that is missing or not a boolean, an answer
+without a `data` object, a `data.web` that is not a list, or an item whose `url` is missing or not
+a string, whose `title` or `description` is not a string, or whose `markdown` is neither a string
+nor null, raises `ProviderError` with the tag `unexpected_response`. Without `data.web` there are
+no hits. Fields the adapter does not read are ignored.
+
 ## Keenable
 
 `keenable` calls Keenable's [search API](https://docs.keenable.ai/api-reference/search) with or
@@ -408,6 +459,42 @@ with a host, such as an opaque Google redirect token, which Serply sometimes ret
 is dropped rather than failing the search, and the count is filled from the items after it. Ads, the
 knowledge graph and Serply's other SERP features come in fields of their own, which the adapter
 does not read, so a field Serply adds breaks nothing.
+
+## SpecStream
+
+`specstream` calls SpecStream's [Search API](https://specstream.ai/docs/search-api),
+`POST /v1/web-search`, with the key read from `SPECSTREAM_API_KEY` when not passed. The key
+travels as a Bearer token in the `Authorization` header, and the query in the JSON body:
+SpecStream takes the same parameters as a GET's query string or a POST's body, and the adapter
+sends the POST so neither reaches a URL.
+
+| `SearchHit` | From SpecStream |
+|---|---|
+| `url`, `title`, `snippet` | `url`, `title`, `snippet` of each item in `data.sources` |
+| `text` | `excerpt`, the page's text closest to the query, sent with `passages=true`; none when it is absent or empty |
+| `published` | `published_at`, a news item's time, else `published`, the day the page states, both ISO 8601; a date without a zone is UTC |
+
+SpecStream reports what each search was charged, `data.price_usd`, which becomes the result's
+`cost`; a search that returns no results reports 0. `max_results` becomes `num`, at most 100, and
+10 when it is not passed, since without `num` SpecStream returns every result its answer read and
+charges by the results returned; the hits are cut to the count as well. SpecStream has no recency
+parameter, so `time_range` adds its `after:` operator to the query, with the day the range starts
+on in UTC; SpecStream leaves out a result shown to break it and keeps an undated one. Native
+options, under SpecStream's own names: `speed` (`default` or `fast`, the cost tier), `news`,
+`passages`, `pages_wait_ms`, `language`, `country`, `safe`, `engines` and `page`. The answer and
+rows SpecStream composes with `speed=default` stay in `raw`, and image search is not offered. An
+option set to `None` is not sent.
+
+SpecStream signals every failure with an HTTP status and an `error` object. Any status from 400
+raises `ProviderError`, tagged with `error.code` (`missing_api_key`, `invalid_token`,
+`insufficient_balance`, `bad_request`, `rate_limited`), else `http_error`; the message never
+reaches the error.
+
+Every field read from a successful answer is checked: an answer without `data`, `data.sources` or
+a `data.price_usd` that is a number of at least 0, or with an item lacking `url`, `title` or
+`snippet`, or with one of them not a string, or with an `excerpt`, `published` or `published_at`
+that is neither a string nor null, or a date that does not parse, raises `ProviderError` with the
+tag `unexpected_response`. Fields the adapter does not read are ignored.
 
 ## Synthetic
 
