@@ -59,7 +59,11 @@ async def describe_image(
         return None, None
     provider, model_name = resolved.provider, resolved.model
     provider_kwargs = resolved.kwargs
-    user_fields = chat_user_fields(provider, upstream_user) if upstream_user is not None else {}
+    user_fields = (
+        chat_user_fields(provider, upstream_user, model=model_name, overrides=config.model_end_user_fields)
+        if upstream_user is not None
+        else {}
+    )
 
     try:
         require_declared_credential(config, resolved.instance, provider, provider_kwargs)
