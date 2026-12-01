@@ -5043,6 +5043,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/private-inference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Private Inference
+         * @description Choose whether the caller's organization lets its members use private inference.
+         *
+         *     Owners and admins only. Private inference relays requests Otari cannot read,
+         *     so the organization's mandated guardrails cannot run on them: it is allowed
+         *     by default unless the organization mandates guardrails, and ``enabled``
+         *     overrides that either way. ``null`` returns to the default.
+         */
+        put: operations["organizations-set_private_inference"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/provider-keys": {
         parameters: {
             query?: never;
@@ -20099,6 +20124,8 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /** Private Inference Enabled */
+            private_inference_enabled?: boolean | null;
             /** Slug */
             slug: string;
             /** Updated At */
@@ -21140,6 +21167,17 @@ export interface components {
             min_input_tokens: number;
             /** Output Price Per Million */
             output_price_per_million?: number | null;
+        };
+        /**
+         * PrivateInferenceUpdateRequest
+         * @description Whether the organization's members may use private inference.
+         *
+         *     ``null`` returns to the default, which allows it unless the organization
+         *     mandates guardrails: those cannot run on a request Otari cannot read.
+         */
+        PrivateInferenceUpdateRequest: {
+            /** Enabled */
+            enabled: boolean | null;
         };
         /**
          * ProviderCapabilitiesSchema
@@ -35055,6 +35093,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "organizations-set_private_inference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrivateInferenceUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationMembershipContextPublic"];
+                };
             };
             /** @description Validation Error */
             422: {
