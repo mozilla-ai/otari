@@ -1117,6 +1117,11 @@ describe("ModelDetailPage", () => {
     renderPage(<ModelDetailPage modelId="nope" />, "/models/nope")
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/not found/)
+    // The breadcrumb is gone, so the way back to the list is on the page.
+    expect(screen.getByRole("link", { name: "Models" })).toHaveAttribute(
+      "href",
+      "/models",
+    )
   })
 
   it("says why an offering is unpriced when defaults are off", async () => {

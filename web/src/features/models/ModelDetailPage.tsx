@@ -552,7 +552,22 @@ export function ModelDetailView({
   // Only a failure with nothing to show replaces the page. A background
   // refetch that fails (every pricing, provider, alias and settings write
   // invalidates this key) keeps the rendered model and says so above it.
-  if (selected.isError && !model) return <ErrorBanner error={selected.error} />
+  if (selected.isError && !model) {
+    return (
+      <div className="flex flex-col gap-6">
+        {publicView ? (
+          <BackAnchor
+            href={publicCatalogHref()}
+            onClick={followInAppLink}
+            label="Models"
+          />
+        ) : (
+          <CatalogBackLink />
+        )}
+        <ErrorBanner error={selected.error} />
+      </div>
+    )
+  }
   if (selected.isPending || !model) {
     return <PageLoading label="Loading model…" />
   }

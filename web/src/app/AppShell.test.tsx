@@ -1983,6 +1983,13 @@ describe("the rail's Create API key", () => {
     )
   })
 
+  it("is 44px on touch like the rail's rows", async () => {
+    mockMatchMedia(false)
+    await renderShell(bootstrap(), asRole("owner"))
+    const create = await screen.findByRole("button", { name: "Create API key" })
+    expect(create).toHaveClass("pointer-coarse:min-h-11")
+  })
+
   it("records that the dialog was opened from the sidebar, once per opening", async () => {
     mockMatchMedia(false)
     const user = userEvent.setup()

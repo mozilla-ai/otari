@@ -17,9 +17,9 @@ export function CreateKeyRailButton({
   const button = (
     <Button
       variant="primary"
-      // 32px, which is a row's height.
+      // 32px, which is a row's height, and 44px on touch like the rows.
       size="sm"
-      className="w-full shrink-0"
+      className="w-full shrink-0 pointer-coarse:min-h-11"
       aria-label={isCollapsed ? "Create API key" : undefined}
       onPress={onPress}
     >
