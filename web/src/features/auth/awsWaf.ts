@@ -28,6 +28,7 @@ declare global {
 }
 
 const DEFAULT_TIMEOUT_MS = 8_000
+const READY_POLL_MS = 50
 
 let inflightUrl: string | null = null
 let inflightLoad: Promise<boolean> | null = null
@@ -38,6 +39,15 @@ export function awsWafScriptUrl(integrationUrl: string): string {
 
 function sdkReady(): boolean {
   return typeof window.AwsWafIntegration?.getToken === "function"
+}
+
+function findScript(src: string): HTMLScriptElement | null {
+  for (const node of document.head.querySelectorAll("script")) {
+    if (node.src === src || node.getAttribute("src") === src) {
+      return node
+    }
+  }
+  return null
 }
 
 export function loadAwsWafSdk(
@@ -56,9 +66,8 @@ export function loadAwsWafSdk(
   inflightUrl = src
   inflightLoad = new Promise<boolean>((resolve) => {
     let settled = false
-    let script = document.head.querySelector<HTMLScriptElement>(
-      `script[src="${src}"]`,
-    )
+    let pollTimer: number | null = null
+    let script = findScript(src)
 
     const finish = (ok: boolean) => {
       if (settled) {
@@ -66,6 +75,14 @@ export function loadAwsWafSdk(
       }
       settled = true
       window.clearTimeout(timer)
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer)
+        pollTimer = null
+      }
+      if (inflightUrl === src) {
+        inflightUrl = null
+        inflightLoad = null
+      }
       if (script) {
         script.removeEventListener("load", onLoad)
         script.removeEventListener("error", onError)
@@ -76,8 +93,25 @@ export function loadAwsWafSdk(
       resolve(ok)
     }
 
+    const startReadyPoll = () => {
+      if (sdkReady()) {
+        finish(true)
+        return
+      }
+      if (pollTimer !== null) {
+        return
+      }
+      pollTimer = window.setInterval(() => {
+        if (sdkReady()) {
+          finish(true)
+        }
+      }, READY_POLL_MS)
+    }
+
     const onLoad = () => {
-      finish(sdkReady())
+      // jsapi.js can register window.AwsWafIntegration asynchronously after
+      // the script load event fires, so wait for the global until timeoutMs.
+      startReadyPoll()
     }
 
     const onError = () => {
@@ -101,6 +135,7 @@ export function loadAwsWafSdk(
 
     script.addEventListener("load", onLoad)
     script.addEventListener("error", onError)
+    startReadyPoll()
   })
 
   return inflightLoad
@@ -111,14 +146,25 @@ export async function getAwsWafToken(
   timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Promise<string | null> {
   const loaded = await loadAwsWafSdk(integrationUrl, timeoutMs)
-  if (!loaded || !window.AwsWafIntegration?.getToken) {
+  const getToken = window.AwsWafIntegration?.getToken
+  if (!loaded || typeof getToken !== "function") {
     return null
   }
+  let timer: number | undefined
   try {
-    const token = await window.AwsWafIntegration.getToken()
+    const token = await Promise.race<string | null>([
+      getToken(),
+      new Promise<null>((resolve) => {
+        timer = window.setTimeout(() => resolve(null), timeoutMs)
+      }),
+    ])
     return typeof token === "string" && token.length > 0 ? token : null
   } catch {
     return null
+  } finally {
+    if (timer !== undefined) {
+      window.clearTimeout(timer)
+    }
   }
 }
 

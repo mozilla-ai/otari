@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { FiMail } from "react-icons/fi"
 import type { SignupRequest } from "@/client"
 import { Button } from "@/design-system/actions/Button"
@@ -129,6 +129,15 @@ export function SignupPage({ route }: { route: string }) {
   const [pendingCaptchaBody, setPendingCaptchaBody] =
     useState<SignupRequest | null>(null)
   const [wafError, setWafError] = useState<Error | null>(null)
+  const isAcquiringRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!wafEnabled || aws_waf_integration_url == null) {
@@ -217,8 +226,9 @@ export function SignupPage({ route }: { route: string }) {
           }
           if (
             error instanceof ApiError &&
+            error.status === 403 &&
             (error.code === "signup_verification_required" ||
-              (error.status === 403 && wafEnabled))
+              (wafEnabled && !error.code))
           ) {
             setPendingCaptchaBody(null)
             setWafError(new Error(WAF_BLOCK_MESSAGE))
@@ -229,11 +239,12 @@ export function SignupPage({ route }: { route: string }) {
   }
 
   const submit = async () => {
-    if (!canSubmit || isBusy) {
+    if (!canSubmit || isBusy || isAcquiringRef.current) {
       return
     }
     setWafError(null)
     setPendingCaptchaBody(null)
+    signup.reset()
     const body: SignupRequest = {
       email: email.trim(),
       password,
@@ -252,11 +263,18 @@ export function SignupPage({ route }: { route: string }) {
     })
     let wafToken: string | null = null
     if (wafEnabled && aws_waf_integration_url != null) {
+      isAcquiringRef.current = true
       setIsAcquiringWafToken(true)
       try {
         wafToken = await getAwsWafToken(aws_waf_integration_url)
       } finally {
-        setIsAcquiringWafToken(false)
+        isAcquiringRef.current = false
+        if (mountedRef.current) {
+          setIsAcquiringWafToken(false)
+        }
+      }
+      if (!mountedRef.current) {
+        return
       }
     }
     sendSignup(body, wafToken, false)

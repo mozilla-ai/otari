@@ -70,6 +70,49 @@ describe("awsWaf", () => {
     await expect(pending).resolves.toBeNull()
   })
 
+  it("waits for AwsWafIntegration to initialize asynchronously after script load", async () => {
+    vi.useFakeTimers()
+    const getToken = vi.fn().mockResolvedValue("async-token")
+    const pending = getAwsWafToken(INTEGRATION_URL, 1_000)
+
+    const script = document.head.querySelector('script[src*="jsapi.js"]')
+    script?.dispatchEvent(new Event("load"))
+
+    await vi.advanceTimersByTimeAsync(100)
+    window.AwsWafIntegration = { getToken }
+    await vi.advanceTimersByTimeAsync(50)
+
+    await expect(pending).resolves.toBe("async-token")
+  })
+
+  it("retries loading the script after a transient failure", async () => {
+    const first = getAwsWafToken(INTEGRATION_URL)
+    const firstScript = document.head.querySelector('script[src*="jsapi.js"]')
+    firstScript?.dispatchEvent(new Event("error"))
+    await expect(first).resolves.toBeNull()
+
+    const getToken = vi.fn().mockResolvedValue("recovered-token")
+    const second = getAwsWafToken(INTEGRATION_URL)
+    const secondScript = document.head.querySelector('script[src*="jsapi.js"]')
+    expect(secondScript).not.toBeNull()
+    window.AwsWafIntegration = { getToken }
+    secondScript?.dispatchEvent(new Event("load"))
+
+    await expect(second).resolves.toBe("recovered-token")
+  })
+
+  it("returns null when getToken hangs past the timeout", async () => {
+    vi.useFakeTimers()
+    window.AwsWafIntegration = {
+      getToken: vi.fn(() => new Promise<string>(() => {})),
+    }
+
+    const pending = getAwsWafToken(INTEGRATION_URL, 250)
+    await vi.advanceTimersByTimeAsync(250)
+
+    await expect(pending).resolves.toBeNull()
+  })
+
   it("returns null when getToken throws", async () => {
     window.AwsWafIntegration = {
       getToken: vi.fn().mockRejectedValue(new Error("token failed")),
