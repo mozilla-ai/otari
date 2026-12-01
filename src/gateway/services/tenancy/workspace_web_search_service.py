@@ -100,7 +100,7 @@ class WorkspaceWebSearchConfigUpdate(BaseModel):
         description=(
             "Search only: ceiling on results one search returns, through otari_web_search and "
             "POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the "
-            "tool's own max_results is the limit, or else the provider's own maximum."
+            "max_results of the tool or the organization key is the limit, or else the provider's own maximum."
         ),
     )
     purpose_hint: str | None = Field(

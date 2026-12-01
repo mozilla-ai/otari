@@ -1056,7 +1056,7 @@ def test_a_tool_whose_cost_tier_the_provider_refuses_is_refused_a_test(
 
 @pytest.fixture
 def refused_count_client(test_config: GatewayConfig, clean_database: None) -> Iterator[TestClient]:
-    """A client whose config-file search tool sets its own count as text, as ``${VAR}`` in config.yml reads."""
+    """A client whose config-file search tool sets its own count as text."""
     file_tool = {"provider": "fake", "options": {"max_results": "10"}}
     yield from build_test_client(test_config.model_copy(update={"search_tools": {"from-file": file_tool}}))
 

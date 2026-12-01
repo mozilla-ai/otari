@@ -581,9 +581,9 @@ class SearchRequest(pydantic.BaseModel):
         default=None,
         ge=1,
         description=(
-            "Maximum number of results to return; when unset, the tool's own max_results, else an Exa tool's "
-            "numResults, else 10. Lowered to the tool's own max_results and to the workspace's ceiling when either "
-            "is set, and to the provider's own maximum."
+            "Maximum number of results to return; when unset, the max_results of the tool or of the organization "
+            "key serving the call, else an Exa tool's numResults, else 10. Lowered to that max_results and to the "
+            "workspace's ceiling when either is set, and to the provider's own maximum."
         ),
     )
     search_domain_filter: list[str] | None = pydantic.Field(

@@ -266,7 +266,7 @@ export function WorkspaceWebSearchCard({
         <PolicyRow
           key={`results-${selected.workspace_id}`}
           label="Max results for this workspace"
-          help="Search only. Lowers how many results one search returns. Empty: the tool's own max_results, or else the provider's own maximum."
+          help="Search only. Lowers how many results one search returns. Empty: the tool's or organization key's own max_results, or else the provider's own maximum."
           placeholder="10"
           isNumeric
           committed={

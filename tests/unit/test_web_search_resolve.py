@@ -607,7 +607,6 @@ def test_an_organization_keys_own_count_is_the_most_a_later_layer_gets() -> None
     resolved = _in_loop(GatewayConfig(), credential=credential, request={"max_results": 50})
     assert (resolved.max_results, resolved.ceiling) == (4, 4)
     assert _in_loop(GatewayConfig(), credential=credential, request={"max_results": 1}).max_results == 1
-    # A direct call the key serves leaves the instance's options out, and its count with them.
     config = GatewayConfig(search_tools={"test": {"provider": "fake", "options": {"max_results": 9}}})
     on_key = resolve_search(config, None, requested="test", request_options=None, direct_credential=credential)
     assert on_key is not None

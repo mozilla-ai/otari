@@ -22637,7 +22637,7 @@ export interface components {
             include_raw: boolean;
             /**
              * Max Results
-             * @description Maximum number of results to return; when unset, the tool's own max_results, else an Exa tool's numResults, else 10. Lowered to the tool's own max_results and to the workspace's ceiling when either is set, and to the provider's own maximum.
+             * @description Maximum number of results to return; when unset, the max_results of the tool or of the organization key serving the call, else an Exa tool's numResults, else 10. Lowered to that max_results and to the workspace's ceiling when either is set, and to the provider's own maximum.
              */
             max_results?: number | null;
             /**
@@ -26510,7 +26510,7 @@ export interface components {
             fetch_executor?: components["schemas"]["CodeExecutor"] | null;
             /**
              * Max Results
-             * @description Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the tool's own max_results is the limit, or else the provider's own maximum.
+             * @description Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the max_results of the tool or the organization key is the limit, or else the provider's own maximum.
              */
             max_results?: number | null;
             /**

@@ -184,8 +184,7 @@ _FETCH_OPTIONS: dict[str, frozenset[str]] = {
     "youdotcom": frozenset({"full_page", "extraction_source", "timeout"}),
 }
 
-# Native search options that can add a charge for each result a search returns. None is on the lists above, and a
-# tool whose own options set one is priced for the most results a search on it returns.
+# Native search options that can add a charge for each result a search returns. None is on the lists above.
 _CHARGED_PER_RESULT: dict[str, frozenset[str]] = {
     "firecrawl": frozenset({"scrapeOptions"}),
     "youdotcom": frozenset({"extraction"}),
