@@ -216,6 +216,18 @@ def test_rank_before_capping_and_renumber_attempts(router: AutomaticRouter) -> N
     assert [a.selection_reason for a in ranked.attempts] == ["catalog", *(["on_failure"] * 4)]
 
 
+def test_a_cooling_offering_left_out_says_it_is_cooling(router: AutomaticRouter, now: list[float]) -> None:
+    """An offering past the cap because it is cooling down is not described as merely outranked."""
+    plan = replace(_plan(), attempts=[Attempt(i, f"p{i}", LLMProvider.OPENAI, "model") for i in range(1, 8)])
+    costs = {f"p{i}:model": Decimal(i) for i in range(1, 8)}
+    _stream(router, now, 16, plan=plan, costs=costs, anchor="")
+
+    dropped = {d.selector: (d.reason, d.detail) for d in _rank(router, plan=plan, costs=costs, anchor="").dropped}
+
+    assert dropped["p1:model"] == ("cooling", "cooling down after a slow or failed response")
+    assert dropped["p7:model"] == ("over_cap", "below the best 5 offerings")
+
+
 @pytest.mark.parametrize("country,region", [("US", "us"), ("PT", "eu"), ("DE", "eu"), ("GB", None), ("XX", None)])
 def test_country_requires_explicitly_trusted_header(country: str, region: str | None) -> None:
     """Country hints influence region only when the deployment names their trusted header."""

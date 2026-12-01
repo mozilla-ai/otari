@@ -101,7 +101,8 @@ class DroppedCandidate:
 
     selector: str
     reason: str
-    """Machine-readable: ``unresolvable``, ``not_allowed``, ``country_not_supported``, ``duplicate``, ``over_cap``."""
+    """Machine-readable: ``unresolvable``, ``not_allowed``, ``country_not_supported``, ``duplicate``, ``over_cap``,
+    ``cooling``."""
     detail: str
     """Human-readable, for an operator."""
 
