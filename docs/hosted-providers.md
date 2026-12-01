@@ -202,15 +202,27 @@ for otari.ai. A gateway connects to it as a hosted provider named `otari-ai`, of
 the `otari` implementation.
 
 The first time a deployment operator opens the dashboard in a browser, on a
-gateway with no provider yet, a **Welcome to Otari** dialog offers otari.ai or a
-provider of your own. It is remembered per browser, not per account: skip it or
-close it and that browser does not show it again, while a new browser sees it
-once until a provider exists. It is not shown where `platform_url` is empty or
-the gateway cannot encrypt a provider key.
+gateway with no provider yet, a full-page first run opens in place of the
+dashboard. It asks for the workspace's name, then offers otari.ai or a provider
+key of your own, and goes on to the first request: a command to paste (or a
+coding agent to point at the gateway), and a receipt once the request lands.
+Someone an admin adds to a workspace gets the same last steps, after a screen
+saying whose workspace it is, while the workspace has served no request. A
+window narrower than 768 pixels is asked to continue on a computer instead,
+since a terminal command has nowhere to run there.
+
+The first run is remembered per browser, not per account: finish it or leave it
+and that browser does not show it again, while a new browser sees it for as
+long as the gateway has no provider, or has one and no workspace request yet.
+Choosing **I'll do this later** on the provider key screen leaves the gateway
+with no provider, and Home shows how to add one. The first run is not shown
+where the gateway cannot encrypt a provider key, and an organization's owner or
+admin who is not the deployment's operator keeps the first-request sheet on
+Home. Where `platform_url` is empty, the offer to connect otari.ai is left out.
 
 On the Hosted providers page, **Connect otari.ai** is offered beside adding a
-provider of your own; after **Skip, I'll use my own keys** it stays in the
-page's header only:
+provider of your own; after **No, I'll bring my own keys** in the first run it
+stays in the page's header only:
 
 1. The gateway asks otari.ai for a code and opens its approval page in a new
    tab. The page here shows the code and the link while it waits.

@@ -87,3 +87,99 @@ export function useDismissActivation() {
     },
   })
 }
+
+// ---------------------------------------------------------------------------
+// The full-page first run
+// ---------------------------------------------------------------------------
+
+// How often the full-page first run asks, while it waits for the request. The
+// dashboard's own poll (`ACTIVATION_POLL_MS`) stops in the background, which is
+// where the person is when they send it.
+const LISTENING_POLL_MS = 4_000
+
+/**
+ * The workspace's activation, read on the same key as `useWorkspaceActivation`
+ * so every reader shares one answer, and, while `isListening`, polled even with
+ * the tab hidden.
+ *
+ * `useWorkspaceActivation` stops in the background, which is the moment the
+ * person is in their terminal sending the request; with window focus refetches
+ * off app-wide, they came back to a page that had not looked yet. This observer
+ * keeps asking in the background and asks again on return, but only on the
+ * screens that wait for a request, so a first run left open on its first screen
+ * does not ask every four seconds for as long as it stays open.
+ */
+export function useWatchedActivation(
+  workspaceId: string | undefined,
+  enabled: boolean,
+  isListening: boolean,
+) {
+  return useQuery({
+    queryKey: [ACTIVATION, workspaceId ?? null],
+    meta: workspaceMeta(workspaceId),
+    queryFn: () =>
+      apiFetch<WorkspaceActivation>(
+        `/workspaces/${encodeURIComponent(workspaceId as string)}/activation`,
+      ),
+    enabled: enabled && workspaceId !== undefined,
+    refetchInterval: (query) =>
+      isListening && query.state.data?.experience_eligible
+        ? LISTENING_POLL_MS
+        : false,
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: isListening,
+    ...NO_RETRY,
+  })
+}
+
+/**
+ * Switches a setup key to accept any `user`. The guide's key is minted on the
+ * deployment's `reject_user_mismatch` default, and Claude Code sends a `user`
+ * of its own, which that default answers with 403. The guide's mint takes no
+ * options, so the key is switched over on the member surface right after, where
+ * the caller owns it. Spend still binds to the caller.
+ */
+function acceptAnyUser(keyId: string): Promise<unknown> {
+  return apiFetch(`/organizations/me/keys/${encodeURIComponent(keyId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ reject_user_mismatch: false }),
+  })
+}
+
+/**
+ * Mints (or rotates) the workspace's setup key and lets it serve a coding
+ * tool. Its plaintext is returned once, like `useCreateActivationKey`'s, and
+ * never written into the query cache. A failed switch fails the whole call:
+ * pressing again rotates the same row, so nothing is left behind.
+ */
+export function useMintSetupKey() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (workspaceId: string) => {
+      const key = await apiFetch<ActivationApiKey>(
+        `/workspaces/${encodeURIComponent(workspaceId)}/activation/key`,
+        { method: "POST" },
+      )
+      await acceptAnyUser(key.key_id)
+      return key
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: [KEYS] })
+      void queryClient.invalidateQueries({ queryKey: [ACTIVATION] })
+    },
+  })
+}
+
+/**
+ * The same switch for a setup key an earlier visit issued, whose secret is
+ * gone but which may still have been minted on the default.
+ */
+export function useAcceptAnyUser() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: acceptAnyUser,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [KEYS] })
+    },
+  })
+}

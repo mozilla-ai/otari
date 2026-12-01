@@ -555,3 +555,43 @@ export function useModelSummariesBy(
     })),
   })
 }
+
+/** Where a Playground request is recorded (`PLAYGROUND_USAGE_ENDPOINT`). */
+const PLAYGROUND_ENDPOINT = "/v1/playground/chat/completions"
+/** Usage this gateway served (`SERVED_HERE_SLUG`). */
+const SERVED_HERE = "gateway"
+
+function countPath(workspaceId: string, endpoint?: string): string {
+  const params = new URLSearchParams({
+    workspace_id: workspaceId,
+    source: SERVED_HERE,
+    status: "success",
+  })
+  if (endpoint) params.set("endpoint", endpoint)
+  return `/organizations/me/usage/count?${params.toString()}`
+}
+
+export function useWorkspaceHasRequests(
+  workspaceId: string | undefined,
+  enabled: boolean,
+): { hasRequests: boolean | undefined } {
+  const query = useQuery({
+    queryKey: [USAGE, "first-request", workspaceId],
+    meta: workspaceMeta(workspaceId),
+    queryFn: async () => {
+      const [served, playground] = await Promise.all([
+        apiFetch<UsageCount>(countPath(workspaceId as string)),
+        apiFetch<UsageCount>(
+          countPath(workspaceId as string, PLAYGROUND_ENDPOINT),
+        ),
+      ])
+      return served.total - playground.total > 0
+    },
+    enabled: enabled && workspaceId !== undefined,
+    retry: false,
+    staleTime: 60_000,
+  })
+  // A count that cannot be read is not taken to mean an empty workspace: the
+  // send steps are offered only on a read that says so.
+  return { hasRequests: query.isError ? true : query.data }
+}

@@ -1,0 +1,291 @@
+/**
+ * The deployment operator's first request, as a page of its own in place of
+ * the dashboard: one decision per screen, centred, with dots as the only
+ * progress.
+ *
+ * 1. **Welcome**: names the workspace the gateway made.
+ * 2. **Models**: where they come from. Connect otari.ai (the code to approve,
+ *    then what arrived), or the operator's own provider key. Skipped when the
+ *    gateway already has a provider.
+ * 3. onwards: the request flow every journey shares (`requestFlow.tsx`).
+ *
+ * A phone has no terminal, so it is asked to finish on a computer instead of
+ * choosing a source. Every step resumes from the server on a reload.
+ */
+
+import { useState } from "react"
+import { FiList, FiTerminal, FiUsers } from "react-icons/fi"
+import {
+  PLATFORM_PROVIDER_NAME,
+  usePlatformConnectFlow,
+} from "@/features/providers/PlatformConnect"
+import {
+  useCreateHostedProvider,
+  useHostedModels,
+} from "@/shared/api/hostedProviders"
+import { useSettings, useUpdateSettings } from "@/shared/api/settings"
+import { useUpdateWorkspace } from "@/shared/api/workspaces"
+import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
+import { useDeployment } from "@/shared/hooks/useDeployment"
+import { ApproveStep } from "./ApproveStep"
+import { ConnectedStep } from "./ConnectedStep"
+import { CODING_TOOL_GUIDES } from "./codingToolSetup"
+import type { NextStep } from "./LandedStep"
+import { ModelsStep } from "./ModelsStep"
+import { OwnKeyStep } from "./OwnKeyStep"
+import { PageFrame, useStepDirection } from "./PageFrame"
+import {
+  type FinishHow,
+  type FlowStep,
+  isFlowShowing,
+  type RequestFlow,
+  renderFlowStep,
+  useRequestFlow,
+  useRequestFlowEffects,
+} from "./requestFlow"
+import { WelcomeStep } from "./WelcomeStep"
+
+type Phase = "welcome" | "models" | "keys" | "connected" | "flow"
+type Step = "welcome" | "models" | "keys" | "approve" | "connected" | FlowStep
+
+/** What the dots count: the request and its outcome share the last one. */
+type Stage = "welcome" | "models" | "source" | "send"
+
+const STAGE: Record<Step, Stage> = {
+  welcome: "welcome",
+  models: "models",
+  keys: "models",
+  approve: "models",
+  connected: "models",
+  source: "source",
+  handoff: "send",
+  request: "send",
+  landed: "send",
+}
+
+/** What the phone's Playground choice says about what it spends. */
+const PLAYGROUND_LINE = "Chat with this gateway's models now."
+
+/** Where to go once the request has landed, by where it came from. */
+export function ownerNextSteps(
+  flow: RequestFlow,
+  workspaceName: string | undefined,
+): NextStep[] {
+  return [
+    // The agent path ran a coding tool for one session, so its next step is
+    // keeping it there rather than connecting a tool again.
+    ...(flow.source === "agent"
+      ? [
+          {
+            icon: <FiList size={18} />,
+            title: "See what your agent did",
+            body: "Every call it made, with tokens and cost.",
+            onPress: () => flow.finishAt("/sessions"),
+          },
+          {
+            icon: <FiTerminal size={18} />,
+            title: "Keep your agent on Otari",
+            body: "Every session then runs through Otari.",
+            onPress: () =>
+              window.open(CODING_TOOL_GUIDES, "_blank", "noopener,noreferrer"),
+          },
+        ]
+      : [
+          {
+            icon: <FiList size={18} />,
+            title: "See your request",
+            body: "Model, tokens, latency and cost, recorded for every call.",
+            onPress: () => flow.finishAt("/sessions"),
+          },
+          {
+            icon: <FiTerminal size={18} />,
+            title: "Connect your coding tool",
+            body: "Claude Code, Codex, OpenCode and more.",
+            onPress: () =>
+              window.open(CODING_TOOL_GUIDES, "_blank", "noopener,noreferrer"),
+          },
+        ]),
+    {
+      icon: <FiUsers size={18} />,
+      title: "Invite your team",
+      body: `Work in ${workspaceName ?? "this workspace"} together.`,
+      onPress: () => flow.finishAt("/people"),
+    },
+  ]
+}
+
+export function FirstRunPage({
+  workspaceId,
+  hasProvider,
+  onFinish,
+  onOwnKeysLater,
+}: {
+  workspaceId: string
+  /** Whether the gateway already had a provider when the page opened. */
+  hasProvider: boolean
+  /** Hands the dashboard back: the flow ended, by any way out. */
+  onFinish: (how?: FinishHow) => void
+  /** The operator chose to add a provider later, from the own-key screen. */
+  onOwnKeysLater: () => void
+}) {
+  const deployment = useDeployment()
+  const flow = useRequestFlow({ workspaceId, onFinish })
+  const { selected } = useSelectedWorkspace()
+  const [phase, setPhase] = useState<Phase>(hasProvider ? "flow" : "welcome")
+  const connect = usePlatformConnectFlow(() => setPhase("connected"))
+  const renameWorkspace = useUpdateWorkspace()
+  const createProvider = useCreateHostedProvider()
+  const settings = useSettings()
+  const updateSettings = useUpdateSettings()
+  const connectedModels = useHostedModels(
+    PLATFORM_PROVIDER_NAME,
+    "",
+    "",
+    undefined,
+    false,
+    phase === "connected",
+  )
+  const workspaceName = selected?.name
+
+  const isReady = flow.data !== undefined && flow.hadWorkingKey !== undefined
+
+  const step: Step =
+    phase === "flow"
+      ? flow.flowStep
+      : phase === "models"
+        ? connect.state === "pending"
+          ? "approve"
+          : deployment.platform_connect
+            ? "models"
+            : "keys"
+        : phase
+  const isShowing = isFlowShowing(flow, isReady)
+  useRequestFlowEffects(flow, { step, isShowing })
+  const { direction, markBack } = useStepDirection(step, isShowing)
+
+  // None from the fork on: the provider is in, which cannot be undone here.
+  const back: Step | undefined =
+    step === "models"
+      ? "welcome"
+      : step === "keys"
+        ? deployment.platform_connect
+          ? "models"
+          : "welcome"
+        : step === "request"
+          ? "source"
+          : undefined
+  const goBack = () => {
+    if (back === undefined) return
+    markBack()
+    // The source is chosen again, so the wait and its poll end with it.
+    if (back === "source") flow.chooseSource(undefined)
+    else setPhase(back as Phase)
+  }
+
+  const stages: Stage[] = [
+    "welcome",
+    "models",
+    // A phone has no fork: its next step is the last.
+    ...(flow.isPhone ? [] : (["source"] as const)),
+    "send",
+  ]
+
+  const addOwnKey = async (key: {
+    provider: string
+    apiKey: string
+    clientArgs: Record<string, unknown> | null
+  }) => {
+    // A model with no price is refused while `require_pricing` is on and
+    // `default_pricing` is off, which is a fresh gateway's state. The switch
+    // goes first because a provider's models are classed when it is added, and
+    // the providers page offers the same one as a tip before the first provider.
+    const current = (await settings.refetch()).data
+    if (
+      current?.require_pricing === true &&
+      current.default_pricing === false
+    ) {
+      await updateSettings.mutateAsync({ default_pricing: true })
+    }
+    await createProvider.mutateAsync({
+      provider: key.provider,
+      api_key: key.apiKey,
+      ...(key.clientArgs ? { client_args: key.clientArgs } : {}),
+      serves_unlisted_models: false,
+      zero_data_retention: false,
+    })
+    setPhase("flow")
+  }
+
+  const content =
+    step === "welcome" ? (
+      <WelcomeStep
+        currentName={workspaceName ?? ""}
+        isPending={renameWorkspace.isPending}
+        error={renameWorkspace.error}
+        onContinue={(name) => {
+          if (name === workspaceName) {
+            setPhase("models")
+            return
+          }
+          renameWorkspace.mutate(
+            { id: workspaceId, body: { name } },
+            { onSuccess: () => setPhase("models") },
+          )
+        }}
+      />
+    ) : step === "models" ? (
+      <ModelsStep
+        isStarting={connect.isStarting}
+        error={connect.error}
+        ended={connect.ended}
+        onConnect={connect.connect}
+        onOwnKeys={() => setPhase("keys")}
+      />
+    ) : step === "approve" ? (
+      <ApproveStep
+        userCode={connect.userCode ?? undefined}
+        link={connect.link}
+        secondsLeft={connect.secondsLeft}
+        error={connect.error}
+        isCancelling={connect.isCancelling}
+        onCancel={connect.cancel}
+      />
+    ) : step === "keys" ? (
+      <OwnKeyStep
+        isPending={createProvider.isPending || updateSettings.isPending}
+        error={createProvider.error ?? updateSettings.error}
+        onAdd={(key) => void addOwnKey(key).catch(() => undefined)}
+        onLater={onOwnKeysLater}
+      />
+    ) : step === "connected" ? (
+      <ConnectedStep
+        models={connectedModels.data?.data}
+        isLoading={connectedModels.isPending}
+        onContinue={() => setPhase("flow")}
+      />
+    ) : (
+      renderFlowStep(flow, step, {
+        next: ownerNextSteps(flow, workspaceName),
+        playgroundLine: PLAYGROUND_LINE,
+      })
+    )
+
+  return (
+    <PageFrame
+      step={step}
+      direction={direction}
+      isShowing={isShowing}
+      isTall={step === "welcome" || step === "keys"}
+      onBack={back === undefined ? undefined : goBack}
+      dots={
+        // Back on the phone, the steps before are done: no dots.
+        flow.phoneResumes
+          ? { count: 0, current: 0 }
+          : { count: stages.length, current: stages.indexOf(STAGE[step]) }
+      }
+      error={flow.dismiss.error}
+    >
+      {content}
+    </PageFrame>
+  )
+}
