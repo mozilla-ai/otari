@@ -105,7 +105,7 @@ Which sign-in forms the page offers is described in
 4. Test the provider connection, or declare model IDs for a backend with no
    model-listing endpoint.
 5. Create an API key from the setup guide or the **Keys** page.
-6. Send a request and check that it appears in **Sessions**, in its
+6. Send a request and check that it appears in **Traces**, in its
    **Requests** view.
 
 The [Self-hosted quickstart](self-hosted-quickstart.md) has a complete request
@@ -240,6 +240,17 @@ it offers the key it already issued, named by its last characters, instead of
 a new one: **Use it** keeps that key, and **Replace it** issues a new one and
 the old key stops working.
 
+A viewer of the organization is not offered it either, even one who owns or
+administers the workspace: viewers cannot make API keys.
+
+The key belongs to whoever asked for it, as a key they made on the
+**API keys** page does. Another owner or admin who asks gets a key of their
+own, and the first one keeps working. **Replace it** replaces only the key of
+whoever presses it, whoever asked last. Making someone a viewer, or deactivating
+their account, switches their key off. A key that is switched off or has
+expired stays that way: asked again, the guide issues a new one. The guide
+issues no key to someone whose user an operator deleted.
+
 Set `activation_guide: false` to turn off the dashboard's
 setup guide for the deployment.
 
@@ -269,7 +280,7 @@ has it; a source install without it refuses to start.
 
 ## Custom documentation
 
-The dashboard's Documentation link opens docs.otari.ai unless `docs_url` names
+The dashboard's Docs link opens docs.otari.ai unless `docs_url` names
 another site; see [Documentation links](configuration.md#documentation-links).
 
 ## Legal pages
@@ -283,4 +294,4 @@ service and privacy notice. The account menu links each one set; see
 The dashboard source is under `web/`, and the Docker image includes the
 bundle. From a source checkout, run `make dashboard` for the gateway to serve
 it, or `pnpm --dir web dev` for frontend development. See
-[web/README.md](https://github.com/mozilla-ai/otari/blob/3b183f0da208c66263f71a7f0ac2814473c7d9c7/web/README.md).
+[web/README.md](https://github.com/mozilla-ai/otari/blob/836d283a864a453c816b009c31be054c0cae36c7/web/README.md).

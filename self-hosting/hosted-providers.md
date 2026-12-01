@@ -414,7 +414,7 @@ preview does. With `default_pricing` off, only an
 
 ### Workspace access
 
-On a workspace's **Providers** tab (**Organization**, then **Workspaces**),
+On a workspace's **Providers** tab (**Organization settings**, then **Workspaces**),
 an organization or workspace owner or admin can switch a hosted provider off
 for that workspace or narrow it to some of its models. Workspace members can
 read the setting.

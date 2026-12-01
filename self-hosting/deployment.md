@@ -139,8 +139,8 @@ providers and create keys and budgets as for a new deployment.
 A provider that serves only some countries needs each request's country
 ([Supported countries](configuration.md#supported-countries)). Where no proxy
 sets a country header, Otari looks up the client address in a MaxMind DB
-country file, such as GeoLite2 Country or DB-IP Lite Country. The Docker image
-has the reader but not the file.
+country file, such as GeoLite2 Country or DB-IP Lite Country. Otari ships the
+reader but not the file.
 
 The simplest way to provide it: upload the file in the **Country file** card on
 the dashboard's **Settings** page. Otari stores it in the database, so every

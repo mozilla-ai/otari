@@ -4,7 +4,7 @@ Organization **Admins and Owners** can invite other members to collaborate and c
 
 ## Invite a member
 
-1. Go to **Organization** → **Members & roles**.
+1. Open the account menu and choose **Organization settings** → **Members & roles**.
 2. Click **Invite member**.
 3. Enter one or more **Email addresses** separated by commas or new lines.
 4. Select the **Role** you want to assign: Owner, Admin, Member, or Viewer.
@@ -72,7 +72,7 @@ limits under [Mail](https://docs.otari.ai/self-hosting/configuration#invitations
 
 - Invitations waiting for you are listed under **Invitations**, reached from the
   organization switcher. Someone signed in who belongs to no organization is
-  taken there when an invitation is waiting; otherwise Home says how to get
+  taken there when an invitation is waiting; otherwise Activity says how to get
   in. Creating an organization is offered only where signup is open.
 - Opening an invitation link while signed in as a different address says who the
   invitation is for and offers to sign out, because accepting always adds the

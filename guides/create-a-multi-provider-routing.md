@@ -44,7 +44,7 @@ This example uses OpenAI and Anthropic because they make the routing story easy 
 
 Start with bring-your-own-provider setup, because that is where multi-provider complexity usually begins.
 
-1. From the main dashboard, click **Organization**.
+1. From the main dashboard, open the account menu in the bottom-left corner and choose **Organization settings**.
 2. Select **Providers**, then **Inference**.
 3. Click **Add provider key** in the top-right corner.
 4. Select the **Provider** from the dropdown, for example, **OpenAI**.
@@ -81,7 +81,7 @@ This is the only credential your application needs to send requests through Otar
 The routing policies let you control how requests are routed across models and providers. A policy has a name, which your application sends as the model. When creating a policy, you can choose the routing strategy that best fits your needs:
 
 1. Open the target workspace.
-2. Open **Rules**, then the **Routing** tab.
+2. Open **Routing**.
 3. Click **Create policy**.
 4. Choose the routing strategy:
    * **Fallback**: Define the ordered list of models to use if the main model call fails, helping keep requests running when a model or provider is unavailable. This is the routing option we’ll be testing in this guide.
@@ -154,7 +154,7 @@ So far, every request has succeeded on the primary, so you haven't seen the fall
 
 Temporarily break the primary for the workspace you used above, then send the same request with its API key:
 
-1. In **Organization** → **Providers** → **Inference**, add an OpenAI key with an invalid value, named `fallback-test`. Leave the Anthropic key valid.
+1. Open the account menu and choose **Organization settings** → **Providers** → **Inference**, then add an OpenAI key with an invalid value, named `fallback-test`. Leave the Anthropic key valid.
 2. Pin that workspace to `fallback-test`, as in [Control workspace access](model-providers.md#control-workspace-access). Other workspaces keep the organization's key.
 3. Send the same `production-chat` request from step 4, unchanged.
 
