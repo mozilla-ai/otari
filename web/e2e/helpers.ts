@@ -140,7 +140,8 @@ export async function openRow(page: Page, row: string): Promise<void> {
 
 /**
  * Open a rail row, then one of the entries its page lists: a tool under Tools.
- * The names are spelled at the call site so the docs check sees them.
+ * The entry opens a page titled by its name, which is what is waited on. The
+ * names are spelled at the call site so the docs check sees them.
  */
 export async function openListed(
   page: Page,
@@ -150,9 +151,10 @@ export async function openListed(
   await openRow(page, row)
   await page
     .getByRole("main")
-    .getByRole("link", { name: new RegExp(`^${entry}`) })
+    .getByRole("link", { name: new RegExp(`^${escapeRegExp(entry)}`) })
     .first()
     .click()
+  await expect(pageHeading(page, entry)).toBeVisible()
 }
 
 /**
