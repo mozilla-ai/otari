@@ -110,6 +110,39 @@ def test_every_candidate_unresolvable_is_a_502_about_provider_config(config: Gat
     assert "nosuchprovider" in err.operator_detail
 
 
+def test_an_unresolvable_detail_keeps_the_exception_in_the_log(
+    config: GatewayConfig, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`explain` returns a dropped candidate's detail and the usage row stores it
+    for organization members to read, so the resolver's message, which can name
+    provider config, goes to the log only.
+    """
+    leaked = "api_base https://internal-proxy.corp:8443 refused"
+
+    def resolve(*args: object, **kwargs: object) -> object:
+        raise ValueError(leaked)
+
+    monkeypatch.setattr("gateway.services.routing.compiler.resolve_provider_selector", resolve)
+    gateway_logger.addHandler(caplog.handler)
+    caplog.set_level(logging.WARNING, logger="gateway")
+    try:
+        with pytest.raises(NoEligibleCandidatesError) as exc_info:
+            compile_policy(config, "stale", _spec("openai:gpt-5-mini"))
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    [dropped] = exc_info.value.dropped
+    assert (dropped.selector, dropped.reason, dropped.detail) == (
+        "openai:gpt-5-mini",
+        "unresolvable",
+        "could not be resolved to a provider",
+    )
+    assert leaked not in exc_info.value.caller_detail
+    messages = [record.getMessage() for record in caplog.records]
+    assert "Routing candidate 'openai:gpt-5-mini' does not resolve (ValueError)" in messages
+    assert not any(leaked in message for message in messages)
+
+
 def test_every_candidate_filtered_is_a_403_about_access(config: GatewayConfig) -> None:
     with pytest.raises(NoEligibleCandidatesError) as exc_info:
         compile_policy(config, "denied", _spec("openai:gpt-5-mini"), allowlist=["openai:something-else"])

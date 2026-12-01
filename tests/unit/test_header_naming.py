@@ -41,6 +41,8 @@ INHERITED_HEADERS = {
     "x-litellm-session-id": "LiteLLM's session header, which OpenHands sends and traces read to group its requests.",
     "x-session-affinity": "A session header pi and OpenClaw send, read only beside the harness's own mark.",
     "x-session-id": "The session header Kilo Code, Crush and pi send, read only beside the harness's own mark.",
+    "X-Proxy-Location": "Serply's own search header, which its API takes under this name.",
+    "X-User-Agent": "Serply's own search header, which its API takes under this name.",
     "x-goog-api-key": "The Gemini API's own credential header, which its Decisions API takes.",
     "x-should-retry": "The OpenAI and Anthropic SDKs' retry override, read under this name only.",
     **{

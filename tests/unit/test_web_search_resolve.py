@@ -13,6 +13,7 @@ import pytest
 import any_fetch
 import any_search
 from gateway.core.config import GatewayConfig
+from gateway.core.settings.tools import ToolKind
 from gateway.exceptions.tools_exceptions import (
     SearchToolMisconfiguredError,
     SearchToolNotFoundError,
@@ -27,6 +28,7 @@ from gateway.models.tools import (
 )
 from gateway.services.tools import ResolvedFetch, ResolvedSearch, resolve_fetch, resolve_search
 from gateway.services.tools._web_search import _resolve
+from gateway.services.tools._web_search._tenant_options import tenant_options
 from gateway.services.web_retrieval_network import NETWORK_DEADLINE_SECONDS
 from gateway.types.tool_charges import ORGANIZATION_KEY_LABEL_PREFIX, InstanceRateKey
 
@@ -703,6 +705,93 @@ def test_an_instance_sets_an_operator_only_option() -> None:
     config = GatewayConfig(search_tools={"test": {"provider": "fake", "options": {"account": "a"}}})
 
     assert dict(_in_loop(config).options) == {"account": "a"}
+
+
+@pytest.mark.parametrize("requested", ["fc", None], ids=["direct", "in-loop"])
+def test_firecrawl_scraping_is_set_only_by_the_tools_configuration(requested: str | None) -> None:
+    configured = {"formats": ["markdown"], "parsers": [{"type": "pdf", "maxPages": 20}]}
+    config = GatewayConfig(
+        search_tools={"fc": {"provider": "firecrawl", "api_key": "fc-key", "options": {"scrapeOptions": configured}}}
+    )
+
+    with pytest.raises(WebSearchOptionRefusedError) as refused:
+        resolve_search(config, None, requested=requested, request_options={"scrapeOptions": {"redactPII": True}})
+    assert refused.value.key == "scrapeOptions"
+
+    resolved = resolve_search(config, None, requested=requested, request_options=None)
+    assert resolved is not None
+    assert resolved.options["scrapeOptions"] == configured
+
+
+def test_firecrawl_pdf_parsers_are_set_only_by_the_tools_configuration() -> None:
+    configured = [{"type": "pdf", "maxPages": 20}, "image"]
+    config = GatewayConfig(
+        fetch_tools={"fc-fetch": {"provider": "firecrawl", "api_key": "fc-key", "options": {"parsers": configured}}}
+    )
+
+    with pytest.raises(WebSearchOptionRefusedError) as refused:
+        resolve_fetch(
+            config,
+            None,
+            requested="fc-fetch",
+            for_search=None,
+            request_options={"parsers": [{"type": "pdf"}]},
+        )
+    assert refused.value.key == "parsers"
+
+    resolved = resolve_fetch(config, None, requested="fc-fetch", for_search=None)
+    assert resolved.options["parsers"] == configured
+
+
+def test_a_deployment_paid_tool_refuses_an_option_that_changes_an_unreported_cost() -> None:
+    config = GatewayConfig(search_tools={"you": {"provider": "youdotcom", "api_key": "ydc-key"}})
+    extraction = {"extraction_mode": "full_page"}
+
+    with pytest.raises(WebSearchOptionRefusedError) as refused:
+        _in_loop(config, request={"extraction": extraction})
+    assert refused.value.key == "extraction"
+    assert "not allowed on a deployment-paid tool" in refused.value.message
+    assert "extraction" not in _in_loop(config, workspace={"extraction": extraction}).options
+
+    credential = WebSearchCredential(provider="youdotcom", source=_ORG, api_key="org-ydc-key")
+    resolved = _in_loop(GatewayConfig(), credential=credential, request={"extraction": extraction})
+    assert resolved.options["extraction"] == extraction
+
+
+@pytest.mark.parametrize("kind", ["search", "fetch"])
+def test_tenant_allowlists_name_only_options_the_provider_has(kind: ToolKind) -> None:
+    providers = (
+        any_search.AnySearch.get_supported_providers()
+        if kind == "search"
+        else any_fetch.AnyFetch.get_supported_providers()
+    )
+    for provider in providers:
+        metadata = _resolve._metadata(kind, provider)
+        allowed = tenant_options(kind, provider, reports_cost=metadata.reports_cost)
+        if metadata.reports_cost:
+            assert allowed is None
+        else:
+            assert allowed is not None
+            assert allowed <= {option.name for option in metadata.options}, provider
+
+
+def test_a_new_native_option_is_refused_until_it_is_allowlisted(monkeypatch: pytest.MonkeyPatch) -> None:
+    metadata = any_search.AnySearch.get_provider_metadata("fake")
+    with_new_option = metadata.model_copy(
+        update={"options": [*metadata.options, any_search.OptionSpec(name="new_option", type="number")]}
+    )
+    real = any_search.AnySearch.get_provider_metadata
+    monkeypatch.setattr(
+        any_search.AnySearch,
+        "get_provider_metadata",
+        lambda provider: with_new_option if provider == "fake" else real(provider),
+    )
+    config = GatewayConfig(search_tools={"test": _FAKE})
+
+    with pytest.raises(WebSearchOptionRefusedError) as refused:
+        _in_loop(config, request={"new_option": 1})
+    assert refused.value.key == "new_option"
+    assert "not allowed on a deployment-paid tool" in refused.value.message
 
 
 def test_a_cost_tier_is_set_only_by_the_tools_configuration_where_the_provider_reports_no_cost(

@@ -6,8 +6,6 @@ import type {
   UsageCount,
   UsageEntry,
   UsageFilters,
-  UsageGroupBy,
-  UsageGroupedSeries,
   UsageSummary,
 } from "@/client"
 import { ApiError, apiFetch } from "@/shared/api/client"
@@ -393,39 +391,6 @@ export function useUsageSummary(
     enabled: enabled && scope.isReady,
     placeholderData: keepPreviousData,
     staleTime: 30_000,
-  })
-}
-
-// A per-group time series for the stacked analytics chart (top groups by spend
-// plus an "other" fold). Only fetched while a group-by dimension is active, so
-// the ungrouped view costs nothing extra. Caching mirrors useUsageSummary.
-export function useUsageGroupedSeries(
-  filters: UsageFilters,
-  bucket: UsageBucket,
-  groupBy: UsageGroupBy | null,
-  enabled = true,
-  usageScope: UsageScope = "caller",
-) {
-  const scope = useUsageScope(usageScope)
-  return useQuery({
-    queryKey: [USAGE, "series", scope.base, filters, bucket, groupBy],
-    meta: workspaceMeta(filters.workspace_id),
-    queryFn: () => {
-      const params = usageParams(filters)
-      params.set("bucket", bucket)
-      params.set("group_by", groupBy as string)
-      return apiFetch<UsageGroupedSeries>(
-        `${scope.base}/series?${params.toString()}`,
-      )
-    },
-    enabled: enabled && groupBy !== null && scope.isReady,
-    placeholderData: keepPreviousData,
-    staleTime: 30_000,
-    // A 404 is version skew (a gateway older than this dashboard, e.g. not yet
-    // restarted onto the build that ships it); retrying cannot fix that, and
-    // the page falls back to the ungrouped view with a notice instead.
-    retry: (failureCount, error) =>
-      !(error instanceof ApiError && error.status === 404) && failureCount < 3,
   })
 }
 

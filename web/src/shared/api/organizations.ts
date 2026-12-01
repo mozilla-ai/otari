@@ -248,7 +248,7 @@ export function useOrganizationMemberships() {
         "/organizations/me/memberships",
       ),
     staleTime: 60_000,
-    // Same guard as `useUsageGroupedSeries` and `useInFlightRequests`: a
+    // Same guard as `useInFlightRequests`: a
     // gateway older than this bundle does not serve this route (the process may
     // not have restarted onto the build that ships it), which no retry fixes;
     // the switcher falls back to stating the one organization the context names.
