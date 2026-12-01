@@ -68,11 +68,12 @@ def claiming_organization(
     """A *second* organization that has claimed and proven ``DOMAIN``. Returns its id.
 
     The operator is switched back to the organization the deployment booted
-    before this returns, and that is load-bearing rather than tidiness.
-    ``POST /api/v1/organizations/me/members`` adds to whichever organization the
-    caller is pointed at, so leaving the operator in Beta would put Ada straight
-    into the claiming organization and every assertion below would hold with
-    auto-join deleted.
+    before this returns, so the rest of the test reads the booted organization
+    rather than Beta.
+
+    NOTE: This does not decide where a seeded member lands. ``seed_member``
+    resolves the operator's organization once at its own setup, so the member
+    goes there whatever the pointer says afterwards.
     """
     home = _active_organization(client, master_key_header)
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Beta"}, headers=master_key_header)
@@ -126,9 +127,14 @@ def _seeded_identity(
 ) -> str:
     """Put ADDRESS into the operator's own organization, and answer with its identity id.
 
-    ``not_in`` is the claiming organization, and it is asserted rather than
-    assumed: a member written into the claiming one would be the very membership
-    these tests exist to observe auto-join creating.
+    A member written into the claiming organization would be the very membership
+    these tests exist to observe auto-join creating, so ``not_in`` guards
+    against it.
+
+    NOTE: The guard reads the operator's pointer, which ``seed_member`` does
+    not consult, so it proves the fixtures ran in the expected order rather
+    than where the member landed. Asserting the membership's own organization
+    would be the stronger check and needs a session this helper does not hold.
     """
     assert _active_organization(client, master_key_header) != not_in
     return str(seed_member(email=ADDRESS).user_id)

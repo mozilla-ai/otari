@@ -3,9 +3,10 @@
 Keys, budgets, and usage hang off the gateway's string-keyed ``users`` table;
 members are UUID-keyed ``user`` rows. Nothing joins them, so before this a member
 could be admitted and then not be given a key. These cover the bridge:
-that adding a member mints the owner row, that the id the roster reports is one
-``POST /api/v1/keys`` actually accepts, and that re-adding someone reuses their row
-rather than minting a second or resurrecting a clean one.
+that admitting a member mints the owner row, that the ID the members list
+reports is one ``POST /api/v1/keys`` actually accepts, and that re-admitting
+someone reuses their row rather than minting a second or resurrecting a clean
+one.
 """
 
 import asyncio
@@ -38,9 +39,9 @@ def _roster_row(client: TestClient, headers: dict[str, str], email: str) -> dict
 
 
 def _admit_member(client: TestClient, headers: dict[str, str], email: str) -> dict[str, Any]:
-    """Admit a member at ``email``, and answer with their roster row.
+    """Admit a member at ``email``, and answer with their listed row.
 
-    The roster row is what carries ``attribution_user_id``. Neither the
+    The members list is what carries ``attribution_user_id``. Neither the
     invitation result nor the acceptance result reports it.
     """
     invited = client.post(
@@ -80,6 +81,14 @@ def test_admitting_a_member_mints_the_row_a_key_can_be_billed_to(
     assert row is not None
     assert row.alias == "ada@example.com"
     assert row.deleted_at is None
+
+    # The ID is reported to be used, so the endpoint that spends it is what says it is one.
+    keyed = client.post(
+        f"{API_ROOT}/keys",
+        json={"key_name": "ada", "user_id": attribution_user_id},
+        headers=master_key_header,
+    )
+    assert keyed.status_code == 200, keyed.text
 
 
 def test_first_boot_gives_the_operator_one_too(

@@ -418,8 +418,8 @@ class OAuthAccountSignsInAnotherWayError(TenancyError):
 class SsoIdentityNotAdmittedError(TenancyError):
     """No organization both proves the address's email domain and holds a connection to its issuer.
 
-    Distinct from ``OAuthIdentityUnknownError``, whose advice is to have an address added: nothing
-    here is waiting to be added to, because what admits an address is an organization's proof of its
+    Distinct from ``OAuthIdentityUnknownError``, whose advice is to be invited: nothing here is
+    waiting to be invited to, because what admits an address is an organization's proof of its
     domain. Naming neither the issuer nor the organization, because a refusal is answered to whoever
     presented the identity and would otherwise say which domains this deployment holds proofs for.
     """

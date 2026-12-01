@@ -20,9 +20,11 @@ What it makes:
 Both Acme people are invited and accept, then claim a password through signup
 and verify it, which is the path a real invitee walks.
 
-NOTE: Reading either link needs a deployment that cannot mail it, since this
-script has no mailbox. The verification link signup sends has no such fallback,
-so the signup half needs a mail sink the script can read.
+NOTE: No mail setting completes this seed today. The accept link is returned
+only where the deployment cannot mail it, while signup refuses outright where
+it cannot, so the two halves want opposite settings. Both want the same thing
+instead: a mail sink this script can read, and an accept step that reads the
+invitation out of it rather than out of the response.
 """
 
 from __future__ import annotations
@@ -133,7 +135,8 @@ def admit_member(email: str, role: str, workspaces: list[str]) -> None:
     NOTE: The accept link comes back in the response only where this deployment
     cannot mail it. A deployment that can mail it sends the invitation to a
     mailbox this script cannot read, and the seed stops rather than report a
-    member it did not finish admitting.
+    member it did not finish admitting. Signing up needs that same mail,
+    though, so see the module note: neither setting gets through both halves.
     """
     held = member_status(email)
     if held == "active":
@@ -149,7 +152,10 @@ def admit_member(email: str, role: str, workspaces: list[str]) -> None:
     must(status, payload, f"inviting {email}")
     link = payload.get("accept_link") if isinstance(payload, dict) else None
     if not link:
-        sys.exit(f"seed: the invitation for {email} was mailed, so this script cannot accept it")
+        sys.exit(
+            f"seed: the invitation for {email} was mailed, so this script cannot accept it. "
+            "It needs a mail sink to read, which is the same thing the signup step needs."
+        )
     accepted, result = call("POST", "/v1/invitations/accept", {"token": link.split("token=")[1]}, auth=False)
     must(accepted, result, f"admitting {email}")
 
