@@ -2786,9 +2786,9 @@ body {
     color-mix(in oklab, var(--color-text) 6%, transparent)
   );
 }
-/* The session panel's rows and resize handles sit flush with a scrolling
-   pane, which would clip the base ring's outward 2px, so theirs is drawn
-   inside. */
+/* A ring drawn inside. The session panel's rows and resize handles sit flush
+   with a scrolling pane, which would clip the base ring's outward 2px, and a
+   Tools row sits between two rules, which the outward ring would cross. */
 .otari-trace-ring:focus-visible {
   outline: 2px solid var(--focus-ring-ink, var(--color-focus));
   outline-offset: -2px;

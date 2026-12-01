@@ -168,23 +168,25 @@ export function ToolsOverview() {
   return (
     <div className="flex flex-col gap-5">
       <ErrorBanner error={tools.error ?? web.error ?? code.error} />
-      <ul className="flex flex-col border-t border-border">
+      {/* A row draws its rules over its own fill, or a hovered row's edges
+          vanish into it. Rows after the first sit 1px up on a clear top rule
+          that hover inks over the rule above. */}
+      <ul className="flex flex-col">
         {rows.map((row) => (
-          <li key={row.id} className="border-b border-border-subtle">
+          <li
+            key={row.id}
+            className="border-b border-border-subtle transition-colors duration-150 ease-smooth first:border-t first:border-t-border last:border-b-border not-first:-mt-px not-first:border-t not-first:border-t-transparent hover:bg-surface-alt not-first:hover:border-t-border-subtle motion-reduce:transition-none"
+          >
             <Link
               to={row.to}
               search={row.search}
-              className="flex min-h-16 items-center gap-x-6 gap-y-1 py-3 transition-colors hover:bg-surface-alt motion-reduce:transition-none max-md:flex-wrap"
+              className="otari-trace-ring group flex min-h-16 items-center gap-x-6 gap-y-1 px-4 py-3 max-md:flex-wrap"
             >
               <span className="w-44 shrink-0 text-title">{row.name}</span>
               <span className="flex w-32 shrink-0 items-center gap-2.5 text-mono-caption">
                 <Dot
                   className={
-                    row.tone === "on"
-                      ? "bg-success"
-                      : row.tone === "off"
-                        ? "bg-muted"
-                        : "bg-border"
+                    row.tone === "on" ? "bg-success" : "bg-text-subtle"
                   }
                 />
                 {row.state}
@@ -192,7 +194,10 @@ export function ToolsOverview() {
               <span className="min-w-0 flex-1 basis-64 text-sm text-muted">
                 {row.line}
               </span>
-              <FiChevronRight aria-hidden className="size-4 shrink-0" />
+              <FiChevronRight
+                aria-hidden
+                className="size-4 shrink-0 text-subtle transition-colors duration-150 ease-smooth group-hover:text-foreground group-focus-visible:text-foreground motion-reduce:transition-none"
+              />
             </Link>
           </li>
         ))}
