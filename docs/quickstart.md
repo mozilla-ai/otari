@@ -27,10 +27,10 @@ the dashboard and takes you to a first request:
   the latency, the cost and the credit left.
 
 **I'll do this later** leaves the page for the dashboard, and it does not open
-again. On a phone, the page asks you to continue on a computer, since the
-command needs a terminal. Someone who joins an existing organization sees the
-workspace they joined first, and is offered the same steps while that workspace
-has served no request; a viewer is not offered a key.
+again; the credit offers it too if making the key fails. On a phone, the page asks you to continue on a computer, since the
+command needs a terminal. Someone who joins an existing organization is
+offered the same steps while their workspace has served no request, after a
+short joining screen if they are new there; a viewer is not offered a key.
 
 The steps below do the same by hand, at any time.
 
