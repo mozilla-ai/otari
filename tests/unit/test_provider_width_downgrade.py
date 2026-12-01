@@ -45,6 +45,7 @@ def conn() -> Iterator[Connection]:
         for statement in _SCHEMA:
             connection.execute(text(statement))
         yield connection
+    engine.dispose()
 
 
 @pytest.mark.parametrize(

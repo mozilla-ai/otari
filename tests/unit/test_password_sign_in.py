@@ -226,26 +226,28 @@ def test_the_email_conflict_detector_reads_sqlite_and_ignores_other_constraints(
     since that is what the unit suite runs on.
     """
     engine = create_engine(f"sqlite:///{tmp_path / 'conflict.db'}")
-    with engine.begin() as connection:
-        # Named "user" on purpose: SQLite reports the *table* and column, so a
-        # stand-in name would prove the detector matches a string this codebase
-        # never produces.
-        connection.execute(text('CREATE TABLE "user" (id INTEGER PRIMARY KEY, email TEXT)'))
-        connection.execute(text('CREATE UNIQUE INDEX ix_user_email ON "user" (email)'))
-        connection.execute(text("INSERT INTO \"user\" (id, email) VALUES (1, 'taken@example.com')"))
-
-    with pytest.raises(IntegrityError) as duplicate_email:
+    try:
         with engine.begin() as connection:
-            connection.execute(text("INSERT INTO \"user\" (id, email) VALUES (2, 'taken@example.com')"))
-    assert _is_email_conflict(duplicate_email.value)
+            # Named "user" on purpose: SQLite reports the *table* and column, so a
+            # stand-in name would prove the detector matches a string this codebase
+            # never produces.
+            connection.execute(text('CREATE TABLE "user" (id INTEGER PRIMARY KEY, email TEXT)'))
+            connection.execute(text('CREATE UNIQUE INDEX ix_user_email ON "user" (email)'))
+            connection.execute(text("INSERT INTO \"user\" (id, email) VALUES (1, 'taken@example.com')"))
 
-    with pytest.raises(IntegrityError) as duplicate_id:
-        with engine.begin() as connection:
-            connection.execute(text("INSERT INTO \"user\" (id, email) VALUES (1, 'other@example.com')"))
-    engine.dispose()
-    # A different constraint must keep its own error rather than being reported
-    # to the caller as "that address is taken".
-    assert not _is_email_conflict(duplicate_id.value)
+        with pytest.raises(IntegrityError) as duplicate_email:
+            with engine.begin() as connection:
+                connection.execute(text("INSERT INTO \"user\" (id, email) VALUES (2, 'taken@example.com')"))
+        assert _is_email_conflict(duplicate_email.value)
+
+        with pytest.raises(IntegrityError) as duplicate_id:
+            with engine.begin() as connection:
+                connection.execute(text("INSERT INTO \"user\" (id, email) VALUES (1, 'other@example.com')"))
+        # A different constraint must keep its own error rather than being reported
+        # to the caller as "that address is taken".
+        assert not _is_email_conflict(duplicate_id.value)
+    finally:
+        engine.dispose()
 
 
 def test_resubmitting_the_same_address_with_a_new_password_is_not_a_change(tmp_path: Path) -> None:
@@ -300,7 +302,9 @@ def test_claiming_an_identity_that_already_has_an_address_stamps_it_verified(tmp
     assert verified is not None
 
 
-def test_an_ordinary_password_change_does_not_stamp_the_address_verified(tmp_path: Path) -> None:
+def test_an_ordinary_password_change_does_not_stamp_the_address_verified(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
     """Proving the current password says the caller owns the account, not the address.
 
     The session is established *before* ``email_verified_at`` is nulled out, and
@@ -316,6 +320,7 @@ def test_an_ordinary_password_change_does_not_stamp_the_address_verified(tmp_pat
         assert client.post(f"{API_ROOT}/auth/session", json={"email": EMAIL, "password": PASSWORD}).status_code == 200
 
         engine = create_engine(f"sqlite:///{tmp_path / 'password-test.db'}")
+        request.addfinalizer(engine.dispose)
         with engine.begin() as connection:
             connection.execute(text('UPDATE "user" SET email_verified_at = NULL'))
 
@@ -329,7 +334,6 @@ def test_an_ordinary_password_change_does_not_stamp_the_address_verified(tmp_pat
 
     with engine.begin() as connection:
         verified = connection.execute(text('SELECT email_verified_at FROM "user"')).scalar_one()
-    engine.dispose()
     assert verified is None
 
 

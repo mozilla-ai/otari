@@ -20,10 +20,11 @@ land and is not reproducible on demand.
 
 import asyncio
 import logging
-from collections.abc import Callable, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
@@ -41,6 +42,8 @@ from gateway.main import (
     _start_lifespan_workers,
     _stop_refreshers,
 )
+from gateway.ports.model_provider_port import ModelProviderPort
+from gateway.services import selector_index_service
 from gateway.services.organizations import ExpiredInvitationCleanup, InvitationDelivery
 from gateway.services.tools import AttachedMcpServerIndex
 
@@ -354,3 +357,42 @@ async def test_the_idempotency_sweep_runs_while_the_header_is_ignored(monkeypatc
 def test_the_idempotency_sweep_cannot_be_turned_off() -> None:
     with pytest.raises(ValidationError):
         GatewayConfig(idempotency_sweep_interval_sec=0)
+
+
+@pytest.mark.asyncio
+async def test_the_catalog_selectors_worker_hands_each_tick_the_hosted_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The root conftest stubs this refresher out of every lifespan, so its wiring is run here."""
+    ticked = asyncio.Event()
+    seen: list[object] = []
+    port = object()
+
+    @asynccontextmanager
+    async def session_scope() -> AsyncIterator[tuple[str, str]]:
+        yield "session", "uow"
+
+    async def rebuild(_session: object, _config: GatewayConfig, *, model_provider: object = None) -> None:
+        seen.append(model_provider)
+        ticked.set()
+
+    class _Container:
+        def resolve(self, interface: type, session: str, *, uow: str) -> object:
+            assert (interface, session, uow) == (ModelProviderPort, "session", "uow")
+            return port
+
+    monkeypatch.setattr(
+        gateway_main, "run_selector_index_refresher", selector_index_service.run_selector_index_refresher
+    )
+    monkeypatch.setattr(selector_index_service, "create_unit_of_work_with_session", session_scope)
+    monkeypatch.setattr(selector_index_service, "rebuild_selector_index", rebuild)
+    worker = next(worker for worker in _LIFESPAN_WORKERS if worker.name == "catalog selectors")
+    coroutine = worker.start(GatewayConfig(), cast(Any, _Container()))
+    assert coroutine is not None
+
+    task = asyncio.create_task(coroutine)
+    try:
+        await asyncio.wait_for(ticked.wait(), timeout=5)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert seen == [port]
