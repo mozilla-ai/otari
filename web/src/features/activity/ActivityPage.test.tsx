@@ -37,6 +37,46 @@ describe("ActivityPage", () => {
     expect(within(row).getByText("Success")).toBeInTheDocument()
   })
 
+  it("marks a request served in a TEE, and only that one, with what Otari verified", async () => {
+    mockApi({
+      rows: [
+        entry({
+          id: "private",
+          model: "gpt-oss-120b",
+          provider: "tinfoil",
+          enclave_attestation: {
+            host: "router-0.tinfoil.sh",
+            tls_public_key: "b7".repeat(32),
+            hpke_public_key: "3d".repeat(32),
+            measurement_type: "https://tinfoil.sh/predicate/sev-snp-guest/v2",
+            measurement: "2a".repeat(48),
+            release_digest: "65".repeat(32),
+            release_tag: null,
+            config_repo: "tinfoilsh/confidential-model-router",
+            verified_at: "2026-12-01T09:00:00Z",
+            verifier: "tinfoil 0.15.0",
+          },
+        }),
+        entry({ id: "plain", model: "gpt-4o" }),
+      ],
+    })
+    renderPage(<ActivityPage />)
+
+    const teeRow = (await screen.findByText("gpt-oss-120b")).closest("tr")!
+    const marker = within(teeRow).getByRole("img", {
+      name: "TEE: attested enclave",
+    })
+    expect(within(marker).getByText("TEE")).toBeVisible()
+    expect(marker).toHaveAttribute(
+      "title",
+      expect.stringMatching(/^Ran in a trusted execution environment \(TEE\)/),
+    )
+    // No focusable wrapper: the row's own controls are the only stops.
+    expect(within(teeRow).queryByRole("button")).toBeNull()
+    const plainRow = screen.getByText("gpt-4o").closest("tr")!
+    expect(within(plainRow).queryByText("TEE")).toBeNull()
+  })
+
   it("shows a skipped candidate's status as Skipped, not Absorbed", async () => {
     mockApi({
       rows: [
