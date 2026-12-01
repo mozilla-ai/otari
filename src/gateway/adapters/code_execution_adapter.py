@@ -306,11 +306,12 @@ def build_code_execution_port(
     asked for its key on every lease. Without one, E2B's SDK reads the
     environment, and boxd refuses the lease.
     """
-    if config.effective_sandbox_provider() is SandboxProvider.E2B:
+    provider = config.effective_sandbox_provider()
+    if provider is SandboxProvider.E2B:
         from gateway.adapters.e2b_code_execution_adapter import E2BCodeExecutionAdapter
 
         return E2BCodeExecutionAdapter(hosted_api_key)
-    if config.effective_sandbox_provider() is SandboxProvider.BOXD:
+    if provider is SandboxProvider.BOXD:
         from gateway.adapters.boxd_code_execution_adapter import BoxdCodeExecutionAdapter
 
         return BoxdCodeExecutionAdapter(hosted_api_key)
@@ -336,11 +337,12 @@ def verify_code_execution_ready(config: GatewayConfig) -> None:
         return
     try:
         build_code_execution_port(config)
-        if config.effective_sandbox_provider() is SandboxProvider.E2B:
+        provider = config.effective_sandbox_provider()
+        if provider is SandboxProvider.E2B:
             from gateway.adapters.e2b_code_execution_adapter import verify_ready
 
             verify_ready()
-        elif config.effective_sandbox_provider() is SandboxProvider.BOXD:
+        elif provider is SandboxProvider.BOXD:
             from gateway.adapters.boxd_code_execution_adapter import verify_ready as verify_boxd_ready
 
             verify_boxd_ready()
