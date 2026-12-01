@@ -18141,6 +18141,10 @@ export interface components {
             } | null;
             /** Prompt Cache Key */
             prompt_cache_key?: string | null;
+            /** Safeguards */
+            safeguards?: {
+                [key: string]: unknown;
+            }[] | null;
             /** Service Tier */
             service_tier?: string | null;
             /**

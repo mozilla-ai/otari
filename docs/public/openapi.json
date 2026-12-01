@@ -17133,6 +17133,21 @@
             ],
             "title": "Prompt Cache Key"
           },
+          "safeguards": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Safeguards"
+          },
           "service_tier": {
             "anyOf": [
               {
