@@ -958,17 +958,25 @@ def _served_by_headers(
 
 
 def _mark_dispatched(ctx: RequestContext, instance: str, model: str, *, deployment_paid: bool) -> None:
-    """Note the candidate the request is going to, and when it first went to a provider."""
+    """Note the candidate the request is going to."""
     ctx.serving = (instance, model, deployment_paid)
-    if ctx.dispatched_at is None:
-        ctx.dispatched_at = time.monotonic()
+
+
+def _on_dispatch(ctx: RequestContext) -> Callable[[], None]:
+    """A hook the dispatch helpers call right before a provider call, noting when the first one went out."""
+
+    def note() -> None:
+        if ctx.dispatched_at is None:
+            ctx.dispatched_at = time.monotonic()
+
+    return note
 
 
 def _server_timing(ctx: RequestContext, now: float) -> dict[str, str]:
     """``Server-Timing`` splitting the response's duration into the gateway's time and the provider's.
 
-    ``otari`` runs from the handler preamble to the first provider attempt: the
-    budget hold, routing, rate limits and preparing the call. ``upstream`` runs
+    ``otari`` runs from the handler preamble to the first provider call: the
+    budget hold, routing, rate limits, opening tool backends and preparing the call. ``upstream`` runs
     from there to the provider's answer, or for a stream to its first chunk
     within the first-chunk hold, fallbacks and in-loop gateway tools included. A
     tool-loop stream is not held, so for one it ends when the stream opens. ``total``
@@ -5860,18 +5868,24 @@ async def dispatch_non_stream(
     tool_ctx: ToolContext,
     call_kwargs: dict[str, Any],
     on_first_response: Callable[[], None] | None = None,
+    on_dispatch: Callable[[], None] | None = None,
 ) -> ResultT:
     """Non-streaming dispatch: plain provider call, or the tool loop over every
     backend the request declared (MCP pool / sandbox / web retrieval), opened for
-    the duration of the loop.
+    the duration of the loop. ``on_dispatch`` runs once the backends are open,
+    right before the first provider call.
     """
     call_kwargs = _with_provider_timeout(call_kwargs, tool_ctx.config)
     if not tool_ctx.use_tool_loop:
+        if on_dispatch is not None:
+            on_dispatch()
         return await adapter.call_provider(call_kwargs)
 
     async with AsyncExitStack() as stack:
         opened = await _open_tool_backends(adapter, tool_ctx, stack)
         kwargs = adapter.inject_hints(call_kwargs, opened.pool.purpose_hints(), header=tool_ctx.tools_header)
+        if on_dispatch is not None:
+            on_dispatch()
         return await adapter.run_tool_loop(
             kwargs,
             opened.pool,
@@ -5939,12 +5953,13 @@ async def _opening_backend_stream(
     kwargs: dict[str, Any],
     tool_ctx: ToolContext,
     on_first_response: Callable[[], None] | None = None,
+    on_dispatch: Callable[[], None] | None = None,
 ) -> AsyncIterator[ChunkT]:
     """The tool loop's stream, opening its backends on the first read."""
     stack = AsyncExitStack()
     opened = await _enter_tool_backends(adapter, tool_ctx, stack)
     async with contextlib.aclosing(
-        _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response)
+        _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response, on_dispatch)
     ) as stream:
         async for event in stream:
             yield event
@@ -5957,6 +5972,7 @@ async def _eager_backend_stream(
     stack: AsyncExitStack,
     tool_ctx: ToolContext,
     on_first_response: Callable[[], None] | None = None,
+    on_dispatch: Callable[[], None] | None = None,
 ) -> AsyncGenerator[ChunkT]:
     # The backends on ``stack`` were entered by the caller; this generator
     # closes them once the stream finishes or errors, and hands them the error
@@ -5965,6 +5981,8 @@ async def _eager_backend_stream(
     lock_in: dict[str, Any] = {"on_first_response": on_first_response} if on_first_response is not None else {}
     try:
         hinted = adapter.inject_hints(kwargs, opened.pool.purpose_hints(), header=tool_ctx.tools_header)
+        if on_dispatch is not None:
+            on_dispatch()
         async for event in adapter.open_tool_loop_stream(
             hinted,
             opened.pool,
@@ -5987,6 +6005,7 @@ async def open_stream(
     tool_ctx: ToolContext,
     call_kwargs: dict[str, Any],
     on_first_response: Callable[[], None] | None = None,
+    on_dispatch: Callable[[], None] | None = None,
 ) -> AsyncIterator[ChunkT]:
     """Open the upstream stream for a single-attempt streaming request.
 
@@ -6003,9 +6022,10 @@ async def open_stream(
     slower than that still opens, and its failure arrives as an error event.
 
     When a guardrail reads the answer, the stream is held for it on its way
-    out (:func:`guarded_stream`).
+    out (:func:`guarded_stream`). ``on_dispatch`` runs once any backends are
+    open, right before the first provider call.
     """
-    stream = await _open_unguarded_stream(adapter, tool_ctx, call_kwargs, on_first_response)
+    stream = await _open_unguarded_stream(adapter, tool_ctx, call_kwargs, on_first_response, on_dispatch)
     guardrails = tool_ctx.guardrails
     if guardrails is None or not guardrails.reads_answer:
         return stream
@@ -6017,19 +6037,22 @@ async def _open_unguarded_stream(
     tool_ctx: ToolContext,
     call_kwargs: dict[str, Any],
     on_first_response: Callable[[], None] | None,
+    on_dispatch: Callable[[], None] | None = None,
 ) -> AsyncIterator[ChunkT]:
     kwargs = adapter.prepare_stream_kwargs(call_kwargs)
 
     if not tool_ctx.use_tool_loop:
+        if on_dispatch is not None:
+            on_dispatch()
         return await hold_for_first_chunk(await adapter.open_provider_stream(kwargs), tool_ctx.config)
 
     if tool_ctx.config.streaming_first_chunk_hold_ms > 0:
         return await hold_for_first_chunk(
-            _opening_backend_stream(adapter, kwargs, tool_ctx, on_first_response), tool_ctx.config
+            _opening_backend_stream(adapter, kwargs, tool_ctx, on_first_response, on_dispatch), tool_ctx.config
         )
     stack = AsyncExitStack()
     opened = await _enter_tool_backends(adapter, tool_ctx, stack)
-    return _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response)
+    return _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response, on_dispatch)
 
 
 # ---------------------------------------------------------------------------
@@ -6106,7 +6129,7 @@ def build_streaming_response(
     rate_limit_info: RateLimitInfo | None,
     reservation: ReservationHandle | None,
     started_at: float | None = None,
-    dispatch_ms: int | None = None,
+    dispatch_ms: Callable[[], int | None] = lambda: None,
     request_id: str | None = None,
     display_model: str | None = None,
     attribution: RoutingAttribution | None = None,
@@ -6224,7 +6247,7 @@ def build_streaming_response(
             usage_override=usage_data,
             latency_ms=_elapsed_ms(started_at),
             ttft_ms=_ttft_ms(started_at, first_chunk_at),
-            dispatch_ms=dispatch_ms,
+            dispatch_ms=dispatch_ms(),
             counts_toward_budget=_handle_counts_toward_budget(reservation),
             attribution=attribution,
             tool_tally=tool_tally,
@@ -6275,7 +6298,7 @@ def build_streaming_response(
                 user_id=user_id,
                 latency_ms=_elapsed_ms(started_at),
                 ttft_ms=_ttft_ms(started_at, first_chunk_at),
-                dispatch_ms=dispatch_ms,
+                dispatch_ms=dispatch_ms(),
                 counts_toward_budget=reservation.counts_toward_budget,
                 attribution=attribution,
                 tool_tally=tool_tally,
@@ -6305,7 +6328,7 @@ def build_streaming_response(
                 user_id=user_id,
                 latency_ms=_elapsed_ms(started_at),
                 ttft_ms=_ttft_ms(started_at, first_chunk_at),
-                dispatch_ms=dispatch_ms,
+                dispatch_ms=dispatch_ms(),
                 counts_toward_budget=reservation.counts_toward_budget,
                 attribution=attribution,
                 tool_tally=tool_tally,
@@ -6344,7 +6367,7 @@ def build_streaming_response(
                 cost_override=reservation.estimate,
                 latency_ms=_elapsed_ms(started_at),
                 ttft_ms=_ttft_ms(started_at, first_chunk_at),
-                dispatch_ms=dispatch_ms,
+                dispatch_ms=dispatch_ms(),
                 counts_toward_budget=reservation.counts_toward_budget,
                 attribution=attribution,
                 tool_tally=tool_tally,
@@ -6444,7 +6467,7 @@ def build_streaming_response(
             answered=isinstance(exc, AnswerRefused),
             latency_ms=_elapsed_ms(started_at),
             ttft_ms=_ttft_ms(started_at, first_chunk_at),
-            dispatch_ms=dispatch_ms,
+            dispatch_ms=dispatch_ms(),
             counts_toward_budget=_handle_counts_toward_budget(reservation),
             attribution=attribution,
             tool_tally=tool_tally,
@@ -6510,7 +6533,7 @@ def build_streaming_response(
                 stream_cut_by="client",
                 latency_ms=_elapsed_ms(started_at),
                 ttft_ms=_ttft_ms(started_at, first_chunk_at),
-                dispatch_ms=dispatch_ms,
+                dispatch_ms=dispatch_ms(),
                 counts_toward_budget=_handle_counts_toward_budget(reservation),
                 attribution=attribution,
                 tool_tally=tool_tally,
@@ -6878,6 +6901,7 @@ async def run_single_attempt_stream(
                         tool_ctx=served_tools,
                         call_kwargs=attempt_kwargs,
                         on_first_response=mark_locked_in,
+                        on_dispatch=_on_dispatch(ctx),
                     )
                 except BaseException as exc:
                     if observation is not None:
@@ -6932,7 +6956,9 @@ async def run_single_attempt_stream(
         else:
             call_kwargs = await _admitted_and_prepared(ctx, adapter, prepare_kwargs, provider, model, call_kwargs)
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
-            stream = await open_stream(adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs)
+            stream = await open_stream(
+                adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs, on_dispatch=_on_dispatch(ctx)
+            )
             uses_deployment_credential = ctx.deployment_paid
             # A single-candidate policy still names a policy and a reason, and
             # both belong on the row.
@@ -7006,7 +7032,7 @@ async def run_single_attempt_stream(
         rate_limit_grant=ctx.rate_limit_grant,
         prices=ctx.prices,
         started_at=ctx.started_at,
-        dispatch_ms=_dispatch_ms(ctx),
+        dispatch_ms=lambda: _dispatch_ms(ctx),
         workspace_id=ctx.workspace_id,
         request_id=ctx.request_id,
         display_model=display_model,
@@ -7219,7 +7245,9 @@ async def log_skipped_attempt(
     An absorbed row like a recovered failure, so it counts toward no request or
     error total. Its error starts with :data:`SKIPPED_ATTEMPT_PREFIX`.
     """
-    await _log_absorbed_row(ctx, adapter, attempt, f"{SKIPPED_ATTEMPT_PREFIX}{refusal.detail}", refusal.status_code)
+    await _log_absorbed_row(
+        ctx, adapter, attempt, f"{SKIPPED_ATTEMPT_PREFIX}{refusal.detail}", refusal.status_code, dispatched=False
+    )
 
 
 # Absorbed rows being written, held so a request that ends first (its client gone)
@@ -7247,7 +7275,13 @@ async def _write_absorbed_row(pending: list[asyncio.Task[None]], write: Coroutin
 
 
 async def _log_absorbed_row(
-    ctx: RequestContext, adapter: FormatAdapter[Any, Any], attempt: Attempt, error: str, status_code: int
+    ctx: RequestContext,
+    adapter: FormatAdapter[Any, Any],
+    attempt: Attempt,
+    error: str,
+    status_code: int,
+    *,
+    dispatched: bool = True,
 ) -> None:
     try:
         await log_usage(
@@ -7261,7 +7295,8 @@ async def _log_absorbed_row(
             error=error,
             status_code=status_code,
             latency_ms=_elapsed_ms(ctx.started_at),
-            dispatch_ms=_dispatch_ms(ctx),
+            # A skipped candidate never reached a provider, whenever its row is written.
+            dispatch_ms=_dispatch_ms(ctx) if dispatched else None,
             counts_toward_budget=False,
             attribution=_attribution_for(ctx, attempt, absorbed=True),
             workspace_id=ctx.workspace_id,
@@ -7340,6 +7375,7 @@ async def run_non_stream(
                         tool_ctx=served_tools,
                         call_kwargs=attempt_kwargs,
                         on_first_response=mark_locked_in,
+                        on_dispatch=_on_dispatch(ctx),
                     )
                 except BaseException as exc:
                     if observation is not None:
@@ -7396,7 +7432,9 @@ async def run_non_stream(
         else:
             call_kwargs = await _admitted_and_prepared(ctx, adapter, prepare_kwargs, provider, model, call_kwargs)
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
-            result = await dispatch_non_stream(adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs)
+            result = await dispatch_non_stream(
+                adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs, on_dispatch=_on_dispatch(ctx)
+            )
             # A single-candidate policy still has a name and a selection reason, and
             # both belong on the row: "served by its default target" is the answer to
             # the same question a fallover answers differently.
