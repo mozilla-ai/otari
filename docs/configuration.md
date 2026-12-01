@@ -1002,17 +1002,19 @@ A VPN changes the country a request appears to come from, so the gate also
 reads where the account lives, when the deployment knows. That country comes
 from the build, not from a setting: a self-hosted Otari holds no billing data
 and knows no account's country, and a build that bills its customers, such as
-otari.ai, answers it from the billing address of the organization the API key
-belongs to. A list refuses a request when either country is off it. An unknown
-account country is no opinion, so a deployment that knows none is gated on
-the request's country alone, while an unknown request country still refuses.
+otari.ai, answers it from what it holds on the organization the API key
+belongs to, such as its billing address. A build can hold more than one country
+for an account, and a list refuses a request when the request's country or any
+of the account's is off it. An account with no known country is no opinion, so
+a deployment that knows none is gated on the request's country alone, while an
+unknown request country still refuses.
 The account is looked up only where a list could refuse it: a provider type
 lists countries, or the hosted credential a request is served on has a list.
 A build that holds the country but cannot read it at the moment refuses on
 every listed provider rather than going by the request's country alone. A
 master key is the operator, not an account, so its requests are gated on the
-request's country alone. A refusal names the request's country and never the
-account's, nor which of the two the list left out; the usage row's detail, a
+request's country alone. A refusal names the request's country and never one
+of the account's, nor which country the list left out; the usage row's detail, a
 dropped candidate's operator detail and the log say which.
 
 ## Pricing
