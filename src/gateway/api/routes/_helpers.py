@@ -327,7 +327,12 @@ async def country_gate_for(
             )
             gate = request_country_gate(config, raw_request.headers, client_host, account_unresolved=True)
         else:
-            gate = request_country_gate(config, raw_request.headers, client_host, account_country=account_country)
+            gate = request_country_gate(
+                config,
+                raw_request.headers,
+                client_host,
+                account_countries=(account_country,) if account_country is not None else (),
+            )
         read.append(gate)
         return gate
 
