@@ -159,7 +159,12 @@ class AccountDeletionService:
         Holding the account's billing user locked keeps its service keys from adding an end user meanwhile.
         """
         async with self._uow:
-            released = await self._organizations.release(identity_id)
+            organization_ids = await self._organizations.lock_memberships(identity_id)
+            # Organization writers take identity before workspace; issuance takes both before billing and keys.
+            identity = await self._identities.get_locked(identity_id)
+            await self._organizations.lock_workspaces(organization_ids)
+            await self._refuse_bootstrap_operator(identity_id)
+            released = await self._organizations.release(identity_id, locked_organization_ids=organization_ids)
             await self._keys.revoke_in_workspaces(released.workspace_ids)
             for store in self._secrets:
                 await store.forget_secrets(released.organization_ids, released.workspace_ids)
@@ -173,10 +178,6 @@ class AccountDeletionService:
                 if self._files is not None:
                     await self._files.release_owned(locked_ids, tombstone_id)
                 await self._users.remove(locked_ids)
-            identity = await self._identities.get_locked(identity_id)
-            # Again under the account's lock, which a handover to it also takes, so the role cannot land
-            # on the account between the checks above and its deletion.
-            await self._refuse_bootstrap_operator(identity_id)
             if identity is not None:
                 await self._identities.delete(identity)
             await self._erased.add(identity_id)
