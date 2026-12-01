@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail, token_in
-from _roster_support import SeededMember
+from _roster_support import SeedMember
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.identity import EmailAssertion, ProviderIdentity
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace, WorkspaceMember
@@ -158,7 +158,7 @@ def test_claiming_a_roster_identity_notifies_the_signup(
     client: TestClient,
     growth: RecordingGrowthAdapter,
     mail: None,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """The whole record a vendor needs to create a contact crosses the seam."""
     seed_member(email="ada@example.com")
@@ -203,7 +203,7 @@ def test_a_second_signup_on_a_claimed_address_notifies_nothing(
     client: TestClient,
     growth: RecordingGrowthAdapter,
     mail: None,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """A replayed signup is one of the enumeration-safe returns, so it is silent."""
     seed_member(email="grace@example.com")
@@ -262,7 +262,7 @@ def test_a_provider_sign_in_that_claims_an_unclaimed_address_notifies_the_signup
     growth: RecordingGrowthAdapter,
     oauth: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="ada@example.com")
 
@@ -309,7 +309,7 @@ def test_a_reset_that_claims_an_unclaimed_address_notifies_the_signup_and_a_late
     growth: RecordingGrowthAdapter,
     mail: None,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="ada@example.com")
 

@@ -16,6 +16,7 @@ which is the state a seeded member must be in. An admission that sets a
 password proves the address and would not compare.
 """
 
+import uuid
 from collections.abc import Callable
 from typing import Any
 
@@ -25,7 +26,7 @@ from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
-from _roster_support import SeededMember
+from _roster_support import SeededMember, SeedMember
 from gateway.core.config import API_ROOT
 from gateway.models.tenancy import OrganizationMember
 from gateway.models.tenancy import User as TenancyUser
@@ -68,12 +69,17 @@ def _identity(db_session: Session, email: str) -> TenancyUser:
     return db_session.scalars(select(TenancyUser).where(col(TenancyUser.email) == email)).one()
 
 
-def _membership(db_session: Session, user_id: Any) -> OrganizationMember:
+def _membership(db_session: Session, user_id: uuid.UUID) -> OrganizationMember:
     return db_session.scalars(select(OrganizationMember).where(col(OrganizationMember.user_id) == user_id)).one()
 
 
 @pytest.fixture
 def admitted(client: TestClient, master_key_header: dict[str, str]) -> dict[str, Any]:
+    """Admit a member the way the application does, and answer the accept response's body.
+
+    Drives invite then accept, so the comparisons below hold the seeding helper's rows against
+    rows the endpoints wrote rather than against rows another helper wrote.
+    """
     invited = client.post(
         f"{API_ROOT}/organizations/me/member-invitations",
         json={"email": ADMITTED, "role": "member"},
@@ -107,7 +113,7 @@ def test_every_identity_column_is_compared_or_excused_by_name() -> None:
 
 
 def test_a_seeded_identity_matches_one_an_admission_writes(
-    seed_member: Callable[..., SeededMember], admitted: dict[str, Any], db_session: Session
+    seed_member: SeedMember, admitted: dict[str, Any], db_session: Session
 ) -> None:
     """Every column that says what the address proved, and whether it can sign in."""
     seed_member(email=SEEDED)
@@ -119,9 +125,7 @@ def test_a_seeded_identity_matches_one_an_admission_writes(
     assert (seeded.full_name, seeded.is_superuser) == (written.full_name, written.is_superuser)
 
 
-def test_a_seeded_identity_proves_nothing_about_the_address(
-    seed_member: Callable[..., SeededMember], db_session: Session
-) -> None:
+def test_a_seeded_identity_proves_nothing_about_the_address(seed_member: SeedMember, db_session: Session) -> None:
     """Stated outright, so the pair above cannot pass by both sides drifting together."""
     seed_member(email=SEEDED)
 
@@ -133,7 +137,7 @@ def test_a_seeded_identity_proves_nothing_about_the_address(
     assert seeded.hashed_password is None
 
 
-def test_a_seeded_identity_can_own_a_key(seed_member: Callable[..., SeededMember], db_session: Session) -> None:
+def test_a_seeded_identity_can_own_a_key(seed_member: SeedMember, db_session: Session) -> None:
     """Keys, budgets and usage hang off a request-plane row that nothing joins to the identity.
 
     Without it the member is listed but cannot be given a key, which is a state
@@ -148,7 +152,7 @@ def test_a_seeded_identity_can_own_a_key(seed_member: Callable[..., SeededMember
 
 
 def test_a_seeded_identity_lands_in_the_same_organization(
-    seed_member: Callable[..., SeededMember], admitted: dict[str, Any], db_session: Session
+    seed_member: SeedMember, admitted: dict[str, Any], db_session: Session
 ) -> None:
     """The two organization columns an identity carries, which decide what it sees on sign-in."""
     seed_member(email=SEEDED)
@@ -160,7 +164,7 @@ def test_a_seeded_identity_lands_in_the_same_organization(
 
 
 def test_a_seeded_membership_matches_one_an_admission_writes(
-    seed_member: Callable[..., SeededMember], admitted: dict[str, Any], db_session: Session
+    seed_member: SeedMember, admitted: dict[str, Any], db_session: Session
 ) -> None:
     """The organization a member lands in, the role they hold, and whether they are active."""
     seeded_member: SeededMember = seed_member(email=SEEDED)
@@ -175,9 +179,7 @@ def test_a_seeded_membership_matches_one_an_admission_writes(
     )
 
 
-def test_the_ids_it_returns_are_the_rows_it_wrote(
-    seed_member: Callable[..., SeededMember], db_session: Session
-) -> None:
+def test_the_ids_it_returns_are_the_rows_it_wrote(seed_member: SeedMember, db_session: Session) -> None:
     """Callers read members back by these, so a wrong one fails somewhere else entirely."""
     seeded_member: SeededMember = seed_member(email=SEEDED, role="admin")
 
@@ -189,7 +191,7 @@ def test_the_ids_it_returns_are_the_rows_it_wrote(
     assert membership.role == "admin"
 
 
-def test_seeding_one_address_twice_says_so(seed_member: Callable[..., SeededMember]) -> None:
+def test_seeding_one_address_twice_says_so(seed_member: SeedMember) -> None:
     """A duplicate seed otherwise fails on the unique index, which leaves the session unusable.
 
     Every later read in that test then reports the broken session rather than

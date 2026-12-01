@@ -15,13 +15,13 @@ verify-email routes share.
 """
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
 
 from _mail_support import RecordingTransport, configure_mail, token_in
-from _roster_support import SeededMember
+from _roster_support import SeedMember
 from gateway.core.addresses import same_address
 from gateway.core.config import API_ROOT, GatewayConfig
 
@@ -41,7 +41,7 @@ def test_signup_then_verify_then_sign_in(
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     configure_mail(monkeypatch, test_config)
     monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
@@ -149,7 +149,7 @@ def test_an_invited_address_signs_up_verified_and_signs_in_at_once(
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     configure_mail(monkeypatch, test_config)
     monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
@@ -173,7 +173,7 @@ def test_an_invite_for_another_address_proves_nothing(
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     configure_mail(monkeypatch, test_config)
     monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")

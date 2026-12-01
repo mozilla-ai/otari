@@ -15,14 +15,13 @@ after the app has booted is enough.
 """
 
 import re
-from collections.abc import Callable
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from _mail_support import RecordingTransport, configure_mail, token_in
-from _roster_support import SeededMember
+from _roster_support import SeedMember
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 
@@ -502,7 +501,7 @@ def test_one_identitys_registration_challenge_is_not_another_identitys(
     monkeypatch: pytest.MonkeyPatch,
     passkeys_configured: None,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """A registration challenge names its identity, and that is checked on the way back.
 
