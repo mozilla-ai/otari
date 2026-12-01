@@ -15,6 +15,7 @@ import type {
 } from "@/client"
 import {
   buildValidateKwargs,
+  changesBesideSecrets,
   type ParameterValues,
 } from "@/features/guardrails/guardrailParameters"
 import { REDACTED_SECRET } from "@/shared/helpers/redaction"
@@ -94,4 +95,26 @@ export function buildCreateKwargs(
     else delete kwargs[spec.name]
   }
   return kwargs
+}
+
+/**
+ * Whether a save keeps a held secret, sent back as the mask, while it changes
+ * an argument beside it other than a number or a switch. The gateway refuses
+ * that: any text among the arguments can decide where the secret goes, so it
+ * is typed again.
+ */
+export function keepsSecretsBesideChanges(
+  specs: GuardrailParameterSpec[],
+  stored: Record<string, unknown>,
+  kwargs: Record<string, unknown>,
+): boolean {
+  const secret = new Set(
+    specs.filter((spec) => spec.secret).map((spec) => spec.name),
+  )
+  const plain = (args: Record<string, unknown>) =>
+    Object.fromEntries(
+      Object.entries(args).filter(([name]) => !secret.has(name)),
+    )
+  const keeps = Object.values(kwargs).some((value) => value === REDACTED_SECRET)
+  return keeps && changesBesideSecrets(plain(stored), plain(kwargs))
 }

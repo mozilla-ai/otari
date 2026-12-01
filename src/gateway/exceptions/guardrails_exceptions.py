@@ -61,6 +61,22 @@ class OrganizationGuardrailCredentialNeedsUrlError(TenancyValidationError):
         )
 
 
+class OrganizationGuardrailCredentialRequiredError(TenancyValidationError):
+    """An edit sent a mandate's check somewhere else and would have kept the secrets stored for where it went.
+
+    The credential and the secret ``validate_kwargs`` are write-only, so an admin who was never shown
+    them could otherwise have them sent to an endpoint they chose. Any other ``url``, a new path on the
+    same host included, is somewhere else, and so are a definition and the deployment's ``guardrails_url``.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This change sends the guardrail's checks somewhere else, or changes what its stored secrets "
+            "are sent with, so they are not kept. Enter the credential or the secret arguments again, or "
+            "remove them."
+        )
+
+
 class OrganizationGuardrailUnsafeUrlError(TenancyValidationError):
     """The endpoint failed the same SSRF and TLS checks a request-body guardrail faces.
 
@@ -72,6 +88,23 @@ class OrganizationGuardrailUnsafeUrlError(TenancyValidationError):
 
     def __init__(self, reason: str):
         super().__init__(reason)
+
+
+class OrganizationGuardrailArgumentsUnreadableError(TenancyValidationError):
+    """An edit moved or renamed a mandate whose stored arguments this gateway cannot read.
+
+    Dropped, they would be gone for good on a replica whose secret key is wrong or unset, and the check
+    would run without them. Kept, a key that opened them again would send them wherever the check went by
+    then. An edit never overwrites ciphertext it cannot read either, so the gateway's key has to be put
+    right first, or the mandate deleted and added again.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This guardrail's stored arguments cannot be read with this gateway's secret key, so it cannot be "
+            "moved to another endpoint, definition or profile. Check the gateway's secret key, or delete the "
+            "guardrail and add it again."
+        )
 
 
 class OrganizationGuardrailKwargsUnreadableError(TenancyValidationError):
@@ -235,6 +268,20 @@ class OrganizationGuardrailDefinitionArgumentsError(TenancyValidationError):
         super().__init__(reason)
 
 
+class OrganizationGuardrailDefinitionCredentialRequiredError(TenancyValidationError):
+    """An edit changed a definition's guardrail or arguments and would have kept its stored credentials.
+
+    The credentials are write-only, so an admin who was never shown them could otherwise have them
+    sent to an address they chose, and any argument can decide where a vendor client sends them.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This change edits the guardrail or its arguments, so its stored credentials are not kept. "
+            "Enter them again."
+        )
+
+
 class OrganizationGuardrailDefinitionUnsafeUrlError(TenancyValidationError):
     """A build argument names an address this gateway must not dial.
 
@@ -315,9 +362,11 @@ __all__ = [
     "OrganizationGuardrailAlreadyExistsError",
     "OrganizationGuardrailCheckFailedError",
     "OrganizationGuardrailCredentialNeedsUrlError",
+    "OrganizationGuardrailCredentialRequiredError",
     "OrganizationGuardrailDefinitionAlreadyExistsError",
     "OrganizationGuardrailDefinitionArgumentsError",
     "OrganizationGuardrailDefinitionCheckFailedError",
+    "OrganizationGuardrailDefinitionCredentialRequiredError",
     "OrganizationGuardrailDefinitionInUseError",
     "OrganizationGuardrailDefinitionLimitReachedError",
     "OrganizationGuardrailDefinitionNotFoundError",

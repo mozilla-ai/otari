@@ -108,7 +108,10 @@ async def update_organization_guardrail_definition(
     Organization owners and admins only. Omitted fields are left as they are.
     ``create_kwargs`` replaces the arguments whole when sent, an argument sent as
     ``***`` keeps the value stored under that name, and omitting the field
-    entirely leaves the stored credentials untouched and unread.
+    entirely leaves the stored credentials untouched and unread. A ``***``
+    keeps a credential only while ``guardrail_name`` and every argument that is
+    not a credential, but a top-level number or switch, stay as they were: an
+    edit that changes any of them must type the credentials again, or it is a 400.
 
     The guardrail is rebuilt afterwards and the response reports the outcome in
     ``build_state``, so repairing a credential shows the definition running

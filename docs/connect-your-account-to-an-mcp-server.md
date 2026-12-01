@@ -56,9 +56,10 @@ or over plain `http://` the server cannot read it, and the message says so.
    stored secret**. Clearing the client ID clears the secret with it.
 4. Click **Save**.
 
-A client ID and secret belong to one host. If you later change the server's
-**URL** to another host, saving clears them, and you enter the new host's
-client or leave it blank for Otari to register itself.
+A client ID and secret belong to the server's URL. If you later change the
+server's **URL**, even only its path, saving clears them unless you type the
+client secret again in the same save. Otherwise enter the client for the new
+URL, or leave it blank for Otari to register itself.
 
 A saved client also stays with the sign-in server it was first used with: the
 server's address and the address Otari sends the client secret to. If the MCP

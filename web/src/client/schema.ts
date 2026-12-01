@@ -4025,7 +4025,10 @@ export interface paths {
          *     Organization owners and admins only. Omitted fields are left as they are.
          *     ``create_kwargs`` replaces the arguments whole when sent, an argument sent as
          *     ``***`` keeps the value stored under that name, and omitting the field
-         *     entirely leaves the stored credentials untouched and unread.
+         *     entirely leaves the stored credentials untouched and unread. A ``***``
+         *     keeps a credential only while ``guardrail_name`` and every argument that is
+         *     not a credential, but a top-level number or switch, stay as they were: an
+         *     edit that changes any of them must type the credentials again, or it is a 400.
          *
          *     The guardrail is rebuilt afterwards and the response reports the outcome in
          *     ``build_state``, so repairing a credential shows the definition running
@@ -4129,6 +4132,14 @@ export interface paths {
          *     Organization owners and admins only. Omitted fields are left as they are;
          *     ``workspace_ids`` replaces the scope whole when sent, and ``url`` and
          *     ``credential`` are cleared by sending an empty string rather than null.
+         *     A change that sends the checks somewhere else (another ``url``, a new path
+         *     included, a definition, or the deployment's guardrails URL) must send ``credential``
+         *     and any secret ``validate_kwargs`` again, or clear them, while any are
+         *     stored: otherwise it is a 400. A change of ``profile``, or of anything in
+         *     ``validate_kwargs`` beside a ``***`` but a top-level number or switch,
+         *     must send the secret ``validate_kwargs`` again; the credential may stay.
+         *     While the stored arguments cannot be decrypted, a move or a ``profile``
+         *     change is a 400: they would go with it, and nothing overwrites them.
          */
         patch: operations["organization-guardrails-update_organization_guardrail"];
         trace?: never;
@@ -9003,8 +9014,8 @@ export interface paths {
          *     What a form's Test button calls before it saves. Answers with what a stored
          *     server's `health` would say, and records nothing. Pass `server_id` and omit
          *     `authorization_token` to test with that server's stored credential, which is
-         *     only sent to a URL on that server's own origin (scheme, host and port): any
-         *     other is a 400. The URL is checked for SSRF safety first, with the same 400
+         *     only sent to that server's own URL: any other, a new path on the same host
+         *     included, is a 400. The URL is checked for SSRF safety first, with the same 400
          *     a create gets.
          */
         post: operations["mcp-servers-check_workspace_mcp_server_connection"];
@@ -9092,9 +9103,12 @@ export interface paths {
          *
          *     Only the fields sent are applied. Omit `authorization_token` to leave the
          *     stored token alone, send an empty string to clear it, or send a value to
-         *     rotate it. A change to the URL, the token or the allow-list checks the
-         *     server again, as creating it does. `everyone_tools` is what every key of
-         *     the workspace may call; the server's grants override it per key or user.
+         *     rotate it. A new `url`, even a new path on the same host, must send
+         *     `authorization_token` too while a token is stored, or switch the server to
+         *     `per_user`, which clears it: otherwise it is a 400.
+         *     A change to the URL, the token or the allow-list checks the server again,
+         *     as creating it does. `everyone_tools` is what every key of the workspace
+         *     may call; the server's grants override it per key or user.
          */
         patch: operations["mcp-servers-update_workspace_mcp_server"];
         trace?: never;
@@ -19574,6 +19588,11 @@ export interface components {
          *     Changing ``guardrail_name`` without sending ``create_kwargs`` re-splits the
          *     stored arguments under the new class, because the plain/secret split is the
          *     old class's answer and would otherwise go stale.
+         *
+         *     A stored credential is kept through ``***`` only while ``guardrail_name``
+         *     and every argument that is not a credential, but a top-level number or
+         *     switch, stay as they were: an edit that changes any of them and sends
+         *     ``***`` is refused, so the credentials are typed again.
          * @example {
          *       "create_kwargs": {
          *         "api_key": "***",
@@ -19708,7 +19727,9 @@ export interface components {
          *     explicit ``null`` also leaves them alone, matching
          *     `WorkspaceMcpServerUpdate`: a client that serializes its whole form back,
          *     with an empty credential box it never filled in, must not destroy a
-         *     credential it was never shown.
+         *     credential it was never shown. An edit that sends the checks somewhere else
+         *     is the exception: the credential and any secret ``validate_kwargs`` were
+         *     entered for where they went, so the edit must send them again or clear them.
          *
          *     ``workspace_ids`` replaces the scope whole when sent; ``[]`` clears it.
          *
@@ -25610,9 +25631,9 @@ export interface components {
          * @description Connection details to check without storing them, for a form to test before it saves.
          *
          *     ``server_id`` names a stored server whose credential stands in when
-         *     ``authorization_token`` is omitted, so an edit form can test a new path with
-         *     a token it was never shown. The credential is only sent to that server's own
-         *     origin. ``""`` checks with no token at all.
+         *     ``authorization_token`` is omitted, so an edit form can test the server's
+         *     own URL with a token it was never shown. The credential is only sent to
+         *     that URL, not to a new path on the same host. ``""`` checks with no token at all.
          */
         WorkspaceMcpServerCheckRequest: {
             /**
@@ -25627,7 +25648,7 @@ export interface components {
             authorization_token?: string | null;
             /**
              * Server Id
-             * @description A stored server whose credential to use, when `url` is on that server's origin
+             * @description A stored server whose credential to use, when `url` is that server's own URL
              */
             server_id?: string | null;
             /**
@@ -26096,7 +26117,9 @@ export interface components {
          *     ``""`` to clear it, send a value to rotate it. An explicit ``null`` also
          *     leaves it alone, matching the platform: a client that serializes its whole
          *     form back, with an empty token box it never filled in, must not destroy a
-         *     token it was never shown. ``oauth_client_secret`` follows the same three
+         *     token it was never shown. A new ``url`` is the exception: the stored token
+         *     was entered for the old one, so the edit must send a token or ``""`` while
+         *     one is stored. ``oauth_client_secret`` follows the same three
          *     states, and so does ``oauth_client_id``, where ``""`` goes back to letting
          *     Otari register itself.
          *
@@ -41840,7 +41863,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspaceMcpServerHealth"];
                 };
             };
-            /** @description The URL failed the SSRF or TLS check, or is on another origin than the stored server whose credential was asked for; nothing was sent to it. */
+            /** @description The URL failed the SSRF or TLS check, or is not the URL of the stored server whose credential was asked for; nothing was sent to it. */
             400: {
                 headers: {
                     [name: string]: unknown;

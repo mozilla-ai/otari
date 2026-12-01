@@ -111,6 +111,14 @@ async def update_organization_guardrail(
     Organization owners and admins only. Omitted fields are left as they are;
     ``workspace_ids`` replaces the scope whole when sent, and ``url`` and
     ``credential`` are cleared by sending an empty string rather than null.
+    A change that sends the checks somewhere else (another ``url``, a new path
+    included, a definition, or the deployment's guardrails URL) must send ``credential``
+    and any secret ``validate_kwargs`` again, or clear them, while any are
+    stored: otherwise it is a 400. A change of ``profile``, or of anything in
+    ``validate_kwargs`` beside a ``***`` but a top-level number or switch,
+    must send the secret ``validate_kwargs`` again; the credential may stay.
+    While the stored arguments cannot be decrypted, a move or a ``profile``
+    change is a 400: they would go with it, and nothing overwrites them.
     """
     return await service.update_guardrail(user=current_identity, guardrail_id=guardrail_id, request=body)
 

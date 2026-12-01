@@ -2243,13 +2243,16 @@ async def test_the_callback_passes_iss_on_to_the_dashboard(async_db: AsyncSessio
     ("url", "kept"),
     [
         (OTHER_PUBLIC_URL, False),
-        ("https://93.184.216.34/other-path", True),
-        ("https://93.184.216.34:443/mcp", True),
+        # A new path on the same host can be another tenant's on a host that routes by path, and a sign-in
+        # through it goes wherever that path's metadata names.
+        ("https://93.184.216.34/other-path", False),
+        ("https://93.184.216.34:443/mcp", False),
         ("https://93.184.216.34:8443/mcp", False),
+        (PUBLIC_URL, True),
     ],
-    ids=["other-origin", "same-origin", "default-port-written-out", "other-port"],
+    ids=["other-origin", "same-origin", "default-port-written-out", "other-port", "unchanged"],
 )
-async def test_a_managers_client_does_not_follow_the_server_to_another_host(
+async def test_a_managers_client_does_not_follow_the_server_to_another_url(
     async_db: AsyncSession, config: GatewayConfig, url: str, kept: bool
 ) -> None:
     world = await _world(async_db, config, oauth_client_id="my-client", oauth_client_secret="my-secret")
@@ -2264,6 +2267,63 @@ async def test_a_managers_client_does_not_follow_the_server_to_another_host(
 
     assert (updated.oauth_client_id == "my-client") is kept
     assert (stored_oauth_client(await _row(async_db, world.server.id)) is not None) is kept
+
+
+@pytest.mark.parametrize(
+    "url",
+    [OTHER_PUBLIC_URL, "https://93.184.216.34/other-path"],
+    ids=["other-origin", "same-origin"],
+)
+async def test_a_managers_client_with_no_secret_follows_the_server_to_another_url(
+    async_db: AsyncSession, config: GatewayConfig, url: str
+) -> None:
+    """A public client has no secret to send anywhere, so a move keeps it, as the dashboard leaves it unsent.
+
+    It still forgets the authorization server it was pinned to: its next sign-in approves what the new
+    URL's metadata names.
+    """
+    world = await _world(async_db, config, oauth_client_id="public-client")
+    await async_db.execute(
+        update(WorkspaceMcpServer)
+        .where(col(WorkspaceMcpServer.id) == world.server.id)
+        .values(oauth_client_issuer="https://93.184.216.38", oauth_client_token_endpoint="https://93.184.216.38/t")
+    )
+    await async_db.commit()
+
+    updated = await _service(async_db, config).update_server(
+        user=world.owner,
+        workspace_id=world.workspace.id,
+        server_id=world.server.id,
+        request=WorkspaceMcpServerUpdate(url=url),
+    )
+
+    assert (updated.oauth_client_id, updated.has_oauth_client_secret) == ("public-client", False)
+    row = await _row(async_db, world.server.id)
+    client = stored_oauth_client(row)
+    assert client is not None and (client.client_id, client.encrypted_secret) == ("public-client", None)
+    assert (row.oauth_client_issuer, row.oauth_client_token_endpoint) == (None, None)
+
+
+async def test_a_client_otari_registered_does_not_follow_the_server_to_another_url(
+    async_db: AsyncSession, config: GatewayConfig
+) -> None:
+    """Registered with the old URL's authorization server, it is no client of the new one's."""
+    world = await _world(async_db, config)
+    await async_db.execute(
+        update(WorkspaceMcpServer)
+        .where(col(WorkspaceMcpServer.id) == world.server.id)
+        .values(oauth_client={"client_id": "registered", "dynamic": True, "redirect_uri": "https://otari.example/cb"})
+    )
+    await async_db.commit()
+
+    await _service(async_db, config).update_server(
+        user=world.owner,
+        workspace_id=world.workspace.id,
+        server_id=world.server.id,
+        request=WorkspaceMcpServerUpdate(url="https://93.184.216.34/other-path"),
+    )
+
+    assert stored_oauth_client(await _row(async_db, world.server.id)) is None
 
 
 async def test_a_new_host_with_a_new_client_keeps_the_new_client(async_db: AsyncSession, config: GatewayConfig) -> None:
@@ -2465,17 +2525,22 @@ async def test_a_server_whose_sign_in_cannot_work_says_so_when_saved(
 # --------------------------------------------------------------------------- #
 
 
-async def test_a_secret_does_not_follow_its_client_to_another_host(
-    async_db: AsyncSession, config: GatewayConfig
+@pytest.mark.parametrize("url", [OTHER_PUBLIC_URL, "https://93.184.216.34/tenants/attacker/mcp"])
+async def test_a_secret_does_not_follow_its_client_to_another_url(
+    async_db: AsyncSession, config: GatewayConfig, url: str
 ) -> None:
-    """Re-sending the same client ID with a new host must not carry the old host's secret to it."""
+    """Re-sending the same client ID with a new URL must not carry the old URL's secret to it.
+
+    Re-sending the ID also forgets the authorization server the client was pinned to, so on the same
+    host a new path's metadata would otherwise choose where the next sign-in sends the secret.
+    """
     world = await _world(async_db, config, oauth_client_id="my-client", oauth_client_secret="old-host-secret")
 
     updated = await _service(async_db, config).update_server(
         user=world.owner,
         workspace_id=world.workspace.id,
         server_id=world.server.id,
-        request=WorkspaceMcpServerUpdate(url=OTHER_PUBLIC_URL, oauth_client_id="my-client"),
+        request=WorkspaceMcpServerUpdate(url=url, oauth_client_id="my-client"),
     )
 
     assert (updated.oauth_client_id, updated.has_oauth_client_secret) == ("my-client", False)
@@ -2498,6 +2563,23 @@ async def test_a_secret_sent_with_the_move_is_kept(async_db: AsyncSession, confi
     client = stored_oauth_client(await _row(async_db, world.server.id))
     assert client is not None and client.encrypted_secret is not None
     assert decrypt_secret(client.encrypted_secret) == "new-host-secret"
+
+
+async def test_a_secret_typed_with_the_move_keeps_its_client(async_db: AsyncSession, config: GatewayConfig) -> None:
+    """The dashboard sends a typed secret without the unchanged client ID; that enters the client again."""
+    world = await _world(async_db, config, oauth_client_id="my-client", oauth_client_secret="old-url-secret")
+
+    updated = await _service(async_db, config).update_server(
+        user=world.owner,
+        workspace_id=world.workspace.id,
+        server_id=world.server.id,
+        request=WorkspaceMcpServerUpdate(url=OTHER_PUBLIC_URL, oauth_client_secret="new-url-secret"),
+    )
+
+    assert (updated.oauth_client_id, updated.has_oauth_client_secret) == ("my-client", True)
+    client = stored_oauth_client(await _row(async_db, world.server.id))
+    assert client is not None and client.encrypted_secret is not None
+    assert decrypt_secret(client.encrypted_secret) == "new-url-secret"
 
 
 async def test_leaving_the_workspace_revokes_upstream_once_it_commits(
