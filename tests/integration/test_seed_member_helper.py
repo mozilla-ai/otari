@@ -35,18 +35,6 @@ from gateway.models.users import User as AttributionUser
 SEEDED = "seeded@example.com"
 ADMITTED = "admitted@example.com"
 
-COMPARED = {
-    "active_organization_id",
-    "default_organization_id",
-    "email_proven_at",
-    "email_verified_at",
-    "full_name",
-    "hashed_password",
-    "is_active",
-    "is_superuser",
-}
-"""The identity columns the comparisons below hold the two writers to."""
-
 NOT_COMPARED = {
     "avatar_face": "Supplied by the person, so neither writer sets it.",
     "created_at": "Differs by construction.",
@@ -62,7 +50,15 @@ NOT_COMPARED = {
     "terms_accepted_at": "Written by whoever accepts the terms, which neither writer performs.",
     "updated_at": "Differs by construction.",
 }
-"""Each identity column the comparisons leave out, against why leaving it out is safe."""
+"""Each identity column the comparison leaves out, against why leaving it out is safe."""
+
+COMPARED = {column.key for column in inspect(TenancyUser).columns} - set(NOT_COMPARED)
+"""Every identity column that is not excused, which is what the comparison below holds.
+
+NOTE: Taken from the model, so a column cannot be named as compared without being compared. A
+column added to the model joins this set and fails the comparison until it is either written by
+both writers or excused above by name.
+"""
 
 
 def _identity(db_session: Session, email: str) -> TenancyUser:
@@ -95,34 +91,29 @@ def admitted(client: TestClient, master_key_header: dict[str, str]) -> dict[str,
     return body
 
 
-def test_every_identity_column_is_compared_or_excused_by_name() -> None:
-    """A column neither set answers for is the drift these comparisons exist to catch.
+def test_every_excused_column_is_one_the_model_still_has() -> None:
+    """An excuse for a column that is gone hides the next column that needs one.
 
-    Without this, a column an admission starts stamping and ``write_member_rows``
-    does not would pass every comparison here, and each test built on the
-    fixture would then assert against a state the application never produces.
+    The other direction needs no test: ``COMPARED`` is the model's columns less these, so a
+    column nothing excuses is compared rather than overlooked.
     """
     columns = {column.key for column in inspect(TenancyUser).columns}
 
-    assert COMPARED | set(NOT_COMPARED) == columns, {
-        "unclassified": columns - COMPARED - set(NOT_COMPARED),
-        "gone from the model": (COMPARED | set(NOT_COMPARED)) - columns,
-    }
-    assert not COMPARED & set(NOT_COMPARED)
+    assert set(NOT_COMPARED) <= columns, {"gone from the model": set(NOT_COMPARED) - columns}
     assert all(reason.endswith(".") for reason in NOT_COMPARED.values())
 
 
 def test_a_seeded_identity_matches_one_an_admission_writes(
     seed_member: SeedMember, admitted: dict[str, Any], db_session: Session
 ) -> None:
-    """Every column that says what the address proved, and whether it can sign in."""
+    """Every column neither writer is excused from: what the address proved, whether it can
+    sign in, and which organization it lands in.
+    """
     seed_member(email=SEEDED)
 
     seeded, written = _identity(db_session, SEEDED), _identity(db_session, ADMITTED)
 
-    assert (seeded.email_verified_at, seeded.email_proven_at) == (written.email_verified_at, written.email_proven_at)
-    assert (seeded.hashed_password, seeded.is_active) == (written.hashed_password, written.is_active)
-    assert (seeded.full_name, seeded.is_superuser) == (written.full_name, written.is_superuser)
+    assert {name: getattr(seeded, name) for name in COMPARED} == {name: getattr(written, name) for name in COMPARED}
 
 
 def test_a_seeded_identity_proves_nothing_about_the_address(seed_member: SeedMember, db_session: Session) -> None:
@@ -149,18 +140,6 @@ def test_a_seeded_identity_can_own_a_key(seed_member: SeedMember, db_session: Se
     assert owner is not None
     assert owner.alias == SEEDED
     assert owner.deleted_at is None
-
-
-def test_a_seeded_identity_lands_in_the_same_organization(
-    seed_member: SeedMember, admitted: dict[str, Any], db_session: Session
-) -> None:
-    """The two organization columns an identity carries, which decide what it sees on sign-in."""
-    seed_member(email=SEEDED)
-
-    seeded, written = _identity(db_session, SEEDED), _identity(db_session, ADMITTED)
-
-    assert seeded.active_organization_id == written.active_organization_id
-    assert seeded.default_organization_id == written.default_organization_id
 
 
 def test_a_seeded_membership_matches_one_an_admission_writes(
