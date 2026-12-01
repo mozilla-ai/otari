@@ -83,10 +83,8 @@ import { useEntitlements } from "@/shared/hooks/useEntitlements"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
 
-// One width, not a range. The rail used to be draggable between 200 and 480px
-// and to remember where it was left; it is now 240px, or 72px collapsed.
-// Collapse is the only size control, and the
-// only one either rail needs: the rows inside are a fixed layout, so the width
+// One width, not a range: 240px, or 72px collapsed. Collapse is the only size
+// control either rail needs: the rows inside are a fixed layout, so a width
 // between those two values buys a longer truncation point and nothing else,
 // while a drag handle on the page's main seam is a thing to catch by accident.
 const SIDEBAR_WIDTH = "w-[15rem]"
@@ -114,6 +112,15 @@ function readStoredCollapsed(): boolean {
 }
 
 /**
+ * Destinations reported under a name other than their last path segment. The
+ * Traces row is still counted as "sessions", the name reports filtered on
+ * `TAB_CHANGED` already use.
+ */
+const TAB_NAME_OVERRIDES: Partial<Record<NavPath, string>> = {
+  "/traces": "sessions",
+}
+
+/**
  * What a destination is called in `TAB_CHANGED`.
  *
  * The last segment of the path, which is the derivation
@@ -122,7 +129,9 @@ function readStoredCollapsed(): boolean {
  * take and is named rather than reported as an empty string.
  */
 function tabNameForPath(to: NavPath): string {
-  return to.split("/").filter(Boolean).pop() ?? "index"
+  return (
+    TAB_NAME_OVERRIDES[to] ?? to.split("/").filter(Boolean).pop() ?? "index"
+  )
 }
 
 /**
@@ -132,8 +141,6 @@ function tabNameForPath(to: NavPath): string {
  *
  * Narrowed rather than reusing `NavContext`, so a fourth context that does want
  * a level is a compile error at the call site instead of a silent fall-through.
- * Saying no more than the value can be is what the telemetry record on this
- * page had to learn the expensive way.
  */
 type MobileLevel = Exclude<NavContext, "workspace">
 
@@ -190,9 +197,8 @@ function navTrackContext(to: NavPath): string {
  * A hook rather than a call inside `NavRowLink`, because the rows inside a rail
  * are not the only way to move within the sidebar: the account menu's row that
  * crosses into the organization rail navigates to a registry destination
- * without going through `NavRowLink` at all, and tracking only the rows meant
- * every entry to and exit from the organization rail went unrecorded while
- * every row inside it was recorded.
+ * without going through `NavRowLink`, and would go unrecorded if only the rows
+ * were.
  */
 function useRecordNavigation(): (to: NavPath, isActive: boolean) => void {
   const { recordEvent } = useTelemetry()
@@ -629,16 +635,16 @@ function AppShellChrome() {
   const railBackRef = useRef<HTMLButtonElement>(null)
   const accountTriggerRef = useRef<HTMLButtonElement>(null)
   const restoreSidebarFocusRef = useRef(false)
+  const returnFocusToToggleRef = useRef(false)
   const [collapsed, setCollapsed] = useState<boolean>(readStoredCollapsed)
   const [isMobile, setIsMobile] = useState<boolean>(readIsMobile)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
-  // The organization rail, opened as a level *inside* the drawer rather than by
-  // going to a page. Mobile only, and it exists because the two rails are a
-  // context switch rather than a section: on the desk the account menu's row can
-  // change the whole rail and leave you looking at it, while on a phone the same
-  // row navigated and the drawer closed over the result, so the rail it opened
-  // was never a thing you got to read. Here the row opens that rail in place, and
-  // choosing a destination in it is what dismisses the drawer.
+  // A rail opened as a level *inside* the drawer rather than by going to a page.
+  // Mobile only, and only from the workspace rail: the rails are a context
+  // switch rather than a section, and navigating would close the drawer over the
+  // rail it opened. A level keeps that rail on screen, and choosing a destination
+  // in it is what dismisses the drawer. From the organization or deployment rail
+  // the page is already in that context, so the Organization row navigates.
   const [mobileRailLevel, setMobileRailLevel] = useState<MobileLevel>()
 
   // Every control that leaves the drawer goes through this rather than lowering
@@ -731,8 +737,13 @@ function AppShellChrome() {
       return
     }
     if (mobileNavOpen) {
+      returnFocusToToggleRef.current = false
       asideRef.current?.focus()
-    } else if (asideRef.current?.contains(document.activeElement)) {
+    } else if (
+      returnFocusToToggleRef.current ||
+      asideRef.current?.contains(document.activeElement)
+    ) {
+      returnFocusToToggleRef.current = false
       toggleRef.current?.focus()
     }
   }, [isMobile, mobileNavOpen])
@@ -1075,12 +1086,14 @@ function AppShellChrome() {
                   setFeedbackOpen(true)
                 }}
                 triggerRef={accountTriggerRef}
-                // Below `md` the Organization and Deployment rows open a level
-                // inside the drawer instead of navigating: the popover they
-                // live in is gone by the time the level renders, so the rail
-                // has to take over rather than the route.
+                // Below `md` the Deployment row, and the Organization row from
+                // the workspace rail, open a level inside the drawer instead of
+                // navigating: the popover they live in is gone by the time the
+                // level renders, so the rail has to take over rather than the
+                // route. From any other rail the level would add nothing to
+                // return to, so the Organization row navigates.
                 onOpenOrganizationLevel={
-                  isMobile
+                  isMobile && railContext === "workspace"
                     ? () => setMobileRailLevel("organization")
                     : undefined
                 }
@@ -1093,9 +1106,13 @@ function AppShellChrome() {
                 organizationLanding={
                   managesOrganization ? organizationTo : undefined
                 }
-                onOrganizationNavigate={() =>
+                onOrganizationNavigate={() => {
                   recordNavigation(organizationTo, pathname === organizationTo)
-                }
+                  closeMobileNav()
+                  // The row lives in a popover that unmounts with this tap, so
+                  // focus is not inside the drawer for the return below to find.
+                  returnFocusToToggleRef.current = isMobile
+                }}
                 // Absent when that rail has no rows this caller may have, so
                 // the control and the rail it opens cannot disagree: the same
                 // `isVisible` answers both.

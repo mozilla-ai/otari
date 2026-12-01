@@ -82,9 +82,9 @@ function mockMatchMedia(matches: boolean, options: { legacy?: boolean } = {}) {
   return { mql, listeners }
 }
 
-// Organization is a row of the account menu, which is where the rail's footer
-// used to hold it. On the desk it is a link; in the drawer it opens the
-// organization rail as a level, so it is a button there.
+// Organization settings is a row of the account menu. On the desk it is a link;
+// in the drawer, from the workspace rail, it opens the organization rail as a
+// level, so it is a button there.
 async function enterOrganization(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("button", { name: /^Account:/ }))
   await user.click(
@@ -1280,6 +1280,83 @@ describe("AppShell entitlement gating", () => {
     ).toHaveAttribute("aria-expanded", "false")
   })
 
+  // The row is in the menu on every rail, but the level it opens is the
+  // organization rail one step below the workspace one. From either of the
+  // other rails there is no such step, so it is a plain navigation.
+  describe("Organization settings on a phone, from each rail", () => {
+    const openMenu = async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByRole("button", { name: "Open navigation" }))
+      await user.click(await screen.findByRole("button", { name: /^Account:/ }))
+    }
+
+    it("opens the organization level from the workspace rail, and takes one Escape per level", async () => {
+      mockMatchMedia(true)
+      const user = userEvent.setup()
+      await renderShell(bootstrap(), { url: "/" })
+
+      await openMenu(user)
+      await user.click(
+        await screen.findByRole("button", { name: "Organization settings" }),
+      )
+
+      expect(
+        await screen.findByRole("link", { name: "Members & roles" }),
+      ).toBeInTheDocument()
+      expect(screen.getByText("PAGE CONTENT")).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: /^Back to / })).toHaveFocus()
+
+      await user.keyboard("{Escape}")
+      expect(
+        screen.getByRole("button", { name: "Close navigation" }),
+      ).toHaveAttribute("aria-expanded", "true")
+      await user.keyboard("{Escape}")
+      expect(
+        screen.getByRole("button", { name: "Open navigation" }),
+      ).toHaveAttribute("aria-expanded", "false")
+    })
+
+    it.each([
+      ["organization", "/organization/members", { operator: false }],
+      ["deployment", "/settings", { operator: true }],
+    ] as const)(
+      "navigates to the organization from the %s rail instead of opening a level",
+      async (_rail, url, options) => {
+        mockMatchMedia(true)
+        const user = userEvent.setup()
+        await renderShell(bootstrap(), { url, ...options })
+
+        await openMenu(user)
+        // A link, not the level's button: there is no rail one step below.
+        expect(
+          screen.queryByRole("button", { name: "Organization settings" }),
+        ).toBeNull()
+        const row = await screen.findByRole("link", {
+          name: "Organization settings",
+        })
+        expect(row).toHaveAttribute("href", "/organization/members")
+        await user.click(row)
+
+        // The drawer closes, as it does after any other navigation, and nothing is
+        // left on the level state to reappear on the next opening.
+        const toggle = screen.getByRole("button", { name: "Open navigation" })
+        expect(toggle).toHaveAttribute("aria-expanded", "false")
+        expect(toggle).toHaveFocus()
+        expect(screen.queryByRole("button", { name: /^Back to / })).toBeNull()
+
+        // Reopened, one Escape is all it takes: there is no level to unwind first.
+        await user.click(toggle)
+        expect(
+          await screen.findByRole("link", { name: "Members & roles" }),
+        ).toBeInTheDocument()
+        expect(screen.queryByRole("button", { name: /^Back to / })).toBeNull()
+        await user.keyboard("{Escape}")
+        expect(
+          screen.getByRole("button", { name: "Open navigation" }),
+        ).toHaveAttribute("aria-expanded", "false")
+      },
+    )
+  })
+
   it("reopens the drawer on the workspace menu, not on the level it was left in", async () => {
     mockMatchMedia(true)
     const user = userEvent.setup()
@@ -1662,8 +1739,8 @@ describe("AppShell entitlement gating", () => {
   it("marks one link as the current page on a nested route", async () => {
     mockMatchMedia(false)
     // TanStack's Link matches a prefix by default, so /organization/members
-    // left `aria-current` on "Org settings" too. The className was already
-    // driven from the registry; this is the half a screen reader reads.
+    // would leave `aria-current` on "Org settings" too. That attribute is the
+    // half of the selected state a screen reader reads.
     await renderShell(bootstrap(), { url: "/organization/members" })
 
     await screen.findByRole("link", { name: "Members & roles" })
@@ -1713,6 +1790,20 @@ describe("the telemetry the sidebar records", () => {
     expect(recordEvent).toHaveBeenCalledWith(TELEMETRY_EVENTS.TAB_CHANGED, {
       tab_name: "provider-keys",
       context: "organization_settings",
+    })
+  })
+
+  it("keeps reporting the Traces row as sessions", async () => {
+    // Reports filtered on tab_name "sessions" would otherwise drop to zero.
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), { url: "/models" })
+
+    await user.click(await screen.findByRole("link", { name: "Traces" }))
+
+    expect(recordEvent).toHaveBeenCalledWith(TELEMETRY_EVENTS.TAB_CHANGED, {
+      tab_name: "sessions",
+      context: "workspace_sidebar",
     })
   })
 
@@ -2185,8 +2276,8 @@ describe("the rail's density", () => {
   })
 
   it("does not read the retired switch's stored value", async () => {
-    // Anyone who turned the old comparison switch off has "0" stored. It is
-    // harmless leftover, and the rail must not follow it back to 264px.
+    // A value the retired density switch left in storage must not change the
+    // rail's width.
     window.localStorage.setItem("otari.dashboard.sidebarDense", "0")
     mockMatchMedia(false)
     const { container } = await renderShell()
