@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import type { PolicySpec } from "@/client"
 import { PolicyDetailPage } from "@/features/routing/PolicyDetailPage"
 import { API_ROOT } from "@/shared/api/client"
-import { apiKey } from "@/tests/fixtures"
+import { DeploymentProvider } from "@/shared/hooks/useDeployment"
+import { apiKey, bootstrap, SURFACES } from "@/tests/fixtures"
 import {
   adminContext,
   CHAIN,
@@ -85,6 +86,59 @@ describe("PolicyDetailPage", () => {
       screen.queryByRole("button", { name: /^Save / }),
     ).not.toBeInTheDocument()
     expect(policyWrites(calls)).toHaveLength(0)
+  })
+
+  it("points a read-only policy's guardrails at the organization's Guardrails page", async () => {
+    mockApi([
+      policy(
+        "smart",
+        {
+          ...UNKNOWN_ROUTER,
+          guardrails: [{ profile: "pii", mode: "block" }],
+        },
+        { is_dynamic: true },
+      ),
+    ])
+    renderPolicy("smart")
+
+    const guardrails = await section("Guardrails")
+    expect(
+      await guardrails.findByRole("link", { name: "Guardrails page" }),
+    ).toHaveAttribute("href", "/organization/guardrails")
+  })
+
+  it("names the Guardrails page without a link where the deployment does not serve it", async () => {
+    mockApi([
+      policy(
+        "smart",
+        {
+          ...UNKNOWN_ROUTER,
+          guardrails: [{ profile: "pii", mode: "block" }],
+        },
+        { is_dynamic: true },
+      ),
+    ])
+    renderPage(
+      <DeploymentProvider
+        value={bootstrap({
+          surfaces: SURFACES.filter((one) => one !== "organization_guardrails"),
+        })}
+      >
+        <PolicyDetailPage name="smart" />
+      </DeploymentProvider>,
+      "/routing/smart",
+      [{ path: "/routing/$name", element: <p>Moved</p> }],
+    )
+
+    const guardrails = await section("Guardrails")
+    expect(
+      await guardrails.findByText(
+        /Profiles and the service are managed on the/,
+      ),
+    ).toHaveTextContent("managed on the Guardrails page.")
+    expect(
+      guardrails.queryByRole("link", { name: "Guardrails page" }),
+    ).toBeNull()
   })
 
   it("shows every section of a policy and where its requests go", async () => {
@@ -532,7 +586,7 @@ describe("PolicyDetailPage", () => {
     const guardrails = await section("Guardrails")
     expect(
       guardrails.getByRole("link", { name: "Guardrails page" }),
-    ).toHaveAttribute("href", "/tools/guardrails")
+    ).toHaveAttribute("href", "/organization/guardrails")
     await waitFor(() =>
       expect(
         guardrails.getByRole("button", { name: "Add a guardrail" }),
@@ -570,7 +624,7 @@ describe("PolicyDetailPage", () => {
     ).toBeInTheDocument()
     expect(
       guardrails.getByRole("link", { name: "Guardrails page" }),
-    ).toHaveAttribute("href", "/tools/guardrails")
+    ).toHaveAttribute("href", "/organization/guardrails")
   })
 
   it("opens the user's own row when the address names one", async () => {

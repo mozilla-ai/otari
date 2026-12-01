@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 
 import type { OrganizationContext, PolicyGuardrail } from "@/client"
-import { organizationContext } from "@/tests/fixtures"
+import { DeploymentProvider } from "@/shared/hooks/useDeployment"
+import { bootstrap, organizationContext, SURFACES } from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
 
 import { GuardrailsSection } from "./GuardrailsSection"
@@ -12,6 +13,7 @@ import { GuardrailsSection } from "./GuardrailsSection"
 async function renderSection(
   guardrails: PolicyGuardrail[],
   context?: OrganizationContext,
+  surfaces: string[] = SURFACES,
 ) {
   const onChange = vi.fn()
   // The section asks whether the caller manages the organization. With no
@@ -27,13 +29,15 @@ async function renderSection(
     defaultOptions: { queries: { retry: false } },
   })
   await renderWithRouter(
-    <QueryClientProvider client={client}>
-      <GuardrailsSection
-        guardrails={guardrails}
-        onChange={onChange}
-        isConfigured
-      />
-    </QueryClientProvider>,
+    <DeploymentProvider value={bootstrap({ surfaces })}>
+      <QueryClientProvider client={client}>
+        <GuardrailsSection
+          guardrails={guardrails}
+          onChange={onChange}
+          isConfigured
+        />
+      </QueryClientProvider>
+    </DeploymentProvider>,
   )
   return onChange
 }
@@ -59,7 +63,19 @@ describe("GuardrailsSection", () => {
     await renderSection([], organizationContext({ role: "admin" }))
     expect(
       await screen.findByRole("link", { name: "Guardrails page" }),
-    ).toHaveAttribute("href", "/tools/guardrails")
+    ).toHaveAttribute("href", "/organization/guardrails")
+  })
+
+  it("names the Guardrails page without a link where the deployment does not serve it", async () => {
+    await renderSection(
+      [],
+      organizationContext({ role: "admin" }),
+      SURFACES.filter((one) => one !== "organization_guardrails"),
+    )
+    expect(
+      await screen.findByText(/Profiles and the service are managed on the/),
+    ).toHaveTextContent("managed on the Guardrails page.")
+    expect(screen.queryByRole("link", { name: "Guardrails page" })).toBeNull()
   })
 
   it("points nobody else at a page they may not open", async () => {

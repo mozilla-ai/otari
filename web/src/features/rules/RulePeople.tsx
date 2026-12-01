@@ -31,7 +31,10 @@ export function RulePeople({
   const navigate = useNavigate()
   const [isAll, setAll] = useState(false)
   const people = rule.people ?? []
-  const max = rule.spend?.max ?? 0
+  // A budget that caps only tokens or requests has no dollar limit to meter
+  // spend against, so it shows its caps instead, as its band does.
+  const max = rule.spend?.max ?? null
+  const caps = rule.spend?.caps ?? ""
   const rows = peopleShown(people, isManager, isAll)
   const rowKey = (row: RulePerson) => row.memberId ?? row.name
   const tableRef = useRef<HTMLDivElement>(null)
@@ -83,19 +86,30 @@ export function RulePeople({
             </span>
           ),
         },
-        {
-          id: "used",
-          header: "Used",
-          align: "end",
-          cell: (row) => (
-            <UsedCell
-              spent={row.peak?.spent ?? row.spent ?? 0}
-              max={row.peak?.max ?? max}
-              label={`${row.name}’s spend against the limit`}
-              meterClassName="w-24"
-            />
-          ),
-        },
+        max === null
+          ? {
+              id: "limit",
+              header: "Limit",
+              align: "end",
+              cell: () => (
+                <span className="text-mono-caption text-foreground tabular-nums">
+                  {caps}
+                </span>
+              ),
+            }
+          : {
+              id: "used",
+              header: "Used",
+              align: "end",
+              cell: (row) => (
+                <UsedCell
+                  spent={row.peak?.spent ?? row.spent ?? 0}
+                  max={row.peak?.max ?? max}
+                  label={`${row.name}’s spend against the limit`}
+                  meterClassName="w-24"
+                />
+              ),
+            },
       ]
     : [
         person,
@@ -114,7 +128,7 @@ export function RulePeople({
           align: "end",
           cell: () => (
             <span className="text-mono-caption text-foreground tabular-nums">
-              {formatUsd(max)}
+              {max === null ? caps : formatUsd(max)}
             </span>
           ),
         },
@@ -145,7 +159,7 @@ export function RulePeople({
             }
             emptyContent={
               <EmptyMessage>
-                Nobody on the roster is under this rule.
+                Nobody on the roster is under this guardrail.
               </EmptyMessage>
             }
             mobileLayout="cards"
