@@ -33,7 +33,7 @@ A top-level list on `/api/v1/chat/completions`, `/api/v1/messages` and
 | `profile` | Required. The profile to run, as [the profiles read](#which-profiles-exist-and-what-they-take) names it. |
 | `mode` | `monitor` (default) or `block`. See [Modes](#modes). |
 | `on_unavailable` | `block` (default) or `monitor`. See [When the guardrails service is unreachable](#when-the-guardrails-service-is-unreachable). |
-| `validate_kwargs` | Extra arguments for the check, merged on top of the profile's own. |
+| `validate_kwargs` | Extra arguments for the check, merged on top of the profile's own. An entry with no `url`, or with a `url` on that service's own host (however the host is written, and on any port), goes to the deployment's guardrails service, which runs on the operator's own provider keys, so it may carry only the parameters the service's catalog declares for the profile (`GET /api/v1/tool-settings/guardrails/profiles`), never `model_id` or `system_prompt`, and none at all for a profile the catalog cannot describe: anything else is refused with `400`. An entry with a `url` of its own may carry anything. |
 | `url` | A guardrails service to send this check to instead of the deployment's. It is the service's base address: Otari adds `/validate` to it, so `https://guard.example/api` is called at `https://guard.example/api/validate`, and a `url` with a query string or a fragment is refused with a `400`. It must be on a public address: loopback, private and other internal addresses are refused with a `400`, and Otari connects to the address it checked, with no redirect followed. |
 | `credential` | Sent to `url` as `Authorization: Bearer`. Requires `url`, which must then be `https`, and an entry carrying one must be the only entry for its profile. Dropped when an organization or a routing policy mandates the same profile, because the mandate's endpoint replaces yours. |
 | `on` | What the guardrail reads: any of `input`, `tool_results`, `tool_calls` and `output`. Defaults to `["input"]`. See [What a guardrail reads](#what-a-guardrail-reads). |
@@ -232,10 +232,26 @@ session, and an organization owner or admin) carry:
 | `url` | The base address of a service of the organization's own, on a public address, held to the same rules as a request's `url`: Otari adds `/validate` to it. Omit it to use the deployment's `guardrails_url`, which the operator sets and which may be on a private address. |
 | `definition_id` | One of the organization's own guardrail definitions, for Otari to build and run the check itself. Exclusive with `url` and `credential`, which name a service instead. An explicit `null` clears it. |
 | `credential` | Sent to that endpoint as `Authorization: Bearer`. Requires `url`, which must then be `https`, so the credential is never sent to the deployment URL, which may be a plain-http sidecar. Encrypted at rest, never returned. |
-| `validate_kwargs` | Forwarded to the guardrails service `/validate` call. A parameter whose name looks credential-shaped (it contains `key`, `secret`, `token`, `password`, `authorization` or `credential`) is read back as `***` rather than its stored value. Sending `***` back keeps what is stored, so editing the rest of an entry does not overwrite the parameter you were never shown. |
+| `validate_kwargs` | Forwarded to the guardrails service `/validate` call. A parameter whose name looks credential-shaped (it contains `key`, `secret`, `token`, `password`, `authorization` or `credential`) is read back as `***` rather than its stored value. Sending `***` back keeps what is stored, so editing the rest of an entry does not overwrite the parameter you were never shown. An entry with no `url` and no definition goes to the deployment's guardrails service, and is held to the same rule as a request's: only the parameters its catalog declares for the profile, never `model_id` or `system_prompt`. A write that sends anything else is refused with `400`. When it runs, a stored entry, and a routing policy's guardrail with no `url` (which an organization can write too), sends the service only what its catalog admits, or, while the catalog cannot describe the profile, only the numbers and switches a guardrail declares, such as a `threshold`. |
 | `enabled` | `false` stops this mandate everywhere without discarding the entry. |
 | `applies_to_all_workspaces` | `true` runs it in every workspace, including any created later. |
 | `workspace_ids` | The workspaces it runs in, when it does not apply to all of them. |
+
+A stored `credential`, and a stored credential-shaped `validate_kwargs`
+parameter, stay with where the checks went. An edit that sends them somewhere
+else (another `url`, a new path on the same host included, a definition, or
+the deployment's `guardrails_url`) must send the credential again or `""`,
+and send `validate_kwargs` without a `***` in it, or it is refused with `400`.
+An edit that changes the `profile`, and an edit or a test whose
+`validate_kwargs` keeps a `***` while it changes anything beside it but a
+top-level number or switch (a `threshold`, say), must send the secret
+parameters again, though the `credential` may stay: a guardrails service may
+let any text among the parameters, such as an `api_base`, a host or a model
+name, decide where the restored secret goes, and so may a parameter added or
+dropped. While no configured key can decrypt the stored parameters, an edit
+that sends the checks somewhere else or changes the `profile` is refused with
+`400`: the parameters would go with it, and no edit overwrites them. Put the
+gateway's secret key right, or delete the entry and add it again.
 
 A new workspace inherits the entries marked `applies_to_all_workspaces` and
 nothing else. A workspace cannot opt out of an entry scoped to it: the scope is
@@ -269,7 +285,13 @@ its name alone:
 `create_kwargs` comes back in clear because the credentials were already taken
 out of it by the catalog's `secret` flag. On a write:
 
-- `***` keeps the credential stored under that name.
+- `***` keeps the credential stored under that name while `guardrail_name` and
+  the arguments that are not credentials stay as they were, a top-level number
+  or switch apart. A
+  write that changes anything else beside a `***` (an `endpoint`, a
+  `base_url`, a new path, a project, an argument added or dropped) is refused
+  with `400`, since any of them can decide where a vendor client sends the
+  credential: type the credential again in that write.
 - A new value rotates it.
 - A credential left out of a sent map is cleared.
 - Omitting `create_kwargs` altogether leaves both columns untouched and reads

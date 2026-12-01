@@ -12,6 +12,8 @@ Every field, header and state is in the [Guardrails reference](https://docs.otar
 
 On a deployment you run, a guardrail can also come from a service of your own that `guardrails_url` points at, which can be any service that speaks the [guardrails service contract](https://docs.otari.ai/reference/gateway/guardrails-reference#what-a-guardrails-service-answers).
 
+Keep that service on a private address that only the gateway reaches. It runs on your own provider keys, so Otari holds what a tenant sends it to its catalog. But Otari recognises the service by its host alone: another name or address that leads to it on a public address is taken for a tenant's own service. A tenant's `url` can never reach a private address.
+
 The catalog's guardrails each need a vendor key. With none, [host your own guardrail](host-your-own-guardrail.md) on an open-weight safety model: a small service you run, which an organization or a single request names by `url`, on otari.ai or on a deployment you run.
 
 ## Configure a guardrail
@@ -56,6 +58,8 @@ Before applying a guardrail, you can test how it evaluates specific content. Ent
 ## Edit or delete a guardrail
 
 In **Guardrails**, choose **Edit** from the menu at the end of the guardrail you want to update to modify its credentials or configuration parameters.
+
+A mandate's stored credential and secret parameters belong to where its checks go. When you change a mandate's **Endpoint**, even only its path, saving clears the stored credential unless you enter the new endpoint's, and you enter any secret parameter again before you can save. You also enter a secret parameter again when you change the profile or any parameter beside it other than a number or a switch. A guardrail you configured works the same way: change its endpoint or any setting other than a number or a switch, and you type its API key again before saving.
 
 To delete a guardrail, make sure it is no longer mandated. If the guardrail is still in use, choose **Remove** from the menu of each of its mandates first. Once all mandates have been removed, choose **Remove** from the guardrail's own menu.
 

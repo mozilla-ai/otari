@@ -152,13 +152,17 @@ Membership changes switch keys off:
 
 - Removing someone from a workspace or the organization switches off every key
   billed to them there. Only an operator can switch those back on.
-- Making someone a viewer switches off the keys they made for themselves, and
-  leaves alone keys an operator issued them. Promoted again, they can switch
-  their own keys back on.
+- An organization owner or admin reaches every workspace. Making them a member
+  or viewer of the organization switches off, in the same way, every key billed
+  to them in the workspaces they are not a member of.
+- Making someone a viewer switches off the keys they made for themselves,
+  including one the [setup guide](https://docs.otari.ai/self-hosting/run-the-dashboard#the-setup-guide) gave
+  them, and leaves alone keys an operator issued them. Promoted again, they can
+  switch their own keys back on.
 - Keys made before Otari recorded who made them are left alone on a demotion.
   When you demote someone to viewer, check the keys billed to them.
 
-The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.59.0/docs/public/openapi.json).
+The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.59.1/docs/public/openapi.json).
 
 ### Model and search tool access
 
@@ -272,7 +276,7 @@ answer rather than the caller's. A call that attaches a stored file by its
 container, because the container still holds what earlier runs staged into it.
 A key without `files:read` can still open a fresh container; only resuming an
 existing one is refused. The master key holds
-every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.59.0/docs/public/openapi.json)
+every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.59.1/docs/public/openapi.json)
 lists the scope it asks of every caller in `x-otari-key-scopes`, empty where
 every key may call it. A scope a request needs only for something it asked for,
 such as `files:read` for a `file_id` or a container, is named in this page
