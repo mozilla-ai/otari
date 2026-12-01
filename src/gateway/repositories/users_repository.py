@@ -36,7 +36,7 @@ async def get_active_user(db: AsyncSession, user_id: str, *, for_update: bool = 
 
 
 async def _revive(user: User) -> User:
-    """Clear a soft delete so the shared default owner is usable again."""
+    """Clear a soft delete so the owner is usable again."""
     if user.deleted_at is not None:
         user.deleted_at = None
     return user

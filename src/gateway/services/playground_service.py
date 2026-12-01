@@ -177,8 +177,7 @@ async def resolve_playground_principal(
     # Deleting a spend identity is an operator's revocation
     # (``DELETE /api/v1/users`` soft-deletes the row and deactivates every key it
     # holds), and ``get_or_create_attribution_user`` *revives* a soft-deleted
-    # row, which is right for the membership paths that call it and wrong here.
-    # Refused rather than revived, exactly as ``POST
+    # row, which would undo it. Refused rather than revived, exactly as ``POST
     # /api/v1/organizations/me/keys`` refuses the same owner.
     revoked = (await db.execute(select(User.deleted_at).where(User.user_id == str(identity.id)))).scalar_one_or_none()
     if revoked is not None:
