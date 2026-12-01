@@ -17,7 +17,14 @@ stores and how its models are priced, see
 1. Open the dashboard and go to **Hosted providers** in the deployment view.
 2. Choose **Connect otari.ai**. Otari opens otari.ai's approval page in a new
    tab and shows the code it is waiting on.
-3. Sign in to otari.ai and approve the code.
+3. Sign in to otari.ai, or create an account; the approval page keeps the code
+   while you do. Check that the code matches the one your gateway shows.
+4. The page says which organization is billed and what the key can use: models
+   always, and web search and code execution, each priced per call, which you
+   can leave unchecked. If you belong to more than one workspace, choose where
+   the key is created. Then press **Approve and connect**.
+5. The page waits for your gateway to collect its key, then for the first
+   request the gateway sends.
 
 Otari stores the key otari.ai issues as a hosted provider named `otari-ai`,
 lists its models and prices them, so they are ready to use straight away.

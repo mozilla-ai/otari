@@ -10,6 +10,30 @@ This quickstart gets you to your first LLM request as fast as possible. You'll u
 
 To run Otari on your own machine instead, follow the [Self-hosted quickstart](self-hosted-quickstart.md).
 
+## The first-request page
+
+The first time you sign in to a new otari.ai account, a page opens in place of
+the dashboard and takes you to a first request:
+
+- If the account has a welcome credit, the page shows it, and
+  **Get my API key** creates your key.
+- Choose where the request comes from: your coding agent, or your own code.
+- For your own code, copy one command (cURL, Python or TypeScript) with your
+  key already in it, and run it in a terminal. The Python and TypeScript
+  versions need nothing installed beyond the language itself. For a coding
+  agent, pick OpenCode, Pi, Hermes, Claude Code or Codex and paste the setup
+  it shows.
+- The page waits for the request, then shows **It worked** with the model,
+  the latency, the cost and the credit left.
+
+**I'll do this later** leaves the page for the dashboard, and it does not open
+again. On a phone, the page asks you to continue on a computer, since the
+command needs a terminal. Someone who joins an existing organization sees the
+workspace they joined first, and is offered the same steps while that workspace
+has served no request; a viewer is not offered a key.
+
+The steps below do the same by hand, at any time.
+
 ## 1. Open a workspace
 
 Use your default workspace for the first request.
