@@ -15577,7 +15577,7 @@
                 "type": "null"
               }
             ],
-            "description": "A dashboard path to land on once signed in, such as /tools/mcp-servers. Anything that is not a path inside the dashboard is refused",
+            "description": "A dashboard path to land on once signed in, such as /mcp-servers. Anything that is not a path inside the dashboard is refused",
             "title": "Return To"
           }
         },
@@ -36148,7 +36148,7 @@
   "info": {
     "description": "Otari, an OpenAI-compatible AI gateway with API key management",
     "title": "otari",
-    "version": "0.59.1"
+    "version": "0.60.0"
   },
   "openapi": "3.1.0",
   "paths": {

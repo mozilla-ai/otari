@@ -20,7 +20,7 @@ The catalog's guardrails each need a vendor key. With none, [host your own guard
 
 Only organization owners and admins can add, edit, or delete guardrails.
 
-1. From the dashboard, open **Organization** → **Guardrails**.
+1. From the dashboard, open the account menu in the bottom-left corner and choose **Organization settings**, then **Guardrails**.
 2. Click **Configure guardrail**.
 3. Follow the steps in the dialog:
    1. Select the type of risk you want to detect, such as content safety, PII, or hallucination.
