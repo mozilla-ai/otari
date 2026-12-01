@@ -154,7 +154,7 @@ So far, every request has succeeded on the primary, so you haven't seen the fall
 
 Temporarily break the primary for the workspace you used above, then send the same request with its API key:
 
-1. In **Organization** → **Providers** → **Inference**, add an OpenAI key with an invalid value, named `fallback-test`. Leave the Anthropic key valid.
+1. Open the account menu and choose **Organization settings** → **Providers** → **Inference**, then add an OpenAI key with an invalid value, named `fallback-test`. Leave the Anthropic key valid.
 2. Pin that workspace to `fallback-test`, as in [Control workspace access](model-providers.md#control-workspace-access). Other workspaces keep the organization's key.
 3. Send the same `production-chat` request from step 4, unchanged.
 
