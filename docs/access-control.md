@@ -56,9 +56,9 @@ deployment.
   only. What Activity shows each role is in
   [Activity](review-usage-and-requests.md#activity).
 - **Guardrails** opens to everyone. Owners and admins see every budget with
-  what it has spent, the content moderation that runs in the selected
-  workspace, and an **Assignments** view of who is under which. Anyone else
-  sees the budgets on their workspaces and their own keys' model lists.
+  what it has spent, and the content moderation that runs in the selected
+  workspace. Anyone else sees the budgets on their workspaces and their own
+  keys' model lists.
 - **Pages someone may not use** are left out of their menus, and opening one
   by its address goes to Activity: the organization's pages for anyone but an
   owner or admin, the deployment's pages for anyone but its operator, and the

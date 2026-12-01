@@ -3403,14 +3403,6 @@ body {
 .otari-rules-table.is-people .table__content {
   min-width: 36rem;
 }
-.otari-rules-table.is-assigned-members .table__content {
-  min-width: 62rem; /* 42.5rem, the moderation taking the rest */
-}
-/* The moderation lane gets at least 22rem, room for two profiles and the
-   workspace they run in. */
-.otari-rules-table.is-assigned-keys .table__content {
-  min-width: 76rem; /* 54rem */
-}
 .otari-rules-table .table__row .table__cell {
   height: 2.75rem;
   padding-block: 0;
@@ -3469,26 +3461,6 @@ body {
 .otari-rules-table.is-member .table__column[data-key="limit"] {
   width: auto;
 }
-/* Who is under what in the selected workspace. */
-.otari-rules-table.is-assigned-members .table__column[data-key="member"],
-.otari-rules-table.is-assigned-keys .table__column[data-key="key"] {
-  width: 15rem;
-}
-.otari-rules-table.is-assigned-members .table__column[data-key="role"] {
-  width: 6.875rem;
-}
-.otari-rules-table.is-assigned-members .table__column[data-key="budget"] {
-  width: 20.625rem;
-}
-.otari-rules-table.is-assigned-keys .table__column[data-key="budget"] {
-  width: 13rem;
-}
-.otari-rules-table.is-assigned-keys .table__column[data-key="models"] {
-  width: 16rem;
-}
-.otari-rules-table.is-assigned-keys .table__column[data-key="tools"] {
-  width: 10rem;
-}
 /* The people under one rule: a name, then two or three figures. */
 .otari-rules-table.is-people .table__column[data-key="spent"],
 .otari-rules-table.is-people .table__column[data-key="limit"] {
@@ -3504,41 +3476,20 @@ body {
   .otari-rules-table .table__row .table__cell {
     height: 1.75rem;
   }
-  /* Each table's first column, whatever it is keyed: a guardrail's name, a
-     profile, a member or a key. */
+  /* Each table's first column, whatever it is keyed: a guardrail's name or a
+     profile. */
+  .otari-rules-table .table__column:is([data-key="name"], [data-key="profile"]),
   .otari-rules-table
-    .table__column:is(
-      [data-key="name"],
-      [data-key="profile"],
-      [data-key="member"],
-      [data-key="key"]
-    ),
-  .otari-rules-table
-    .table__cell:is(
-      [data-column="name"],
-      [data-column="profile"],
-      [data-column="member"],
-      [data-column="key"]
-    ) {
+    .table__cell:is([data-column="name"], [data-column="profile"]) {
     position: sticky;
     left: 0;
     z-index: 1;
     background-color: var(--color-background);
   }
   .otari-rules-table[data-scrolled="true"]
-    .table__column:is(
-      [data-key="name"],
-      [data-key="profile"],
-      [data-key="member"],
-      [data-key="key"]
-    ),
+    .table__column:is([data-key="name"], [data-key="profile"]),
   .otari-rules-table[data-scrolled="true"]
-    .table__cell:is(
-      [data-column="name"],
-      [data-column="profile"],
-      [data-column="member"],
-      [data-column="key"]
-    ) {
+    .table__cell:is([data-column="name"], [data-column="profile"]) {
     border-right: 1px solid var(--color-control-border);
   }
 }

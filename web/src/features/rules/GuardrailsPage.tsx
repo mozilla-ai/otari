@@ -14,7 +14,6 @@ import {
   useIsRoleSettled,
 } from "@/features/organization/access"
 import { BandEmpty, EntryList } from "@/features/rules/BandParts"
-import { GuardrailAssignments } from "@/features/rules/GuardrailAssignments"
 import { LimitCell } from "@/features/rules/LimitCell"
 import { ModerationBand } from "@/features/rules/ModerationBand"
 import { NewRuleDialog } from "@/features/rules/NewRuleDialog"
@@ -46,11 +45,7 @@ import { useRules } from "@/features/rules/useRules"
 import { useKeysScope } from "@/shared/api/apiKeys"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import { Band } from "@/shared/components/Band"
-import { ViewTabs } from "@/shared/components/ViewTabs"
 import { formatUsd } from "@/shared/helpers/format"
-import { useUrlState } from "@/shared/helpers/urlState"
-
-const URL_DEFAULTS = { view: "" }
 
 const SORTABLE: readonly RuleSort["column"][] = [
   "name",
@@ -63,9 +58,8 @@ const SORTABLE: readonly RuleSort["column"][] = [
  * Every guardrail an agent's requests are held to, one band per type, each
  * with the columns its type has. Owners and admins see spend against each
  * budget and change it from the row, and the content moderation running in
- * the selected workspace; their Assignments view lists who is under which.
- * Anyone else reads the budgets and key lists the server gives them, with one
- * line naming what it does not.
+ * the selected workspace. Anyone else reads the budgets and key lists the
+ * server gives them, with one line naming what it does not.
  */
 export function GuardrailsPage() {
   const { rules, isManager, isLoading, error } = useRules()
@@ -75,10 +69,7 @@ export function GuardrailsPage() {
   const isRoleKnown = useIsRoleSettled()
   const moderation = useModeration(isManager)
   const context = useOrganizationContext().data
-  const url = useUrlState(URL_DEFAULTS)
   const [isNewOpen, setNewOpen] = useState(false)
-  const isAssignments =
-    isRoleKnown && isManager && url.get("view") === "assignments"
   const organizationName = context?.organization?.name
 
   const budgets = rulesOfType(rules, "spend")
@@ -108,43 +99,14 @@ export function GuardrailsPage() {
             ) : undefined
           }
         />
-        {/* One banner: a read both views share fails once, and Assignments
-            carries it with its own reads. */}
-        {!isAssignments && (error || moderation.error) ? (
+        {error || moderation.error ? (
           <div className="pb-4">
             <ErrorBanner error={error ?? moderation.error} />
           </div>
         ) : null}
-        {isRoleKnown && isManager ? (
-          <ViewTabs
-            label="Guardrails views"
-            current={isAssignments ? "assignments" : "guardrails"}
-            tabs={[
-              {
-                id: "guardrails",
-                to: "/guardrails",
-                label: "Guardrails",
-                search: {},
-              },
-              {
-                id: "assignments",
-                to: "/guardrails",
-                label: "Assignments",
-                search: { view: "assignments" },
-              },
-            ]}
-          />
-        ) : null}
       </div>
 
-      {!isRoleKnown ? null : isAssignments ? (
-        <GuardrailAssignments
-          rules={rules}
-          isRulesLoading={isLoading}
-          pageError={error ?? moderation.error}
-          moderation={moderation}
-        />
-      ) : isEmpty ? (
+      {!isRoleKnown ? null : isEmpty ? (
         <EmptyState
           title="No guardrails yet"
           description={`Guardrails set budgets, model and provider access, and content moderation for the people and API keys in ${organizationName ?? "your organization"}.`}

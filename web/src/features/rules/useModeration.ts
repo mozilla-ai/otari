@@ -37,7 +37,7 @@ export interface ModerationRow {
 export interface Moderation {
   rows: ModerationRow[]
   /** The workspace the rows run in. */
-  workspace?: { id: string; name: string }
+  workspace?: { name: string }
   isLoading: boolean
   error: unknown
 }
@@ -93,9 +93,7 @@ export function useModeration(isManager: boolean): Moderation {
         }),
       )
       .sort((a, b) => a.profile.localeCompare(b.profile)),
-    workspace: selected
-      ? { id: selected.workspace_id, name: selected.name }
-      : undefined,
+    workspace: selected ? { name: selected.name } : undefined,
     isLoading:
       isManager &&
       (mandates.isLoading || definitions.isLoading || workspaces.isLoading),

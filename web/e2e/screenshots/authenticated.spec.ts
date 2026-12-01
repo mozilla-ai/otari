@@ -114,11 +114,6 @@ const WORKSPACE_ROUTES: ReadonlyArray<{
     heading: /parity/i,
   },
   { route: "/guardrails", name: "guardrails", heading: /guardrails/i },
-  {
-    route: "/guardrails?view=assignments",
-    name: "guardrails-assignments",
-    heading: /guardrails/i,
-  },
   { route: "/routing", name: "routing", heading: /routing/i },
   { route: "/keys", name: "keys", heading: /keys/i },
   // The selected workspace's roster, which is not the organization one below:

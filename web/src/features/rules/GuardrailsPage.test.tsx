@@ -1,6 +1,5 @@
 import { Outlet } from "@tanstack/react-router"
-import { screen, waitFor, within } from "@testing-library/react"
-import userEvent from "@testing-library/user-event"
+import { screen, within } from "@testing-library/react"
 import type { ReactElement } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { GuardrailsPage } from "@/features/rules/GuardrailsPage"
@@ -237,7 +236,7 @@ describe("Guardrails", () => {
   for (const role of ROLES) {
     const isManager = MANAGERS.includes(role)
 
-    it(`gives a ${role} ${isManager ? "both views and all three bands" : "budgets and key lists only"}`, async () => {
+    it(`gives a ${role} ${isManager ? "all three bands" : "budgets and key lists only"}`, async () => {
       await renderAs(role, <GuardrailsPage />, "/guardrails")
       await screen.findByRole("heading", { name: "Guardrails", level: 1 })
       await screen.findByRole("heading", { name: /^Budget/ })
@@ -245,12 +244,6 @@ describe("Guardrails", () => {
         screen.getByRole("heading", { name: /^Model & provider access/ }),
       ).toBeVisible()
       if (isManager) {
-        await waitFor(() => expect(views()).not.toBeNull())
-        expect(
-          within(views() as HTMLElement)
-            .getAllByRole("link")
-            .map((tab) => tab.textContent),
-        ).toEqual(["Guardrails", "Assignments"])
         expect(
           screen.getByRole("button", { name: "New guardrail" }),
         ).toBeVisible()
@@ -263,7 +256,6 @@ describe("Guardrails", () => {
             /Owners and admins also see organization and workspace budgets/,
           ),
         ).toBeVisible()
-        expect(views()).toBeNull()
         expect(screen.queryByRole("button", { name: "New guardrail" })).toBe(
           null,
         )
@@ -273,6 +265,13 @@ describe("Guardrails", () => {
       }
     })
   }
+
+  it("draws no view tabs for anyone", async () => {
+    await renderAs("owner", <GuardrailsPage />, "/guardrails")
+    await screen.findByRole("heading", { name: /^Content moderation/ })
+    expect(views()).toBeNull()
+    expect(screen.queryByRole("tablist")).toBeNull()
+  })
 
   it("lists the content moderation running in the selected workspace only", async () => {
     await renderAs("owner", <GuardrailsPage />, "/guardrails")
@@ -336,206 +335,10 @@ describe("Guardrails", () => {
   })
 })
 
-describe("Guardrails, Assignments", () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-    window.localStorage.clear()
-  })
-
-  it("lists the selected workspace's members with their own budgets and its moderation", async () => {
-    await renderAs("owner", <GuardrailsPage />, "/guardrails?view=assignments")
-    const grid = await screen.findByRole("grid", {
-      name: "Guardrails on each member",
-    })
-    const wei = await within(grid).findByRole("row", { name: /Wei Zhang/ })
-    expect(wei).toHaveTextContent("Owner")
-    expect(wei).toHaveTextContent("Each member of Platform, monthly")
-    expect(wei).toHaveTextContent("pii, prompt-injection")
-    expect(wei).toHaveTextContent("via Platform")
-    const elena = within(grid).getByRole("row", { name: /Elena Petrova/ })
-    expect(elena).toHaveTextContent("Contractor cap")
-    // Research's member is not in Platform.
-    expect(within(grid).queryByText("Hana Kobayashi")).toBeNull()
-    // By name, whatever order the roster comes in.
-    expect(
-      within(grid)
-        .getAllByRole("rowheader")
-        .map((cell) => cell.textContent),
-    ).toEqual(["Elena Petrova", "Wei Zhang"])
-    // A member's model list is the deployment operator's to read.
-    expect(
-      within(grid)
-        .getAllByRole("columnheader")
-        .map((header) => header.textContent),
-    ).toEqual(["Member", "Role", "Budget", "Content moderation"])
-    expect(
-      screen.getByText(/Everyone also stays under the organization’s budget/),
-    ).toBeVisible()
-  })
-
-  it("finds a member by name", async () => {
-    const user = userEvent.setup()
-    await renderAs("owner", <GuardrailsPage />, "/guardrails?view=assignments")
-    const grid = await screen.findByRole("grid", {
-      name: "Guardrails on each member",
-    })
-    await within(grid).findByRole("row", { name: /Wei Zhang/ })
-    await user.type(
-      screen.getByRole("searchbox", { name: "Search people" }),
-      "elena",
-    )
-    await waitFor(() =>
-      expect(within(grid).queryByText("Wei Zhang")).toBeNull(),
-    )
-    expect(within(grid).getByText("Elena Petrova")).toBeVisible()
-  })
-
-  it("finds a member when the search carries a trailing space", async () => {
-    await renderAs(
-      "owner",
-      <GuardrailsPage />,
-      "/guardrails?view=assignments&q=petrova%20",
-    )
-    const grid = await screen.findByRole("grid", {
-      name: "Guardrails on each member",
-    })
-    expect(
-      await within(grid).findByRole("row", { name: /Elena Petrova/ }),
-    ).toBeInTheDocument()
-    expect(within(grid).queryByText("Wei Zhang")).toBeNull()
-  })
-
-  it("names only the shared budgets that exist", async () => {
-    await renderAs(
-      "owner",
-      <GuardrailsPage />,
-      "/guardrails?view=assignments",
-      {
-        ...FULL,
-        ceilings: [
-          ...CEILINGS.filter((one) => one.scope_type !== "organization"),
-          organizationSpendCeiling({
-            id: "c-platform",
-            scope_type: "workspace",
-            scope_id: PLATFORM.id,
-            budget_id: "b-platform",
-            name: "Platform, monthly",
-            max_budget: 300,
-          }),
-        ],
-      },
-    )
-    expect(
-      await screen.findByText(
-        "Everyone also stays under their workspace’s own budget, which is shared. When several budgets apply, a request has to fit all of them.",
-      ),
-    ).toBeVisible()
-  })
-
-  it("says no shared budget where there is none", async () => {
-    await renderAs(
-      "owner",
-      <GuardrailsPage />,
-      "/guardrails?view=assignments",
-      {
-        ...FULL,
-        ceilings: CEILINGS.filter((one) => one.scope_type !== "organization"),
-      },
-    )
-    await screen.findByRole("row", { name: /Wei Zhang/ })
-    expect(screen.queryByText(/also stays under/)).toBeNull()
-  })
-
-  it("opens on API keys from the address, says whose keys it lists, and names the shared budget", async () => {
-    await renderAs(
-      "owner",
-      <GuardrailsPage />,
-      "/guardrails?view=assignments&by=keys&q=ci",
-    )
-    const grid = await screen.findByRole("grid", {
-      name: "Guardrails on each API key",
-    })
-    expect(
-      await within(grid).findByRole("row", { name: /CI pipeline/ }),
-    ).toBeInTheDocument()
-    expect(within(grid).queryByText("Claude Code, laptop")).toBeNull()
-    expect(
-      screen.getByRole("searchbox", { name: "Search API keys" }),
-    ).toHaveValue("ci")
-    expect(
-      screen.getByText(/Your own API keys and the organization’s service keys/),
-    ).toBeVisible()
-    expect(
-      screen.getByText(/^Every key also stays under the organization’s budget/),
-    ).toBeVisible()
-  })
-
-  it("lists the selected workspace's API keys with their budgets and lists", async () => {
-    const user = userEvent.setup()
-    await renderAs("owner", <GuardrailsPage />, "/guardrails?view=assignments")
-    await screen.findByRole("grid", { name: "Guardrails on each member" })
-    await user.click(screen.getByRole("radio", { name: "API keys" }))
-    const grid = await screen.findByRole("grid", {
-      name: "Guardrails on each API key",
-    })
-    const ci = await within(grid).findByRole("row", { name: /CI pipeline/ })
-    expect(ci).toHaveTextContent("CI pipeline, daily")
-    expect(ci).toHaveTextContent("openai:gpt-5.1-mini")
-    expect(ci).toHaveTextContent("No tools")
-    expect(ci).toHaveTextContent("pii, prompt-injection")
-    expect(within(grid).queryByText("Research notebook")).toBeNull()
-  })
-
-  it("opens a member on the Guardrails view, whatever the address asks", async () => {
-    await renderAs("member", <GuardrailsPage />, "/guardrails?view=assignments")
-    await screen.findByRole("heading", { name: /^Budget/ })
-    expect(
-      screen.queryByRole("grid", { name: "Guardrails on each member" }),
-    ).toBeNull()
-  })
-})
-
 describe("Guardrails, when a read fails or is slow", () => {
   afterEach(() => {
     vi.restoreAllMocks()
     window.localStorage.clear()
-  })
-
-  it("says a member's moderation could not be read, and says why once", async () => {
-    await renderAs(
-      "owner",
-      <GuardrailsPage />,
-      "/guardrails?view=assignments",
-      {
-        ...FULL,
-        failing: ["/organizations/me/guardrails"],
-      },
-    )
-    const grid = await screen.findByRole("grid", {
-      name: "Guardrails on each member",
-    })
-    const wei = await within(grid).findByRole("row", { name: /Wei Zhang/ })
-    expect(wei).toHaveTextContent("Could not be read")
-    expect(wei).not.toHaveTextContent("None")
-    expect(screen.getAllByRole("alert")).toHaveLength(1)
-  })
-
-  it("says a member's budget could not be read, and says why once", async () => {
-    await renderAs(
-      "owner",
-      <GuardrailsPage />,
-      "/guardrails?view=assignments",
-      {
-        ...FULL,
-        failing: ["/organizations/me/spend-ceilings"],
-      },
-    )
-    const grid = await screen.findByRole("grid", {
-      name: "Guardrails on each member",
-    })
-    const wei = await within(grid).findByRole("row", { name: /Wei Zhang/ })
-    expect(wei).toHaveTextContent("Could not be read")
-    expect(screen.getAllByRole("alert")).toHaveLength(1)
   })
 
   it("keeps the Actions column in place for an owner while the budgets load", async () => {
@@ -579,64 +382,29 @@ describe("Guardrails, when a read fails or is slow", () => {
     ).toHaveTextContent("Platform, Research")
   })
 
-  it("names no budget in Assignments before the budgets land", async () => {
-    let answer = () => {}
-    const held = new Promise<void>((resolve) => {
-      answer = resolve
-    })
-    await renderAs(
-      "owner",
-      <GuardrailsPage />,
-      "/guardrails?view=assignments",
-      {
-        ...FULL,
-        // Ceilings named by their budget alone, as a ceiling made without a name is.
-        ceilings: CEILINGS.map((one) => ({ ...one, name: null })),
-        held: { "/organizations/me/budgets": held },
-      },
-    )
-    await screen.findByRole("grid", { name: "Guardrails on each member" })
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(screen.queryByText(/Spend limit/)).toBeNull()
-    answer()
-    expect(
-      await screen.findByRole("row", { name: /Wei Zhang/ }),
-    ).toBeInTheDocument()
-  })
-
   it("draws nothing that depends on the role until it is known", async () => {
     let answer = () => {}
     const held = new Promise<void>((resolve) => {
       answer = resolve
     })
-    await renderAs(
-      "owner",
-      <GuardrailsPage />,
-      "/guardrails?view=assignments",
-      {
-        ...FULL,
-        held: { "/organizations/me": held },
-      },
-    )
+    await renderAs("owner", <GuardrailsPage />, "/guardrails", {
+      ...FULL,
+      held: { "/organizations/me": held },
+    })
     await screen.findByRole("heading", { name: "Guardrails", level: 1 })
     expect(screen.queryByText(/Owners and admins also see/)).toBeNull()
     expect(screen.queryByRole("heading", { name: /^Budget/ })).toBeNull()
     answer()
     expect(
-      await screen.findByRole("grid", { name: "Guardrails on each member" }),
+      await screen.findByRole("heading", { name: /^Budget/ }),
     ).toBeInTheDocument()
   })
 
   it("tells an owner whose role could not be read nothing a member is told", async () => {
-    await renderAs(
-      "owner",
-      <GuardrailsPage />,
-      "/guardrails?view=assignments",
-      {
-        ...FULL,
-        failing: ["/organizations/me"],
-      },
-    )
+    await renderAs("owner", <GuardrailsPage />, "/guardrails", {
+      ...FULL,
+      failing: ["/organizations/me"],
+    })
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Refused /organizations/me",
     )
@@ -671,28 +439,32 @@ describe("Guardrails, per caller and workspace", () => {
     window.localStorage.clear()
   })
 
-  it("opens Assignments for an admin from the address", async () => {
-    await renderAs("admin", <GuardrailsPage />, "/guardrails?view=assignments")
-    expect(
-      await screen.findByRole("grid", { name: "Guardrails on each member" }),
-    ).toBeInTheDocument()
-  })
-
-  it("opens a viewer on the Guardrails view whatever the address asks", async () => {
-    await renderAs("viewer", <GuardrailsPage />, "/guardrails?view=assignments")
-    await screen.findByRole("heading", { name: /^Budget/ })
-    expect(
-      screen.queryByRole("grid", { name: "Guardrails on each member" }),
-    ).toBeNull()
-    expect(views()).toBeNull()
-  })
+  for (const role of ROLES) {
+    it(`shows a ${role} the bands, not an error, for an old Assignments address`, async () => {
+      await renderAs(role, <GuardrailsPage />, "/guardrails?view=assignments")
+      await screen.findByRole("heading", { name: /^Budget/ })
+      expect(
+        screen.getByRole("heading", { name: /^Model & provider access/ }),
+      ).toBeVisible()
+      if (MANAGERS.includes(role)) {
+        expect(
+          await screen.findByRole("heading", { name: /^Content moderation/ }),
+        ).toBeVisible()
+      }
+      expect(screen.queryByRole("alert")).toBeNull()
+      expect(views()).toBeNull()
+      expect(screen.queryByRole("link", { name: "Assignments" })).toBeNull()
+      expect(
+        screen.queryByRole("grid", { name: /Guardrails on each/ }),
+      ).toBeNull()
+    })
+  }
 
   it("gives the deployment's operator the same page an owner gets", async () => {
     await renderAs("owner", <GuardrailsPage />, "/guardrails", {
       ...FULL,
       operator: true,
     })
-    await waitFor(() => expect(views()).not.toBeNull())
     expect(
       await screen.findByRole("grid", {
         name: "Content moderation running in Platform",
@@ -713,22 +485,6 @@ describe("Guardrails, per caller and workspace", () => {
       await within(grid).findByRole("row", { name: /^secrets/ }),
     ).toBeInTheDocument()
     expect(within(grid).getByRole("row", { name: /^pii/ })).toBeInTheDocument()
-  })
-
-  it("lists the selected workspace's members only, by name", async () => {
-    window.localStorage.setItem(
-      "otari.dashboard.selectedWorkspace",
-      RESEARCH.id,
-    )
-    await renderAs("owner", <GuardrailsPage />, "/guardrails?view=assignments")
-    const grid = await screen.findByRole("grid", {
-      name: "Guardrails on each member",
-    })
-    await within(grid).findByRole("row", { name: /Hana Kobayashi/ })
-    expect(within(grid).queryByText("Wei Zhang")).toBeNull()
-    expect(within(grid).getByRole("row", { name: /Hana/ })).toHaveTextContent(
-      "via Research",
-    )
   })
 
   it("says what a broken moderation guardrail does to requests", async () => {
