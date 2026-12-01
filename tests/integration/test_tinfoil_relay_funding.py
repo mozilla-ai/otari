@@ -371,7 +371,7 @@ def test_a_settlement_whose_commit_fails_charges_the_hold_once_to_budget_and_org
     assert _reserved(db_session_factory) == 0
 
 
-def test_a_refunded_request_that_fails_after_its_refund_is_not_charged(
+def test_a_refused_request_whose_report_fails_is_refunded_not_charged(
     client: TestClient,
     relay: FakeRelay,
     probe: ModuleType,
@@ -380,7 +380,7 @@ def test_a_refunded_request_that_fails_after_its_refund_is_not_charged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     relay.status_code, relay.usage_trailer = 400, None
-    # Fails while recording the refusal, after the refund committed.
+    # Fails while writing the refusal note, before the refund runs.
     from gateway.services.inference import _tinfoil_settlement
 
     monkeypatch.setattr(_tinfoil_settlement, "_SEALED_REFUSAL_NOTE", None)
