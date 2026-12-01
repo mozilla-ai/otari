@@ -11595,6 +11595,13 @@
             "title": "Credential Unreadable",
             "type": "boolean"
           },
+          "delisted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Delisted",
+            "type": "array"
+          },
           "discovery_unsupported": {
             "default": false,
             "title": "Discovery Unsupported",
@@ -11630,6 +11637,13 @@
             ],
             "title": "Source",
             "type": "string"
+          },
+          "switched_off": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Switched Off",
+            "type": "array"
           }
         },
         "required": [
@@ -11785,6 +11799,45 @@
         "title": "HostedCatalogUpdateRequest",
         "type": "object"
       },
+      "HostedDelistedRemovePublic": {
+        "description": "The models a removal of delisted models stopped offering, by name.",
+        "properties": {
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "HostedDelistedRemovePublic",
+        "type": "object"
+      },
+      "HostedDelistedRemoveRequest": {
+        "description": "Stop offering every model the provider no longer lists, narrowed to ``vendor`` when one is given.",
+        "example": {
+          "vendor": "Mistral"
+        },
+        "properties": {
+          "vendor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vendor"
+          }
+        },
+        "title": "HostedDelistedRemoveRequest",
+        "type": "object"
+      },
       "HostedModelCreateRequest": {
         "description": "Offer a model on a hosted provider, optionally at a custom price.\n\nOmitting the rates means the deployment serves the model at whatever the\nprice ladder already answers: a stored deployment price, else the community\ndefault, which the offer stores as the deployment's own rate. ``unit`` is\nwhat the rates are per, as on ``POST /pricing``: a request or image rate is\nstill stored per million.",
         "example": {
@@ -11876,7 +11929,7 @@
         "type": "object"
       },
       "HostedModelPublic": {
-        "description": "One offered model, with the price the deployment currently serves it at.\n\n``price_source`` says which rung of the deployment's ladder answered:\n``deployment`` for a rate an operator set, ``provider`` for the rate the\nprovider's own listing named, ``defaults`` for the community-maintained\nrate, whether this surface stored it or the fallback supplies it, and None\nwhen nothing prices the model yet. ``unit`` says what\nthe rates are per, so a per-request rate is not read as a per-token one.\n``enabled`` is the serving switch; a model offered without a discoverable\nprice starts off. ``disabled_reason`` says why a model is off: ``unpriced``\nwhile it waits for a rate, ``operator`` when an operator switched it off,\n``unavailable`` when its provider refused to serve it. ``type`` is the\nkind of model, from models.dev, and None when it does not know.\n``vendor`` is who makes the model, ``Other`` when nothing names one.\n``default_rates`` is what the default rung (models.dev, or the provider's\nown listing) would price a model an operator priced, where it prices it\nand the two differ; None otherwise. ``region_rates`` holds, by region slug,\nthe rates a region of the provider sets of its own (stored under\n``<provider>@<slug>:<model>`` through the pricing endpoint); a region\nabsent from it settles at the provider's rate.",
+        "description": "One offered model, with the price the deployment currently serves it at.\n\n``price_source`` says which rung of the deployment's ladder answered:\n``deployment`` for a rate an operator set, ``provider`` for the rate the\nprovider's own listing named, ``defaults`` for the community-maintained\nrate, whether this surface stored it or the fallback supplies it, and None\nwhen nothing prices the model yet. ``unit`` says what\nthe rates are per, so a per-request rate is not read as a per-token one.\n``enabled`` is the serving switch; a model offered without a discoverable\nprice starts off. ``disabled_reason`` says why a model is off: ``unpriced``\nwhile it waits for a rate, ``operator`` when an operator switched it off,\n``unavailable`` when its provider refused to serve it, ``delisted`` when\nits provider's listing went without it for three refreshes in a row. ``delisted_since``\nis when a refresh first found the provider's listing without the model,\nand None while the provider lists it. ``type`` is the\nkind of model, from models.dev, and None when it does not know.\n``vendor`` is who makes the model, ``Other`` when nothing names one.\n``default_rates`` is what the default rung (models.dev, or the provider's\nown listing) would price a model an operator priced, where it prices it\nand the two differ; None otherwise. ``region_rates`` holds, by region slug,\nthe rates a region of the provider sets of its own (stored under\n``<provider>@<slug>:<model>`` through the pricing endpoint); a region\nabsent from it settles at the provider's rate.",
         "properties": {
           "cache_read_price_per_million": {
             "anyOf": [
@@ -11915,13 +11968,26 @@
               }
             ]
           },
+          "delisted_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delisted Since"
+          },
           "disabled_reason": {
             "anyOf": [
               {
                 "enum": [
                   "unpriced",
                   "operator",
-                  "unavailable"
+                  "unavailable",
+                  "delisted"
                 ],
                 "type": "string"
               },
@@ -12247,7 +12313,7 @@
         "type": "object"
       },
       "HostedModelsRefreshPublic": {
-        "description": "What a refresh did: the models newly offered, the seeded rates it moved, and the list's new size.\n\nFailure is a field rather than a status, for the reason\n``HostedAvailableModelsPublic`` gives: the list is still standing, and the\npanel renders the reason beside it.",
+        "description": "What a refresh did: the models newly offered, the seeded rates it moved, and the list's new size.\n\n``delisted`` names the offered models the provider's listing did not\nname, and ``switched_off`` those among them this refresh stopped serving,\nas the third listing in a row without them. Both are empty where a missing model says nothing: a provider that\nserves unlisted models, one that cannot list, and a failed or empty listing.\n\nFailure is a field rather than a status, for the reason\n``HostedAvailableModelsPublic`` gives: the list is still standing, and the\npanel renders the reason beside it.",
         "properties": {
           "added": {
             "items": {
@@ -12259,6 +12325,13 @@
           "count": {
             "title": "Count",
             "type": "integer"
+          },
+          "delisted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Delisted",
+            "type": "array"
           },
           "discovery_unsupported": {
             "default": false,
@@ -12281,6 +12354,13 @@
               "type": "string"
             },
             "title": "Repriced",
+            "type": "array"
+          },
+          "switched_off": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Switched Off",
             "type": "array"
           }
         },
@@ -13436,10 +13516,15 @@
         "type": "object"
       },
       "HostedVendorModelsSwitchPublic": {
-        "description": "What a vendor-wide switch did: how many models it changed, and how many it left off.\n\n``skipped_unpriced`` counts those left off for want of a rate, ``skipped_unavailable``\nthose the provider refused to serve, which an operator switches on one at a time.",
+        "description": "What a vendor-wide switch did: how many models it changed, and how many it left off.\n\n``skipped_unpriced`` counts those left off for want of a rate, ``skipped_unavailable``\nthose the provider refused to serve and ``skipped_delisted`` those it no longer lists,\nwhich an operator switches on one at a time.",
         "properties": {
           "changed": {
             "title": "Changed",
+            "type": "integer"
+          },
+          "skipped_delisted": {
+            "default": 0,
+            "title": "Skipped Delisted",
             "type": "integer"
           },
           "skipped_unavailable": {
@@ -13490,10 +13575,14 @@
         "type": "object"
       },
       "HostedVendorPublic": {
-        "description": "One vendor whose models a hosted provider offers, and what it serves of them.\n\n``enabled`` is the vendor's switch: off withholds every model of the\nvendor, including ones offered later, and keeps each model's own switch.\nThe counts cover the whole provider, whatever the list was narrowed to:\n``serving`` the models served, ``unpriced`` those held off for want of a\nrate, ``unavailable`` those the provider refused to serve, and\n``custom_differs`` those an operator priced where the default rate now\nsays something else.",
+        "description": "One vendor whose models a hosted provider offers, and what it serves of them.\n\n``enabled`` is the vendor's switch: off withholds every model of the\nvendor, including ones offered later, and keeps each model's own switch.\nThe counts cover the whole provider, whatever the list was narrowed to:\n``serving`` the models served, ``unpriced`` those held off for want of a\nrate, ``unavailable`` those the provider refused to serve, ``delisted``\nthose the provider no longer lists, and ``custom_differs`` those an\noperator priced where the default rate now says something else.",
         "properties": {
           "custom_differs": {
             "title": "Custom Differs",
+            "type": "integer"
+          },
+          "delisted": {
+            "title": "Delisted",
             "type": "integer"
           },
           "enabled": {
@@ -13528,6 +13617,7 @@
           "serving",
           "unpriced",
           "unavailable",
+          "delisted",
           "custom_differs"
         ],
         "title": "HostedVendorPublic",
@@ -42902,6 +42992,24 @@
               "description": "Only models made by this vendor, `Other` for those nothing names one for",
               "title": "Vendor"
             }
+          },
+          {
+            "description": "Only models the provider no longer lists (`true`) or only models it still lists (`false`)",
+            "in": "query",
+            "name": "delisted",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only models the provider no longer lists (`true`) or only models it still lists (`false`)",
+              "title": "Delisted"
+            }
           }
         ],
         "responses": {
@@ -43001,7 +43109,7 @@
     },
     "/api/v1/hosted-providers/{provider}/models/refresh": {
       "post": {
-        "description": "Ask the provider again and offer whatever is newly listed.\n\nNothing already offered is removed, even when the provider no longer lists\nit. New models follow the offer rule, seeded with the community default\nprice and off when nothing prices them. A seeded price nobody changed moves\nwith the default. An offered model whose stored price has since been\ndeleted is seeded again, or switched off where the default does not price\nit, even one an operator switched on: a refresh never switches a model on.",
+        "description": "Ask the provider again and offer whatever is newly listed.\n\nNothing already offered is removed. A model the provider no longer lists\nis flagged as delisted, and switched off when three listings in a row lack\nit. When the provider lists it again the flag clears, and a model switched\noff for that reason is served again. New models follow the offer rule, seeded with the community default\nprice and off when nothing prices them. A seeded price nobody changed moves\nwith the default. An offered model whose stored price has since been\ndeleted is seeded again, or switched off where the default does not price\nit, even one an operator switched on: a refresh never switches a model on.",
         "operationId": "hosted-providers-refresh_hosted_models",
         "parameters": [
           {
@@ -43045,6 +43153,67 @@
           }
         ],
         "summary": "Refresh Hosted Models",
+        "tags": [
+          "hosted-providers"
+        ]
+      }
+    },
+    "/api/v1/hosted-providers/{provider}/models/remove-delisted": {
+      "post": {
+        "description": "Stop offering every model the provider no longer lists, of one vendor or of all.\n\nA model counts once a refresh found the provider's listing without it. Pricing history stays,\nso a model offered again later is priced as it was.",
+        "operationId": "hosted-providers-remove_delisted_hosted_models",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "title": "Provider",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedDelistedRemoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedDelistedRemovePublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Remove Delisted Hosted Models",
         "tags": [
           "hosted-providers"
         ]
@@ -43113,7 +43282,7 @@
     },
     "/api/v1/hosted-providers/{provider}/models/switch": {
       "post": {
-        "description": "Switch every model of one vendor on or off at once.\n\nSwitching on serves only the models that have a price; the rest stay off and are counted\nas skipped. ``only_unpriced`` with switching off withholds only the models served without a price.",
+        "description": "Switch every model of one vendor on or off at once.\n\nSwitching on serves only the models that have a price and that the provider neither refused\nnor delisted; the rest stay off and are counted as skipped. ``only_unpriced`` with switching off\nwithholds only the models served without a price.",
         "operationId": "hosted-providers-switch_hosted_vendor_models",
         "parameters": [
           {
