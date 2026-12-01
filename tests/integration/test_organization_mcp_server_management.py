@@ -340,5 +340,8 @@ async def test_an_organization_server_on_an_internal_address_is_refused_when_sav
     jira = await _add(async_db, config, world.owner)
     with pytest.raises(WorkspaceMcpServerUnsafeUrlError):
         await _service(async_db, config).update_server(
-            user=world.owner, workspace_id=None, server_id=jira, request=WorkspaceMcpServerUpdate(url=url)
+            user=world.owner,
+            workspace_id=None,
+            server_id=jira,
+            request=WorkspaceMcpServerUpdate(url=url, authorization_token=""),
         )
