@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/3f17f67fdaa625d93c653ac917c7de8938abad1e/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/3d8caaa8a4abeb4a077448c2f3c1e33e10f886c1/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -808,13 +808,43 @@ request evades provider blocks, which Otari cannot detect; block that customer.
 
 | Provider | Field |
 | --- | --- |
-| OpenAI, Azure OpenAI | `safety_identifier` |
+| OpenAI | `safety_identifier` |
+| Azure OpenAI, an OpenAI model or a deployment whose model is not recognized | `safety_identifier` |
+| Azure OpenAI, a recognized model from another vendor | No field: these deployments reject `safety_identifier` |
 | Cerebras, DeepSeek, Fireworks, Groq, OpenRouter, xAI | `user` on chat completions (DeepSeek's `user_id`) |
 | Anthropic, including Azure and Vertex AI | `metadata.user_id` |
 | Bedrock | `requestMetadata.otari_user`, except `metadata.user_id` on Messages to a Claude model that sets no `output_format` |
 | Gemini API | the `safety_identifier` label, cut to the 63 characters a label value allows, on chat completions and Messages |
 | Meta | `safety_identifier` on chat completions |
 | Any other provider with a native Messages API, on Messages | `metadata.user_id` |
+
+One Azure OpenAI endpoint serves both OpenAI's models and other vendors'
+deployments. An unknown field fails the whole call rather than being ignored,
+so recognized third-party models get no identifier by default. Set
+`model_end_user_fields` where you know which field a deployment accepts, or to
+override the automatic choice. Keys are `provider:model`, `provider/model`, or
+the bare model name, matched exactly against the provider and model a request
+sends, so a deployment name in another case is another key; a key that names
+both the provider and the model wins over a bare one. Values are:
+
+- `default`: no override, so the provider's own field applies, except that a
+  recognized third-party Azure deployment still gets nothing.
+- `none`: withhold the identifier from this model.
+- `safety_identifier`: send `safety_identifier`, whatever the provider's
+  default is. This is the value that restores the field on a third-party Azure
+  deployment.
+- `user`: send `user`.
+
+```yaml
+model_end_user_fields:
+  "azureopenai:Kimi-K3.1-Pro": user
+  "azureopenai:customer-deployment": safety_identifier
+```
+
+The field-naming values are sent as written, without checking that the
+deployment accepts them, so a field the call does not support fails the
+request. Azure deprecates `user` in favor of `safety_identifier`, so use `user`
+only where the deployment is known to accept it.
 
 Bedrock's abuse detection reads no identifier, but `requestMetadata` lands in
 the account's invocation logs, where an AWS abuse report's prompt ids are
@@ -823,8 +853,9 @@ such field; for others an unknown field can fail the call). A Responses or
 Messages request served as a chat completion gets the provider's chat field.
 The `vision_describe_model` call carries the identifier too.
 
-The identifier cannot be turned off; OpenAI's partner program for gateways
-requires one on every request.
+There is no deployment-wide switch for the identifier; OpenAI's partner program
+for gateways requires one on every request. The per-model overrides above can
+withhold it only from the model they name.
 
 Set `OTARI_PROVIDER_USER_IDENTIFIER_KEY` to a random value of at least 32
 characters (`openssl rand -base64 32`) to key the digest. Without it the digest
@@ -874,7 +905,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/3f17f67fdaa625d93c653ac917c7de8938abad1e/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/3d8caaa8a4abeb4a077448c2f3c1e33e10f886c1/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -1978,7 +2009,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/3f17f67fdaa625d93c653ac917c7de8938abad1e/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/3d8caaa8a4abeb4a077448c2f3c1e33e10f886c1/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team
