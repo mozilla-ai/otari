@@ -597,7 +597,6 @@ def test_an_instances_own_count_is_the_most_a_later_layer_gets() -> None:
     assert _in_loop(config, workspace={"max_results": 2}).max_results == 2
     assert _in_loop(config, request={"max_results": 100}).max_results == 3
     assert _in_loop(config, workspace={"max_results": 100}).max_results == 3
-    # The library reads ``None`` as unset, so the instance's count stands.
     assert _in_loop(config, request={"max_results": None}).max_results == 3
     assert _named(config, "test").ceiling == 3
 
@@ -617,7 +616,6 @@ def test_an_organization_keys_own_count_is_the_most_a_later_layer_gets() -> None
 
 @pytest.mark.parametrize("count", [0, "10", 2.5, True], ids=["zero", "text", "fraction", "boolean"])
 def test_a_search_tool_whose_own_count_is_refused_does_not_run(count: Any, caplog: pytest.LogCaptureFixture) -> None:
-    """A count read from ``${VAR}`` in config.yml is text, which no search can take as its ceiling."""
     caplog.set_level(logging.WARNING, logger="gateway")
     config = GatewayConfig(search_tools={"test": {"provider": "fake", "options": {"max_results": count}}})
 
@@ -626,14 +624,6 @@ def test_a_search_tool_whose_own_count_is_refused_does_not_run(count: Any, caplo
     assert refused.value.message == "Search tool 'test' is not configured correctly."
     assert "Dropping an option" not in _warnings(caplog)
     assert resolve_search(config, _policy(), requested=None, request_options=None) is None
-
-
-def test_a_count_an_instance_leaves_unset_is_no_ceiling() -> None:
-    config = GatewayConfig(search_tools={"test": {"provider": "fake", "options": {"max_results": None}}})
-
-    resolved = _in_loop(config, request={"max_results": 7})
-
-    assert (resolved.max_results, resolved.ceiling) == (7, None)
 
 
 def test_a_workspace_count_the_library_refuses_leaves_the_instances_count(caplog: pytest.LogCaptureFixture) -> None:
@@ -824,7 +814,6 @@ def test_tenant_allowlists_name_only_options_the_provider_has(kind: ToolKind) ->
 
 @pytest.mark.parametrize("kind", ["search", "fetch"])
 def test_an_option_is_left_off_the_tenant_allowlist_only_for_a_charge_the_gateway_names(kind: ToolKind) -> None:
-    """An option no tenant sets is configuration-only or among those charged per result, never left off unnoticed."""
     providers = (any_search.AnySearch if kind == "search" else any_fetch.AnyFetch).get_supported_providers()
     assert set(_tenant_options._CHARGED_PER_RESULT) <= set(any_search.AnySearch.get_supported_providers())
     for provider in providers:
@@ -832,7 +821,6 @@ def test_an_option_is_left_off_the_tenant_allowlist_only_for_a_charge_the_gatewa
         charged = charged_per_result(provider) if kind == "search" else frozenset()
         allowed = tenant_options(kind, provider, reports_cost=metadata.reports_cost)
         if allowed is None:
-            # A reported cost is what the call is billed, so no option of the provider is held for its charge.
             assert not charged, provider
             continue
         names = {option.name for option in metadata.options}

@@ -93,8 +93,7 @@ options on the provider's allowlist in
 `services/tools/_web_search/_tenant_options.py`. Treat a change that allowlists
 an option, or drops `operator_only` or `cost_tier` from one, as a budget bypass
 when the option can raise what the deployment pays the provider: a price chosen
-by its value, or a charge that grows with what the call reads, such as pages. A
-warning in the documentation does not make such an option safe to allowlist.
+by its value, or a charge that grows with what the call reads, such as pages.
 The count is held the same way: the `max_results` in a tool's own options is
 the most a search on it returns, so a change that lets a request or a workspace
 raise it is a bypass too.

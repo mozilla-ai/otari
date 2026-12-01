@@ -741,7 +741,7 @@ for it works against Otari with its base URL changed. `include_raw` and
 |---|---|---|
 | `query` | string, required | What to search for. |
 | `search_tool_name` | string | The tool, when the path does not name one. |
-| `max_results` | integer, at least 1 | How many results. When unset, the tool's own `max_results`, else 10. Lowered to the tool's own `max_results` when its options set one, to the workspace's ceiling when its web-access policy sets one, and to the provider's own maximum (100 for Exa). |
+| `max_results` | integer, at least 1 | How many results. When unset, the tool's own `max_results`, else an Exa tool's `numResults`, else 10. Lowered to the tool's own `max_results` when its options set one, to the workspace's ceiling when its web-access policy sets one, and to the provider's own maximum (100 for Exa). |
 | `search_domain_filter` | up to 20 domains | Only results from these domains and their subdomains; a leading `-` excludes a domain instead. Exa filters natively; for other providers the results are filtered after the search. |
 | `country` | two-letter ISO code | Localizes results where the provider can (Exa's `userLocation`); ignored where it cannot. |
 | `max_tokens_per_page` | integer, at least 1 | The page budget, at four characters a token: it cuts every result's `snippet`, and bounds the page text Exa returns, at most 10,000 characters. Unset, a budget of 1,024 tokens cuts every provider's snippet but Exa's, whose page text that budget already bounds. |

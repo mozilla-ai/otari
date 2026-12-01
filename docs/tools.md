@@ -1266,11 +1266,9 @@ option, such as Exa's `numResults`, sets the count of a direct call that names
 none and no ceiling.
 
 A tool whose own `max_results` is not a whole number of at least 1 does not
-run, as one with a cost tier its provider does not take does not: a search on
-it answers 400 `Search tool '<name>' is not configured correctly.`, the in-loop
-tool does not take it as its default, its connection test is refused, and the
-startup log says so. A value `config.yml` reads from `${VAR}` is text, so write
-the number itself.
+run, in the way the next paragraph says of a cost tier, and the startup log
+says so. A value `config.yml` reads from `${VAR}` is text, so write the number
+itself.
 
 A tool whose cost tier has a value the provider does not take, such as
 Perplexity's `search_type: Fast`, does not run, and the startup log says so: a

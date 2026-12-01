@@ -650,10 +650,6 @@ The first fetch provider that reports where it found the page.
   Checked live on 2026-11-30: a search that scraped one 47-page PDF with `maxPages: 2` parsed 2
   pages and cost 4 credits, 2 for the search and 2 for the pages. On 2026-12-01 a scraped search
   that passed no `parsers` went out with that list and cost 3 credits for one web page.
-- A charge per result is bounded by the count as well as by the option. Keeping `scrapeOptions`
-  to the tool's configuration leaves a request choosing `max_results`, up to 100, on a tool that
-  reads a page for each. In otari the `max_results` in a tool's own options is the most a search
-  on it returns, so the pricing note tells an operator to set it on a tool that scrapes.
 - A flag the envelope trusts is required: an answer without `success` raises
   `unexpected_response` rather than passing as a success.
 - An error inside a 200 can cover some failures only. Firecrawl answers a host that does not

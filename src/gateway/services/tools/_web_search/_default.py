@@ -64,10 +64,7 @@ def in_loop_default(settings: ToolSettings) -> ToolInstance | SynthesizedSearchI
 
 
 def _runs(settings: ToolSettings, instance: ToolInstance) -> bool:
-    """Whether any-search serves the instance's provider, with an address if it needs one and options that let it run.
-
-    A cost tier, or a count of its own, with a refused value stops it.
-    """
+    """Whether any-search serves its provider, with an address if it needs one and no refused cost tier or count."""
     if not instance.library_backed or refused_cost_tier(instance) is not None or refused_count(instance):
         return False
     needs_address = any_search.AnySearch.get_provider_metadata(instance.provider).requires_api_base
