@@ -85,11 +85,10 @@ function exportCheck(keyIsExported: boolean): string {
 }
 
 /** Said wherever the copy carries a key this page holds only until it is left. */
-export const SAVE_THE_KEY =
+const SAVE_THE_KEY =
   "It can’t be shown again once you leave this page, so keep it somewhere safe."
 
-/** The key as a command shows it: concealed unless revealed, or the variable a working key is read from. */
-export function keyFor(key: CommandKey, isRevealed: boolean): string {
+function keyFor(key: CommandKey, isRevealed: boolean): string {
   if (key.kind === "working") return KEY_FROM_ENVIRONMENT
   if (key.kind === "pending") return CONCEALED_SECRET
   return isRevealed ? key.key : concealedFingerprint(key.prefix, key.suffix)

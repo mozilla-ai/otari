@@ -218,9 +218,9 @@ export function MemberHome({
     graphic ?? (hasGraphicRow ? <span aria-hidden /> : undefined)
   const isFirstRun =
     !keys.isLoading && !hasActiveKey(keys.data ?? [], now) && sessionCount === 0
-  // While the setup guide is offered to this member it is their first run, so
-  // the band below stays away: the same reads the guide opens on (the layout
-  // mounts it over Home), a model to call and the server's offer.
+  // While the first-request page is offered to this member it is their first
+  // run, so the band below stays away: the same reads the page opens on, a
+  // model to call and the server's offer.
   const asksGuide = isFirstRun && canCreateKey
   const activation = useWorkspaceActivation(workspaceId, asksGuide, {
     poll: false,

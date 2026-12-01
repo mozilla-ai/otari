@@ -39,6 +39,8 @@ export interface GatewayOptions {
   connectedModels?: { model: string; vendor: string; enabled?: boolean }[]
   /** Makes the workspace rename answer this status. */
   renameStatus?: number
+  /** Makes starting a connection answer this status (otari.ai unreachable is 502). */
+  connectStartStatus?: number
 }
 
 /**
@@ -56,6 +58,7 @@ export function mockGateway(options: GatewayOptions = {}) {
     requests = 0,
     connectedModels = [],
     renameStatus = 200,
+    connectStartStatus = 200,
   } = options
   let workspaceName = options.workspaceName ?? "Default workspace"
   let current = activation
@@ -132,6 +135,12 @@ export function mockGateway(options: GatewayOptions = {}) {
         return Response.json(settings)
       }
       if (route === "/platform/connect") {
+        if (method === "POST" && connectStartStatus !== 200) {
+          return Response.json(
+            { detail: "otari.ai could not be reached" },
+            { status: connectStartStatus },
+          )
+        }
         if (method === "POST") {
           return Response.json({
             user_code: "BCDF-GHJK",

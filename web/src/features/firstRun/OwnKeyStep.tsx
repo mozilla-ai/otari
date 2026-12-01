@@ -30,7 +30,7 @@ export interface OwnKey {
 /**
  * The operator's own provider key, for a gateway that calls the provider
  * directly. The key is stored encrypted on this gateway and never read back.
- * The way past it is Home, which says how to add a provider later.
+ * The way past it is Activity, which says how to add a provider later.
  */
 export function OwnKeyStep({
   isPending,
@@ -120,8 +120,8 @@ export function OwnKeyStep({
         <div className="flex flex-col items-center gap-0.5 pt-1">
           <QuietAction onPress={onLater}>I'll do this later</QuietAction>
           <p className="text-caption text-subtle max-w-[25rem] text-center text-balance">
-            Your gateway answers no requests until it has a provider. Home shows
-            how to add one.
+            Your gateway answers no requests until it has a provider. Activity
+            shows how to add one.
           </p>
         </div>
       </form>

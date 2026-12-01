@@ -211,14 +211,17 @@ saying whose workspace it is, while the workspace has served no request. A
 window narrower than 768 pixels is asked to continue on a computer instead,
 since a terminal command has nowhere to run there.
 
-The first run is remembered per browser, not per account: finish it or leave it
-and that browser does not show it again, while a new browser sees it for as
-long as the gateway has no provider, or has one and no workspace request yet.
-Choosing **I'll do this later** on the provider key screen leaves the gateway
-with no provider, and Home shows how to add one. The first run is not shown
-where the gateway cannot encrypt a provider key, and an organization's owner or
-admin who is not the deployment's operator keeps the first-request sheet on
-Home. Where `platform_url` is empty, the offer to connect otari.ai is left out.
+For the operator the first run is remembered per browser, not per account:
+finish it or leave it and that browser does not open it again on a gateway with
+no provider. A gateway that has a provider and no first request opens it at the
+first request in any browser, until it is finished or skipped, which is per
+workspace. Choosing **I'll do this later** on the provider key screen leaves
+the gateway with no provider, and Activity shows how to add one; adding one there
+opens the first request. The welcome and the provider screens are not shown
+where the gateway cannot encrypt a provider key, and where `platform_url` is
+empty the offer to connect otari.ai is left out. Owners and admins who are not
+the operator, and members, get the first request alone; see
+[the first-request page](run-the-dashboard.md#the-first-request-page).
 
 On the Hosted providers page, **Connect otari.ai** is offered beside adding a
 provider of your own; after **No, I'll bring my own keys** in the first run it
@@ -228,7 +231,7 @@ stays in the page's header only:
    tab. The page here shows the code and the link while it waits.
 2. Sign in to otari.ai (or create an account) and approve the code.
 3. The gateway stores the key otari.ai issues, lists its models and prices
-   them. With no other provider yet, the dashboard moves on to the setup guide.
+   them. With no other provider yet, the first run moves on to the first request.
 
 What a connection stores:
 
@@ -238,7 +241,7 @@ What a connection stores:
 - Its models, under the names otari.ai gives them: `<vendor>/<model>`, such as
   `openai/gpt-4o-mini`. A request names one as
   `otari-ai:<vendor>/<model>` (`otari-ai:openai/gpt-4o-mini`), which always
-  reaches otari.ai. The catalog (`GET /api/v1/models`) and the setup guide list
+  reaches otari.ai. The catalog (`GET /api/v1/models`) and the first-request page list
   the same model as `openai/gpt-4o-mini`, which a request may send too.
 - A rate for each model, so it arrives switched on and a request can be sent
   at once:

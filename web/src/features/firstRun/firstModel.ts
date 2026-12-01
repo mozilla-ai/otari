@@ -6,9 +6,9 @@ export interface FirstModel {
 }
 
 /**
- * The model the first request names: the first chat model the gateway lists,
- * which is the one the dashboard's own setup sheet uses. A gateway lists only
- * what the caller may call, so any model it returns can answer.
+ * The model the first request names: the first chat model the gateway lists.
+ * A gateway lists only what the caller may call, so any model it returns can
+ * answer.
  */
 export function pickFirstModel(
   models: readonly ModelObject[],

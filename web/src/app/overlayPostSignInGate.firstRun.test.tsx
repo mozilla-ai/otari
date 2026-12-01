@@ -76,11 +76,20 @@ describe("PostSignInGate, the operator", () => {
     ).not.toBeInTheDocument()
   })
 
+  it("is offered the fork to a browser that has been through it, once a provider exists", async () => {
+    // Someone who left the provider key for later and added one on Activity.
+    localStorage.setItem(WELCOME_ANSWERED_KEY, "own-keys")
+    await renderGate({ hosted: ["openai"] })
+
+    expect(
+      await screen.findByRole("heading", { name: FORK }),
+    ).toBeInTheDocument()
+  })
+
   it.each([
-    ["this browser has been through it", { answered: true }],
     [
-      "the caller is not the deployment's operator",
-      { options: { operator: false } },
+      "this browser has been through it and no provider exists",
+      { answered: true },
     ],
     ["no key can be stored", { options: { canStoreKey: false } }],
     [
@@ -96,7 +105,7 @@ describe("PostSignInGate, the operator", () => {
       "a provider serves and the gateway lists no model",
       { options: { hosted: ["openai"], models: [] } },
     ],
-    ["the page is not Home or Sessions", { url: "/keys" }],
+    ["the page is not Activity or Traces", { url: "/keys" }],
   ])("keeps the dashboard when %s", async (_case, setup) => {
     const { answered, options, url } = setup as {
       answered?: boolean
@@ -148,7 +157,7 @@ describe("PostSignInGate, skipping", () => {
 
     expect(await screen.findByText("DASHBOARD")).toBeInTheDocument()
     expect(localStorage.getItem(WELCOME_ANSWERED_KEY)).toBe("own-keys")
-    // Nothing was added, so Home still has its way to add a provider.
+    // Nothing was added, so Activity still has its way to add a provider.
     expect(gateway.calls).not.toContain("POST /hosted-providers")
     expect(gateway.calls).not.toContain(
       `POST /workspaces/${WORKSPACE}/activation/dismiss`,
@@ -168,6 +177,44 @@ describe("PostSignInGate, skipping", () => {
       `POST /workspaces/${WORKSPACE}/activation/dismiss`,
     )
     expect(localStorage.getItem(WELCOME_ANSWERED_KEY)).not.toBeNull()
+  })
+})
+
+describe("PostSignInGate, an owner or admin who is not the operator", () => {
+  const owner: GatewayOptions = { role: "owner", operator: false }
+
+  it("starts at the fork, with nothing to name or connect", async () => {
+    await renderGate(owner)
+
+    expect(
+      await screen.findByRole("heading", { name: FORK }),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: JOINING })).toBeNull()
+    expect(screen.queryByRole("heading", { name: WELCOME })).toBeNull()
+    expect(screen.getByRole("img", { name: "Step 1 of 2" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull()
+  })
+
+  it.each([
+    ["the workspace has served a request", { ...owner, requests: 2 }],
+    [
+      "the guide was dismissed or is off",
+      {
+        ...owner,
+        activation: workspaceActivation({ experience_eligible: false }),
+      },
+    ],
+    ["the workspace has no model", { ...owner, models: [] }],
+  ])("keeps the dashboard when %s", async (_case, options) => {
+    const gateway = await renderGate(options)
+
+    await waitFor(() =>
+      expect(gateway.calls).toContain("GET /organizations/me"),
+    )
+    await settle()
+
+    expect(screen.getByText("DASHBOARD")).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: FORK })).toBeNull()
   })
 })
 
@@ -196,7 +243,6 @@ describe("PostSignInGate, someone added to a workspace", () => {
       },
     ],
     ["the workspace has no model for them", { ...member, models: [] }],
-    ["they manage the workspace", { role: "owner" as const, operator: false }],
   ])("keeps the dashboard when %s", async (_case, options) => {
     const gateway = await renderGate(options)
 

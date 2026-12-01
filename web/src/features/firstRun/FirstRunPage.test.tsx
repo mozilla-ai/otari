@@ -133,6 +133,23 @@ describe("connecting models", () => {
     )
   })
 
+  it("says when otari.ai cannot be reached, and stays where it is", async () => {
+    const user = userEvent.setup()
+    vi.spyOn(window, "open").mockReturnValue(null)
+    await renderPage({ connectStartStatus: 502 })
+    await toModels(user)
+
+    await user.click(screen.getByRole("button", { name: "Connect otari.ai" }))
+
+    expect(await screen.findByText(/could not be reached/)).toBeInTheDocument()
+    expect(
+      screen.getByRole("heading", { name: "200 open-weight models. One key." }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Connect otari.ai" }),
+    ).toBeEnabled()
+  })
+
   it("shows the code to approve, the time left, and lets the wait be cancelled", async () => {
     const user = userEvent.setup()
     vi.spyOn(window, "open").mockReturnValue(null)
@@ -267,6 +284,21 @@ describe("adding a provider key", () => {
     })
   })
 
+  it("adds the provider once however fast the button is pressed", async () => {
+    const user = userEvent.setup()
+    const gateway = await renderPage()
+    await toOwnKey(user)
+    await user.type(screen.getByLabelText("API key"), "local-key")
+    const add = screen.getByRole("button", { name: "Add provider" })
+
+    await user.dblClick(add)
+    await screen.findByRole("heading", { name: "What will you use Otari for?" })
+
+    expect(
+      gateway.calls.filter((call) => call === "POST /hosted-providers"),
+    ).toHaveLength(1)
+  })
+
   it("turns default pricing on before the provider is added, so its models are priced", async () => {
     const user = userEvent.setup()
     const gateway = await renderPage({
@@ -310,7 +342,7 @@ describe("adding a provider key", () => {
 
     expect(
       screen.getByText(
-        "Your gateway answers no requests until it has a provider. Home shows how to add one.",
+        "Your gateway answers no requests until it has a provider. Activity shows how to add one.",
       ),
     ).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "I'll do this later" }))
@@ -404,4 +436,50 @@ describe("the fork and the send step", () => {
       screen.getByRole("img", { name: "All 4 steps done" }),
     ).toBeInTheDocument()
   }, 15_000)
+
+  it("opens the coding-agent path on OpenCode, with each step's code in one panel and the wait as its last row", async () => {
+    const user = userEvent.setup()
+    await renderPage({ hosted: ["openai"] }, { hasProvider: true })
+
+    await user.click(await screen.findByText("Use Otari in my coding agent"))
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Point your coding tool at Otari",
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "OpenCode" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    expect(screen.getByRole("button", { name: "Codex" })).toBeInTheDocument()
+    expect(
+      await screen.findByText(/Listening for OpenCode on the key ending/),
+    ).toBeInTheDocument()
+    expect(
+      screen.getAllByRole("button", { name: /^Copy / }).length,
+    ).toBeGreaterThan(0)
+  })
+
+  it("names the Codex profile the way the hosted recipe writes it", async () => {
+    const user = userEvent.setup()
+    await renderPage({ hosted: ["openai"] }, { hasProvider: true })
+    await user.click(await screen.findByText("Use Otari in my coding agent"))
+
+    await user.click(await screen.findByRole("button", { name: "Codex" }))
+
+    expect(await screen.findByText(/otari\.config\.toml/)).toBeInTheDocument()
+    expect(screen.getByText(/codex --profile otari/)).toBeInTheDocument()
+  })
+
+  it("says there is no model to call, instead of a command with a placeholder in it", async () => {
+    await renderPage({ hosted: ["openai"], models: [] }, { hasProvider: true })
+
+    expect(
+      await screen.findByRole("heading", { name: "No model to call yet" }),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: "Command" })).toBeNull()
+    expect(screen.queryByText(/your-model/)).toBeNull()
+    expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled()
+  })
 })

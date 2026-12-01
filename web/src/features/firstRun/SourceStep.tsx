@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { FiKey, FiTerminal } from "react-icons/fi"
+import { FiCode, FiTerminal } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
 import { QuietAction } from "./QuietAction"
 import { StepHead } from "./StepHead"
@@ -56,11 +56,11 @@ export function SourceStep({
           <SourceTarget
             icon={<FiTerminal size={18} />}
             title="Use Otari in my coding agent"
-            examples="Run Claude Code on open-weight models."
+            examples="Run your coding agent on open-weight models."
             onPress={() => onChoose("agent")}
           />
           <SourceTarget
-            icon={<FiKey size={18} />}
+            icon={<FiCode size={18} />}
             title="Use Otari in my product"
             examples="Get an API key and call models from your code, or anywhere else."
             onPress={() => onChoose("code")}

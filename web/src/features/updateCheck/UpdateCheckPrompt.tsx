@@ -64,9 +64,9 @@ function useHadProviderAtLoad(enabled: boolean): boolean {
 
 /**
  * Whether the selected workspace had served its first successful request, or
- * dismissed the setup guide, when the dashboard loaded, read off the guide's
+ * dismissed the first-request page, when the dashboard loaded, read off its
  * own query. Latched once, so a first request landing during this load (the
- * setup sheet's success face) does not raise the question over it. A failed
+ * page's "It worked") does not raise the question over it. A failed
  * read is a no, tried again on the next load; no workspace is a yes, since that
  * operator would never be asked, but only once the context answered: a failed
  * context read also leaves no workspace selected.

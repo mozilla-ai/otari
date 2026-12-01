@@ -1,21 +1,26 @@
 /**
- * Who is offered the full-page first request, and which journey.
+ * Who is offered the full-page first request, and which journey. It is the
+ * gateway's only first-request onboarding: nothing else opens over the dashboard.
  *
- * Only on the pages the dashboard's own guide opens on (Home and Sessions), in
- * a browser that has not been through the first run (`welcomeAnswer.ts`, which
- * the e2e suite also writes to keep it out of the way):
+ * Only on the pages the dashboard opens on (Activity and Traces), and only to
+ * someone the server says the guide is on for (`experience_eligible`: it is on
+ * for the deployment, nobody dismissed it, no request has succeeded) who has a
+ * model to call:
  *
- * - **The deployment's operator**, while the gateway has no provider (the
- *   welcome, then where the models come from), or has one and the workspace has
- *   never served a request (the fork, as the sheet used to).
- * - **Someone added to a workspace**, who does not manage it, while the
- *   workspace has never served a request and they may make an API key.
+ * - **The deployment's operator**, with no provider yet in a browser that has
+ *   not been through it (`welcomeAnswer.ts`, which the e2e suite also writes):
+ *   the welcome, then where the models come from. With a provider, in any
+ *   browser: the fork, so someone who left the provider key for later and
+ *   added one lands on the first request.
+ * - **Anyone else who may make an API key** while the workspace has served no
+ *   request: an owner or admin starts at the fork, someone added to the
+ *   workspace at whose workspace it is.
  *
- * Anyone else, an organization's owner or admin who is not the operator
- * included, keeps the first-request sheet on Home.
+ * A viewer, and anyone who cannot make a key, is offered nothing.
  */
 
 import { useState } from "react"
+
 import type { OrganizationContext } from "@/client"
 import { canManageWorkspace } from "@/features/organization/roles"
 import { readWelcomeAnswer } from "@/features/welcome/welcomeAnswer"
@@ -33,8 +38,8 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { remembers } from "./phoneHandoff"
 import { useIsPhone } from "./useIsPhone"
 
-/** Home and Sessions' two views, where the dashboard's own guide opens. */
-const GUIDE_PATHS = ["/", "/sessions", "/requests"]
+/** Activity and Traces' views, where the dashboard opens. */
+const GUIDE_PATHS = ["/", "/traces", "/requests"]
 
 export function isGuidePath(pathname: string): boolean {
   return GUIDE_PATHS.some(
@@ -43,7 +48,7 @@ export function isGuidePath(pathname: string): boolean {
   )
 }
 
-export type Journey = "operator" | "member"
+export type Journey = "operator" | "owner" | "member"
 
 /**
  * Whether this person may make an API key here. A viewer may not, in the
@@ -76,38 +81,33 @@ export function useFirstRunOffer(pathname: string): {
   const isPhone = useIsPhone()
   // Read before anything is fetched, so a browser that went through it asks nothing.
   const [isNewBrowser] = useState(() => readWelcomeAnswer() === null)
-  // A phone that left the flow for now keeps the dashboard for the rest of the
-  // session; the flow itself was not retired (`phoneHandoff.ts`).
+  // A phone that left the flow for the session keeps the dashboard for it
+  // (`phoneHandoff.ts`); the flow itself was not retired.
   const isLaterOnPhone =
     isPhone && workspaceId !== undefined && remembers("later", workspaceId)
   const isCandidate =
-    isNewBrowser &&
-    isGuidePath(pathname) &&
-    workspaceId !== undefined &&
-    !isLaterOnPhone
+    isGuidePath(pathname) && workspaceId !== undefined && !isLaterOnPhone
 
-  const isOperator = isCandidate && answer === "operator" && canStoreKey
-  const isMember =
+  const isOperator = isCandidate && answer === "operator"
+  const makesKeys =
     isCandidate &&
     answer === "not-operator" &&
-    context !== undefined &&
-    !canManageWorkspace(context, selected?.role) &&
     canMakeKeys(context, selected?.role)
 
   // Read once to decide; the page polls while it waits for a request.
   const activation = useWatchedActivation(
     workspaceId,
-    isOperator || isMember,
+    isOperator || makesKeys,
     false,
   )
   const providers = useProviders(isOperator)
   const hosted = useHostedProviders(isOperator)
-  const models = useModels(isOperator || isMember, workspaceId)
-  const mightSend =
-    isMember &&
+  const models = useModels(isOperator || makesKeys, workspaceId)
+  const hasModels = (models.data?.data?.length ?? 0) > 0
+  const isEligible =
     activation.data?.experience_eligible === true &&
-    activation.data.status !== "activated" &&
-    (models.data?.data?.length ?? 0) > 0
+    activation.data.status !== "activated"
+  const mightSend = makesKeys && isEligible && hasModels
   const { hasRequests } = useWorkspaceHasRequests(workspaceId, mightSend)
 
   // A failed read leaves the state unknown, and an unknown gateway is not
@@ -116,24 +116,24 @@ export function useFirstRunOffer(pathname: string): {
   const hasProvider =
     (providers.data?.providers?.length ?? 0) > 0 ||
     (hosted.data?.data?.length ?? 0) > 0
-  // The guide's own answer: off for the deployment, dismissed, or already
-  // activated, and the page has nothing to hand out.
   const operatorOffered =
     isOperator &&
     providersKnown &&
-    activation.data?.experience_eligible === true &&
-    activation.data.status !== "activated" &&
-    (!hasProvider || (models.data?.data?.length ?? 0) > 0)
-  const memberOffered = mightSend && hasRequests === false
+    isEligible &&
+    (hasProvider ? hasModels : isNewBrowser && canStoreKey)
+  const otherOffered = mightSend && hasRequests === false
+  const isManager = canManageWorkspace(context, selected?.role)
 
   return {
     workspaceId,
     journey: operatorOffered
       ? "operator"
-      : memberOffered
-        ? "member"
+      : otherOffered
+        ? isManager
+          ? "owner"
+          : "member"
         : undefined,
-    isOffered: operatorOffered || memberOffered,
+    isOffered: operatorOffered || otherOffered,
     hasProvider,
   }
 }

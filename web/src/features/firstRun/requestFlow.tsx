@@ -28,6 +28,7 @@ import { AgentSetupStep } from "./AgentSetupStep"
 import type { CodeLanguage } from "./firstCommand"
 import { pickFirstModel } from "./firstModel"
 import { LandedStep, type NextStep } from "./LandedStep"
+import { NoModelStep } from "./NoModelStep"
 import { type PhoneStage, PhoneStep } from "./PhoneStep"
 import { remember, remembers } from "./phoneHandoff"
 import { type CommandKey, SendStep } from "./SendStep"
@@ -41,11 +42,11 @@ export type FlowStep = "source" | "handoff" | "request" | "landed"
 /**
  * How a flow handed the dashboard back, when it was not by finishing: "later"
  * for a phone that left it for the session, "aside" for one that went to the
- * Playground and will be offered the flow again on Home.
+ * Playground and will be offered the flow again on Activity.
  */
 export type FinishHow = "later" | "aside"
 
-export type DonePaths = "/" | "/sessions" | "/people" | "/keys"
+export type DonePaths = "/" | "/traces" | "/people" | "/keys"
 
 const SOURCE_STORAGE = "otari.firstRequest.source."
 
@@ -204,7 +205,7 @@ export function useRequestFlow({
   /**
    * The phone's ways out. None retires the flow on the server, so the next
    * computer sign-in opens it at the fork. "Later" keeps the app for the rest
-   * of this session; the Playground only steps aside, so Home offers the
+   * of this session; the Playground only steps aside, so Activity offers the
    * phone's step again.
    */
   const leaveForNow = () => {
@@ -240,6 +241,10 @@ export function useRequestFlow({
     context,
     modelList,
     modelsSettled: !models.isPending,
+    /** The list answered, again if asked, and holds no model to name. */
+    hasNoModel: !models.isPending && !models.isFetching && picked === undefined,
+    isCheckingModels: models.isFetching,
+    checkModels: () => void models.refetch(),
     picked,
     mint,
     acceptAnyUser,
@@ -385,6 +390,17 @@ export function renderFlowStep(
   const workspaceName = flow.context?.workspace_memberships?.find(
     (membership) => membership.workspace_id === workspaceId,
   )?.name
+  if ((step === "source" || step === "request") && flow.hasNoModel) {
+    return (
+      <NoModelStep
+        workspaceName={workspaceName}
+        isChecking={flow.isCheckingModels}
+        isLeaving={flow.dismiss.isPending}
+        onCheck={flow.checkModels}
+        onLater={flow.leave}
+      />
+    )
+  }
   if (step === "source") {
     return (
       <SourceStep

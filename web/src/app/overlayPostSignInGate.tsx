@@ -88,12 +88,12 @@ import { OWN_KEYS, writeWelcomeAnswer } from "@/features/welcome/welcomeAnswer"
  * thing being wired here: the answers reach the overlay's own contributed route,
  * so the port stays uncalled for the reason its docstring gives.
  *
- * **The first-request sheet stays for everyone the page is not offered to.**
- * `SetupGuideCard`'s docstring argues why this repository shows a panel where
- * otari.ai shows a blocking sheet, and that argument stands for an owner or
- * admin who is not the deployment's operator. The page is not shown over the
- * sheet: it replaces the children, and retiring the guide (any way out of the
- * page) retires the sheet with it.
+ * **There is no sheet.** The page is this gateway's only first-request
+ * onboarding. Someone it is not offered to (a viewer, anyone who cannot make an
+ * API key, anyone whose workspace has served a request, anyone who left it
+ * for good) is shown nothing over the dashboard. `features/onboarding/SetupGuide`
+ * is the seam a superset build replaces for its own guide, and renders nothing
+ * here.
  *
  * **Reached by its `@/app/overlayPostSignInGate` specifier and never
  * relatively**, which is the seam rule rather than a style call:
@@ -134,7 +134,7 @@ export function PostSignInGate({ children }: { children: ReactNode }) {
   const finish = (how?: FinishHow) => {
     // Finished for good, so no later visit from this browser opens the page
     // again. A phone that left for the session asks again in the next one, and
-    // one that only stepped aside is offered the page again on Home.
+    // one that only stepped aside is offered the page again on Activity.
     if (how === undefined) writeWelcomeAnswer(new Date().toISOString())
     setPage({ ...page, state: how === "aside" ? "closed" : "finished" })
   }
@@ -157,6 +157,7 @@ export function PostSignInGate({ children }: { children: ReactNode }) {
         <MemberPage
           key={page.workspaceId}
           workspaceId={page.workspaceId}
+          joins={page.journey === "member"}
           onFinish={finish}
         />
       )}

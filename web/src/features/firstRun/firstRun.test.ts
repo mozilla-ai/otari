@@ -88,11 +88,11 @@ describe("minutesLeft", () => {
 describe("isGuidePath", () => {
   it.each([
     ["/", true],
-    ["/sessions", true],
-    ["/sessions/abc", true],
+    ["/traces", true],
+    ["/traces/abc", true],
     ["/requests", true],
     ["/keys", false],
-    ["/sessionsfoo", false],
+    ["/tracesfoo", false],
     ["/organization/usage", false],
   ])("%s is %s", (path, expected) => {
     expect(isGuidePath(path)).toBe(expected)

@@ -80,7 +80,7 @@ export function ownerNextSteps(
             icon: <FiList size={18} />,
             title: "See what your agent did",
             body: "Every call it made, with tokens and cost.",
-            onPress: () => flow.finishAt("/sessions"),
+            onPress: () => flow.finishAt("/traces"),
           },
           {
             icon: <FiTerminal size={18} />,
@@ -95,7 +95,7 @@ export function ownerNextSteps(
             icon: <FiList size={18} />,
             title: "See your request",
             body: "Model, tokens, latency and cost, recorded for every call.",
-            onPress: () => flow.finishAt("/sessions"),
+            onPress: () => flow.finishAt("/traces"),
           },
           {
             icon: <FiTerminal size={18} />,
@@ -190,7 +190,23 @@ export function FirstRunPage({
     "send",
   ]
 
+  // Held across the settings read and both writes, which a mutation's own
+  // pending state is not: a second press between them would add it twice.
+  const [isAdding, setIsAdding] = useState(false)
   const addOwnKey = async (key: {
+    provider: string
+    apiKey: string
+    clientArgs: Record<string, unknown> | null
+  }) => {
+    if (isAdding) return
+    setIsAdding(true)
+    try {
+      await addOwnKeyOnce(key)
+    } finally {
+      setIsAdding(false)
+    }
+  }
+  const addOwnKeyOnce = async (key: {
     provider: string
     apiKey: string
     clientArgs: Record<string, unknown> | null
@@ -252,7 +268,7 @@ export function FirstRunPage({
       />
     ) : step === "keys" ? (
       <OwnKeyStep
-        isPending={createProvider.isPending || updateSettings.isPending}
+        isPending={isAdding}
         error={createProvider.error ?? updateSettings.error}
         onAdd={(key) => void addOwnKey(key).catch(() => undefined)}
         onLater={onOwnKeysLater}

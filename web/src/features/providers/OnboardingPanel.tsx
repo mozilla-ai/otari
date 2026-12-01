@@ -94,11 +94,10 @@ export function OnboardingPanel({
           and see how many models it serves.
         </Step>
         <Step n={3} title="Send your first request">
-          Once a provider exists, the <strong>Overview</strong> page usually
-          offers a setup guide that hands you an API key and the call to make.
-          Either way, point your app at <code>/v1</code> on this gateway with an
-          API key (the one printed in the server logs on first start will do).
-          See the{" "}
+          Once a provider exists, <strong>Activity</strong> opens a page that
+          hands you an API key and the call to make. Either way, point your app
+          at <code>/v1</code> on this gateway with an API key (the one printed
+          in the server logs on first start will do). See the{" "}
           {/* /welcome is served by the gateway itself, not by a client route, so this
                 stays a plain path anchor: a router Link would stay inside the dashboard, whose
                 catch-all route sends it back to the overview. It leaves the SPA, so open a

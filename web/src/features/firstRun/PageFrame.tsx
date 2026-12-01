@@ -94,14 +94,7 @@ export function PageFrame({
         {isShowing && onBack ? <BackControl onPress={onBack} /> : null}
         <ProductMark className="text-accent h-5 w-[1.375rem] shrink-0" />
         <main
-          className={`flex w-full flex-1 flex-col items-center ${
-            // A short window gives the steps the room above them, so a send
-            // step fits without scrolling. "It worked" keeps the full room,
-            // which its raised head (`.first-run-landed`) is set against.
-            shown.step === "landed"
-              ? "md:pt-[8.75rem]"
-              : "md:pt-[clamp(2rem,100dvh_-_46rem,8.75rem)]"
-          } ${isTall ? "pt-10" : "pt-[5.5rem]"}`}
+          className={`flex w-full flex-1 flex-col items-center md:pt-[8.75rem] ${isTall ? "pt-10" : "pt-[5.5rem]"}`}
         >
           <ErrorBanner error={error} />
           <div

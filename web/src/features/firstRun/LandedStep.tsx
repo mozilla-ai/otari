@@ -138,9 +138,6 @@ export function LandedStep({
   next,
   isElsewhere = false,
   onOpen,
-  title,
-  sentence,
-  openLabel = "Open Otari",
 }: {
   workspaceName: string | undefined
   /** What arrived, as the sentence names it: the agent's hello or the first call. */
@@ -153,10 +150,6 @@ export function LandedStep({
    */
   isElsewhere?: boolean
   onOpen: () => void
-  /** A journey's own heading and sentence, in place of "It worked" and where it landed. */
-  title?: string
-  sentence?: ReactNode
-  openLabel?: string
 }) {
   const { phase, animates } = useLandingPhaseValue()
   const cost = attempt?.cost_usd ?? undefined
@@ -179,25 +172,21 @@ export function LandedStep({
       </span>
       <StepHead
         isLarge
-        title={
-          title ?? (isElsewhere ? "It worked on your computer" : "It worked")
-        }
+        title={isElsewhere ? "It worked on your computer" : "It worked"}
         sentence={
-          sentence ?? (
-            <>
-              {landed} landed
-              {workspaceName ? (
-                <>
-                  {" "}
-                  in{" "}
-                  <span className="text-foreground font-semibold">
-                    {workspaceName}
-                  </span>
-                </>
-              ) : null}
-              .{isElsewhere ? " Setup is done." : null}
-            </>
-          )
+          <>
+            {landed} landed
+            {workspaceName ? (
+              <>
+                {" "}
+                in{" "}
+                <span className="text-foreground font-semibold">
+                  {workspaceName}
+                </span>
+              </>
+            ) : null}
+            .{isElsewhere ? " Setup is done." : null}
+          </>
         }
       />
       <div className="flex w-full flex-col items-center gap-6 pt-8">
@@ -297,7 +286,7 @@ export function LandedStep({
               onPress={onOpen}
               className="w-full"
             >
-              {openLabel}
+              Open Otari
             </Button>
           </div>
         </div>

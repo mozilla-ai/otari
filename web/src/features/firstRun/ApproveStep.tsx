@@ -74,7 +74,7 @@ export function ApproveStep({
               href={link}
               target="_blank"
               rel="noreferrer"
-              className="text-caption text-emphasis text-link hover:text-link-hover w-fit"
+              className="text-caption text-emphasis text-link hover:text-link-hover -my-2 inline-flex min-h-11 w-fit items-center md:min-h-9"
             >
               Reopen otari.ai
             </a>

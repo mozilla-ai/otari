@@ -286,7 +286,7 @@ export function PhoneStep({
         </ChoiceCard>
         <div className="flex justify-center">
           <QuietAction onPress={onLater}>
-            {isReturning ? "Go to Home" : "I'll do this later"}
+            {isReturning ? "Go to Activity" : "I'll do this later"}
           </QuietAction>
         </div>
         {hasFinePointer ? (

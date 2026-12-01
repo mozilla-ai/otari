@@ -11,6 +11,7 @@ import { useState } from "react"
 import { FiKey, FiList, FiTerminal } from "react-icons/fi"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { CODING_TOOL_GUIDES } from "./codingToolSetup"
+import { ownerNextSteps } from "./FirstRunPage"
 import { JoiningStep } from "./JoiningStep"
 import type { NextStep } from "./LandedStep"
 import { PageFrame, useStepDirection } from "./PageFrame"
@@ -46,13 +47,13 @@ function memberNextSteps(flow: RequestFlow): NextStep[] {
           icon: <FiList size={18} />,
           title: "See what your agent did",
           body: "Every call it made, with tokens and cost.",
-          onPress: () => flow.finishAt("/sessions"),
+          onPress: () => flow.finishAt("/traces"),
         }
       : {
           icon: <FiList size={18} />,
           title: "See your request",
           body: "Model, tokens, latency and cost, recorded for every call.",
-          onPress: () => flow.finishAt("/sessions"),
+          onPress: () => flow.finishAt("/traces"),
         },
     flow.source === "agent"
       ? {
@@ -80,9 +81,12 @@ function memberNextSteps(flow: RequestFlow): NextStep[] {
 
 export function MemberPage({
   workspaceId,
+  joins = true,
   onFinish,
 }: {
   workspaceId: string
+  /** Whether the workspace is someone else's, so the first screen says whose. */
+  joins?: boolean
   onFinish: (how?: FinishHow) => void
 }) {
   const flow = useRequestFlow({ workspaceId, onFinish })
@@ -93,7 +97,7 @@ export function MemberPage({
   const isReady = flow.data !== undefined && flow.hadWorkingKey !== undefined
   // A phone back after reaching its next step skips what led there.
   const step: Step =
-    !flow.isActivated && !flow.phoneResumes && !hasJoined
+    joins && !flow.isActivated && !flow.phoneResumes && !hasJoined
       ? "joining"
       : flow.flowStep
   const isShowing = isFlowShowing(flow, isReady)
@@ -102,7 +106,8 @@ export function MemberPage({
 
   // The step back, none from the outcome, which cannot be undone.
   const flowBackTo = step === "joining" ? undefined : flowBack(flow, step)
-  const back: Step | undefined = flowBackTo === "lead" ? "joining" : flowBackTo
+  const back: Step | undefined =
+    flowBackTo === "lead" ? (joins ? "joining" : undefined) : flowBackTo
   const goBack = () => {
     if (back === undefined) return
     markBack()
@@ -111,7 +116,7 @@ export function MemberPage({
   }
 
   const stages: Stage[] = [
-    "joining",
+    ...(joins ? (["joining"] as const) : []),
     // A phone has no fork: its next step is the last.
     ...(flow.isPhone ? [] : (["source"] as const)),
     "send",
@@ -125,7 +130,9 @@ export function MemberPage({
       />
     ) : (
       renderFlowStep(flow, step, {
-        next: memberNextSteps(flow),
+        next: joins
+          ? memberNextSteps(flow)
+          : ownerNextSteps(flow, selected?.name),
         playgroundLine: `Chat with this gateway's models now, in ${workspaceName}.`,
       })
     )

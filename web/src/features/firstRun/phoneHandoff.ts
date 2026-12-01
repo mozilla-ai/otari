@@ -48,7 +48,7 @@ export function remember(memory: Memory, workspaceId: string): void {
 
 /**
  * The link to send: this dashboard's own address, nothing else in it. After
- * sign-in a computer lands on Home, where the flow opens at the fork for a
+ * sign-in a computer lands on Activity, where the flow opens at the fork for a
  * workspace that has not sent its first request.
  */
 export function resumeLink(): string {

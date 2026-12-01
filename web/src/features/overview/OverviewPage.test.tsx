@@ -422,26 +422,28 @@ describe("OverviewIndex operator-ness", () => {
   })
 })
 
-// Who may be offered the first-request guide is the server's answer:
-// `WorkspaceActivationService._is_eligible` asks whether the caller manages the
-// workspace and may make keys in it, reported as `experience_eligible` per
-// caller. Operating the deployment is no part of that answer, so the guide
-// belongs over Home and Sessions whichever caller landed (otari-ai#2080).
-describe("the setup guide over Home and Sessions", () => {
+// The layout mounts the first-request guide seam over Home and Sessions and
+// tells it whether this caller could succeed at a request: a provider, configured
+// or hosted, for the operator; a model in the catalog for anyone else. The base
+// guide renders nothing (`SetupGuide.test.tsx`), so this probe stands in for the
+// build that replaces it.
+vi.mock("@/features/onboarding/SetupGuide", () => ({
+  SetupGuide: ({ canServeRequests }: { canServeRequests: boolean }) => (
+    <p>guide can serve: {String(canServeRequests)}</p>
+  ),
+}))
+
+describe("what the layout tells the first-request guide", () => {
   afterEach(() => {
     vi.restoreAllMocks()
     window.localStorage.clear()
   })
 
-  it("offers it to a caller who does not operate the deployment", async () => {
+  it("reads the catalog, not the operator's provider list, for a caller who does not operate the deployment", async () => {
     const requested = mockScopedApi({ context: TWO_WORKSPACES })
     renderPageInWorkspace(<OverviewIndex />, WORKSPACE_A)
 
-    expect(
-      await screen.findByRole("heading", { name: "Send your first request" }),
-    ).toBeInTheDocument()
-    // And its gate came from the catalog, which this caller may read, and not
-    // from the operator-gated provider list.
+    expect(await screen.findByText("guide can serve: true")).toBeInTheDocument()
     expect(requested.some((url) => url.includes(`${API_ROOT}/models`))).toBe(
       true,
     )
@@ -450,55 +452,14 @@ describe("the setup guide over Home and Sessions", () => {
     )
   })
 
-  it("still offers it to an operator", async () => {
+  it("says an operator with a configured provider can serve", async () => {
     mockApi({ context: TWO_WORKSPACES })
     renderPageInWorkspace(<OverviewIndex />, WORKSPACE_A)
 
-    expect(
-      await screen.findByRole("heading", { name: "Send your first request" }),
-    ).toBeInTheDocument()
+    expect(await screen.findByText("guide can serve: true")).toBeInTheDocument()
   })
 
-  it("shows nothing to a caller the server reports ineligible", async () => {
-    const requested = mockScopedApi({
-      context: TWO_WORKSPACES,
-      activation: workspaceActivation({ experience_eligible: false }),
-    })
-    renderPageInWorkspace(<OverviewIndex />, WORKSPACE_A)
-
-    // Anchored on the answer this test varies. Without it the negative passes on
-    // its first tick, before the activation read has been made at all, and would
-    // read the same for an eligible caller.
-    await waitFor(() => {
-      expect(requested.some((url) => url.includes("/activation"))).toBe(true)
-    })
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(
-      screen.queryByRole("heading", { name: "Send your first request" }),
-    ).not.toBeInTheDocument()
-  })
-
-  it("holds back, without asking, while the caller can route nowhere", async () => {
-    // An empty catalog is the tenant's form of "no provider configured": a key
-    // handed out here would be for a call that must fail, so the guide is not
-    // offered and the activation read is never made.
-    const requested = mockScopedApi({ context: TWO_WORKSPACES, models: [] })
-    renderPageInWorkspace(<OverviewIndex />, WORKSPACE_A)
-
-    // Settled, not merely issued: the catalog having answered empty.
-    await waitFor(() => {
-      expect(requested.some((url) => url.includes(`${API_ROOT}/models`))).toBe(
-        true,
-      )
-    })
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(
-      screen.queryByRole("heading", { name: "Send your first request" }),
-    ).not.toBeInTheDocument()
-    expect(requested.some((url) => url.includes("/activation"))).toBe(false)
-  })
-
-  it("holds back for an operator with no provider, configured or hosted", async () => {
+  it("says an operator with no provider, configured or hosted, cannot", async () => {
     const requested = mockApi({
       context: TWO_WORKSPACES,
       providers: [],
@@ -511,11 +472,9 @@ describe("the setup guide over Home and Sessions", () => {
         requested.some((url) => url.includes(`${API_ROOT}/hosted-providers`)),
       ).toBe(true)
     })
-    await new Promise((resolve) => setTimeout(resolve, 50))
     expect(
-      screen.queryByRole("heading", { name: "Send your first request" }),
-    ).not.toBeInTheDocument()
-    expect(requested.some((url) => url.includes("/activation"))).toBe(false)
+      await screen.findByText("guide can serve: false"),
+    ).toBeInTheDocument()
   })
 
   it("counts a hosted provider as one an operator can serve from", async () => {
@@ -528,12 +487,19 @@ describe("the setup guide over Home and Sessions", () => {
     })
     renderPageInWorkspace(<OverviewIndex />, WORKSPACE_A)
 
+    expect(await screen.findByText("guide can serve: true")).toBeInTheDocument()
+  })
+
+  it("says a caller whose catalog is empty cannot route anywhere", async () => {
+    mockScopedApi({ context: TWO_WORKSPACES, models: [] })
+    renderPageInWorkspace(<OverviewIndex />, WORKSPACE_A)
+
     expect(
-      await screen.findByRole("heading", { name: "Send your first request" }),
+      await screen.findByText("guide can serve: false"),
     ).toBeInTheDocument()
   })
 
-  it("stays out of the way when the catalog cannot be read", async () => {
+  it("never says it can when the catalog cannot be read", async () => {
     const requested = mockScopedApi({
       context: TWO_WORKSPACES,
       modelsFail: true,
@@ -545,10 +511,10 @@ describe("the setup guide over Home and Sessions", () => {
         true,
       )
     })
-    await new Promise((resolve) => setTimeout(resolve, 50))
     expect(
-      screen.queryByRole("heading", { name: "Send your first request" }),
-    ).not.toBeInTheDocument()
+      await screen.findByText("guide can serve: false"),
+    ).toBeInTheDocument()
+    expect(screen.queryByText("guide can serve: true")).not.toBeInTheDocument()
   })
 })
 
