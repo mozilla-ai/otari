@@ -19,11 +19,9 @@
  * A viewer, and anyone who cannot make a key, is offered nothing.
  */
 
-import { useState } from "react"
-
 import type { OrganizationContext } from "@/client"
 import { canManageWorkspace } from "@/features/organization/roles"
-import { readWelcomeAnswer } from "@/features/welcome/welcomeAnswer"
+import { useWelcomeAnswer } from "@/features/welcome/welcomeAnswer"
 import { useWatchedActivation } from "@/shared/api/activation"
 import { useHostedProviders } from "@/shared/api/hostedProviders"
 import { useModels } from "@/shared/api/models"
@@ -79,8 +77,9 @@ export function useFirstRunOffer(pathname: string): {
   const { selected } = useSelectedWorkspace()
   const workspaceId = selected?.workspace_id
   const isPhone = useIsPhone()
-  // Read before anything is fetched, so a browser that went through it asks nothing.
-  const [isNewBrowser] = useState(() => readWelcomeAnswer() === null)
+  // Live: the gate holds the page open across what it writes, and weighs this
+  // again only once the page has handed the dashboard back.
+  const isNewBrowser = useWelcomeAnswer() === null
   // A phone that left the flow for the session keeps the dashboard for it
   // (`phoneHandoff.ts`); the flow itself was not retired.
   const isLaterOnPhone =

@@ -106,8 +106,11 @@ export function MemberPage({
 
   // The step back, none from the outcome, which cannot be undone.
   const flowBackTo = step === "joining" ? undefined : flowBack(flow, step)
+  // The joining screen is not drawn for a phone that already reached its next
+  // step, so there is nothing to go back to.
+  const canJoin = joins && !flow.phoneResumes
   const back: Step | undefined =
-    flowBackTo === "lead" ? (joins ? "joining" : undefined) : flowBackTo
+    flowBackTo === "lead" ? (canJoin ? "joining" : undefined) : flowBackTo
   const goBack = () => {
     if (back === undefined) return
     markBack()

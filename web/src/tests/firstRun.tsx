@@ -41,6 +41,16 @@ export interface GatewayOptions {
   renameStatus?: number
   /** Makes starting a connection answer this status (otari.ai unreachable is 502). */
   connectStartStatus?: number
+  /** A provider whose catalog entry needs no API key (a local one). */
+  requiresApiKey?: boolean
+  /** Makes reading the settings answer this status. */
+  settingsStatus?: number
+  /** Makes creating a hosted provider answer this status. */
+  createProviderStatus?: number
+  /** Makes switching a minted key to accept any user answer this status. */
+  keySwitchStatus?: number
+  /** Every workspace the caller belongs to; the first is the selected one. */
+  workspaces?: { id: string; name: string }[]
 }
 
 /**
@@ -59,6 +69,10 @@ export function mockGateway(options: GatewayOptions = {}) {
     connectedModels = [],
     renameStatus = 200,
     connectStartStatus = 200,
+    requiresApiKey = true,
+    settingsStatus = 200,
+    createProviderStatus = 200,
+    keySwitchStatus = 200,
   } = options
   let workspaceName = options.workspaceName ?? "Default workspace"
   let current = activation
@@ -89,11 +103,21 @@ export function mockGateway(options: GatewayOptions = {}) {
             role,
             deployment_operator: operator,
             provider_key_encryption_available: canStoreKey,
-            workspace_memberships: [
-              { workspace_id: WORKSPACE, name: workspaceName, role },
-            ],
+            workspace_memberships: options.workspaces
+              ? options.workspaces.map((workspace) => ({
+                  workspace_id: workspace.id,
+                  name: workspace.name,
+                  role,
+                }))
+              : [{ workspace_id: WORKSPACE, name: workspaceName, role }],
           }) satisfies OrganizationContext,
         )
+      }
+      if (route === "/workspaces" && method === "GET") {
+        const rows = options.workspaces ?? [
+          { id: WORKSPACE, name: workspaceName },
+        ]
+        return Response.json({ data: rows, count: rows.length })
       }
       if (route === "/providers") {
         return Response.json({
@@ -106,9 +130,15 @@ export function mockGateway(options: GatewayOptions = {}) {
         return Response.json([{ id: "openai", name: "OpenAI" }])
       }
       if (route.startsWith("/providers/catalog/")) {
-        return Response.json({ id: "openai", requires_api_key: true })
+        return Response.json({ id: "openai", requires_api_key: requiresApiKey })
       }
       if (route === "/hosted-providers" && method === "POST") {
+        if (createProviderStatus !== 200) {
+          return Response.json(
+            { detail: "Refused" },
+            { status: createProviderStatus },
+          )
+        }
         hosted.push("openai")
         served = ["openai/gpt-4o-mini"]
         return Response.json({ name: "openai" })
@@ -129,6 +159,9 @@ export function mockGateway(options: GatewayOptions = {}) {
         })
       }
       if (route === "/settings") {
+        if (method === "GET" && settingsStatus !== 200) {
+          return Response.json({ detail: "Down" }, { status: settingsStatus })
+        }
         if (method === "PATCH") {
           settings = { ...settings, ...JSON.parse(String(init?.body)) }
         }
@@ -193,6 +226,12 @@ export function mockGateway(options: GatewayOptions = {}) {
           })),
         })
       }
+      if (route.startsWith("/organizations/me/keys/") && method === "PATCH") {
+        return Response.json(
+          keySwitchStatus === 200 ? {} : { detail: "Down" },
+          { status: keySwitchStatus },
+        )
+      }
       if (route === "/organizations/me/keys") return Response.json([])
       if (route === "/organizations/me/usage/count") {
         // The Playground's count is asked beside the total, and is none here.
@@ -206,6 +245,11 @@ export function mockGateway(options: GatewayOptions = {}) {
   return Object.assign(mock, {
     calls,
     bodies,
+    /** A provider added somewhere else, the way Hosted providers would. */
+    addProvider() {
+      hosted.push("openai")
+      served = ["openai/gpt-4o-mini"]
+    },
     /** Moves the state a flow is polling for, the way a real request would. */
     setActivation(next: WorkspaceActivation) {
       current = next

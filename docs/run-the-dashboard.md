@@ -254,7 +254,11 @@ issued to someone whose user an operator deleted.
 
 **I'll do this later** retires the page for that workspace (for a member, for
 that member) and lands on the dashboard; it does not come back. Reloading in
-the middle resumes at the same step. A window narrower than 768 pixels is
+the middle resumes where the server and the browser know the place: at the
+fork once a provider exists, and at the request steps (the source chosen, the
+key already issued). The welcome, provider key and approval screens start again
+from the welcome, and a member who reloads at the command sees "You're joining"
+once more. A window narrower than 768 pixels is
 never shown a command: it offers to continue on a computer, or to chat with the
 gateway's models in the Playground.
 

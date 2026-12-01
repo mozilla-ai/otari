@@ -3,6 +3,10 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { PostSignInGate } from "@/app/overlayPostSignInGate"
+import {
+  resetFirstRunShown,
+  wasFirstRunShownThisLoad,
+} from "@/features/firstRun/shownThisLoad"
 import { WELCOME_ANSWERED_KEY } from "@/features/welcome/welcomeAnswer"
 import {
   type GatewayOptions,
@@ -28,13 +32,13 @@ const JOINING = "You're joining Default workspace"
 
 async function renderGate(options: GatewayOptions = {}, url = "/") {
   const gateway = mockGateway(options)
-  await renderWithGateway(
+  const rendered = await renderWithGateway(
     <PostSignInGate>
       <p>DASHBOARD</p>
     </PostSignInGate>,
     { url },
   )
-  return gateway
+  return Object.assign(gateway, { queryClient: rendered.queryClient })
 }
 
 /** Long enough for every read the decision makes to have answered. */
@@ -49,6 +53,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetFirstRunShown()
   vi.restoreAllMocks()
   localStorage.clear()
   sessionStorage.clear()
@@ -342,5 +347,69 @@ describe("PostSignInGate, a narrow window", () => {
     expect(localStorage.getItem(WELCOME_ANSWERED_KEY)).toBeNull()
     await settle()
     expect(screen.getByText("DASHBOARD")).toBeInTheDocument()
+  })
+})
+
+describe("PostSignInGate, opening again", () => {
+  it("offers the page once a provider is added after the key was left for later", async () => {
+    const user = userEvent.setup()
+    const gateway = await renderGate()
+    await user.click(await screen.findByRole("button", { name: "Continue" }))
+    await user.click(
+      await screen.findByRole("button", { name: "No, I'll bring my own keys" }),
+    )
+    await user.click(
+      await screen.findByRole("button", { name: "I'll do this later" }),
+    )
+    expect(await screen.findByText("DASHBOARD")).toBeInTheDocument()
+    await settle()
+    expect(screen.getByText("DASHBOARD")).toBeInTheDocument()
+
+    // Hosted providers adds one, with no reload of the shell.
+    gateway.addProvider()
+    await act(async () => {
+      await gateway.queryClient.invalidateQueries()
+    })
+
+    expect(
+      await screen.findByRole("heading", { name: FORK }),
+    ).toBeInTheDocument()
+  })
+
+  it("does not offer it again while nothing it was closed for has changed", async () => {
+    const user = userEvent.setup()
+    const gateway = await renderGate({ hosted: ["openai"] })
+    await user.click(
+      await screen.findByRole("button", { name: "I'll do this later" }),
+    )
+    expect(await screen.findByText("DASHBOARD")).toBeInTheDocument()
+
+    await act(async () => {
+      await gateway.queryClient.invalidateQueries()
+    })
+    await settle()
+
+    expect(screen.getByText("DASHBOARD")).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: FORK })).toBeNull()
+  })
+
+  it("marks the load as one that showed the first run", async () => {
+    expect(wasFirstRunShownThisLoad()).toBe(false)
+    await renderGate()
+    await screen.findByRole("heading", { name: WELCOME })
+
+    expect(wasFirstRunShownThisLoad()).toBe(true)
+  })
+})
+
+describe("PostSignInGate, a member on a phone who comes back", () => {
+  it("has no Back button where the joining step would not show", async () => {
+    setNarrowWindow(true)
+    localStorage.setItem(`otari.firstRequest.phone.seen.${WORKSPACE}`, "1")
+    await renderGate({ role: "member", operator: false })
+
+    await screen.findByText(/Welcome back/)
+
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull()
   })
 })

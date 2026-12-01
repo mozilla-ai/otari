@@ -146,22 +146,30 @@ function acceptAnyUser(keyId: string): Promise<unknown> {
   })
 }
 
+/** A setup key just minted, and whether the switch for coding tools failed. */
+export type MintedSetupKey = ActivationApiKey & { switchFailed: boolean }
+
 /**
  * Mints (or rotates) the workspace's setup key and lets it serve a coding
  * tool. Its plaintext is returned once, like `useCreateActivationKey`'s, and
- * never written into the query cache. A failed switch fails the whole call:
- * pressing again rotates the same row, so nothing is left behind.
+ * never written into the query cache. A failed switch does not discard the key:
+ * the secret was shown nowhere else, so it comes back with `switchFailed` and
+ * the caller retries the switch alone (`useAcceptAnyUser`).
  */
 export function useMintSetupKey() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async (workspaceId: string) => {
+    mutationFn: async (workspaceId: string): Promise<MintedSetupKey> => {
       const key = await apiFetch<ActivationApiKey>(
         `/workspaces/${encodeURIComponent(workspaceId)}/activation/key`,
         { method: "POST" },
       )
-      await acceptAnyUser(key.key_id)
-      return key
+      try {
+        await acceptAnyUser(key.key_id)
+        return { ...key, switchFailed: false }
+      } catch {
+        return { ...key, switchFailed: true }
+      }
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: [KEYS] })

@@ -2,6 +2,7 @@ import { useState } from "react"
 import { Button } from "@/design-system/actions/Button"
 import { Dialog, DialogSection } from "@/design-system/feedback/Dialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
+import { wasFirstRunShownThisLoad } from "@/features/firstRun/shownThisLoad"
 import {
   endpointHost,
   UPDATE_CHECK_DOC,
@@ -112,12 +113,16 @@ function useActivatedAtLoad(enabled: boolean): boolean {
  * week, because no answer is not a no.
  */
 export function UpdateCheckPrompt() {
+  // Read once, as the prompt mounts: the first run takes the shell away, and the
+  // shell's own latches are retaken when it returns. This load saw a first visit.
+  const [isFirstVisit] = useState(wasFirstRunShownThisLoad)
   const status = useOperatorUpdateCheck()
   const hadProviderAtLoad = useHadProviderAtLoad(status !== undefined)
   const canAsk =
     status !== undefined &&
     status.answered_by === null &&
     status.checkable &&
+    !isFirstVisit &&
     hadProviderAtLoad
   const activatedAtLoad = useActivatedAtLoad(canAsk)
   const answer = useAnswerUpdateCheck()

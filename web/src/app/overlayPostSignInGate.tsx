@@ -1,5 +1,5 @@
 import { useRouterState } from "@tanstack/react-router"
-import { type ReactNode, useState } from "react"
+import { type ReactNode, useEffect, useState } from "react"
 
 import { ConnectionStatus } from "@/app/ConnectionStatus"
 import { TelemetryIdentity } from "@/app/TelemetryIdentity"
@@ -7,6 +7,7 @@ import { FirstRunPage } from "@/features/firstRun/FirstRunPage"
 import { MemberPage } from "@/features/firstRun/MemberPage"
 import { type Journey, useFirstRunOffer } from "@/features/firstRun/offer"
 import type { FinishHow } from "@/features/firstRun/requestFlow"
+import { markFirstRunShown } from "@/features/firstRun/shownThisLoad"
 import { OWN_KEYS, writeWelcomeAnswer } from "@/features/welcome/welcomeAnswer"
 
 /**
@@ -108,35 +109,55 @@ export function PostSignInGate({ children }: { children: ReactNode }) {
   })
   const offer = useFirstRunOffer(pathname)
   // Held once it opens, so the page outlives the reads that opened it (a
-  // provider it adds ends the "no provider" offer), and never again once it
-  // has handed the dashboard back.
+  // provider it adds ends the "no provider" offer).
   const [page, setPage] = useState<{
-    state: "closed" | "open" | "finished"
-    journey?: Journey
-    workspaceId?: string
+    journey: Journey
+    workspaceId: string
     hasProvider: boolean
-  }>({ state: "closed", hasProvider: false })
+  } | null>(null)
+  // What was true when the page last handed the dashboard back for good. The
+  // page opens again only for a different reason: another workspace, or a
+  // provider that was not there (someone who left the provider key for later and
+  // then added one).
+  const [closed, setClosed] = useState<{
+    workspaceId: string
+    hasProvider: boolean
+  } | null>(null)
+  const isClosedForThis =
+    closed !== null &&
+    closed.workspaceId === offer.workspaceId &&
+    closed.hasProvider === offer.hasProvider
   if (
-    page.state === "closed" &&
+    page === null &&
     offer.isOffered &&
     offer.journey &&
-    offer.workspaceId
+    offer.workspaceId &&
+    !isClosedForThis
   ) {
     setPage({
-      state: "open",
       journey: offer.journey,
       workspaceId: offer.workspaceId,
       hasProvider: offer.hasProvider,
     })
   }
-  if (page.state !== "open" || !page.workspaceId) return <>{children}</>
+  const isOpen = page !== null
+  useEffect(() => {
+    if (isOpen) markFirstRunShown()
+  }, [isOpen])
+  if (page === null) return <>{children}</>
 
   const finish = (how?: FinishHow) => {
     // Finished for good, so no later visit from this browser opens the page
     // again. A phone that left for the session asks again in the next one, and
     // one that only stepped aside is offered the page again on Activity.
     if (how === undefined) writeWelcomeAnswer(new Date().toISOString())
-    setPage({ ...page, state: how === "aside" ? "closed" : "finished" })
+    if (how !== "aside") {
+      setClosed({
+        workspaceId: page.workspaceId,
+        hasProvider: offer.hasProvider,
+      })
+    }
+    setPage(null)
   }
   return (
     <>
@@ -150,7 +171,11 @@ export function PostSignInGate({ children }: { children: ReactNode }) {
           onFinish={finish}
           onOwnKeysLater={() => {
             writeWelcomeAnswer(OWN_KEYS)
-            setPage({ ...page, state: "finished" })
+            setClosed({
+              workspaceId: page.workspaceId,
+              hasProvider: offer.hasProvider,
+            })
+            setPage(null)
           }}
         />
       ) : (

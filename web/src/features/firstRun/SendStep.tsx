@@ -113,6 +113,7 @@ export function SendStep({
   failure,
   keyError,
   isMinting,
+  awaitsPress = false,
   isLeaving,
   onCopied,
   onMint,
@@ -131,6 +132,8 @@ export function SendStep({
   failure: SetupFailure | undefined
   keyError: unknown
   isMinting: boolean
+  /** The command waits for a press to make its key: a source this visit did not choose. */
+  awaitsPress?: boolean
   isLeaving: boolean
   onCopied: () => void
   onMint: () => void
@@ -140,10 +143,11 @@ export function SendStep({
 }) {
   const [isRevealed, setIsRevealed] = useState(false)
   const elapsed = useElapsedSeconds(copiedAt)
-  // The key minted on arrival failed (the error above the panel says why), so
-  // the panel's one action is making it again.
+  // No key yet because the one made on arrival failed (the error above the
+  // panel says why) or because this visit never made one: the panel's one
+  // action is making it.
   const retryMint =
-    commandKey.kind === "pending" && keyError && !isMinting ? (
+    commandKey.kind === "pending" && (keyError || awaitsPress) && !isMinting ? (
       <Button variant="primary" size="sm" onPress={onMint}>
         Create API key
       </Button>

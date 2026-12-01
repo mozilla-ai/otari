@@ -10,7 +10,12 @@
  * 3. onwards: the request flow every journey shares (`requestFlow.tsx`).
  *
  * A phone has no terminal, so it is asked to finish on a computer instead of
- * choosing a source. Every step resumes from the server on a reload.
+ * choosing a source. A reload resumes what the server and this browser know:
+ * the fork once a provider exists, and the request steps (the chosen source,
+ * the key already issued). The welcome, provider and approval screens are
+ * component state and start again at the welcome; a connect code still waiting
+ * shows again when the connect screen is reached. The welcome is skipped where
+ * the workspace's name is not the operator's to change.
  */
 
 import { useState } from "react"
@@ -24,7 +29,7 @@ import {
   useHostedModels,
 } from "@/shared/api/hostedProviders"
 import { useSettings, useUpdateSettings } from "@/shared/api/settings"
-import { useUpdateWorkspace } from "@/shared/api/workspaces"
+import { useUpdateWorkspace, useWorkspaces } from "@/shared/api/workspaces"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { ApproveStep } from "./ApproveStep"
@@ -64,6 +69,9 @@ const STAGE: Record<Step, Stage> = {
 }
 
 /** What the phone's Playground choice says about what it spends. */
+/** The name first boot gives the first workspace, which people are admitted to by name. */
+const DEFAULT_WORKSPACE_NAME = "Default workspace"
+
 const PLAYGROUND_LINE = "Chat with this gateway's models now."
 
 /** Where to go once the request has landed, by where it came from. */
@@ -132,6 +140,12 @@ export function FirstRunPage({
   const flow = useRequestFlow({ workspaceId, onFinish })
   const { selected } = useSelectedWorkspace()
   const [phase, setPhase] = useState<Phase>(hasProvider ? "flow" : "welcome")
+  // A workspace is renamed only where that cannot strand someone admitted by
+  // name: the organization's only workspace, or one not called the default.
+  const workspaces = useWorkspaces()
+  const asksName =
+    workspaces.data !== undefined &&
+    (workspaces.data.length <= 1 || selected?.name !== DEFAULT_WORKSPACE_NAME)
   const connect = usePlatformConnectFlow(() => setPhase("connected"))
   const renameWorkspace = useUpdateWorkspace()
   const createProvider = useCreateHostedProvider()
@@ -147,18 +161,23 @@ export function FirstRunPage({
   )
   const workspaceName = selected?.name
 
-  const isReady = flow.data !== undefined && flow.hadWorkingKey !== undefined
+  const isReady =
+    flow.data !== undefined &&
+    flow.hadWorkingKey !== undefined &&
+    (hasProvider || !workspaces.isPending)
 
+  const effectivePhase: Phase =
+    phase === "welcome" && !asksName ? "models" : phase
   const step: Step =
-    phase === "flow"
+    effectivePhase === "flow"
       ? flow.flowStep
-      : phase === "models"
+      : effectivePhase === "models"
         ? connect.state === "pending"
           ? "approve"
           : deployment.platform_connect
             ? "models"
             : "keys"
-        : phase
+        : effectivePhase
   const isShowing = isFlowShowing(flow, isReady)
   useRequestFlowEffects(flow, { step, isShowing })
   const { direction, markBack } = useStepDirection(step, isShowing)
@@ -166,11 +185,15 @@ export function FirstRunPage({
   // None from the fork on: the provider is in, which cannot be undone here.
   const back: Step | undefined =
     step === "models"
-      ? "welcome"
+      ? asksName
+        ? "welcome"
+        : undefined
       : step === "keys"
         ? deployment.platform_connect
           ? "models"
-          : "welcome"
+          : asksName
+            ? "welcome"
+            : undefined
         : step === "request"
           ? "source"
           : undefined
@@ -183,16 +206,18 @@ export function FirstRunPage({
   }
 
   const stages: Stage[] = [
-    "welcome",
+    ...(asksName ? (["welcome"] as const) : []),
     "models",
     // A phone has no fork: its next step is the last.
     ...(flow.isPhone ? [] : (["source"] as const)),
     "send",
   ]
 
-  // Held across the settings read and both writes, which a mutation's own
+  // Held across the settings read and the writes, which a mutation's own
   // pending state is not: a second press between them would add it twice.
   const [isAdding, setIsAdding] = useState(false)
+  const [addError, setAddError] = useState<unknown>(undefined)
+  const [turnedOnPricing, setTurnedOnPricing] = useState(false)
   const addOwnKey = async (key: {
     provider: string
     apiKey: string
@@ -200,8 +225,11 @@ export function FirstRunPage({
   }) => {
     if (isAdding) return
     setIsAdding(true)
+    setAddError(undefined)
     try {
       await addOwnKeyOnce(key)
+    } catch (error) {
+      setAddError(error)
     } finally {
       setIsAdding(false)
     }
@@ -214,21 +242,33 @@ export function FirstRunPage({
     // A model with no price is refused while `require_pricing` is on and
     // `default_pricing` is off, which is a fresh gateway's state. The switch
     // goes first because a provider's models are classed when it is added, and
-    // the providers page offers the same one as a tip before the first provider.
-    const current = (await settings.refetch()).data
-    if (
-      current?.require_pricing === true &&
-      current.default_pricing === false
-    ) {
-      await updateSettings.mutateAsync({ default_pricing: true })
+    // is put back if the provider is refused, so a failed add leaves the
+    // deployment as it was.
+    const read = await settings.refetch()
+    if (read.isError || read.data === undefined) {
+      throw read.error ?? new Error("The gateway's settings could not be read.")
     }
-    await createProvider.mutateAsync({
-      provider: key.provider,
-      api_key: key.apiKey,
-      ...(key.clientArgs ? { client_args: key.clientArgs } : {}),
-      serves_unlisted_models: false,
-      zero_data_retention: false,
-    })
+    const needsPricing =
+      read.data.require_pricing === true && read.data.default_pricing === false
+    if (needsPricing)
+      await updateSettings.mutateAsync({ default_pricing: true })
+    try {
+      await createProvider.mutateAsync({
+        provider: key.provider,
+        ...(key.apiKey ? { api_key: key.apiKey } : {}),
+        ...(key.clientArgs ? { client_args: key.clientArgs } : {}),
+        serves_unlisted_models: false,
+        zero_data_retention: false,
+      })
+    } catch (error) {
+      if (needsPricing) {
+        await updateSettings
+          .mutateAsync({ default_pricing: false })
+          .catch(() => undefined)
+      }
+      throw error
+    }
+    setTurnedOnPricing(needsPricing)
     setPhase("flow")
   }
 
@@ -269,7 +309,7 @@ export function FirstRunPage({
     ) : step === "keys" ? (
       <OwnKeyStep
         isPending={isAdding}
-        error={createProvider.error ?? updateSettings.error}
+        error={addError}
         onAdd={(key) => void addOwnKey(key).catch(() => undefined)}
         onLater={onOwnKeysLater}
       />
@@ -280,10 +320,18 @@ export function FirstRunPage({
         onContinue={() => setPhase("flow")}
       />
     ) : (
-      renderFlowStep(flow, step, {
-        next: ownerNextSteps(flow, workspaceName),
-        playgroundLine: PLAYGROUND_LINE,
-      })
+      <>
+        {renderFlowStep(flow, step, {
+          next: ownerNextSteps(flow, workspaceName),
+          playgroundLine: PLAYGROUND_LINE,
+        })}
+        {turnedOnPricing && step === "source" ? (
+          <p className="text-caption text-subtle w-full pt-6 text-center text-pretty md:w-[40rem]">
+            Default pricing is on for this gateway, so models without a price
+            are metered at public rates. You can turn it off in Settings.
+          </p>
+        ) : null}
+      </>
     )
 
   return (

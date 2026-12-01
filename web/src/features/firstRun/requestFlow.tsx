@@ -117,6 +117,9 @@ export function useRequestFlow({
     readSource(workspaceId),
   )
   const source = fixedSource ?? storedSource
+  // Whether this visit chose the source, which is what lets the page make a key
+  // on arrival; a source restored from storage waits for a press (#3000).
+  const [choseHere, setChoseHere] = useState(false)
   const [language, setLanguage] = useState<CodeLanguage>("curl")
   const [copiedAt, setCopiedAt] = useState<number | undefined>(undefined)
 
@@ -223,6 +226,7 @@ export function useRequestFlow({
   const chooseSource = (next: RequestSource | undefined) => {
     writeSource(workspaceId, next)
     setStoredSource(next)
+    setChoseHere(next !== undefined)
     setCopiedAt(undefined)
   }
 
@@ -262,13 +266,18 @@ export function useRequestFlow({
     hadWorkingKey,
     holdsKey,
     commandKey,
+    /** A restored source never makes a key by itself; the person presses for it. */
+    awaitsPress:
+      flowStep === "request" && commandKey.kind === "pending" && !choseHere,
     flowStep,
     ended,
     wasShown,
     leave,
     finishAt,
+    choseHere,
     isListening,
     setIsListening,
+    finish: onFinish,
   }
 }
 
@@ -292,6 +301,7 @@ export function useRequestFlowEffects(
     workingSuffix,
     source,
     issuedKey,
+    choseHere,
     ended,
     wasShown,
   } = flow
@@ -328,6 +338,7 @@ export function useRequestFlowEffects(
   const needsKey =
     isShowing &&
     step === "request" &&
+    choseHere &&
     !mint.data &&
     workingSuffix === undefined &&
     // An issued key being switched over is not missing.
@@ -338,22 +349,48 @@ export function useRequestFlowEffects(
     mint.mutate(workspaceId)
   }, [needsKey, mint, workspaceId])
   // A setup key an earlier visit minted may predate the switch a coding tool
-  // needs; making it again is harmless.
+  // needs, and one minted now may have lost it; making it again is harmless.
   const switchedIssued = useRef(false)
+  const toSwitch = mint.data
+    ? mint.data.switchFailed
+      ? mint.data.key_id
+      : undefined
+    : issuedKey?.key_id
   useEffect(() => {
     if (
       step !== "request" ||
       source !== "agent" ||
-      mint.data ||
-      !issuedKey ||
+      !toSwitch ||
       switchedIssued.current
     ) {
       return
     }
     switchedIssued.current = true
-    acceptAnyUser.mutate(issuedKey.key_id)
-  }, [step, source, mint.data, issuedKey, acceptAnyUser])
+    acceptAnyUser.mutate(toSwitch)
+  }, [step, source, toSwitch, acceptAnyUser])
+
+  // Nothing to show: the workspace served a request before this page showed a
+  // step, or its reads never settled. The dashboard is handed back rather than
+  // leaving the mark alone on a blank page.
+  const finishRef = useRef(flow.finish)
+  useEffect(() => {
+    finishRef.current = flow.finish
+  })
+  const isStuck = !isShowing
+  const alreadyDone = isActivated && !wasShown.current
+  useEffect(() => {
+    if (alreadyDone) {
+      finishRef.current()
+      return
+    }
+    if (!isStuck) return
+    const timer = setTimeout(() => finishRef.current("later"), STUCK_MS)
+    return () => clearTimeout(timer)
+  }, [alreadyDone, isStuck])
 }
+
+/** How long a page may have nothing to show before the dashboard comes back. */
+const STUCK_MS = 15_000
 
 /** Whether the page is up: ready, and not opening on a request it never saw. */
 export function isFlowShowing(flow: RequestFlow, isReady: boolean): boolean {
@@ -440,6 +477,7 @@ export function renderFlowStep(
           failure={failure}
           keyError={flow.mint.error ?? flow.acceptAnyUser.error}
           isMinting={flow.mint.isPending}
+          awaitsPress={flow.awaitsPress}
           isLeaving={flow.dismiss.isPending}
           onCopied={() => flow.setCopiedAt(Date.now())}
           onMint={() => flow.mint.mutate(workspaceId)}
@@ -461,6 +499,7 @@ export function renderFlowStep(
         failure={failure}
         keyError={flow.mint.error ?? flow.acceptAnyUser.error}
         isMinting={flow.mint.isPending}
+        awaitsPress={flow.awaitsPress}
         isLeaving={flow.dismiss.isPending}
         onCopied={() => flow.setCopiedAt(Date.now())}
         onMint={() => flow.mint.mutate(workspaceId)}

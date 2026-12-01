@@ -483,3 +483,177 @@ describe("the fork and the send step", () => {
     expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled()
   })
 })
+
+describe("a provider that needs no API key", () => {
+  it("is added without an empty api_key in the request", async () => {
+    const user = userEvent.setup()
+    const gateway = await renderPage({ requiresApiKey: false })
+    await toOwnKey(user)
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add provider" }),
+    )
+    await screen.findByRole("heading", { name: "What will you use Otari for?" })
+
+    expect(gateway.bodies["POST /hosted-providers"]).not.toHaveProperty(
+      "api_key",
+    )
+  })
+})
+
+describe("default pricing during the first add", () => {
+  const fresh = { require_pricing: true, default_pricing: false }
+
+  it("puts the switch back when the provider is refused", async () => {
+    const user = userEvent.setup()
+    const gateway = await renderPage({
+      settings: fresh,
+      createProviderStatus: 422,
+    })
+    await toOwnKey(user)
+    await user.type(screen.getByLabelText("API key"), "local-key")
+    await user.click(screen.getByRole("button", { name: "Add provider" }))
+
+    expect(await screen.findByText(/Refused/)).toBeInTheDocument()
+    const patches = gateway.calls.filter((call) => call === "PATCH /settings")
+    expect(patches).toHaveLength(2)
+    expect(gateway.bodies["PATCH /settings"]).toEqual({
+      default_pricing: false,
+    })
+  })
+
+  it("stops with the error, and changes nothing, when the settings cannot be read", async () => {
+    const user = userEvent.setup()
+    const gateway = await renderPage({ settingsStatus: 500 })
+    await toOwnKey(user)
+    await user.type(screen.getByLabelText("API key"), "local-key")
+    await user.click(screen.getByRole("button", { name: "Add provider" }))
+
+    expect(await screen.findByText(/Down/)).toBeInTheDocument()
+    expect(gateway.calls).not.toContain("PATCH /settings")
+    expect(gateway.calls).not.toContain("POST /hosted-providers")
+  })
+
+  it("says on the next screen that it turned the switch on", async () => {
+    const user = userEvent.setup()
+    await renderPage({ settings: fresh })
+    await toOwnKey(user)
+    await user.type(screen.getByLabelText("API key"), "local-key")
+    await user.click(screen.getByRole("button", { name: "Add provider" }))
+    await screen.findByRole("heading", { name: "What will you use Otari for?" })
+
+    expect(screen.getByText(/Default pricing is on/)).toBeInTheDocument()
+  })
+})
+
+describe("the workspace rename", () => {
+  it("is not asked when the organization has several workspaces and this one carries the default name", async () => {
+    const gateway = await renderPage({
+      workspaces: [
+        { id: WORKSPACE, name: "Default workspace" },
+        { id: "55555555-5555-5555-5555-555555555555", name: "Other" },
+      ],
+    })
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "200 open-weight models. One key.",
+      }),
+    ).toBeInTheDocument()
+    expect(screen.queryByLabelText("Workspace name")).toBeNull()
+    expect(posts(gateway)).toEqual([])
+  })
+})
+
+describe("the key on the request step", () => {
+  const issued = {
+    key_id: "88888888-8888-8888-8888-888888888888",
+    key_prefix: "gw-first-r",
+    key_suffix: "-key",
+    key_name: "Setup guide",
+    created_at: "2026-01-01T00:00:00+00:00",
+  }
+
+  it("keeps the minted key when switching it to any user fails, and says so", async () => {
+    const user = userEvent.setup()
+    const gateway = await renderPage(
+      { hosted: ["openai"], keySwitchStatus: 500 },
+      { hasProvider: true },
+    )
+    await user.click(await screen.findByText("Use Otari in my product"))
+
+    const command = await screen.findByRole("region", { name: "Command" })
+    await waitFor(() =>
+      expect(command).toHaveTextContent("export OTARI_API_KEY='gw-first-r"),
+    )
+    expect(gateway.calls).toContain(
+      `POST /workspaces/${WORKSPACE}/activation/key`,
+    )
+  })
+
+  it("does not mint a key because a later visit opened on the request step", async () => {
+    localStorage.setItem(`otari.firstRequest.source.${WORKSPACE}`, "code")
+    const gateway = await renderPage(
+      { hosted: ["openai"] },
+      { hasProvider: true },
+    )
+
+    expect(
+      await screen.findByRole("button", { name: "Create API key" }),
+    ).toBeInTheDocument()
+    expect(gateway.calls).not.toContain(
+      `POST /workspaces/${WORKSPACE}/activation/key`,
+    )
+  })
+
+  it("mints it when this visit chose the source", async () => {
+    const user = userEvent.setup()
+    const gateway = await renderPage(
+      { hosted: ["openai"] },
+      { hasProvider: true },
+    )
+    await user.click(await screen.findByText("Use Otari in my product"))
+
+    await waitFor(() =>
+      expect(gateway.calls).toContain(
+        `POST /workspaces/${WORKSPACE}/activation/key`,
+      ),
+    )
+  })
+
+  it("hands the dashboard back when the workspace was already activated before a step showed", async () => {
+    const gateway = await renderPage(
+      {
+        hosted: ["openai"],
+        activation: {
+          status: "activated",
+          experience_eligible: false,
+          dismissed: false,
+          issued_key: issued,
+          latest_attempt: null,
+          activation_attempt: {
+            occurred_at: new Date().toISOString(),
+            request_id: "r1",
+            status: "success",
+            model: "openai/gpt-4o-mini",
+            latency_ms: 120,
+            cost_usd: null,
+          },
+        } as never,
+      },
+      { hasProvider: true },
+    )
+
+    await waitFor(() => expect(gateway.onFinish).toHaveBeenCalled())
+  })
+
+  it("opens the keys page in a new tab, leaving this page where it is", async () => {
+    const user = userEvent.setup()
+    await renderPage({ hosted: ["openai"] }, { hasProvider: true })
+    await user.click(await screen.findByText("Use Otari in my coding agent"))
+
+    const link = await screen.findByRole("link", { name: "API keys" })
+
+    expect(link).toHaveAttribute("target", "_blank")
+  })
+})

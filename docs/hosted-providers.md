@@ -217,7 +217,10 @@ no provider. A gateway that has a provider and no first request opens it at the
 first request in any browser, until it is finished or skipped, which is per
 workspace. Choosing **I'll do this later** on the provider key screen leaves
 the gateway with no provider, and Activity shows how to add one; adding one there
-opens the first request. The welcome and the provider screens are not shown
+opens the first request, in the same visit. Adding a provider from the first-run
+page turns `default_pricing` on when pricing is required and nothing sets it,
+says so on the next screen, and puts the setting back if the provider is
+refused. The welcome and the provider screens are not shown
 where the gateway cannot encrypt a provider key, and where `platform_url` is
 empty the offer to connect otari.ai is left out. Owners and admins who are not
 the operator, and members, get the first request alone; see

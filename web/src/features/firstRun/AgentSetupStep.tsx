@@ -1,4 +1,3 @@
-import { Link } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import type { ModelObject } from "@/client"
 import { Button } from "@/design-system/actions/Button"
@@ -8,6 +7,7 @@ import {
 } from "@/design-system/actions/CopyField"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import type { SetupFailure } from "@/features/onboarding/setupFailureCopy"
+import { routeHref } from "@/shared/helpers/appLocation"
 import { SNIPPET_MODEL_PLACEHOLDER } from "@/shared/helpers/requestSnippets"
 import { usePrefersReducedMotion } from "@/shared/hooks/usePrefersReducedMotion"
 import {
@@ -53,6 +53,7 @@ export function AgentSetupStep({
   failure,
   keyError,
   isMinting,
+  awaitsPress = false,
   isLeaving,
   onCopied,
   onMint,
@@ -68,6 +69,7 @@ export function AgentSetupStep({
   failure: SetupFailure | undefined
   keyError: unknown
   isMinting: boolean
+  awaitsPress?: boolean
   isLeaving: boolean
   /** A block was copied, with the tool its tab names. */
   onCopied: (tool: ToolTab) => void
@@ -135,12 +137,14 @@ export function AgentSetupStep({
       Shown once, so copy it now. It can call models, search the web, fetch
       pages and run code. To turn any of these off for this key, or to create
       more keys, go to the{" "}
-      <Link
-        to="/keys"
+      <a
+        href={routeHref("/keys")}
+        target="_blank"
+        rel="noreferrer"
         className="text-link hover:text-link-hover font-semibold underline underline-offset-2"
       >
         API keys
-      </Link>{" "}
+      </a>{" "}
       page.
     </p>
   )
@@ -188,7 +192,9 @@ export function AgentSetupStep({
               />
               {keyNote}
             </div>
-          ) : commandKey.kind === "working" ? null : keyError && !isMinting ? (
+          ) : commandKey.kind === "working" ? null : (keyError ||
+              awaitsPress) &&
+            !isMinting ? (
             <div className="flex flex-col items-start gap-2">
               <span className="text-caption">Your API key</span>
               <Button variant="primary" onPress={onMint}>
