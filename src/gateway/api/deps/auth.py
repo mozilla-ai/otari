@@ -16,6 +16,7 @@ from gateway.api.deps._base import (
     UnitOfWorkDep,
     get_config,
     get_container,
+    get_unit_of_work,
 )
 from gateway.api.deps._deployment_access import deployment_administration_access
 from gateway.api.key_scopes import UndeclaredKeyScope, declared_key_scope
@@ -43,6 +44,7 @@ from gateway.repositories.api_keys import ApiKeyRepository, FederationRuleReposi
 from gateway.repositories.identity import (
     BlockedEmailRepository,
     DashboardSessionRepository,
+    IdentityRepositories,
     PersonalAccessTokenRepository,
 )
 from gateway.repositories.tenancy import OrganizationMemberRepository, UserRepository
@@ -210,7 +212,7 @@ async def _admit_api_key(db: AsyncSession, api_key: APIKey) -> APIKey:
         record_auth_failure(reason)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
     try:
-        owner_blocked = await KeyOwnerBlocklist(UserRepository(db), BlockedEmailRepository(db)).blocks(api_key.user_id)
+        owner_blocked = await build_key_owner_blocklist(get_unit_of_work(db)).blocks(api_key.user_id)
     except DATABASE_ERRORS as exc:
         raise _authentication_unavailable("db_error") from exc
     if owner_blocked:
@@ -450,6 +452,11 @@ def _presented_access_token(request: Request) -> str | None:
     else:
         return None
     return token if token.startswith((PERSONAL_ACCESS_TOKEN_PREFIX, MCP_ACCESS_TOKEN_PREFIX)) else None
+
+
+def build_key_owner_blocklist(uow: UnitOfWork) -> KeyOwnerBlocklist:
+    """Build the check that refuses a key whose owner the email blocklist matches."""
+    return KeyOwnerBlocklist(uow, IdentityRepositories.on(uow))
 
 
 def build_personal_access_token_service(uow: UnitOfWork) -> PersonalAccessTokenService:

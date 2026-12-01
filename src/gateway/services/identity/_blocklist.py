@@ -5,8 +5,7 @@ from collections.abc import Collection
 
 from gateway.core.email_domains import blocklist_keys
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.repositories.identity import BlockedEmailRepository
-from gateway.repositories.tenancy import UserRepository
+from gateway.repositories.identity import BlockedEmailRepository, IdentityRepositories
 
 
 class EmailBlocklist:
@@ -49,13 +48,14 @@ def _account_id_of(owner_id: str | None) -> uuid.UUID | None:
 class KeyOwnerBlocklist:
     """Answers whether the email blocklist matches the account that owns an API key.
 
-    Asked on every request a key authenticates, so it reads on whatever session its repositories
-    hold, without a block or the blocklist lock: a block committing meanwhile stops the next request.
+    Asked on every request a key authenticates, so it reads without the blocklist lock: a block
+    committing meanwhile stops the next request.
     """
 
-    def __init__(self, users: UserRepository, blocked_emails: BlockedEmailRepository) -> None:
-        self._users = users
-        self._blocked_emails = blocked_emails
+    def __init__(self, uow: UnitOfWork, repositories: IdentityRepositories) -> None:
+        self._uow = uow
+        self._users = repositories.users
+        self._blocked_emails = repositories.blocked_emails
 
     async def blocks(self, owner_id: str | None) -> bool:
         """Whether the blocklist matches the address of the identity ``owner_id`` names.
@@ -65,7 +65,8 @@ class KeyOwnerBlocklist:
         account_id = _account_id_of(owner_id)
         if account_id is None:
             return False
-        email = await self._users.email_of(account_id)
-        if not email:
-            return False
-        return bool(await self._blocked_emails.patterns_among(blocklist_keys(email)))
+        async with self._uow:
+            email = await self._users.email_of(account_id)
+            if not email:
+                return False
+            return bool(await self._blocked_emails.patterns_among(blocklist_keys(email)))

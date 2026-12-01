@@ -11,8 +11,7 @@ from sqlmodel import SQLModel
 import gateway.models  # noqa: F401  (registers every table on the metadata)
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.tenancy import User
-from gateway.repositories.identity import BlockedEmailRepository
-from gateway.repositories.tenancy import UserRepository
+from gateway.repositories.identity import BlockedEmailRepository, IdentityRepositories
 from gateway.services.identity import EmailBlocklist, KeyOwnerBlocklist
 
 pytestmark = pytest.mark.asyncio
@@ -78,7 +77,8 @@ async def test_a_key_owner_is_matched_by_the_address_of_the_identity_it_names(se
     session.add_all([blocked, unrelated, no_address])
     await session.flush()
     await BlockedEmailRepository(session).add(pattern="spam.example", reason=None, created_by_user_id=uuid.uuid4())
-    owners = KeyOwnerBlocklist(UserRepository(session), BlockedEmailRepository(session))
+    uow = UnitOfWork(session)
+    owners = KeyOwnerBlocklist(uow, IdentityRepositories.on(uow))
 
     assert await owners.blocks(str(blocked.id)) is True
     assert await owners.blocks(str(unrelated.id)) is False
@@ -87,7 +87,8 @@ async def test_a_key_owner_is_matched_by_the_address_of_the_identity_it_names(se
 
 async def test_a_key_owner_that_names_no_identity_is_never_matched(session: AsyncSession) -> None:
     await BlockedEmailRepository(session).add(pattern="spam.example", reason=None, created_by_user_id=uuid.uuid4())
-    owners = KeyOwnerBlocklist(UserRepository(session), BlockedEmailRepository(session))
+    uow = UnitOfWork(session)
+    owners = KeyOwnerBlocklist(uow, IdentityRepositories.on(uow))
 
     assert await owners.blocks("a-service-user") is False
     assert await owners.blocks(str(uuid.uuid4())) is False
