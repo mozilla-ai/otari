@@ -35,6 +35,7 @@ from northrouter_billing.routes import (
     ProgramRequest,
     _aware,
     billing_router,
+    expire_lot,
     get_account,
     get_my_account,
     grant_funds,
@@ -426,14 +427,19 @@ async def test_charge_drains_earliest_expiry_then_general_and_never_overspends_l
 
 
 @pytest.mark.asyncio
-async def test_holds_count_unexpired_free_lots_as_available(db: AsyncSession) -> None:
+async def test_free_lots_do_not_count_toward_holds(db: AsyncSession) -> None:
+    """A hold's charge (billed=None) can never draw a lot, so lots never fund a hold."""
     org_id, org = await _org(db)
     await _lot(db, org, "1.25")
-    await NorthRouterBillingAdapter(db).require_unheld_funds(organization_id=org_id)
+    with pytest.raises(InsufficientFundsError):
+        await NorthRouterBillingAdapter(db).require_unheld_funds(organization_id=org_id)
+    with pytest.raises(InsufficientFundsError):
+        await NorthRouterBillingAdapter(db).hold(organization_id=org_id, amount=Decimal("1"))
 
 
 @pytest.mark.asyncio
-async def test_apply_due_credit_disabled_and_grants_two_oldest_months(db: AsyncSession) -> None:
+async def test_apply_due_credit_grants_current_month_only(db: AsyncSession) -> None:
+    """Backfilling expired months would mint dead lots and refuse the org's requests."""
     org_id, org = await _org(db)
     current_period = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     enrolled_year, enrolled_month = current_period.year, current_period.month
@@ -442,33 +448,33 @@ async def test_apply_due_credit_disabled_and_grants_two_oldest_months(db: AsyncS
         if enrolled_month == 0:
             enrolled_year -= 1
             enrolled_month = 12
-    enrolled = current_period.replace(year=enrolled_year, month=enrolled_month)
     org.program = "free_tier"
-    org.program_enrolled_at = enrolled
+    org.program_enrolled_at = current_period.replace(year=enrolled_year, month=enrolled_month)
     adapter = NorthRouterBillingAdapter(db, _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5"))
     await adapter.apply_due_credit(organization_id=org_id)
     lots = list(await db.scalars(select(NrCreditLot).where(NrCreditLot.org_id == org.id)))
-    assert len(lots) == 2
-    periods = sorted(lot.source_ref.rsplit(":", 1)[-1] for lot in lots if lot.source_ref is not None)
-    assert periods[0] == enrolled.strftime("%Y-%m")
-
+    assert len(lots) == 1
+    # The ref keys on the OTARI org id — the only id any route returns — so a
+    # scheduled web-service push can build the same ref and dedupe against it.
+    assert lots[0].source_ref == f"free:{org_id}:{current_period:%Y-%m}"
+    assert lots[0].expires_at is not None
     await adapter.apply_due_credit(organization_id=org_id)
-    lots = list(await db.scalars(select(NrCreditLot).where(NrCreditLot.org_id == org.id)))
-    assert len(lots) == 4
-    periods = sorted(lot.source_ref.rsplit(":", 1)[-1] for lot in lots if lot.source_ref is not None)
-    assert periods[-1] == current_period.strftime("%Y-%m")
+    assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == org.id)) == 1
 
-    for lot in lots:
-        assert lot.source_ref is not None and lot.expires_at is not None
-        year, month = (int(value) for value in lot.source_ref.rsplit(":", 1)[-1].split("-"))
-        next_month = (year + (month == 12), 1 if month == 12 else month + 1)
-        assert lot.expires_at.replace(tzinfo=UTC) == datetime(next_month[0], next_month[1], 1, tzinfo=UTC)
-    await adapter.apply_due_credit(organization_id=org_id)
-    assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == org.id)) == 4
+    # Debt blocks the next allotment until it is settled.
+    debt_id, debt = await _org(db)
+    debt.program = "free_tier"
+    debt.program_enrolled_at = current_period
+    await post_ledger(db, org_id=debt.id, entry_type="consume", amount=Decimal("1"), ref="overshoot")
+    await NorthRouterBillingAdapter(db, _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5")).apply_due_credit(
+        organization_id=debt_id
+    )
+    assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == debt.id)) == 0
 
+    # Disabled by default.
     disabled_id, disabled = await _org(db)
     disabled.program = "free_tier"
-    disabled.program_enrolled_at = enrolled
+    disabled.program_enrolled_at = current_period
     await NorthRouterBillingAdapter(db, _settings()).apply_due_credit(organization_id=disabled_id)
     assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == disabled.id)) == 0
 
@@ -629,7 +635,7 @@ async def test_lazy_allotment_and_scheduled_push_never_double_fund_one_period(db
     adapter = NorthRouterBillingAdapter(db, _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5"))
     await adapter.apply_due_credit(organization_id=org_id)
     period = now.strftime("%Y-%m")
-    period_ref = f"free:{org.id}:{period}"
+    period_ref = f"free:{org_id}:{period}"
     assert (await db.scalar(select(func.count()).select_from(NrCreditLot))) == 1
 
     response = await grant_funds(
@@ -655,3 +661,38 @@ async def test_lazy_allotment_and_scheduled_push_never_double_fund_one_period(db
         )
     )
     assert len(scoped_grants) == 1
+
+
+@pytest.mark.asyncio
+async def test_expire_lot_claws_back_and_records_writeoff(db: AsyncSession) -> None:
+    """Mistaken or abused free credit has a revocation path, and it stays reconcilable."""
+    org_id, _org_row = await _org(db)
+    await _rule(db)
+    response = await grant_funds(
+        org_id,
+        GrantRequest(amount="5", idempotency_key="claw", reason="Milestone", scope="free_tier"),
+        db,
+        "service",
+        _settings(),
+    )
+    lot_id = uuid.UUID(response["lot_id"])
+    result = await expire_lot(org_id, lot_id, db, "service", _settings())
+    assert result["written_off"] == "5.000000" and result["remaining"] == "0.000000"
+    entry = await db.scalar(select(NrLedgerEntry).where(NrLedgerEntry.type == "expire"))
+    assert entry is not None and entry.scope == "free_tier" and entry.ref == f"expire:{lot_id}"
+
+    replay = await expire_lot(org_id, lot_id, db, "service", _settings())
+    assert replay["written_off"] == "0.000000"
+    assert await db.scalar(select(func.count()).select_from(NrLedgerEntry).where(NrLedgerEntry.type == "expire")) == 1
+
+    adapter = NorthRouterBillingAdapter(db, _settings())
+    with pytest.raises(InsufficientFundsError):
+        await adapter.require_funds_on_deposit(
+            organization_id=org_id,
+            billed=BilledModel(provider="google", model="google/gemma-4-12b", open_weights=True),
+            tools=frozenset(),
+            actor_user_id=None,
+        )
+    with pytest.raises(HTTPException) as raised:
+        await expire_lot(org_id, uuid.uuid4(), db, "service", _settings())
+    assert raised.value.status_code == 404

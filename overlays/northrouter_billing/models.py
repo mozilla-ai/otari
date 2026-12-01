@@ -24,7 +24,7 @@ from sqlalchemy.types import TypeDecorator
 MONEY_SCALE = Decimal("0.000001")
 # The largest magnitude ``Numeric(18, 6)`` holds.
 MONEY_MAX = Decimal("999999999999.999999")
-LEDGER_TYPES = ("grant", "consume", "hold", "release", "refund")
+LEDGER_TYPES = ("grant", "consume", "hold", "release", "refund", "expire")
 PAID_IN_TYPES = ("grant", "refund")
 ORG_STATUSES = ("active", "suspended")
 MODEL_CATEGORIES = ("text", "vision", "embedding", "audio", "other")

@@ -275,7 +275,15 @@ class NorthRouterBillingAdapter(BillingPort):
         return org
 
     async def apply_due_credit(self, *, organization_id: uuid.UUID) -> None:
-        """Grant up to two oldest missing monthly lots for an enrolled organization."""
+        """Grant the current month's allotment to an enrolled organization that holds no credit.
+
+        Only the CURRENT month is ever granted: months whose expiry has passed would
+        land as dead lots (refused by the gate, misleading ledger rows, and a refused
+        request per two months of catch-up). The source ref keys on the Otari
+        organization id — the only id any route returns — so a scheduled web-service
+        push for the same month dedupes against this lazy hook. The common path (this
+        month already granted) answers without taking the org write lock.
+        """
         amount = self.settings.monthly_free_credit_usd
         if amount <= 0:
             return
@@ -283,66 +291,69 @@ class NorthRouterBillingAdapter(BillingPort):
         org = await self._find(organization_id)
         if org is None or org.program != "free_tier":
             return
+        now = datetime.now(UTC)
+        source_ref = f"free:{organization_id}:{now:%Y-%m}"
+
+        async def _granted_this_month() -> bool:
+            return (
+                await session.scalar(
+                    select(NrCreditLot.id)
+                    .where(
+                        NrCreditLot.org_id == org.id,
+                        NrCreditLot.source_ref == source_ref,
+                    )
+                    .limit(1)
+                )
+                is not None
+            )
+
+        async def _holds_credit() -> bool:
+            return _money(org.balance) > 0 or await lot_balance(session, org.id, now) > 0
+
+        if await _granted_this_month() or await _holds_credit():
+            return
+        if _money(org.balance) < 0:
+            # Debt must be settled before more free credit flows; a negative balance
+            # means the last allotment was overshot and free-riding into the next one
+            # is exactly the abuse the floor exists to stop.
+            return
 
         await lock_org(session, org.id)
         await session.refresh(org)
-        if org.program != "free_tier":
-            # A concurrent unenrollment landed while this call waited on the lock.
+        if org.program != "free_tier" or _money(org.balance) != 0:
+            # A concurrent enrollment change or funding landed while waiting on the lock.
             return
-        now = datetime.now(UTC)
-        if _money(org.balance) > 0 or await lot_balance(session, org.id, now) > 0:
+        if await _holds_credit() or await _granted_this_month():
             return
 
-        enrolled = _utc(org.program_enrolled_at or org.created_at)
-        period = (enrolled.year, enrolled.month)
-        current = (now.year, now.month)
-        existing_refs = set(
-            await session.scalars(
-                select(NrCreditLot.source_ref).where(
-                    NrCreditLot.org_id == org.id,
-                    NrCreditLot.source_ref.like(f"free:{org.id}:%"),
-                )
-            )
+        expires_at = datetime(now.year + (now.month == 12), 1 if now.month == 12 else now.month + 1, 1, tzinfo=UTC)
+        lot_id = uuid.uuid4()
+        inserted = await insert_if_absent(
+            session,
+            NrCreditLot,
+            {
+                "id": lot_id,
+                "org_id": org.id,
+                "scope": org.program,
+                "amount": amount,
+                "remaining": amount,
+                "expires_at": expires_at,
+                "source_ref": source_ref,
+                "created_at": now,
+            },
+            ["org_id", "source_ref"],
+            conflict_where=NrCreditLot.source_ref.is_not(None),
         )
-        due: list[tuple[int, int]] = []
-        while period <= current and len(due) < 2:
-            year, month = period
-            source_ref = f"free:{org.id}:{year:04d}-{month:02d}"
-            if source_ref not in existing_refs:
-                due.append(period)
-            period = (year + (month == 12), 1 if month == 12 else month + 1)
-
-        for year, month in due:
-            following = (year + (month == 12), 1 if month == 12 else month + 1)
-            expires_at = datetime(following[0], following[1], 1, tzinfo=UTC)
-            source_ref = f"free:{org.id}:{year:04d}-{month:02d}"
-            lot_id = uuid.uuid4()
-            inserted = await insert_if_absent(
+        if inserted:
+            await post_ledger(
                 session,
-                NrCreditLot,
-                {
-                    "id": lot_id,
-                    "org_id": org.id,
-                    "scope": org.program,
-                    "amount": amount,
-                    "remaining": amount,
-                    "expires_at": expires_at,
-                    "source_ref": source_ref,
-                    "created_at": now,
-                },
-                ["org_id", "source_ref"],
-                conflict_where=NrCreditLot.source_ref.is_not(None),
+                org_id=org.id,
+                entry_type="grant",
+                amount=amount,
+                ref=f"grant:lot:{lot_id}",
+                description="Monthly free-tier credit",
+                scope=org.program,
             )
-            if inserted:
-                await post_ledger(
-                    session,
-                    org_id=org.id,
-                    entry_type="grant",
-                    amount=amount,
-                    ref=f"grant:lot:{lot_id}",
-                    description="Monthly free-tier credit",
-                    scope=org.program,
-                )
 
     async def require_funds_on_deposit(
         self,
@@ -398,10 +409,11 @@ class NorthRouterBillingAdapter(BillingPort):
         org = await self._find(organization_id)
         if org is None:
             raise NorthRouterInsufficientFundsError(_ZERO)
-        now = datetime.now(UTC)
-        available = _money(
-            org.balance + await lot_balance(session, org.id, now) - await held_amount(session, org.id, now)
-        )
+        # Holds serve only the pass-through endpoints, whose charge carries no billed
+        # model and therefore never draws a lot; counting free credit here would let a
+        # free-only org pass a hold its charge cannot pay, driving the paid balance
+        # negative. Available for holds is the general balance, as before lots existed.
+        available = _money(org.balance - await held_amount(session, org.id, datetime.now(UTC)))
         if org.status != "active":
             raise NorthRouterInsufficientFundsError(available, _SUSPENDED_MESSAGE)
         if not _has_minimum_available(available, self.settings):
@@ -419,9 +431,9 @@ class NorthRouterBillingAdapter(BillingPort):
         await lock_org(session, org.id)
         await session.refresh(org)
         now = datetime.now(UTC)
-        available = _money(
-            org.balance + await lot_balance(session, org.id, now) - await held_amount(session, org.id, now)
-        )
+        # See require_unheld_funds: a hold's charge never draws a lot, so lots never
+        # count toward what a hold may claim.
+        available = _money(org.balance - await held_amount(session, org.id, now))
         if org.status != "active":
             raise NorthRouterInsufficientFundsError(available, _SUSPENDED_MESSAGE)
         if available < amount:

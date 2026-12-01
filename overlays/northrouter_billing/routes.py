@@ -597,6 +597,48 @@ async def delete_model_rule(
     return {"deleted": True}
 
 
+@billing_router.post("/orgs/{organization_id}/lots/{lot_id}/expire")
+async def expire_lot(
+    organization_id: uuid.UUID,
+    lot_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _principal: Annotated[str, Depends(require_billing_service)],
+    settings: SettingsDep,
+) -> dict[str, Any]:
+    """Write off a credit lot's remaining balance: clawback of a mistaken or abused grant.
+
+    The write-off lands as a scoped ``expire`` ledger entry (idempotent per lot), so
+    scoped grants minus scoped spending still reconcile. Replays on an already-expired
+    lot report zero written off and write nothing new.
+    """
+    org = await db.scalar(select(NrOrg).where(NrOrg.otari_org_id == organization_id))
+    if org is None:
+        raise OrganizationNotFoundError(organization_id)
+    await lock_org(db, org.id)
+    lot = await db.get(NrCreditLot, lot_id, populate_existing=True)
+    if lot is None or lot.org_id != org.id:
+        raise HTTPException(status_code=404, detail="credit lot not found")
+    written_off = _money(lot.remaining)
+    if written_off > 0:
+        lot.remaining = _money(0)
+        await post_ledger(
+            db,
+            org_id=org.id,
+            entry_type="expire",
+            amount=written_off,
+            ref=f"expire:{lot.id}",
+            description="Free credit expired or clawed back",
+            scope=lot.scope,
+        )
+    await db.commit()
+    return {
+        "lot_id": str(lot.id),
+        "scope": lot.scope,
+        "written_off": str(written_off),
+        "remaining": str(_money(lot.remaining)),
+    }
+
+
 @billing_router.put("/orgs/{organization_id}/program")
 async def set_organization_program(
     organization_id: uuid.UUID,
@@ -912,9 +954,12 @@ async def get_ledger(
             "amount": str(entry.amount),
             "description": entry.description,
             "created_at": _utc(entry.created_at).isoformat(),
+            # Scope is customer-facing: without it, free-tier grants look like they
+            # never touched a balance and one charge split across lots reads as
+            # several unexplained spends.
+            "scope": entry.scope,
         }
         if reader.internal:
             row["ref"] = entry.ref
-            row["scope"] = entry.scope
         data.append(row)
     return {"data": data, "next_cursor": _encode_cursor(page[-1]) if more and page else None}

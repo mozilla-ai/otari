@@ -62,6 +62,16 @@ def upgrade() -> None:
         postgresql_where=sa.text("source_ref IS NOT NULL"),
     )
 
+    # The ledger type vocabulary gains "expire" (free-credit write-offs and clawbacks).
+    # The check constraint from nr_0001 is replaced in place; batch mode keeps SQLite
+    # able to rebuild the table, PostgreSQL gets a direct drop/add.
+    with op.batch_alter_table("nr_ledger_entries") as batch_op:
+        batch_op.drop_constraint("ck_nr_ledger_type", type_="check")
+        batch_op.create_check_constraint(
+            "ck_nr_ledger_type",
+            "type IN ('grant', 'consume', 'hold', 'release', 'refund', 'expire')",
+        )
+
     op.create_table(
         "nr_model_rules",
         sa.Column("id", sa.Uuid(), nullable=False),
@@ -79,6 +89,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    with op.batch_alter_table("nr_ledger_entries") as batch_op:
+        batch_op.drop_constraint("ck_nr_ledger_type", type_="check")
+        batch_op.create_check_constraint(
+            "ck_nr_ledger_type",
+            "type IN ('grant', 'consume', 'hold', 'release', 'refund')",
+        )
     op.drop_table("nr_model_rules")
     op.drop_index("uq_nr_credit_lots_org_source", table_name="nr_credit_lots")
     op.drop_index("ix_nr_credit_lots_org_scope_expiry", table_name="nr_credit_lots")
