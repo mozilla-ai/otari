@@ -622,6 +622,13 @@ function MemberEditor({
   // so an admin can tell the inherited one from the rest without leaving the
   // form to look it up.
   const nameBudget = budgetLabeler(budgets)
+  // The operator's list carries the deployment's budgets beside the active
+  // organization's, and which one a ceiling names decides who can move it: the
+  // deployment's is nobody's to edit from a tenant. Marked only when the list
+  // holds both, so a single-tenant deployment's picker gains no noise.
+  const markDeployment = budgets.some(
+    (budget) => typeof budget.organization_id === "string",
+  )
   const budgetOptions = (
     fallback: WorkspaceBudgetDefault | undefined,
     current: string,
@@ -636,7 +643,11 @@ function MemberEditor({
       ? [{ value: current, label: "Set by the deployment" }]
       : []),
     ...budgets.map((budget) => {
-      const label = nameBudget(budget)
+      const named = nameBudget(budget)
+      const label =
+        markDeployment && budget.organization_id == null
+          ? `${named} (deployment)`
+          : named
       return {
         value: budget.budget_id,
         label:
