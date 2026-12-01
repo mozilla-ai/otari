@@ -288,6 +288,32 @@ describe("buildRules, as an owner or admin reads it", () => {
     })
   })
 
+  it("offers no change for everyone on a per-person budget with no dollar cap", () => {
+    const tokenOnly = sources({
+      ceilings: [
+        ceiling("t", {
+          scope_type: "workspace_member",
+          scope_id: "wm-wei",
+          budget_id: "tokens",
+          max_budget: null,
+          token_limit: 1_000_000,
+          current_spend: 3,
+        }),
+      ],
+      members: [member("wei", [{ workspaceMemberId: "wm-wei" }])],
+      defaults: [policy("ws-platform", "tokens", { max_budget: null })],
+    })
+    const [rule] = buildRules(tokenOnly)
+    expect(rule?.spend?.max).toBeNull()
+    expect(rule?.teamDefault).toBeUndefined()
+    expect(
+      ruleActions(rule as Rule, {
+        isManager: true,
+        canManageWorkspace: () => true,
+      }),
+    ).toEqual([])
+  })
+
   it("keeps a $0 limit, which refuses every request, as fully used once spent", () => {
     const rules = byId(
       buildRules(
@@ -778,7 +804,7 @@ describe("what each role may do and see", () => {
     expect(emptyCopy("data", true, undefined, "Platform").title).toBe(
       "No content moderation runs in Platform.",
     )
-    expect(emptyCopy("data", true).link?.to).toBe("/organization/guardrails")
+    expect(emptyCopy("data", true).link?.label).toBe("Guardrails")
   })
 
   it("speaks for the keys the caller reads on an empty access band", () => {

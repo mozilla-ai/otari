@@ -16,6 +16,7 @@ import {
   organizationGuardrailDefinition,
   organizationMember,
   organizationSpendCeiling,
+  SURFACES,
   workspace,
 } from "@/tests/fixtures"
 import { AppProviders as Provider } from "@/tests/providers"
@@ -157,6 +158,8 @@ interface Data {
   definitions?: unknown[]
   /** The deployment's operator, who reads every key. */
   operator?: boolean
+  /** Whether the deployment serves the organization's Guardrails page; it does unless false. */
+  isPageServed?: boolean
   /** Runs as the role read answers, so what is asked next sees what it changes. */
   onContext?: () => void
 }
@@ -219,7 +222,14 @@ async function renderAs(
     url,
     shell: (
       <Provider>
-        <DeploymentProvider value={bootstrap()}>
+        <DeploymentProvider
+          value={bootstrap({
+            surfaces:
+              data.isPageServed === false
+                ? SURFACES.filter((one) => one !== "organization_guardrails")
+                : SURFACES,
+          })}
+        >
           <SelectedWorkspaceProvider>
             <Outlet />
           </SelectedWorkspaceProvider>
@@ -329,6 +339,37 @@ describe("Guardrails", () => {
     expect(
       screen.getAllByRole("button", { name: "New guardrail" }),
     ).toHaveLength(2)
+  })
+
+  it("keeps the bands when moderation runs only on another workspace", async () => {
+    await renderAs("owner", <GuardrailsPage />, "/guardrails", {
+      guardrails: [GUARDRAILS[2]],
+    })
+    expect(await screen.findByText("No budgets yet.")).toBeVisible()
+    expect(
+      await screen.findByText(/No content moderation runs in Platform\./),
+    ).toBeVisible()
+    expect(screen.queryByText("No guardrails yet")).toBeNull()
+  })
+
+  it("links the empty moderation line to the Guardrails page where it is served", async () => {
+    await renderAs("owner", <GuardrailsPage />, "/guardrails", {
+      guardrails: [GUARDRAILS[2]],
+    })
+    expect(
+      await screen.findByRole("link", { name: "Guardrails" }),
+    ).toHaveAttribute("href", "/organization/guardrails")
+  })
+
+  it("says the empty moderation line without a link where the page is not served", async () => {
+    await renderAs("owner", <GuardrailsPage />, "/guardrails", {
+      guardrails: [GUARDRAILS[2]],
+      isPageServed: false,
+    })
+    expect(
+      await screen.findByText(/Set it up in the organization’s Guardrails\./),
+    ).toBeVisible()
+    expect(screen.queryByRole("link", { name: "Guardrails" })).toBeNull()
   })
 
   it("keeps the bands when only moderation is set, each empty band in a line", async () => {
@@ -457,6 +498,22 @@ describe("Guardrails, when a read fails or is slow", () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(heading.textContent).toBe("Content moderation")
       expect(screen.queryByText(/No content moderation runs/)).toBeNull()
+    } finally {
+      onlineManager.setOnline(true)
+    }
+  })
+
+  it("does not call a paused list empty, or offer to start one", async () => {
+    try {
+      await renderAs("owner", <GuardrailsPage />, "/guardrails", {
+        ...FULL,
+        onContext: () => onlineManager.setOnline(false),
+      })
+      const budget = await screen.findByRole("heading", { name: /^Budget/ })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(budget.textContent).toBe("Budget")
+      expect(screen.queryByText("No budgets yet.")).toBeNull()
+      expect(screen.queryByText("No guardrails yet")).toBeNull()
     } finally {
       onlineManager.setOnline(true)
     }

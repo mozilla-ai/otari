@@ -1,6 +1,6 @@
-import { Link } from "@tanstack/react-router"
 import { Fragment } from "react"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
+import { OrganizationGuardrailsLink } from "@/features/guardrails/OrganizationGuardrailsLink"
 import type { emptyCopy, ListEntry } from "@/features/rules/rules"
 
 /** An allow-list in one line: words for a wildcard, ids in mono. */
@@ -38,9 +38,9 @@ export function BandEmpty({ copy }: { copy: ReturnType<typeof emptyCopy> }) {
             {copy.link ? (
               <>
                 {" "}
-                <Link to={copy.link.to} className="text-link underline">
+                <OrganizationGuardrailsLink className="text-link underline">
                   {copy.link.label}
-                </Link>
+                </OrganizationGuardrailsLink>
                 .
               </>
             ) : null}

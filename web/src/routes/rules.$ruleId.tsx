@@ -1,7 +1,8 @@
 import { createFileRoute, redirect } from "@tanstack/react-router"
 
 export const Route = createFileRoute("/rules/$ruleId")({
-  // The old path of one guardrail's page. Ids did not change with the address.
+  // A guardrail's page is at /guardrails/$id under the same id, so only the
+  // address is rewritten.
   beforeLoad: ({ params, search }) => {
     throw redirect({
       to: "/guardrails/$id",

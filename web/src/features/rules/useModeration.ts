@@ -51,7 +51,7 @@ export interface Moderation {
  * names neither.
  */
 export function useModeration(isManager: boolean): Moderation {
-  const { selected } = useSelectedWorkspace()
+  const { selected, isSettled } = useSelectedWorkspace()
   const context = useOrganizationContext().data
   const mandates = useOrganizationGuardrails(isManager)
   const definitions = useOrganizationGuardrailDefinitions(isManager)
@@ -96,12 +96,15 @@ export function useModeration(isManager: boolean): Moderation {
     workspace: selected ? { name: selected.name } : undefined,
     // Pending and not idle, not TanStack's `isLoading`: that is false while a
     // read is paused (offline), which would read as "none run here". A read
-    // that is off on purpose is idle, so it is never waited on.
+    // that is off on purpose is idle, so it is never waited on. The workspace
+    // is waited on until the selection settles; an organization with none
+    // settles to null and is not.
     isLoading:
       isManager &&
-      [mandates, definitions, workspaces].some(
-        (read) => read.isPending && read.fetchStatus !== "idle",
-      ),
+      (!isSettled ||
+        [mandates, definitions, workspaces].some(
+          (read) => read.isPending && read.fetchStatus !== "idle",
+        )),
     error: isManager
       ? (mandates.error ?? definitions.error ?? workspaces.error)
       : undefined,

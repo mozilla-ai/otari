@@ -131,7 +131,7 @@ const TABLE: readonly [string, readonly Access[]][] = [
   ["/tools/code-execution", [o, o, o, o, o, o]],
   ["/mcp-servers", [o, o, o, o, o, o]],
   ["/mcp-servers/some-server", [o, o, o, o, o, o]],
-  // A redirect into Guardrails now, so it opens as Tools does.
+  // A redirect into Guardrails, so it opens as Tools does.
   ["/tools/guardrails", [o, o, o, o, o, o]],
   ["/mcp-connections/callback", [o, o, o, o, o, o]],
   ["/keys", [o, o, o, o, o, o]],

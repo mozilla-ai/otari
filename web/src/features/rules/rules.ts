@@ -4,7 +4,7 @@
  * and the organization's content moderation. Each becomes a row with a type,
  * who it applies to, where it is enforced and how. Hook gates live in each
  * repository's `.otari/` directory and no store lists them, so they have no
- * rows. Code names keep the word "rule", which the page was called before.
+ * rows. Code names say "rule" for a guardrail.
  *
  * Only owners and admins read the ceilings, budgets and moderation
  * (`buildRules`). Anyone else reads what the server gives them
@@ -505,7 +505,12 @@ export function buildRules(sources: RuleSources): Rule[] {
       },
       people,
       formerCount: group.length - placed.length,
-      teamDefault: defaultFor(sources.defaults, budgetId, teamName),
+      // The default dialog writes a dollar amount, so a budget without one is
+      // not changed for everyone from here, as a ceiling's limit is not.
+      teamDefault:
+        max === null
+          ? undefined
+          : defaultFor(sources.defaults, budgetId, teamName),
       definition: group,
       createdAt: first.created_at,
       updatedAt: first.updated_at,
@@ -707,8 +712,8 @@ export function ruleColumns(
 interface EmptyCopy {
   title: string
   body?: string
-  /** Where the body's last word sends the reader. */
-  link?: { label: string; to: string }
+  /** The organization's Guardrails page, which the body's last word names. */
+  link?: { label: string }
 }
 
 /** Whose API keys the caller reads, which an empty access band speaks for. */
@@ -746,7 +751,7 @@ export function emptyCopy(
     return {
       title: `No content moderation runs in ${workspaceName ?? "this workspace"}.`,
       body: "It checks each request before it reaches a model. Set it up in the organization’s",
-      link: { label: "Guardrails", to: "/organization/guardrails" },
+      link: { label: "Guardrails" },
     }
   }
   return isManager

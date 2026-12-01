@@ -1,7 +1,6 @@
-import { Link } from "@tanstack/react-router"
-
 import { CodeBlock } from "@/design-system/content/CodeBlock"
 import { checksLabel } from "@/features/guardrails/guardrailRows"
+import { OrganizationGuardrailsLink } from "@/features/guardrails/OrganizationGuardrailsLink"
 import { useIsOrganizationManager } from "@/features/organization/access"
 import { routerLabelOf, selectorText } from "./PolicyCells"
 import { PolicyGroup } from "./PolicyGroup"
@@ -108,12 +107,9 @@ export function PolicyReadOnly({ row }: { row: RoutingRow }) {
         {isManager ? (
           <p className="text-caption">
             Profiles and the service are managed on the{" "}
-            <Link
-              to="/organization/guardrails"
-              className="text-link hover:underline"
-            >
+            <OrganizationGuardrailsLink className="text-link hover:underline">
               Guardrails page
-            </Link>
+            </OrganizationGuardrailsLink>
             .
           </p>
         ) : null}

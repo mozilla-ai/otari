@@ -58,6 +58,49 @@ describe("People under a rule", () => {
     )
   })
 
+  it("shows the caps, not a meter against $0, for a budget with no dollar cap", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({ data: [], count: 0 }),
+    )
+    const wei: RulePerson = {
+      name: "Wei Zhang",
+      userId: "user-wei",
+      memberId: "om-wei",
+      team: "Platform",
+      spent: 3,
+      isYou: false,
+    }
+    await renderWithRouter(
+      <RulePeople
+        rule={{
+          ...RULE,
+          spend: {
+            max: null,
+            caps: "1,000,000 tokens",
+            per: "a week",
+            isEach: true,
+          },
+          people: [wei],
+        }}
+        isManager
+      />,
+      {
+        url: "/guardrails/spend-each-b",
+        shell: (
+          <Provider>
+            <DeploymentProvider value={bootstrap()}>
+              <Outlet />
+            </DeploymentProvider>
+          </Provider>
+        ),
+      },
+    )
+    expect(await screen.findByText("1,000,000 tokens")).toBeVisible()
+    expect(screen.queryByRole("progressbar")).toBeNull()
+    expect(screen.queryByText("100%")).toBeNull()
+    expect(screen.queryByText("$0.00")).toBeNull()
+  })
+
   it("reads a person in two workspaces against each one's own ceiling", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       Response.json({ data: [], count: 0 }),

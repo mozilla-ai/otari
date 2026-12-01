@@ -103,6 +103,7 @@ export function GuardrailsPage() {
     !moderation.error &&
     budgets.length === 0 &&
     access.length === 0 &&
+    rulesOfType(rules, "data").length === 0 &&
     moderation.rows.length === 0
   const isFailed = Boolean(error) && rules.length === 0
 
