@@ -57,6 +57,8 @@ Before applying a guardrail, you can test how it evaluates specific content. Ent
 
 In **Guardrails**, choose **Edit** from the menu at the end of the guardrail you want to update to modify its credentials or configuration parameters.
 
+A mandate's stored credential and secret parameters belong to where its checks go. When you change a mandate's **Endpoint**, even only its path, saving clears the stored credential unless you enter the new endpoint's, and you enter any secret parameter again before you can save. You also enter a secret parameter again when you change the profile or any parameter beside it other than a number or a switch. A guardrail you configured works the same way: change its endpoint or any setting other than a number or a switch, and you type its API key again before saving.
+
 To delete a guardrail, make sure it is no longer mandated. If the guardrail is still in use, choose **Remove** from the menu of each of its mandates first. Once all mandates have been removed, choose **Remove** from the guardrail's own menu.
 
 Deleting a guardrail is permanent and cannot be undone. Make sure you no longer need the guardrail before confirming the deletion.

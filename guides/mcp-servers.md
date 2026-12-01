@@ -74,6 +74,10 @@ your access changes.
 A server holds one of the two. Signing in for everyone removes a stored token,
 and saving a token signs the shared account out.
 
+A stored token belongs to the server's URL. If you change the **URL**, even
+only its path, **Settings** asks for the new URL's token before it saves, or
+tick **Remove the stored token** to save without one.
+
 A server that asks for an account and has none reads **Not set up yet**. The
 list says **Not set up** in its **Connections** column, requests skip it the way they
 skip a server that is **Off**, and members do not see it. A server that answers
