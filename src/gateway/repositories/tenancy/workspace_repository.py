@@ -290,6 +290,22 @@ class WorkspaceMemberRepository:
         )
         return result.scalars().first()
 
+    async def active_role(self, workspace_id: uuid.UUID, user_id: uuid.UUID) -> str | None:
+        """Return the role of the active membership joining a user to a workspace, read from the row.
+
+        A read rather than an attribute of an instance already in hand, because an
+        in-hand instance may predate the write that changed its role, as
+        ``OrganizationMemberRepository.active_role`` says.
+        """
+        result = await self.db.execute(
+            select(col(WorkspaceMember.role)).where(
+                col(WorkspaceMember.workspace_id) == workspace_id,
+                col(WorkspaceMember.user_id) == user_id,
+                col(WorkspaceMember.status) == "active",
+            )
+        )
+        return result.scalar_one_or_none()
+
     async def get_active_by_workspace_and_user(
         self,
         workspace_id: uuid.UUID,

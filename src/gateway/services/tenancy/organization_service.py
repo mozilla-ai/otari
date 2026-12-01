@@ -2761,6 +2761,11 @@ class OrganizationService:
                     )
                 )
                 workspace_ids = [workspace_id for workspace_id in workspace_ids if workspace_id not in kept]
+                # Where they stay a viewer member, the role took them from writing to reading,
+                # which is what a workspace's own demotion to viewer does.
+                for member in await self.workspaces.get_by_workspaces_and_user(kept, membership.user_id):
+                    if member.status == "active" and member.role == "viewer":
+                        await self._membership_listener.member_role_changed(member)
             if workspace_ids:
                 await self._membership_listener.member_lost_workspaces(membership.user_id, workspace_ids)
 

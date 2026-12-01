@@ -240,6 +240,17 @@ it offers the key it already issued, named by its last characters, instead of
 a new one: **Use it** keeps that key, and **Replace it** issues a new one and
 the old key stops working.
 
+A viewer of the organization is not offered it either, even one who owns or
+administers the workspace: viewers cannot make API keys.
+
+The key belongs to whoever asked for it, as a key they made on the
+**API keys** page does. Another owner or admin who asks gets a key of their
+own, and the first one keeps working. **Replace it** replaces only the key of
+whoever presses it, whoever asked last. Making someone a viewer, or deactivating
+their account, switches their key off. A key that is switched off or has
+expired stays that way: asked again, the guide issues a new one. The guide
+issues no key to someone whose user an operator deleted.
+
 Set `activation_guide: false` to turn off the dashboard's
 setup guide for the deployment.
 

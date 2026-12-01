@@ -16,7 +16,7 @@ from typing import Any, NamedTuple
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
@@ -49,11 +49,12 @@ from gateway.exceptions.organizations_exceptions import (
     NotAuthorizedError,
     OrganizationMemberAlreadyExistsError,
     SignupRegistrationUnresolvedError,
+    WorkspaceActivationSpendIdentityRevokedError,
     WorkspaceAlreadyExistsError,
     WorkspaceMemberAlreadyExistsError,
     WorkspaceNotFoundError,
 )
-from gateway.models.api_keys import APIKey
+from gateway.models.api_keys import APIKey, DisabledReason
 from gateway.models.budgets import SCOPE_WORKSPACE, SCOPE_WORKSPACE_MEMBER, ScopedBudget, ScopeType
 from gateway.models.identity import AddressAuthority, EmailAssertion, ProviderIdentity
 from gateway.models.tenancy import (
@@ -63,14 +64,17 @@ from gateway.models.tenancy import (
     Organization,
     OrganizationMember,
     User,
+    Workspace,
     WorkspaceActivationState,
     WorkspaceAssignmentRequest,
     WorkspaceCreate,
     WorkspaceMember,
+    WorkspaceMemberActivationState,
     WorkspacePublic,
 )
 from gateway.models.users import User as BillingUser
 from gateway.repositories.budgets import BudgetRepositories, EndUserRepository
+from gateway.repositories.organizations import WorkspaceMemberActivationRepository
 from gateway.repositories.tenancy import (
     InvitationRepository,
     OrganizationMemberRepository,
@@ -79,6 +83,7 @@ from gateway.repositories.tenancy import (
     WorkspaceMemberRepository,
     WorkspaceRepository,
 )
+from gateway.repositories.users_repository import lock_live_users
 from gateway.schemas.budgets import (
     CreateScopedBudgetRequest,
     OrganizationBudgetCreate,
@@ -1673,7 +1678,7 @@ async def test_concurrent_first_issuance_leaves_one_setup_key(
 ) -> None:
     """Every racer asking a fresh workspace for its setup key gets the same one.
 
-    The guide's promise is one "Setup guide" key per workspace, rotated in place,
+    The guide's promise is one "Setup guide" key per manager, rotated in place,
     and on a first call there is no state row to lock, so the serialization point
     is the insert of that row rather than a pre-check. Minting the key before
     creating it (which is what this used to do) let each racer commit a key of
@@ -1702,6 +1707,7 @@ async def test_concurrent_first_issuance_leaves_one_setup_key(
         )
 
     workspace_id = workspace.id
+    owner_id = owner.id
     outcomes = await _race(sessions, attempt)
 
     # Every racer, not merely one: a losing call has to come back with a key
@@ -1722,12 +1728,15 @@ async def test_concurrent_first_issuance_leaves_one_setup_key(
     state = await async_db.get(WorkspaceActivationState, workspace_id)
     assert state is not None
     named_key = state.api_key_id
+    own = await async_db.get(WorkspaceMemberActivationState, (workspace_id, owner_id))
+    assert own is not None
+    owners_key = own.api_key_id
 
     # One row, and every racer that got a key got that row's, so no plaintext was
     # handed out for a credential the workspace does not carry.
     assert key_names == [ACTIVATION_KEY_NAME]
     assert {issue.key_id for issue in issued} == set(key_ids)  # type: ignore[attr-defined]
-    assert named_key == key_ids[0]
+    assert named_key == owners_key == key_ids[0]
 
     # Exactly one of the plaintexts authenticates, and that is the design rather
     # than a gap in it: each call rotates the row, so the last writer's key is
@@ -1737,6 +1746,285 @@ async def test_concurrent_first_issuance_leaves_one_setup_key(
     # one row would fail rather than look like an improvement.
     live = [issue for issue in issued if hash_key(issue.key) == key_hash]  # type: ignore[attr-defined]
     assert len(live) == 1
+
+
+@pytest.mark.parametrize("owner_had_switched_it_off", [False, True])
+async def test_an_operator_switching_the_setup_key_off_meanwhile_is_not_undone_by_the_guide(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    owner_had_switched_it_off: bool,
+) -> None:
+    """A reopened guide reads the key under its lock before deciding to rotate it and switch it on.
+
+    Read without it, the guide saw no operator's reason on the key, and its rotation landed after the
+    operator's commit: a key its owner had switched off came back on despite the operator, and one that
+    was on was handed out again, rotated, while switched off.
+    """
+    organization, owner = await _seed_owner(async_db)
+    workspace = await WorkspaceRepository(async_db).create_workspace(
+        name="Engineering",
+        organization_id=organization.id,
+        created_by_user_id=owner.id,
+    )
+    await WorkspaceMemberRepository(async_db).create(workspace_id=workspace.id, user_id=owner.id, role="owner")
+    await async_db.commit()
+    workspace_id, owner_id = workspace.id, owner.id
+    issued = await WorkspaceActivationService(async_db, GatewayConfig(), KEY_FORMAT).issue_api_key(
+        user=owner, workspace_id=workspace_id
+    )
+    if owner_had_switched_it_off:
+        record = await async_db.get(APIKey, issued.key_id)
+        assert record is not None
+        record.is_active = False
+        await async_db.commit()
+
+    async def reopen() -> str:
+        async with sessions() as session:
+            user = await UserRepository(session).get(owner_id)
+            assert user is not None
+            service = WorkspaceActivationService(session, GatewayConfig(), KEY_FORMAT)
+            return (await service.issue_api_key(user=user, workspace_id=workspace_id)).key_id
+
+    async with sessions() as operator, sessions() as observer:
+        key = (
+            await operator.execute(select(APIKey).where(col(APIKey.id) == issued.key_id).with_for_update())
+        ).scalar_one()
+        key.is_active = False
+        key.disabled_reason = DisabledReason.OPERATOR
+        await operator.flush()
+
+        guide = asyncio.create_task(reopen())
+        # Committed only once the guide is waiting on a lock, so the two really overlap.
+        waiting = text(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        )
+        for _ in range(200):
+            if (await observer.execute(waiting)).scalar_one() > 0 or guide.done():
+                break
+            await observer.rollback()
+            await asyncio.sleep(0.02)
+        assert not guide.done(), guide.result()
+        await operator.commit()
+        reissued = await guide
+
+    async_db.expire_all()
+    switched_off = await async_db.get(APIKey, issued.key_id)
+    assert switched_off is not None
+    assert (switched_off.is_active, switched_off.disabled_reason) == (False, DisabledReason.OPERATOR)
+    assert reissued != issued.key_id
+
+
+async def test_a_user_deleted_meanwhile_is_refused_the_setup_key(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """The guide takes the lock ``DELETE /api/v1/users`` takes, so a deletion committing meanwhile is seen.
+
+    Read without it, the guide found the user live, rotated the key the deletion had just switched off,
+    and switched it back on.
+    """
+    organization, owner = await _seed_owner(async_db)
+    workspace = await WorkspaceRepository(async_db).create_workspace(
+        name="Engineering",
+        organization_id=organization.id,
+        created_by_user_id=owner.id,
+    )
+    await WorkspaceMemberRepository(async_db).create(workspace_id=workspace.id, user_id=owner.id, role="owner")
+    await async_db.commit()
+    workspace_id, owner_id = workspace.id, owner.id
+    issued = await WorkspaceActivationService(async_db, GatewayConfig(), KEY_FORMAT).issue_api_key(
+        user=owner, workspace_id=workspace_id
+    )
+
+    async def reopen() -> object:
+        async with sessions() as session:
+            user = await UserRepository(session).get(owner_id)
+            assert user is not None
+            service = WorkspaceActivationService(session, GatewayConfig(), KEY_FORMAT)
+            try:
+                return await service.issue_api_key(user=user, workspace_id=workspace_id)
+            except Exception as exc:  # noqa: BLE001 - the outcome is the assertion
+                return exc
+
+    async with sessions() as operator, sessions() as observer:
+        # What ``DELETE /api/v1/users`` does, held open: lock the user, switch its keys off, mark it deleted.
+        assert await lock_live_users(operator, [str(owner_id)]) == {str(owner_id)}
+        await operator.execute(text("UPDATE api_keys SET is_active = false WHERE user_id = :id"), {"id": str(owner_id)})
+        await operator.execute(text("UPDATE users SET deleted_at = now() WHERE user_id = :id"), {"id": str(owner_id)})
+
+        guide = asyncio.create_task(reopen())
+        waiting = text(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        )
+        for _ in range(200):
+            if (await observer.execute(waiting)).scalar_one() > 0 or guide.done():
+                break
+            await observer.rollback()
+            await asyncio.sleep(0.02)
+        assert not guide.done(), guide.result()
+        await operator.commit()
+        outcome = await guide
+
+    assert isinstance(outcome, WorkspaceActivationSpendIdentityRevokedError), outcome
+    async_db.expire_all()
+    switched_off = await async_db.get(APIKey, issued.key_id)
+    assert switched_off is not None
+    assert switched_off.is_active is False
+
+
+async def _wait_until_blocked(sessions: async_sessionmaker[AsyncSession], task: asyncio.Task[object]) -> None:
+    """Return once some session of this database waits on a lock, or ``task`` has finished."""
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    async with sessions() as observer:
+        for _ in range(200):
+            if (await observer.execute(waiting)).scalar_one() > 0 or task.done():
+                return
+            await observer.rollback()
+            await asyncio.sleep(0.02)
+
+
+async def _workspace_held_by(
+    db: AsyncSession, *, organization_role: str, workspace_role: str
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """An organization, one of its workspaces, and a holder with these roles: their ids."""
+    organization, owner = await _seed_owner(db)
+    workspace = await WorkspaceRepository(db).create_workspace(
+        name="Engineering", organization_id=organization.id, created_by_user_id=owner.id
+    )
+    holder = await UserRepository(db).create_local_identity(full_name="Holder", active_organization_id=organization.id)
+    await OrganizationMemberRepository(db).create_membership(
+        organization_id=organization.id, user_id=holder.id, role=organization_role
+    )
+    await WorkspaceMemberRepository(db).create(workspace_id=workspace.id, user_id=holder.id, role=workspace_role)
+    await db.commit()
+    return organization.id, workspace.id, holder.id
+
+
+@pytest.mark.parametrize("workspace_role", ["admin", "member"], ids=["workspace's key", "member's own key"])
+@pytest.mark.parametrize("change", ["workspace viewer", "organization viewer", "deactivated"])
+async def test_a_holder_demoted_or_deactivated_meanwhile_is_refused_the_setup_key(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    change: str,
+    workspace_role: str,
+) -> None:
+    """The guide checks the caller again under the locks a role change and a deactivation take.
+
+    Checked only before them, a press queued behind such a change found the key the change had
+    switched off, with no reason, and switched it back on for someone who may no longer hold it.
+    """
+    organization_id, workspace_id, holder_id = await _workspace_held_by(
+        async_db, organization_role="member", workspace_role=workspace_role
+    )
+    holder = await UserRepository(async_db).get(holder_id)
+    assert holder is not None
+    issued = await WorkspaceActivationService(async_db, GatewayConfig(), KEY_FORMAT).issue_api_key(
+        user=holder, workspace_id=workspace_id
+    )
+
+    async def reopen() -> object:
+        async with sessions() as session:
+            user = await UserRepository(session).get(holder_id)
+            assert user is not None
+            try:
+                return await WorkspaceActivationService(session, GatewayConfig(), KEY_FORMAT).issue_api_key(
+                    user=user, workspace_id=workspace_id
+                )
+            except Exception as exc:  # noqa: BLE001 - the outcome is the assertion
+                return exc
+
+    async with sessions() as operator:
+        # The change as its path makes it, held open: the lock it takes, the row it changes, and
+        # the listener switching off the keys the holder made.
+        if change == "workspace viewer":
+            await WorkspaceRepository(operator).lock(workspace_id)
+            await operator.execute(
+                text("UPDATE workspace_member SET role = 'viewer' WHERE workspace_id = :w AND user_id = :u"),
+                {"w": workspace_id, "u": holder_id},
+            )
+        elif change == "organization viewer":
+            assert await UserRepository(operator).get_locked(holder_id) is not None
+            await operator.execute(
+                text("UPDATE organization_member SET role = 'viewer' WHERE organization_id = :o AND user_id = :u"),
+                {"o": organization_id, "u": holder_id},
+            )
+        else:
+            assert await UserRepository(operator).get_locked(holder_id) is not None
+            await operator.execute(text('UPDATE "user" SET is_active = false WHERE id = :u'), {"u": holder_id})
+        await operator.execute(
+            text("UPDATE api_keys SET is_active = false WHERE user_id = :u AND self_service IS TRUE"),
+            {"u": str(holder_id)},
+        )
+
+        guide = asyncio.create_task(reopen())
+        await _wait_until_blocked(sessions, guide)
+        assert not guide.done(), guide.result()
+        await operator.commit()
+        outcome = await guide
+
+    assert isinstance(outcome, NotAuthorizedError), outcome
+    async_db.expire_all()
+    key = await async_db.get(APIKey, issued.key_id)
+    assert key is not None
+    assert key.is_active is False
+
+
+@pytest.mark.parametrize("workspace_role", ["admin", "member"], ids=["workspace's guide", "member's own guide"])
+async def test_a_dismissal_meanwhile_does_not_deadlock_with_the_guide(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    workspace_role: str,
+) -> None:
+    """Both take the workspace's lock before the state row, so neither holds one while waiting on the other.
+
+    Inserting the state row reads the workspace's row, which a guide holds. Taken in the other order, a
+    dismissal inserting the row waited on that guide while the guide, inserting the same row, waited on it.
+    """
+    _, workspace_id, holder_id = await _workspace_held_by(
+        async_db, organization_role="member", workspace_role=workspace_role
+    )
+    held, release = asyncio.Event(), asyncio.Event()
+
+    class _HeldAfterItsLocks(WorkspaceActivationService):
+        async def _hold_issuance(self, *, user: User, workspace: Workspace, manages: bool) -> None:
+            await super()._hold_issuance(user=user, workspace=workspace, manages=manages)
+            held.set()
+            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                await release.wait()
+
+    async def act(service_class: type[WorkspaceActivationService], dismiss: bool) -> object:
+        async with sessions() as session:
+            user = await UserRepository(session).get(holder_id)
+            assert user is not None
+            service = service_class(session, GatewayConfig(), KEY_FORMAT)
+            try:
+                if dismiss:
+                    await service.dismiss(user=user, workspace_id=workspace_id)
+                    return None
+                return await service.issue_api_key(user=user, workspace_id=workspace_id)
+            except Exception as exc:  # noqa: BLE001 - the outcome is the assertion
+                return exc
+
+    guide = asyncio.create_task(act(_HeldAfterItsLocks, dismiss=False))
+    async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+        await held.wait()
+    dismissal = asyncio.create_task(act(WorkspaceActivationService, dismiss=True))
+    await _wait_until_blocked(sessions, dismissal)
+    release.set()
+    issued, dismissed = await asyncio.gather(guide, dismissal)
+
+    assert not isinstance(issued, Exception), issued
+    assert dismissed is None
+    async_db.expire_all()
+    state = (
+        await async_db.get(WorkspaceActivationState, workspace_id)
+        if workspace_role == "admin"
+        else await WorkspaceMemberActivationRepository(async_db).get(workspace_id, holder_id)
+    )
+    assert state is not None
+    assert state.dismissed_at is not None
 
 
 @pytest.mark.parametrize("entrypoint", ["resolve", "put"])

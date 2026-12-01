@@ -32,10 +32,11 @@ import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
  * takes over once one exists.
  *
  * **Offered on either Overview.** Who may be offered it is the server's answer
- * (`experience_eligible`): whoever manages the workspace, for the workspace's
- * first request (on a multi-tenant deployment a tenant, and not the person who
- * operates the deployment), and a member who may run requests there, for their
- * own. Member Home holds its own first-run band back while it is offered.
+ * (`experience_eligible`): whoever manages the workspace and is a viewer of
+ * neither it nor its organization, for the workspace's first request (on a
+ * multi-tenant deployment a tenant, and not the person who operates the
+ * deployment), and a member who may run requests there, for their own. Member
+ * Home holds its own first-run band back while it is offered.
  *
  * Mounted from the Overview rather than from the shell, which is where
  * `canServeRequests` is answered and where a new operator lands.

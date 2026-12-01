@@ -66181,7 +66181,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/activation/key": {
       "post": {
-        "description": "Issue the setup API key, rotating the one the guide already issued.\n\nThe workspace's for its owners and admins, the caller's own for a member who\ndoes not manage it; a viewer is refused. The plaintext is returned once and\nnever stored, so a reopened guide rotates the same key row rather than\ncollecting a second one, and answers 409 once the guide is finished or was\ndismissed.",
+        "description": "Issue the setup API key, rotating the one the guide already issued.\n\nThe workspace's for its owners and admins, the caller's own for a member who\ndoes not manage it; a viewer of the workspace or of its organization is\nrefused. The plaintext is returned once and never stored, so a second press\nrotates the caller's own working key rather than collecting a second one;\nanother manager's key, or one switched off or expired, is left as it is and\na new one issued. Answers 409 once the guide is finished or was dismissed,\nand to a caller whose user an operator deleted. The key is the caller's own,\nso a demotion to viewer or a deactivation switches it off.",
         "operationId": "workspace-activation-create_workspace_activation_key",
         "parameters": [
           {

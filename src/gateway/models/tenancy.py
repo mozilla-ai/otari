@@ -1849,7 +1849,7 @@ class WorkspaceActivationState(Base):
 
 
 class WorkspaceMemberActivationState(Base):
-    """The setup guide's state for one member of a workspace who does not manage it.
+    """The setup guide's state for one person in a workspace: a member's guide, and anyone's setup key.
 
     The guide is per workspace for the workspace's owners and admins
     (``WorkspaceActivationState``), and per person for its members. A member who
@@ -1860,6 +1860,10 @@ class WorkspaceMemberActivationState(Base):
     for themselves is (``self_service``, inheriting their model and tool access).
     One row per workspace and person. Whether they have activated is, again,
     not a column: it is their own first successful request in the workspace.
+
+    An owner or admin has a row too, naming the key the workspace's guide issued
+    them, so each manager rotates their own; its ``dismissed_at`` stays unset,
+    since they dismiss the workspace's guide.
     """
 
     __tablename__ = "workspace_member_activation_state"

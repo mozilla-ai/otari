@@ -423,8 +423,8 @@ describe("OverviewIndex operator-ness", () => {
 })
 
 // Who may be offered the first-request guide is the server's answer:
-// `WorkspaceActivationService._is_eligible` ends in
-// `has_workspace_management_access` and is reported as `experience_eligible` per
+// `WorkspaceActivationService._is_eligible` asks whether the caller manages the
+// workspace and may make keys in it, reported as `experience_eligible` per
 // caller. Operating the deployment is no part of that answer, so the guide
 // belongs over Home and Sessions whichever caller landed (otari-ai#2080).
 describe("the setup guide over Home and Sessions", () => {
