@@ -14,7 +14,7 @@ import { ModeToggle } from "./ModeToggle"
 
 function GuardrailsPageLink() {
   return (
-    <Link to="/guardrails" className="text-link hover:underline">
+    <Link to="/organization/guardrails" className="text-link hover:underline">
       Guardrails page
     </Link>
   )

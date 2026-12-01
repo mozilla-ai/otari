@@ -87,6 +87,25 @@ describe("PolicyDetailPage", () => {
     expect(policyWrites(calls)).toHaveLength(0)
   })
 
+  it("points a read-only policy's guardrails at the organization's Guardrails page", async () => {
+    mockApi([
+      policy(
+        "smart",
+        {
+          ...UNKNOWN_ROUTER,
+          guardrails: [{ profile: "pii", mode: "block" }],
+        },
+        { is_dynamic: true },
+      ),
+    ])
+    renderPolicy("smart")
+
+    const guardrails = await section("Guardrails")
+    expect(
+      await guardrails.findByRole("link", { name: "Guardrails page" }),
+    ).toHaveAttribute("href", "/organization/guardrails")
+  })
+
   it("shows every section of a policy and where its requests go", async () => {
     mockApi([policy("fast", CHAIN)])
     renderPolicy("fast")
@@ -532,7 +551,7 @@ describe("PolicyDetailPage", () => {
     const guardrails = await section("Guardrails")
     expect(
       guardrails.getByRole("link", { name: "Guardrails page" }),
-    ).toHaveAttribute("href", "/guardrails")
+    ).toHaveAttribute("href", "/organization/guardrails")
     await waitFor(() =>
       expect(
         guardrails.getByRole("button", { name: "Add a guardrail" }),
@@ -570,7 +589,7 @@ describe("PolicyDetailPage", () => {
     ).toBeInTheDocument()
     expect(
       guardrails.getByRole("link", { name: "Guardrails page" }),
-    ).toHaveAttribute("href", "/guardrails")
+    ).toHaveAttribute("href", "/organization/guardrails")
   })
 
   it("opens the user's own row when the address names one", async () => {
