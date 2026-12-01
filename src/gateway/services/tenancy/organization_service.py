@@ -2946,11 +2946,12 @@ class OrganizationService:
         demoted or deactivated, which would leave the organization with nobody
         able to manage or delete it.
         """
-        # Serialized on the parent row before anything is read: the last-owner
-        # rule below is read-then-write with no unique index behind it, so
-        # without this two concurrent demotions of two different owners both
-        # count two and both commit. See ``OrganizationRepository.lock``.
+        # Refresh the in-hand target under the lock for both validation and transition cleanup.
         await self.organizations.lock(organization_id)
+        current = await self.members.get_by_id_and_organization(target_membership.id, organization_id, refresh=True)
+        if current is None:
+            raise OrganizationMemberNotFoundError(target_membership.id)
+        target_membership = current
 
         new_role = update_data.get("role", target_membership.role)
         new_status = update_data.get("status", target_membership.status)
