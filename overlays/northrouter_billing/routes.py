@@ -25,6 +25,7 @@ from gateway.api.deps import (
     verify_api_key_or_master_key,
     verify_master_key,
 )
+from gateway.api.key_scopes import key_scope
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.organizations_exceptions import NotAuthorizedError, OrganizationNotFoundError
 from gateway.models.api_keys import APIKey
@@ -399,7 +400,7 @@ async def set_organization_status(
     }
 
 
-@billing_router.get("/context")
+@billing_router.get("/context", openapi_extra=key_scope(None))
 async def get_billing_context(
     db: Annotated[AsyncSession, Depends(get_db)],
     auth: Annotated[tuple[APIKey | None, bool], Depends(verify_api_key_or_master_key)],
@@ -483,7 +484,7 @@ async def get_my_account(
     }
 
 
-@billing_router.get("/orgs/{organization_id}/account")
+@billing_router.get("/orgs/{organization_id}/account", openapi_extra=key_scope(None))
 async def get_account(
     reader: Annotated[BillingReader, Depends(require_billing_reader)],
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -523,7 +524,7 @@ def _decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
         raise HTTPException(status_code=422, detail="cursor is not one this endpoint returned") from exc
 
 
-@billing_router.get("/orgs/{organization_id}/ledger")
+@billing_router.get("/orgs/{organization_id}/ledger", openapi_extra=key_scope(None))
 async def get_ledger(
     reader: Annotated[BillingReader, Depends(require_billing_reader)],
     db: Annotated[AsyncSession, Depends(get_db)],

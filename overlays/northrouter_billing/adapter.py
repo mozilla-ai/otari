@@ -136,6 +136,19 @@ async def held_amount(session: AsyncSession, org_id: uuid.UUID, now: datetime) -
     return _money(held or 0)
 
 
+class NorthRouterInsufficientFundsError(InsufficientFundsError):
+    """Refusal that keeps the judged amount readable, as the overlay's gates promise.
+
+    Upstream's port error dropped its ``available`` attribute as unread by core;
+    the overlay's gates and their tests read it, so the adapter raises this
+    subclass, which the port explicitly allows an adapter to do.
+    """
+
+    def __init__(self, available: Decimal, message: str | None = None, *, action_url: str | None = None) -> None:
+        super().__init__(available, message, action_url=action_url)
+        self.available = available
+
+
 class NorthRouterBillingAdapter(BillingPort):
     """Billing adapter whose writes remain part of Otari's request transaction."""
 
@@ -201,12 +214,12 @@ class NorthRouterBillingAdapter(BillingPort):
         del billed, tools, actor_user_id
         org = await self._find(organization_id)
         if org is None:
-            raise InsufficientFundsError(_ZERO)
+            raise NorthRouterInsufficientFundsError(_ZERO)
         available = _money(org.balance)
         if org.status != "active":
-            raise InsufficientFundsError(available, _SUSPENDED_MESSAGE)
+            raise NorthRouterInsufficientFundsError(available, _SUSPENDED_MESSAGE)
         if not _has_minimum_available(available, self.settings):
-            raise InsufficientFundsError(available)
+            raise NorthRouterInsufficientFundsError(available)
 
     async def has_funds_on_deposit(
         self,
@@ -232,12 +245,12 @@ class NorthRouterBillingAdapter(BillingPort):
         session = self._session()
         org = await self._find(organization_id)
         if org is None:
-            raise InsufficientFundsError(_ZERO)
+            raise NorthRouterInsufficientFundsError(_ZERO)
         available = _money(org.balance - await held_amount(session, org.id, datetime.now(UTC)))
         if org.status != "active":
-            raise InsufficientFundsError(available, _SUSPENDED_MESSAGE)
+            raise NorthRouterInsufficientFundsError(available, _SUSPENDED_MESSAGE)
         if not _has_minimum_available(available, self.settings):
-            raise InsufficientFundsError(available)
+            raise NorthRouterInsufficientFundsError(available)
 
     async def hold(self, *, organization_id: uuid.UUID, amount: Decimal) -> None:
         amount = _money(amount)
@@ -246,16 +259,16 @@ class NorthRouterBillingAdapter(BillingPort):
         session = self._session()
         org = await self._find(organization_id)
         if org is None:
-            raise InsufficientFundsError(_ZERO)
+            raise NorthRouterInsufficientFundsError(_ZERO)
         # Lock before reading the balance, so overlapping holds decide one at a time.
         await lock_org(session, org.id)
         await session.refresh(org)
         now = datetime.now(UTC)
         available = _money(org.balance - await held_amount(session, org.id, now))
         if org.status != "active":
-            raise InsufficientFundsError(available, _SUSPENDED_MESSAGE)
+            raise NorthRouterInsufficientFundsError(available, _SUSPENDED_MESSAGE)
         if available < amount:
-            raise InsufficientFundsError(available)
+            raise NorthRouterInsufficientFundsError(available)
         hold = NrHold(org_id=org.id, amount=amount, state="open", created_at=now, expires_at=now + HOLD_TTL)
         session.add(hold)
         await session.flush()

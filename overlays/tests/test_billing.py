@@ -33,6 +33,8 @@ from conftest import (
 )
 from gateway.adapters.api_key_format_adapter import DefaultApiKeyFormatAdapter
 from gateway.api.deps import build_budget_service, get_config, get_db
+from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService
+from gateway.types.key_scope import KeyScopeSet
 from gateway.api.routes.organization_keys import CreateOwnKeyRequest, create_own_key
 from gateway.auth.models import hash_key
 from gateway.container import build_container
@@ -347,6 +349,7 @@ async def test_member_minted_keys_never_carry_the_app_marker(db: AsyncSession) -
             key_format=DefaultApiKeyFormatAdapter(db),
             organizations=organizations,
             budgets=build_budget_service(db),
+            org_provider_keys=OrgProviderKeyService(db, GatewayConfig()),
         )
         row = await db.get(APIKey, created.id)
         assert row is not None and row.oauth_client_id is None
@@ -363,6 +366,7 @@ async def test_member_minted_keys_never_carry_the_app_marker(db: AsyncSession) -
         user_id=str(caller.id),
         workspace_id=workspace.id,
         client_id=OAUTH_CLIENT_ID,
+        scopes=KeyScopeSet.read([]),
     )
     issued = await db.get(APIKey, issued_id)
     assert issued is not None and issued.oauth_client_id == OAUTH_CLIENT_ID
