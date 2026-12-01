@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { AuthProvider } from "@/features/auth/AuthContext"
+import { resetAwsWafSdkForTest } from "@/features/auth/awsWaf"
 import { SignupPage } from "@/features/auth/SignupPage"
 import { readSignInAddress } from "@/features/auth/signInAddress"
 import { ApiError, apiFetch } from "@/shared/api/client"
@@ -41,6 +42,8 @@ function renderPage(
     termsUrl?: string | null
     privacyUrl?: string | null
     oauthProviders?: string[]
+    awsWafIntegrationUrl?: string | null
+    awsWafCaptchaApiKey?: string | null
   } = {},
 ) {
   const client = new QueryClient({
@@ -54,6 +57,8 @@ function renderPage(
           terms_url: deployment.termsUrl ?? null,
           privacy_url: deployment.privacyUrl ?? null,
           oauth_providers: deployment.oauthProviders ?? [],
+          aws_waf_integration_url: deployment.awsWafIntegrationUrl ?? null,
+          aws_waf_captcha_api_key: deployment.awsWafCaptchaApiKey ?? null,
         })}
       >
         <ThemeProvider>
@@ -69,12 +74,24 @@ function renderPage(
 beforeEach(() => {
   vi.clearAllMocks()
   resetTelemetrySpy()
+  resetAwsWafSdkForTest()
+  document.head.querySelectorAll('script[src*="jsapi.js"]').forEach((node) => {
+    node.remove()
+  })
+  delete window.AwsWafIntegration
+  delete window.AwsWafCaptcha
   window.history.replaceState(null, "", "/")
   window.sessionStorage.clear()
 })
 
 afterEach(() => {
   vi.restoreAllMocks()
+  resetAwsWafSdkForTest()
+  document.head.querySelectorAll('script[src*="jsapi.js"]').forEach((node) => {
+    node.remove()
+  })
+  delete window.AwsWafIntegration
+  delete window.AwsWafCaptcha
   window.history.replaceState(null, "", "/")
 })
 
@@ -717,5 +734,246 @@ describe("the password reveal", () => {
 
     await user.click(screen.getByRole("button", { name: "Hide password" }))
     expect(field).toHaveAttribute("type", "password")
+  })
+})
+
+describe("AWS WAF signup verification", () => {
+  const wafDeployment = {
+    openSignup: true,
+    awsWafIntegrationUrl:
+      "https://111111111111.edge.sdk.awswaf.com/111111111111/test/",
+    awsWafCaptchaApiKey: "waf-api-key-123",
+  }
+
+  it("loads no script and sends no token header when bootstrap fields are null", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ message: "…" } as never)
+    const user = userEvent.setup()
+    renderPage("/signup", { openSignup: true })
+
+    expect(document.head.querySelector('script[src*="jsapi.js"]')).toBeNull()
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Create account" }))
+
+    await vi.waitFor(() => {
+      expect(currentRoute()).toBe("/check-email?type=signup")
+    })
+    const [, init] = vi.mocked(apiFetch).mock.calls[0] ?? []
+    expect(init?.headers).toBeUndefined()
+  })
+
+  it("loads the SDK once, acquires a token, and sends it with signup", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ message: "…" } as never)
+    const getToken = vi.fn().mockResolvedValue("waf-token-abc")
+    const user = userEvent.setup()
+    renderPage("/signup", wafDeployment)
+
+    const scripts = document.head.querySelectorAll('script[src*="jsapi.js"]')
+    expect(scripts).toHaveLength(1)
+    window.AwsWafIntegration = { getToken }
+    scripts[0]?.dispatchEvent(new Event("load"))
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Create account" }))
+
+    await vi.waitFor(() => {
+      expect(currentRoute()).toBe("/check-email?type=signup")
+    })
+    expect(getToken).toHaveBeenCalledTimes(1)
+    expect(
+      document.head.querySelectorAll('script[src*="jsapi.js"]'),
+    ).toHaveLength(1)
+    const [, init] = vi.mocked(apiFetch).mock.calls[0] ?? []
+    expect(init?.headers).toEqual({ "x-aws-waf-token": "waf-token-abc" })
+  })
+
+  it("renders CAPTCHA on HTTP 405 and retries signup once after solving", async () => {
+    vi.mocked(apiFetch)
+      .mockRejectedValueOnce(new ApiError(405, "Method Not Allowed"))
+      .mockResolvedValueOnce({ message: "…" } as never)
+
+    let solveCaptcha!: (token: string) => void
+    const renderCaptcha = vi.fn(
+      (
+        _el: HTMLElement,
+        options: { apiKey: string; onSuccess: (token: string) => void },
+      ) => {
+        solveCaptcha = options.onSuccess
+      },
+    )
+    window.AwsWafIntegration = {
+      getToken: vi.fn().mockResolvedValue("initial-token"),
+    }
+    window.AwsWafCaptcha = { renderCaptcha }
+
+    const user = userEvent.setup()
+    renderPage("/signup", wafDeployment)
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Create account" }))
+
+    await vi.waitFor(() => {
+      expect(renderCaptcha).toHaveBeenCalledTimes(1)
+    })
+    expect(renderCaptcha.mock.calls[0]?.[1]).toMatchObject({
+      apiKey: "waf-api-key-123",
+    })
+
+    act(() => {
+      solveCaptcha("solved-captcha-token")
+    })
+
+    await vi.waitFor(() => {
+      expect(currentRoute()).toBe("/check-email?type=signup")
+    })
+    expect(vi.mocked(apiFetch)).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(apiFetch).mock.calls[1]?.[1]?.headers).toEqual({
+      "x-aws-waf-token": "solved-captcha-token",
+    })
+  })
+
+  it("shows an error and stops looping when the post-CAPTCHA retry also returns 405", async () => {
+    vi.mocked(apiFetch)
+      .mockRejectedValueOnce(new ApiError(405, "Method Not Allowed"))
+      .mockRejectedValueOnce(new ApiError(405, "Method Not Allowed"))
+
+    let solveCaptcha!: (token: string) => void
+    const renderCaptcha = vi.fn(
+      (_el: HTMLElement, options: { onSuccess: (token: string) => void }) => {
+        solveCaptcha = options.onSuccess
+      },
+    )
+    window.AwsWafIntegration = {
+      getToken: vi.fn().mockResolvedValue("initial-token"),
+    }
+    window.AwsWafCaptcha = { renderCaptcha }
+
+    const user = userEvent.setup()
+    renderPage("/signup", wafDeployment)
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Create account" }))
+
+    await vi.waitFor(() => {
+      expect(renderCaptcha).toHaveBeenCalledTimes(1)
+    })
+    act(() => {
+      solveCaptcha("solved-token")
+    })
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Google or GitHub/i,
+    )
+    expect(renderCaptcha).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(apiFetch)).toHaveBeenCalledTimes(2)
+  })
+
+  it("shows the block message on HTTP 403 with signup_verification_required", async () => {
+    vi.mocked(apiFetch).mockRejectedValue(
+      new ApiError(403, "Forbidden", "signup_verification_required"),
+    )
+    window.AwsWafIntegration = {
+      getToken: vi.fn().mockResolvedValue("token-1"),
+    }
+
+    const user = userEvent.setup()
+    renderPage("/signup", wafDeployment)
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Create account" }))
+
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(/script blockers/i)
+    expect(alert).toHaveTextContent(/Google or GitHub/i)
+  })
+
+  it("still sends signup when the WAF script fails to load", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ message: "…" } as never)
+    const user = userEvent.setup()
+    renderPage("/signup", wafDeployment)
+
+    const script = document.head.querySelector('script[src*="jsapi.js"]')
+    script?.dispatchEvent(new Event("error"))
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Create account" }))
+
+    await vi.waitFor(() => {
+      expect(currentRoute()).toBe("/check-email?type=signup")
+    })
+    const [, init] = vi.mocked(apiFetch).mock.calls[0] ?? []
+    expect(init?.headers).toBeUndefined()
+  })
+
+  it("shows an error and keeps form values when CAPTCHA onError fires", async () => {
+    vi.mocked(apiFetch).mockRejectedValueOnce(
+      new ApiError(405, "Method Not Allowed"),
+    )
+    let failCaptcha!: (err: unknown) => void
+    window.AwsWafIntegration = {
+      getToken: vi.fn().mockResolvedValue("initial-token"),
+    }
+    window.AwsWafCaptcha = {
+      renderCaptcha: vi.fn(
+        (_el: HTMLElement, options: { onError: (err: unknown) => void }) => {
+          failCaptcha = options.onError
+        },
+      ),
+    }
+
+    const user = userEvent.setup()
+    renderPage("/signup", wafDeployment)
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Create account" }))
+
+    await vi.waitFor(() => {
+      expect(failCaptcha).toBeDefined()
+    })
+    act(() => {
+      failCaptcha(new Error("captcha load failed"))
+    })
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Google or GitHub/i,
+    )
+    expect(screen.getByLabelText("Email")).toHaveValue("ada@example.com")
+    expect(screen.getByLabelText("Password")).toHaveValue("correct-horse")
+  })
+
+  it("loads the script only once across two fast submits", async () => {
+    vi.mocked(apiFetch)
+      .mockRejectedValueOnce(new ApiError(500, "Temporary failure"))
+      .mockResolvedValueOnce({ message: "…" } as never)
+
+    const user = userEvent.setup()
+    renderPage("/signup", wafDeployment)
+
+    const script = document.head.querySelector('script[src*="jsapi.js"]')
+    window.AwsWafIntegration = {
+      getToken: vi.fn().mockResolvedValue("token-fast"),
+    }
+    script?.dispatchEvent(new Event("load"))
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    const button = screen.getByRole("button", { name: "Create account" })
+    await user.click(button)
+    await screen.findByRole("alert")
+    await user.click(button)
+
+    await vi.waitFor(() => {
+      expect(currentRoute()).toBe("/check-email?type=signup")
+    })
+    expect(
+      document.head.querySelectorAll('script[src*="jsapi.js"]'),
+    ).toHaveLength(1)
   })
 })

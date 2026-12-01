@@ -244,14 +244,12 @@ class DeploymentBootstrap(BaseModel):
         )
     )
     aws_waf_integration_url: str | None = Field(
-        default=None,
         description=(
             "AWS WAF application integration URL the signup page loads jsapi.js from. "
             "Null when AWS WAF signup verification is off."
         ),
     )
     aws_waf_captcha_api_key: str | None = Field(
-        default=None,
         description=(
             "Public AWS WAF CAPTCHA API key for the signup page. Null when AWS WAF signup verification is off."
         ),

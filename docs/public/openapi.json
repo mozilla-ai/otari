@@ -8466,7 +8466,9 @@
           "open_signup",
           "feedback_enabled",
           "federation_member_rules",
-          "mail"
+          "mail",
+          "aws_waf_integration_url",
+          "aws_waf_captcha_api_key"
         ],
         "title": "DeploymentBootstrap",
         "type": "object"

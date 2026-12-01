@@ -1,5 +1,6 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { FiMail } from "react-icons/fi"
+import type { SignupRequest } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PublicAuthFields } from "@/features/auth/overlayPublicAuthFields"
@@ -22,6 +23,8 @@ import {
   AuthOrRule,
   AuthProviderRows,
 } from "./AuthProviderButtons"
+import { AwsWafCaptcha } from "./AwsWafCaptcha"
+import { getAwsWafToken, loadAwsWafSdk } from "./awsWaf"
 import {
   type OAuthProvider,
   oauthProviderLabel,
@@ -84,10 +87,24 @@ import { TermsAcceptanceField } from "./TermsAcceptanceField"
  * address. Not a credential and not treated as one: `POST /v1/auth/signup`
  * checks this address against the roster itself.
  */
+const WAF_BLOCK_MESSAGE =
+  "We could not verify this signup request. Turn off script blockers, try a different password, or sign in with Google or GitHub."
+
+const WAF_CAPTCHA_ERROR_MESSAGE =
+  "Verification did not complete. Try again, or sign in with Google or GitHub."
+
 export function SignupPage({ route }: { route: string }) {
   const signup = useSignup()
   const { recordEvent } = useTelemetry()
-  const { open_signup, terms_url, oauth_providers } = useDeployment()
+  const {
+    open_signup,
+    terms_url,
+    oauth_providers,
+    aws_waf_integration_url,
+    aws_waf_captcha_api_key,
+  } = useDeployment()
+  const wafEnabled =
+    aws_waf_integration_url != null && aws_waf_captcha_api_key != null
   const providers = open_signup ? renderableOAuthProviders(oauth_providers) : []
   // Read straight from the prop rather than held in state: `PublicAuthPage` is
   // keyed on the whole route, so a second link pasted into an open tab remounts
@@ -108,6 +125,17 @@ export function SignupPage({ route }: { route: string }) {
   const [isTermsAccepted, setIsTermsAccepted] = useState(false)
   const [pendingProvider, setPendingProvider] = useState<string>()
   const [providerError, setProviderError] = useState<unknown>(null)
+  const [isAcquiringWafToken, setIsAcquiringWafToken] = useState(false)
+  const [pendingCaptchaBody, setPendingCaptchaBody] =
+    useState<SignupRequest | null>(null)
+  const [wafError, setWafError] = useState<Error | null>(null)
+
+  useEffect(() => {
+    if (!wafEnabled || aws_waf_integration_url == null) {
+      return
+    }
+    void loadAwsWafSdk(aws_waf_integration_url)
+  }, [wafEnabled, aws_waf_integration_url])
 
   const problem = newPasswordProblem(password, "")
   const isComplete =
@@ -115,7 +143,8 @@ export function SignupPage({ route }: { route: string }) {
     password !== "" &&
     (terms_url === null || isTermsAccepted)
   const canSubmit = isComplete && problem === null
-  const isBusy = signup.isPending || pendingProvider !== undefined
+  const isSubmitting = signup.isPending || isAcquiringWafToken
+  const isBusy = isSubmitting || pendingProvider !== undefined
   const awaitsTerms = terms_url !== null && !isTermsAccepted
 
   // A refusal describes a call that is no longer the one being made, so typing
@@ -123,46 +152,36 @@ export function SignupPage({ route }: { route: string }) {
   // idle without canceling the request, so clearing mid-call would drop the
   // `isPending` that `submit` guards on and let a keystroke start a second one.
   const clearError = () => {
-    if (signup.isPending) {
+    if (isSubmitting) {
       return
     }
+    setWafError(null)
+    setPendingCaptchaBody(null)
     signup.reset()
   }
 
-  const submit = () => {
-    if (!canSubmit || isBusy) {
-      return
-    }
-    // The attempt, recorded before the request rather than alongside its
-    // outcome, so a claim that never comes back is still a step in the funnel.
-    recordEvent(TELEMETRY_EVENTS.SIGNUP_STARTED, {
-      authentication_method: "password",
-    })
+  const sendSignup = (
+    body: SignupRequest,
+    wafToken: string | null,
+    retriedAfterCaptcha: boolean,
+  ) => {
     signup.mutate(
-      {
-        email: email.trim(),
-        password,
-        // Present only where a document was actually shown. Omitted rather than
-        // sent as `false` on a deployment that published none, so the column
-        // records an acceptance of something rather than a decision about a
-        // checkbox nobody saw. The box below is required, so reaching here with
-        // terms published means it was ticked.
-        ...(terms_url !== null ? { terms_accepted: true } : {}),
-        ...(invite !== null ? { invite } : {}),
-      },
+      { body, wafToken },
       {
         onSuccess: async (response) => {
+          setPendingCaptchaBody(null)
+          setWafError(null)
           if (response.verified) {
             recordEvent(TELEMETRY_EVENTS.SIGNUP_SUCCESS, {
               authentication_method: "password",
               requires_verification: false,
             })
-            rememberSignInAddress(email.trim())
+            rememberSignInAddress(body.email)
             // The account is verified either way; a sign-in that fails here
             // leaves the person on the sign-in screen with their address in it.
             const signedIn = await createSession({
-              email: email.trim(),
-              password,
+              email: body.email,
+              password: body.password,
             }).then(
               (session) => session.isOk,
               () => false,
@@ -178,7 +197,7 @@ export function SignupPage({ route }: { route: string }) {
             authentication_method: "password",
             requires_verification: true,
           })
-          rememberSignInAddress(email.trim())
+          rememberSignInAddress(body.email)
           goToPublicAuthPage("/check-email?type=signup")
         },
         onError: (error) => {
@@ -186,9 +205,61 @@ export function SignupPage({ route }: { route: string }) {
             authentication_method: "password",
             status: error instanceof ApiError ? error.status : undefined,
           })
+          if (error instanceof ApiError && error.status === 405 && wafEnabled) {
+            if (!retriedAfterCaptcha) {
+              setWafError(null)
+              setPendingCaptchaBody(body)
+              return
+            }
+            setPendingCaptchaBody(null)
+            setWafError(new Error(WAF_CAPTCHA_ERROR_MESSAGE))
+            return
+          }
+          if (
+            error instanceof ApiError &&
+            (error.code === "signup_verification_required" ||
+              (error.status === 403 && wafEnabled))
+          ) {
+            setPendingCaptchaBody(null)
+            setWafError(new Error(WAF_BLOCK_MESSAGE))
+          }
         },
       },
     )
+  }
+
+  const submit = async () => {
+    if (!canSubmit || isBusy) {
+      return
+    }
+    setWafError(null)
+    setPendingCaptchaBody(null)
+    const body: SignupRequest = {
+      email: email.trim(),
+      password,
+      // Present only where a document was actually shown. Omitted rather than
+      // sent as `false` on a deployment that published none, so the column
+      // records an acceptance of something rather than a decision about a
+      // checkbox nobody saw. The box below is required, so reaching here with
+      // terms published means it was ticked.
+      ...(terms_url !== null ? { terms_accepted: true } : {}),
+      ...(invite !== null ? { invite } : {}),
+    }
+    // The attempt, recorded before the request rather than alongside its
+    // outcome, so a claim that never comes back is still a step in the funnel.
+    recordEvent(TELEMETRY_EVENTS.SIGNUP_STARTED, {
+      authentication_method: "password",
+    })
+    let wafToken: string | null = null
+    if (wafEnabled && aws_waf_integration_url != null) {
+      setIsAcquiringWafToken(true)
+      try {
+        wafToken = await getAwsWafToken(aws_waf_integration_url)
+      } finally {
+        setIsAcquiringWafToken(false)
+      }
+    }
+    sendSignup(body, wafToken, false)
   }
 
   /**
@@ -277,7 +348,7 @@ export function SignupPage({ route }: { route: string }) {
               layout={isFormOpen ? "two-up" : "stacked"}
               verb="Sign up"
               pendingProvider={pendingProvider}
-              isDisabled={signup.isPending || awaitsTerms}
+              isDisabled={isSubmitting || awaitsTerms}
               onSelect={(provider) => void startProvider(provider)}
             />
             {providerError ? (
@@ -292,10 +363,10 @@ export function SignupPage({ route }: { route: string }) {
         {isFormOpen ? (
           <form
             className="flex flex-col gap-3"
-            aria-busy={signup.isPending}
+            aria-busy={isSubmitting}
             onSubmit={(event) => {
               event.preventDefault()
-              submit()
+              void submit()
             }}
           >
             <AuthEmailField
@@ -338,7 +409,24 @@ export function SignupPage({ route }: { route: string }) {
 
             {terms}
 
-            <ErrorBanner error={signup.error} />
+            {pendingCaptchaBody && aws_waf_captcha_api_key ? (
+              <AwsWafCaptcha
+                apiKey={aws_waf_captcha_api_key}
+                onSuccess={(wafToken) => {
+                  const body = pendingCaptchaBody
+                  setPendingCaptchaBody(null)
+                  sendSignup(body, wafToken, true)
+                }}
+                onError={() => {
+                  setPendingCaptchaBody(null)
+                  setWafError(new Error(WAF_CAPTCHA_ERROR_MESSAGE))
+                }}
+              />
+            ) : null}
+
+            <ErrorBanner
+              error={wafError ?? (pendingCaptchaBody ? null : signup.error)}
+            />
 
             {/* Not `isPending`, and not `isDisabled`: both land on the product's
                 one disabled treatment, which reads as refused. A submit in
@@ -351,9 +439,9 @@ export function SignupPage({ route }: { route: string }) {
               variant="primary"
               fullWidth
               isDisabled={!canSubmit || pendingProvider !== undefined}
-              className={`h-11 ${signup.isPending ? "pointer-events-none" : ""}`}
+              className={`h-11 ${isSubmitting ? "pointer-events-none" : ""}`}
             >
-              {signup.isPending
+              {isSubmitting
                 ? open_signup
                   ? "Creating account…"
                   : "Claiming account…"

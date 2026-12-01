@@ -356,12 +356,18 @@ export function useDeleteAccessToken() {
   })
 }
 
+export interface SignupVariables {
+  body: SignupRequest
+  wafToken?: string | null
+}
+
 export function useSignup() {
   return useMutation({
-    mutationFn: (body: SignupRequest) =>
+    mutationFn: ({ body, wafToken }: SignupVariables) =>
       apiFetch<SignupResponse>("/auth/signup", {
         method: "POST",
         body: JSON.stringify(body),
+        ...(wafToken ? { headers: { "x-aws-waf-token": wafToken } } : {}),
       }),
   })
 }
