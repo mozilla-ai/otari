@@ -14,7 +14,6 @@ import concurrent.futures
 import itertools
 import sys
 import threading
-import time
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from decimal import Decimal
@@ -444,9 +443,11 @@ def test_the_organizations_concurrency_limit_holds_on_the_relay(
     probe.LIMIT["concurrency"] = 1
     monkeypatch.setattr(tinfoil, "_ORGANIZATION_SLOT_WAIT_SEC", 0.3)
     release = threading.Event()
+    entered = threading.Event()
     send = relay.send
 
     async def held(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
         while not release.is_set():
             await asyncio.sleep(0.02)
         return await send(*args, **kwargs)
@@ -455,8 +456,8 @@ def test_the_organizations_concurrency_limit_holds_on_the_relay(
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(_send, client, api_key_header)
-        time.sleep(0.5)
         try:
+            assert entered.wait(timeout=10)
             second = pool.submit(_send, client, api_key_header)
             refused = second.result(timeout=10)
         finally:
