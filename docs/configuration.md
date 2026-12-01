@@ -110,7 +110,7 @@ the corresponding startup value after the database is available.
 | `provider_max_retries` | How many times a provider SDK retries a failed call before Otari sees the failure. Unset keeps each SDK's default. See [Provider retries](#provider-retries). |
 | `provider_supported_countries` | The countries each provider type serves, such as `openai: [US, DE]`. A request from another country skips that provider. Empty, the default, turns it off. See [Supported countries](#supported-countries). |
 | `client_country_header` | A header a trusted proxy sets to the client's country code, such as `CF-IPCountry`. See [Supported countries](#supported-countries). |
-| `client_country_database` | Path to a MaxMind DB country file the client address is looked up in. When set, a country file stored from the Settings page is not read. Needs the `geoip` extra. See [Supported countries](#supported-countries). |
+| `client_country_database` | Path to a MaxMind DB country file the client address is looked up in. When set, a country file stored from the Settings page is not read. See [Supported countries](#supported-countries). |
 | `closed_model_providers` | Providers whose models are closed, so a plan for open-weight models does not cover them, except a model in `closed_model_open_families`. A model on any other provider is open-weight unless its name is in `closed_model_families`. Defaults to Anthropic, Gemini, Vertex AI, xAI and OpenAI, with their Azure and Vertex variants. |
 | `closed_model_families` | Model name prefixes that are closed on any provider, matched after the last `/` and any vendor prefix (OpenRouter's `anthropic/claude-sonnet-4` and Bedrock's `us.anthropic.claude-sonnet-4` are both `claude`). A prefix matches a whole word unless it ends in `-`: `o3` matches `o3-mini` but not `o3x`, and `gpt-` matches any name it starts. Defaults to `claude`, `gemini`, `grok`, `gpt-`, `chatgpt` and `o1` to `o9`. |
 | `closed_model_open_families` | Model name prefixes that are open-weight even on a closed provider or in a closed family, matched the same way. Defaults to `gpt-oss` and `gemma`. |
@@ -978,9 +978,8 @@ is read first and the file only when the header is absent.
   [DB-IP Lite Country](https://db-ip.com/db/download/ip-to-country-lite), a
   monthly file that needs no account. DB-IP Lite is under CC BY 4.0, which asks
   a service that uses it to credit DB-IP, for example with a link to
-  `https://db-ip.com` where the service names its data sources. Reading a file
-  needs the `geoip` extra (`pip install gateway[geoip]`), which the Docker
-  image installs. A file reaches Otari in one of two ways:
+  `https://db-ip.com` where the service names its data sources. A file reaches
+  Otari in one of two ways:
   - Upload it in the **Country file** card on the dashboard's Settings page, or
     with `PUT /api/v1/settings/country-database` (a country database, up to
     32 MiB). Otari stores it in the database; the uploading replica reads it at
