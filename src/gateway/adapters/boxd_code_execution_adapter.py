@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import posixpath
 import shlex
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Mapping
@@ -32,6 +31,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from gateway.adapters import boxd_sandbox_repl
+from gateway.adapters.hosted_sandbox import result_block, workspace_path
 from gateway.log_config import logger
 from gateway.ports.code_execution_port import (
     CodeExecutionPort,
@@ -322,20 +322,12 @@ class _BoxdSession(CodeExecutionSession):
     def discard(self) -> None:
         self._holds = False
 
-    def _absolute(self, path: str) -> str:
-        """Resolve a workspace-relative path, refusing anything that leaves it."""
-        candidate = posixpath.normpath(posixpath.join(WORKSPACE_ROOT, path))
-        if candidate != WORKSPACE_ROOT and not candidate.startswith(WORKSPACE_ROOT + "/"):
-            msg = f"path escapes the session workspace: {path!r}"
-            raise ValueError(msg)
-        return candidate
-
     async def execute(self, code: str, *, language: str, timeout_s: float) -> ResultBlock:
         del language  # Python is the one language a session runs; the caller refused any other.
         try:
             source = code.encode()
         except UnicodeEncodeError:
-            return _result_block(stderr="SyntaxError: the program is not valid UTF-8\n", return_code=1)
+            return result_block(stderr="SyntaxError: the program is not valid UTF-8\n", return_code=1)
         program = f"{_RUNTIME_DIR}/cell-{uuid.uuid4().hex}.py"
         command = shlex.join(["python3", _REPL_PATH, "run", program, str(timeout_s)])
         if self._interpreter_stuck:
@@ -350,13 +342,13 @@ class _BoxdSession(CodeExecutionSession):
                 # interrupt. Stopping it costs the session its variables but
                 # not its files, and the next execute starts a fresh one.
                 await self._stop_interpreter()
-                return _result_block(
+                return result_block(
                     stderr=f"Execution timed out after {int(timeout_s)}s\n", return_code=_TIMEOUT_EXIT_CODE
                 )
             raise SandboxNotReachableError(f"sandbox exec failed: {exc}") from exc
         try:
             outcome = json.loads(result.stdout)
-            return _result_block(
+            return result_block(
                 stdout=str(outcome["stdout"]), stderr=str(outcome["stderr"]), return_code=int(outcome["return_code"])
             )
         except (ValueError, KeyError, TypeError) as exc:
@@ -378,7 +370,7 @@ class _BoxdSession(CodeExecutionSession):
     async def put_file(self, path: str, data: bytes, *, mime_type: str) -> None:
         del mime_type  # boxd stores bytes; the type travels with the file row, not the sandbox.
         try:
-            await self._client.machines.fs.write(self._machine_id, self._absolute(path), data)
+            await self._client.machines.fs.write(self._machine_id, workspace_path(WORKSPACE_ROOT, path), data)
         except self._sdk.BoxdError as exc:
             raise SandboxNotReachableError(f"sandbox refused {path!r}: {exc}") from exc
 
@@ -405,7 +397,7 @@ class _BoxdSession(CodeExecutionSession):
         return _parse_listing(complete)
 
     async def read_file(self, path: str, *, budget_bytes: int) -> AsyncGenerator[bytes, None]:
-        absolute = self._absolute(path)
+        absolute = workspace_path(WORKSPACE_ROOT, path)
         try:
             entry = await self._client.machines.fs.stat(self._machine_id, absolute)
         except self._sdk.BoxdError as exc:
@@ -471,26 +463,6 @@ def _repl_source() -> bytes:
 # Read when this module is imported, which is startup when boxd is configured,
 # so a lease never touches the filesystem.
 _REPL_SOURCE = _repl_source()
-
-
-def _result_block(*, stdout: str = "", stderr: str = "", return_code: int = 0) -> ResultBlock:
-    """The contract's result block, built from what the interpreter reported.
-
-    ``content`` stays empty, as it is with the reference backend: which files a
-    run produced is worked out above the port, by diffing the workspace.
-    """
-    return ResultBlock.model_validate(
-        {
-            "type": "code_execution_tool_result",
-            "content": {
-                "type": "code_execution_result",
-                "stdout": stdout,
-                "stderr": stderr,
-                "return_code": return_code,
-                "content": [],
-            },
-        }
-    )
 
 
 def verify_ready() -> None:
