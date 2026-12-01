@@ -4,6 +4,26 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.59.1](https://github.com/mozilla-ai/otari/releases/tag/v0.59.1) - 2026-12-01
+
+
+
+### Bug Fixes
+
+- **tenancy:** Keep stored credentials with the URL they were entered for by [@macaab26](https://github.com/macaab26) ([`cde34eb`](https://github.com/mozilla-ai/otari/commit/cde34eb44191a1fc3024b3a4cf4abe0f6d0658cd))
+- **guardrails:** Hold what tenants send the deployment guardrails service to its catalog by [@macaab26](https://github.com/macaab26) ([`3b183f0`](https://github.com/mozilla-ai/otari/commit/3b183f0da208c66263f71a7f0ac2814473c7d9c7))
+- **activation:** Keep the setup guide's key within its holder's access by [@macaab26](https://github.com/macaab26) ([`afbafce`](https://github.com/mozilla-ai/otari/commit/afbafce8cb6f40c17cc14641bf5ef036e3745441))
+
+
+### Features
+
+- **providers:** Flag hosted models the provider no longer lists by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`d2798f5`](https://github.com/mozilla-ai/otari/commit/d2798f57cca7cb682a2610b2593c2a55f676d7b9))
+- **providers:** Switch off a hosted model after three missed listings by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`55d9665`](https://github.com/mozilla-ai/otari/commit/55d96658332cfbede7622479aa008c043e6290d7))
+- **providers:** Remove all delisted hosted models in one call by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`15203da`](https://github.com/mozilla-ai/otari/commit/15203da31258d127770c6777146e72e3c05121fe))
+- **web:** Show and remove delisted hosted models by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`ca6d744`](https://github.com/mozilla-ai/otari/commit/ca6d744d111ef0535f072d62939b27bc32f5d5fc))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.59.0...v0.59.1
 ## [0.59.0](https://github.com/mozilla-ai/otari/releases/tag/v0.59.0) - 2026-12-01
 
 
