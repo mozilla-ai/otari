@@ -7,7 +7,8 @@ routing and usage tracking.
 
 ## Quick start
 
-You need pi 0.81.0 or newer and an Otari API key.
+You need pi 0.81.0 or newer, pi-otari 0.7.0 or newer for region selection at
+login, and an Otari API key.
 
 1. Install the extension:
 
@@ -15,8 +16,12 @@ You need pi 0.81.0 or newer and an Otari API key.
    pi install npm:@mozilla-ai/pi-otari
    ```
 
-2. Start `pi` and run `/login otari`. Paste your API key at the prompt, which is
-   kept out of the chat.
+2. Start `pi` and run `/login otari`. Pick where your workspace lives, either
+   otari.ai, otari.ai's EU region, or a gateway you run, then paste your API key
+   at the prompt, which is kept out of the chat. The extension checks the key
+   against that deployment before saving it, so a wrong key fails at login
+   instead of on the first request, and a key that belongs to the other otari.ai
+   region switches to it.
 3. Run `/scoped-models`, search for `otari`, enable the models you want, and press
    Ctrl+S.
 4. Run `/model` and pick an `otari` model. The status line shows
@@ -28,15 +33,17 @@ it after you change models in Otari.
 ## On a gateway you run
 
 Point the extension at your gateway's URL plus `/api/v1` before starting pi, then
-log in as above:
+log in as above and pick **Your own gateway…**:
 
 ```bash
 export OTARI_BASE_URL=http://localhost:8000/api/v1
 pi
 ```
 
-EU accounts on otari.ai use `https://eu.api.otari.ai/api/v1`. For CI and
-containers, set `OTARI_API_KEY` instead of logging in.
+An otari.ai workspace needs no `OTARI_BASE_URL`: pick its region at login and the
+extension keeps it with the key ([Base URL](https://docs.otari.ai/reference#base-url)). For CI
+and containers, set `OTARI_API_KEY`, and `OTARI_BASE_URL` too when the workspace
+is not in the United States.
 
 ## What else it does
 
