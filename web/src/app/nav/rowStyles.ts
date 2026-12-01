@@ -3,10 +3,8 @@
  *
  * Every row in either rail goes through `navRowClass`: the leaves, a group's
  * expand trigger, the "Back to" link at the head of the organization rail, the
- * account control, and the collapsed icon buttons. Keeping them
- * in one module is what stops the rail drifting a row at a time, and it mirrors
- * `otari-ai/frontend/src/app/navigationRowStyles.ts` so the two shells stay
- * recognizably the same file at M5.
+ * account control, and the collapsed icon buttons. Keeping them in one module
+ * is what stops the rail drifting a row at a time.
  *
  * Three decisions worth knowing before editing:
  *
@@ -54,10 +52,7 @@
  * **A nested child is indented with padding, not a narrower box.** `2.875rem`
  * clears the parent's icon lane (0.75rem padding + 1rem icon + 0.5rem gap) and
  * adds 0.625rem on top, which is what tells the eye the row is one level down,
- * and the row's fill still spans the rail. This is the one measurement where
- * `otari-ai/frontend`'s rail and the Paper design disagree: the design draws the
- * child's label in exactly its parent's lane (2.5rem). The sibling repo wins,
- * because these two rails are meant to be the same rail at M5.
+ * and the row's fill still spans the rail.
  */
 
 /**
