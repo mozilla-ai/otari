@@ -458,6 +458,12 @@ async def tinfoil_relay(
             raise await refuse(
                 FUNDS_CHECK_UNAVAILABLE_DETAIL, status.HTTP_503_SERVICE_UNAVAILABLE, provider=resolved.instance
             ) from exc
+        except BaseException:
+            # Cancelled while checking funds: nothing was sent, so the hold goes back now rather than
+            # waiting for the sweeper.
+            with anyio.CancelScope(shield=True):
+                await refund_reservation(db, reservation)
+            raise
 
     async def reconcile(cost: Decimal, tokens: int) -> None:
         await reconcile_reservation(db, reservation, cost, actual_tokens=tokens)
@@ -496,7 +502,13 @@ async def tinfoil_relay(
 
     # The commit also lands any credit the admission granted, so a request whose admission did
     # not commit is not served on it.
-    if not await release_session(db) and deployment_charge is not None:
+    try:
+        committed = await release_session(db)
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await settlement.refund()
+        raise
+    if not committed and deployment_charge is not None:
         logger.error("Could not commit a deployment-paid admission: organization=%s", organization_id)
         await settlement.refund()
         raise await refuse(
@@ -522,6 +534,10 @@ async def tinfoil_relay(
                 provider=resolved.instance,
                 headers=dict(exc.headers) if exc.headers else None,
             ) from exc
+        except BaseException:
+            with anyio.CancelScope(shield=True):
+                await settlement.refund()
+            raise
     track_request(
         raw_request,
         endpoint=endpoint,
@@ -546,7 +562,8 @@ async def tinfoil_relay(
         # The enclave has the request and may have served it, at the deployment's cost: charged, not refunded.
         logger.warning("Tinfoil received a request for %s and its answer never arrived: %s", label, exc)
         with anyio.CancelScope(shield=True):
-            await log_writer.put(
+            await settlement.charge_hold()
+            await settlement.record(
                 usage_row(
                     "error",
                     cost=estimate,
@@ -554,19 +571,18 @@ async def tinfoil_relay(
                     status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                 )
             )
-            await settlement.charge_hold()
         raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=_ANSWER_LOST_DETAIL) from exc
     except TinfoilEnclaveUnverifiedError as exc:
         logger.error("Refused to relay to an unverified Tinfoil enclave for %s: %s", label, exc)
         await settlement.refund()
-        await log_writer.put(
+        await settlement.record(
             usage_row("error", error_message=_UNVERIFIED_DETAIL, status_code=status.HTTP_502_BAD_GATEWAY)
         )
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=_UNVERIFIED_DETAIL) from exc
     except TinfoilRelayError as exc:
         logger.warning("Tinfoil relay failed for %s: %s", label, exc)
         await settlement.refund()
-        await log_writer.put(
+        await settlement.record(
             usage_row("error", error_message=_UNREACHABLE_DETAIL, status_code=status.HTTP_502_BAD_GATEWAY)
         )
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=_UNREACHABLE_DETAIL) from exc
@@ -590,10 +606,12 @@ async def tinfoil_relay(
     if not sealed and _may_be_key_rotation(upstream):
         # EHBP's key-rotation answer is unsealed by design and the client needs it to attest again,
         # but only that answer is relayed: any other unsealed problem may name the deployment's account.
-        problem = await _read_small(upstream, _MAX_PROBLEM_BYTES)
-        with anyio.CancelScope(shield=True):
-            await upstream.aclose()
-            await settle()
+        try:
+            problem = await _read_small(upstream, _MAX_PROBLEM_BYTES)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await upstream.aclose()
+                await settle()
         if problem is not None and _names_key_config(problem):
             # The client attests again next; a bundle cached from before the rotation would fail it.
             relay.forget_attestations()

@@ -77,7 +77,8 @@ response = client.chat.completions.create(
 print(response.choices[0].message.content)
 ```
 
-any-llm sends both headers itself. Without `X-Tinfoil-Model`, Otari refuses the
+any-llm sends both headers itself; an any-llm release that does not yet send
+them takes the same `extra_headers` in `llm.completion`. Without `X-Tinfoil-Model`, Otari refuses the
 request with `400`. Without `X-Tinfoil-Max-Output-Tokens`, the enclave applies
 the deployment's cap, 16,384 by default, instead of the `max_tokens` in the
 body; see

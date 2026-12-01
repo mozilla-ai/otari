@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from gateway.api.deps import get_log_writer
 from gateway.api.routes import tinfoil
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.error_codes import ERROR_CODE_HEADER, INSUFFICIENT_FUNDS
@@ -455,11 +456,71 @@ def test_the_organizations_concurrency_limit_holds_on_the_relay(
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(_send, client, api_key_header)
         time.sleep(0.5)
-        second = pool.submit(_send, client, api_key_header)
-        refused = second.result(timeout=10)
-        release.set()
+        try:
+            second = pool.submit(_send, client, api_key_header)
+            refused = second.result(timeout=10)
+        finally:
+            release.set()
         served = first.result(timeout=10)
 
     assert served.status_code == 200
     assert refused.status_code == 429
+    assert _reserved(db_session_factory) == 0
+
+
+def test_a_refund_whose_commit_fails_is_refunded_again_and_not_charged(
+    client: TestClient,
+    relay: FakeRelay,
+    probe: ModuleType,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    relay.status_code, relay.usage_trailer = 400, None
+    refund = budgets.refund_reservation
+    calls: list[object] = []
+
+    async def failing_once(*args: Any, **kwargs: Any) -> None:
+        calls.append(args)
+        if len(calls) == 1:
+            msg = "the refund's database went away"
+            raise RuntimeError(msg)
+        await refund(*args, **kwargs)
+
+    monkeypatch.setattr(tinfoil, "refund_reservation", failing_once)
+
+    _send(client, api_key_header)
+
+    [row] = _rows(db_session_factory)
+    assert len(calls) == 2
+    assert row.cost is None
+    assert probe.LEDGER == []
+    assert _reserved(db_session_factory) == 0
+
+
+@pytest.mark.parametrize("outcome", ["usage", "answer lost"])
+def test_a_charge_does_not_depend_on_its_usage_row_being_written(
+    client: TestClient,
+    relay: FakeRelay,
+    probe: ModuleType,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    outcome: str,
+) -> None:
+    class FailingWriter:
+        async def put(self, row: object) -> None:
+            msg = "the usage writer is gone"
+            raise RuntimeError(msg)
+
+    if outcome == "answer lost":
+        relay.crash = TinfoilAnswerLostError("inference.tinfoil.sh sent no response", enclave=ENCLAVE_EVIDENCE)
+    client.app.dependency_overrides[get_log_writer] = FailingWriter  # type: ignore[attr-defined]
+    try:
+        response = _send(client, api_key_header)
+    finally:
+        client.app.dependency_overrides.pop(get_log_writer, None)  # type: ignore[attr-defined]
+
+    [charge] = _charges(probe)
+    assert response.status_code == (200 if outcome == "usage" else 504)
+    assert charge == COST if outcome == "usage" else charge > COST
     assert _reserved(db_session_factory) == 0

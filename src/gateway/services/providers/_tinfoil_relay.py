@@ -380,6 +380,7 @@ class TinfoilRelay:
         # A write puts bytes on the wire at once, so from here the enclave may have the
         # request: whatever goes wrong next is charged, never refunded.
         reading: asyncio.Future[object] | None = None
+        written = False
         try:
             # Read while writing: a server may answer before it has read the whole body, refusing
             # it early, and close, and that answer must be read before the reset that follows it.
@@ -387,6 +388,7 @@ class TinfoilRelay:
             reading = asyncio.ensure_future(self._next_event(connection, reader, deadline))
             await asyncio.sleep(0)
             writer.writelines(framed)
+            written = True
             try:
                 await asyncio.wait_for(writer.drain(), timeout=remaining)
             except (ConnectionError, TimeoutError) as write_error:
@@ -405,6 +407,11 @@ class TinfoilRelay:
             if reading is not None and not reading.done():
                 reading.cancel()
             writer.close()
+            if not written:
+                if not isinstance(exc, Exception):
+                    raise
+                msg = f"the request to {origin.host} was not sent: {type(exc).__name__}"
+                raise TinfoilRelayError(msg) from exc
             if not isinstance(exc, Exception):
                 # A cancellation after writing is still a request the enclave may serve, so the caller charges it.
                 exc.tinfoil_delivered = True  # type: ignore[attr-defined]

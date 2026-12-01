@@ -113,79 +113,109 @@ class TinfoilSettlement:
         dollars and tokens: a stream the client hung up on or that was cut, and an
         encrypted 5xx, which the enclave can answer after doing billable work.
         """
+        refunds = _refunds(upstream)
         try:
-            await self._settle_reported(upstream, usage_row=usage_row, pricing_found=pricing_found)
+            row, cost, tokens = self._decide(
+                upstream, refunds=refunds, usage_row=usage_row, pricing_found=pricing_found
+            )
+            if refunds:
+                await self.refund()
+            else:
+                await self.charge(cost, tokens=tokens)
         except Exception as exc:
             if self.settled:
                 logger.error("Settled a Tinfoil request for %s, then failed (%s)", self._label, type(exc).__name__)
                 return
             # A malformed report, or a settlement whose commit failed, must not leave the hold for the
-            # sweeper to release unbilled. What the failed attempt staged is discarded with its transaction.
-            logger.error(
-                "Could not settle a Tinfoil request for %s (%s); charging its hold", self._label, type(exc).__name__
-            )
+            # sweeper to release unbilled. What the failed attempt staged is discarded with its transaction,
+            # and a request that was to be refunded is refunded again rather than charged.
+            logger.error("Could not settle a Tinfoil request for %s (%s)", self._label, type(exc).__name__)
             await self._discard()
-            await self.charge_hold()
+            if refunds:
+                await self.refund()
+                row = usage_row(
+                    "error",
+                    error_message=f"Tinfoil answered {upstream.status_code} and reported no usage",
+                    status_code=upstream.status_code,
+                )
+            else:
+                await self.charge_hold()
+                row = usage_row(
+                    "error",
+                    cost=self._hold,
+                    error_message="Could not settle Tinfoil's report; charged the reservation",
+                    status_code=upstream.status_code,
+                )
+        await self.record(row)
 
-    async def _settle_reported(
+    async def record(self, row: UsageLog) -> None:
+        """Write a settled request's usage row; a failed write is logged and never changes what it cost."""
+        try:
+            await self._log_writer.put(row)
+        except Exception as exc:
+            logger.error(
+                "Settled a Tinfoil request for %s, then failed to record it (%s)", self._label, type(exc).__name__
+            )
+
+    def _decide(
         self,
         upstream: RelayedResponse,
         *,
+        refunds: bool,
         usage_row: Callable[..., UsageLog],
         pricing_found: ResolvedPricing | None,
-    ) -> None:
+    ) -> tuple[UsageLog, Decimal | None, int]:
+        """The usage row, and the cost and tokens to charge unless the request is refunded."""
         usage = upstream.usage
         sealed = upstream.sealed
         status_code = upstream.status_code
-        refused = HTTPStatus.BAD_REQUEST <= status_code < HTTPStatus.INTERNAL_SERVER_ERROR
-        never_decrypted = status_code >= HTTPStatus.INTERNAL_SERVER_ERROR and not sealed
-        if usage is None and (refused or never_decrypted):
-            await self.refund()
-            await self._log_writer.put(
-                usage_row(
-                    "error",
-                    error_message=(
-                        _SEALED_REFUSAL_NOTE.format(status=status_code)
-                        if sealed
-                        else f"Tinfoil answered {status_code} without encrypting it"
-                    ),
-                    status_code=status_code,
-                )
+        if refunds:
+            row = usage_row(
+                "error",
+                error_message=(
+                    _SEALED_REFUSAL_NOTE.format(status=status_code)
+                    if sealed
+                    else f"Tinfoil answered {status_code} without encrypting it"
+                ),
+                status_code=status_code,
             )
-            return
+            return row, None, 0
         if usage is None:
             logger.warning("Tinfoil reported no usage for %s (%s); charging the reservation", self._label, status_code)
             # An answer the enclave did not encrypt was never relayed, so the client was not served.
             served = upstream.complete and status_code < HTTPStatus.BAD_REQUEST and sealed
-            await self._log_writer.put(
-                usage_row(
-                    "success" if served else "error",
-                    cost=self._hold,
-                    error_message="Tinfoil reported no usage; charged the reservation",
-                    status_code=status_code,
-                )
+            row = usage_row(
+                "success" if served else "error",
+                cost=self._hold,
+                error_message="Tinfoil reported no usage; charged the reservation",
+                status_code=status_code,
             )
-            await self.charge_hold()
-            return
+            return row, self._hold, self._hold_tokens
         if usage.model is not None and usage.model != self._model:
             # The enclave refuses a body naming another model than the header, so this should not happen;
             # where it does, the admitted model's rate cannot be trusted to price it.
             logger.error(
                 "Tinfoil reported usage for %s on a request admitted as %s; charging the hold", usage.model, self._label
             )
-            await self._log_writer.put(
-                usage_row(
-                    "error",
-                    cost=self._hold,
-                    error_message="Tinfoil reported usage for another model; charged the reservation",
-                    status_code=status_code,
-                )
+            row = usage_row(
+                "error",
+                cost=self._hold,
+                error_message="Tinfoil reported usage for another model; charged the reservation",
+                status_code=status_code,
             )
-            await self.charge_hold()
-            return
+            return row, self._hold, self._hold_tokens
         cost, row = _priced_row(usage, pricing_found, usage_row, status_code)
-        await self._log_writer.put(row)
-        await self.charge(cost, tokens=usage.total_tokens)
+        return row, cost, usage.total_tokens
+
+
+def _refunds(upstream: RelayedResponse) -> bool:
+    """Whether a request is refunded: no usage, and an answer the model cannot have run for."""
+    if upstream.usage is not None:
+        return False
+    status_code = upstream.status_code
+    refused = HTTPStatus.BAD_REQUEST <= status_code < HTTPStatus.INTERNAL_SERVER_ERROR
+    never_decrypted = status_code >= HTTPStatus.INTERNAL_SERVER_ERROR and not upstream.sealed
+    return refused or never_decrypted
 
 
 def _priced_row(
