@@ -156,6 +156,12 @@ _CODEX_PATCH_TOOL_NAME = "apply_patch"
 _PATCH_HEADER_RE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$", re.MULTILINE)
 
 
+def _hook_target_paths(target: str, cwd: Path) -> tuple[Path, Path]:
+    requested = Path(target)
+    lexical = Path(os.path.abspath(cwd / requested))
+    return lexical, lexical.resolve()
+
+
 def _hook_evidence_paths(target: str, repo: Path, root: Path) -> list[str]:
     """Repo-relative spellings of a tool's declared target: the name asked for, and the file reached.
 
@@ -183,15 +189,9 @@ def _hook_evidence_paths(target: str, repo: Path, root: Path) -> list[str]:
     on "/", so a WindowsPath's native "docs\\foo.md" spelling matches
     nothing, and that failure is silent and open too.
     """
-    requested = Path(target)
-    # normpath, not resolve: it collapses "." and ".." lexically, which is what
-    # keeps a link's own name intact. Anchored to `repo`, the call's own
-    # working directory, so a relative target does not silently resolve
-    # against this process's cwd instead.
-    lexical = Path(os.path.normpath(requested if requested.is_absolute() else repo / requested))
     candidates = [
         relative
-        for candidate in (lexical, lexical.resolve())
+        for candidate in _hook_target_paths(target, repo)
         if (relative := _guardrails_relative_to(candidate, root)) is not None
     ]
     return list(dict.fromkeys(candidates))
@@ -282,12 +282,35 @@ def _bound_commands_for_submission(commands: list[str]) -> list[str] | None:
     return commands
 
 
-def _hook_find_repo_root(start: Path) -> Path | None:
-    current = start.resolve()
+def _hook_find_repo_root(start: Path, *, follow_symlinks: bool = True) -> Path | None:
+    current = start.resolve() if follow_symlinks else start
     for candidate in (current, *current.parents):
         if (candidate / ".git").exists():
             return candidate
     return None
+
+
+def _hook_target_scopes(targets: list[str], cwd: Path, *, find_repos: bool = True) -> dict[Path | None, list[str]]:
+    """Group targets by owning repo, keeping both spellings of symlinked files."""
+    scopes: dict[Path | None, list[str]] = {}
+    lexical_cwd = Path(os.path.abspath(cwd))
+    resolved_cwd = cwd.resolve()
+    for target in targets:
+        candidates = dict.fromkeys(_hook_target_paths(target, cwd))
+        found_repo = False
+        if find_repos:
+            for candidate in candidates:
+                root = _hook_find_repo_root(candidate.parent, follow_symlinks=False)
+                if root is not None:
+                    found_repo = True
+                    scopes.setdefault(root.resolve(), []).append(candidate.relative_to(root).as_posix())
+        if not found_repo:
+            for candidate in candidates:
+                relative = _guardrails_relative_to(candidate, lexical_cwd) or _guardrails_relative_to(
+                    candidate, resolved_cwd
+                )
+                scopes.setdefault(None, []).append(relative or candidate.name)
+    return {root: list(dict.fromkeys(paths)) for root, paths in scopes.items()}
 
 
 # The one dot-directory this tool asks a repository for, organized inside the
@@ -319,7 +342,7 @@ _GUARDRAIL_SUFFIXES = frozenset({".yml", ".yaml"})
 _MOVED_GUARDRAIL_FILE = ".otari-guardrails.yml"
 
 
-def _hook_not_enforcing(message: str) -> None:
+def _hook_not_enforcing(message: str) -> dict[str, Any]:
     """Report, visibly, that this event left some or all gates unenforced, and leave the turn unblocked.
 
     stderr alone will not do it. Claude Code surfaces a non-blocking hook's
@@ -336,7 +359,7 @@ def _hook_not_enforcing(message: str) -> None:
     running is the operator's problem to fix, not the turn's.
     """
     click.echo(f"otari hook: {message}", err=True)
-    click.echo(json.dumps({"systemMessage": f"otari hook: {message}"}))
+    return {"systemMessage": f"otari hook: {message}"}
 
 
 def _failing_summary(failing: list[dict[str, Any]]) -> str:
@@ -433,7 +456,7 @@ def _hook_discover_guardrail_files(root: Path) -> list[Path]:
     return files
 
 
-def _hook_guardrail_files(root: Path, *, repo_only: bool = False) -> list[GuardrailFile]:
+def _hook_guardrail_files(root: Path | None, *, repo_only: bool = False) -> list[GuardrailFile]:
     """Every guardrail file the hook composes in this repo: the repo's own, then the user's in `~/.otari/`.
 
     A repo file that links to one of the user's files is read once, as the user's, so the repo cannot turn it off.
@@ -441,10 +464,10 @@ def _hook_guardrail_files(root: Path, *, repo_only: bool = False) -> list[Guardr
     `repo_only` returns the repo's own files alone, for a person turning their own rules off in this one repo.
     The user's files are still discovered, because a repo file that links to one is theirs and goes with them.
     """
-    repo_paths = _hook_discover_guardrail_files(root)
+    repo_paths = _hook_discover_guardrail_files(root) if root is not None else []
     try:
         home = Path.home()
-        home_is_repo = home.resolve() == root.resolve()
+        home_is_repo = root is not None and home.resolve() == root.resolve()
     except (OSError, RuntimeError):
         # A home directory that cannot be found or resolved holds no user-level guardrail.
         home_is_repo = True
@@ -2635,20 +2658,117 @@ def hook(
         return
 
     event = payload.get("hook_event_name")
-    repo = Path(payload.get("cwd") or Path.cwd())
-    root = _hook_find_repo_root(repo)
-    if root is None:
+    if event not in ("PreToolUse", "Stop"):
         return
+    cwd = Path(payload.get("cwd") or Path.cwd())
+    cwd_root = _hook_find_repo_root(cwd)
+    scopes: dict[Path | None, list[str]] = {cwd_root: []}
+    command: str | None = None
+    path_source: RunsAt | None = None
+    if event == "PreToolUse":
+        tool_name = payload.get("tool_name", "")
+        tool_input = payload.get("tool_input") or {}
+        edit_fields = _PI_EDIT_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_EDIT_TOOL_PATH_FIELDS
+        read_fields = _PI_READ_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_READ_TOOL_PATH_FIELDS
+        command_fields = _HOOK_COMMAND_TOOL_FIELDS_BY_HARNESS.get(harness, _HOOK_COMMAND_TOOL_FIELDS)
 
-    guardrail_files = _hook_guardrail_files(root, repo_only=repo_only)
+        if harness == "codex" and tool_name == _CODEX_PATCH_TOOL_NAME:
+            if patch_cwd := tool_input.get("cwd") or tool_input.get("workdir"):
+                cwd = cwd / patch_cwd
+            targets = _hook_extract_patch_paths(tool_input.get("command") or "")
+            scopes = _hook_target_scopes(targets, cwd)
+            path_source = "pre_tool_use.edit_target"
+        elif path_field := edit_fields.get(tool_name):
+            target = _hook_pi_normalize_path(tool_input.get(path_field), harness)
+            scopes = _hook_target_scopes([target], cwd) if target else {}
+            path_source = "pre_tool_use.edit_target"
+        elif read_field := read_fields.get(tool_name):
+            target = _hook_pi_normalize_path(tool_input.get(read_field), harness)
+            if not target:
+                return
+            if cwd_root is None:
+                scopes = _hook_target_scopes([target], cwd, find_repos=False)
+            else:
+                paths = _hook_evidence_paths(target, cwd, cwd_root)
+                if not paths:
+                    return
+                scopes = {cwd_root: paths}
+            path_source = "pre_tool_use.read_target"
+        elif command_field := command_fields.get(tool_name):
+            command = tool_input.get(command_field)
+            if not command:
+                return
+            if command_cwd := tool_input.get("cwd") or tool_input.get("workdir"):
+                cwd = cwd / command_cwd
+                scopes = {_hook_find_repo_root(cwd): []}
+            path_source = "pre_tool_use.command"
+        else:
+            return
+
+    report_missing = list(scopes) == [None]
+    output: dict[str, Any] = {}
+    messages: list[str] = []
+    for repo_root, paths in scopes.items():
+        result = _hook_check_scope(
+            repo_root,
+            cwd=cwd,
+            payload=payload,
+            event=event,
+            paths=paths,
+            command=command,
+            path_source=path_source,
+            started_ns=started_ns,
+            report_missing=report_missing,
+            harness=harness,
+            repo_only=repo_only,
+            max_judges=max_judges,
+            judge_model=judge_model,
+            judge_cli=judge_cli,
+            judge_dry_run=judge_dry_run,
+        )
+        if result:
+            messages.append(result.pop("systemMessage"))
+            output.update(result)
+    if messages:
+        click.echo(json.dumps({"systemMessage": "\n".join(messages), **output}))
+
+
+def _hook_check_scope(
+    repo_root: Path | None,
+    *,
+    cwd: Path,
+    payload: dict[str, Any],
+    event: str,
+    paths: list[str],
+    command: str | None,
+    path_source: RunsAt | None,
+    started_ns: int,
+    report_missing: bool,
+    harness: str,
+    repo_only: bool,
+    max_judges: str | None,
+    judge_model: str | None,
+    judge_cli: tuple[str, ...] | None,
+    judge_dry_run: bool,
+) -> dict[str, Any] | None:
+    root = repo_root or cwd.resolve()
+
+    if event == "Stop" and repo_root is None:
+        return _hook_not_enforcing("outside a Git repository; no working tree to check and no gate is being enforced.")
+
+    guardrail_files = _hook_guardrail_files(repo_root, repo_only=repo_only)
     if not guardrail_files:
         # Silence is right for a repo that never had a guardrail, and wrong for
         # one whose guardrail this build stopped finding; see
         # `_guardrail_moved_notice`.
-        moved = _guardrail_moved_notice(root)
-        if moved is not None:
-            _hook_not_enforcing(moved)
-        return
+        if repo_root is None:
+            if report_missing:
+                return _hook_not_enforcing(
+                    "outside a Git repository with no active user guardrail; no gate is being enforced."
+                )
+        elif moved := _guardrail_moved_notice(root):
+            return _hook_not_enforcing(moved)
+        return None
     # This holds a notice when only one side of the guardrail loaded, or a
     # setting was ignored. The verdict exits at the end report it. The other
     # exits report nothing, or report that no gate is enforced at all.
@@ -2664,8 +2784,7 @@ def hook(
         failed_name = _composed_guardrail_id(guardrail_files, root)
         fallback = _hook_load_one_origin(guardrail_files, root)
         if fallback is None:
-            _hook_not_enforcing(f"could not load {failed_name} ({exc}); no gate is being enforced.")
-            return
+            return _hook_not_enforcing(f"could not load {failed_name} ({exc}); no gate is being enforced.")
         loaded_origin, guardrail = fallback
         load_notice = (
             f"could not load {failed_name} ({exc}); only the gates in {loaded_origin.directory} are being enforced."
@@ -2673,7 +2792,6 @@ def hook(
     guardrail_name = guardrail.name
     spec = guardrail.spec
 
-    paths: list[str] = []
     # `[]`, not None, by default: PreToolUse's edit-tool branch below leaves
     # this as `[]` on purpose, meaning "no command evidence for this call",
     # the same not_applicable-not-unknown contract every other command-less
@@ -2685,12 +2803,6 @@ def hook(
     # session: this is what tells the evaluator which command-evidence gates
     # can resolve at all, rather than leaving each to guess from an empty list.
     command_scope: EvidenceScope = "call"
-    # Which moment the submitted paths were read at, the counterpart to a
-    # gate's own `runs`. Set in every branch below that submits a path list;
-    # run_policy_check refuses a path list without one, because a gate cannot
-    # otherwise tell a PreToolUse call from a Stop event on a clean tree, nor
-    # a path about to be read from one about to be written.
-    path_source: RunsAt | None = None
     # None, not [], by default: a PreToolUse call has neither a full diff nor
     # a finished transcript to judge against yet, and never runs
     # _hook_collect_judge_verdicts at all, so submitting None (rather than an
@@ -2712,64 +2824,7 @@ def hook(
     # When the evidence was in hand, where judges and verifiers ran after it.
     evidence_ns: int | None = None
     if event == "PreToolUse":
-        tool_name = payload.get("tool_name", "")
-        tool_input = payload.get("tool_input") or {}
-        command_fields = _HOOK_COMMAND_TOOL_FIELDS_BY_HARNESS.get(harness, _HOOK_COMMAND_TOOL_FIELDS)
-        is_apply_patch = harness == "codex" and tool_name == _CODEX_PATCH_TOOL_NAME
-        # A tool call is an edit, a read or a shell command, never more than
-        # one, so at most one of these evidence lists is ever populated per
-        # call.
-        edit_fields = _PI_EDIT_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_EDIT_TOOL_PATH_FIELDS
-        read_fields = _PI_READ_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_READ_TOOL_PATH_FIELDS
-        path_field = None if is_apply_patch else edit_fields.get(tool_name)
-        read_field = read_fields.get(tool_name)
-        command_field = command_fields.get(tool_name)
-        if is_apply_patch:
-            # apply_patch carries no bare file_path the way Edit/Write do:
-            # tool_input["command"] is the whole patch envelope, one or more
-            # files named on its own header lines.
-            patch_text = tool_input.get("command")
-            if not patch_text:
-                return
-            # An apply_patch header names its target relative to the tool
-            # call's own working directory, unlike Edit/Write's
-            # always-absolute file_path; _hook_evidence_paths anchors both
-            # shapes on `repo` and submits each target's lexical and resolved
-            # spellings, one header at a time.
-            resolved_paths = [
-                candidate
-                for patch_path in _hook_extract_patch_paths(patch_text)
-                for candidate in _hook_evidence_paths(patch_path, repo, root)
-            ]
-            if not resolved_paths:
-                return
-            paths = list(dict.fromkeys(resolved_paths))
-            path_source = "pre_tool_use.edit_target"
-        elif path_field:
-            target = _hook_pi_normalize_path(tool_input.get(path_field), harness)
-            if not target:
-                return
-            paths = _hook_evidence_paths(target, repo, root)
-            if not paths:
-                return  # Outside the repo under both spellings: nothing a policy can name.
-            path_source = "pre_tool_use.edit_target"
-        elif read_field:
-            target = _hook_pi_normalize_path(tool_input.get(read_field), harness)
-            if not target:
-                return
-            # Collected exactly the way the edit branch above collects its
-            # own target, and for a reason that bites harder here: the
-            # symlinked-out-of-the-repo case _hook_evidence_paths exists to
-            # close is the ordinary layout for the very file a read gate is
-            # written about.
-            paths = _hook_evidence_paths(target, repo, root)
-            if not paths:
-                return  # Outside the repo under both spellings: nothing a policy can name.
-            path_source = "pre_tool_use.read_target"
-        elif command_field:
-            command = tool_input.get(command_field)
-            if not command:
-                return
+        if command is not None:
             # Truncated rather than checked whole: the evaluator raises on
             # an oversize command, which fails the *whole* check open, taking
             # every path gate in the same policy with it.
@@ -2785,14 +2840,10 @@ def hook(
                 )
                 command = command[:_HOOK_MAX_COMMAND_LENGTH]
             commands = [command]
-            path_source = "pre_tool_use.command"
-        else:
-            return  # A tool this harness integration does not check yet.
-    elif event == "Stop":
+    else:
         collected = _hook_collect_changed_paths(root)
         if collected is None:
-            _hook_not_enforcing("could not read Git state; no gate is being enforced.")
-            return
+            return _hook_not_enforcing("could not read Git state; no gate is being enforced.")
         paths = collected
         path_source = "stop.working_tree"
 
@@ -2855,8 +2906,6 @@ def hook(
             runs,
         )
         check_results = _hook_collect_check_verdicts(spec, root, paths, _verifier_scopes(guardrail.origins, root), runs)
-    else:
-        return  # An event this harness integration does not check yet.
 
     # Evaluated in process against the guardrail this repository (and the
     # user's own `~/.otari/`) declares: no server, no credential, no network.
@@ -2872,8 +2921,7 @@ def hook(
             check_results=check_results,
         )
     except PolicyCheckError as exc:
-        _hook_not_enforcing(f"could not evaluate {guardrail_name} ({exc}); no gate is being enforced.")
-        return
+        return _hook_not_enforcing(f"could not evaluate {guardrail_name} ({exc}); no gate is being enforced.")
     # What a tool call's check read; a Stop check reads the whole tree and session, which says nothing to a reader.
     evidence = None
     if event == "PreToolUse":
@@ -2911,8 +2959,8 @@ def hook(
     # must not get reported here as something the caller needs to look at.
     if not failing:
         if load_notice is not None:
-            _hook_not_enforcing(load_notice)
-        return
+            return _hook_not_enforcing(load_notice)
+        return None
 
     summary = _failing_summary(failing)
     if load_notice is not None:
@@ -2984,7 +3032,7 @@ def hook(
                 f"{_failing_summary(judge_failures)}"
             ),
         }
-    click.echo(json.dumps(output))
+    return output
 
 
 def _otari_binary_path() -> str:

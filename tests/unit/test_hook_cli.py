@@ -994,9 +994,103 @@ def test_a_non_utf8_policy_file_does_not_block(tmp_path: Path) -> None:
     assert "could not read" in result.output
 
 
-def test_outside_a_git_repo_is_a_no_op(tmp_path: Path) -> None:
+def test_stop_outside_a_git_repo_without_user_gates_reports_no_enforcement(tmp_path: Path) -> None:
     result = _invoke({"hook_event_name": "Stop", "cwd": str(tmp_path)})
     assert result.exit_code == 0, result.output
+    assert "no gate is being enforced" in _system_message(result)
+
+
+@pytest.mark.parametrize("cwd_name", ["repo1", ".", "repo2"], ids=["same-repo", "parent-directory", "add-dir"])
+def test_write_uses_the_target_repository_guardrail(tmp_path: Path, cwd_name: str) -> None:
+    target_repo = tmp_path / "repo1"
+    (target_repo / ".git").mkdir(parents=True)
+    (tmp_path / "repo2" / ".git").mkdir(parents=True)
+    _guardrail_path(target_repo).write_text(
+        'schema_version: "1.0"\npolicy:\n  id: test\ngates:\n'
+        "  - id: no-env\n    type: path\n    runs: [pre_tool_use.edit_target]\n    enforcement: required\n"
+        '    forbidden: [".env"]\n    message: forbidden path\n',
+        encoding="utf-8",
+    )
+    result = _invoke(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(tmp_path / cwd_name),
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(target_repo / ".env")},
+        }
+    )
+    assert result.exit_code == 2, repr(result.output)
+    assert "no-env" in result.stderr
+    assert "forbidden path" in result.stderr
+
+
+def test_notebook_edit_composes_the_target_repository_and_user_gates(tmp_path: Path, isolated_home: Path) -> None:
+    target_repo = tmp_path / "repo1"
+    (target_repo / ".git").mkdir(parents=True)
+    _write_guardrail(target_repo, hook_cli.GUARDRAIL_FILE, "private")
+    _write_guardrail(isolated_home, hook_cli.GUARDRAIL_FILE, "private")
+
+    result = _invoke(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(tmp_path),
+            "tool_name": "NotebookEdit",
+            "tool_input": {"notebook_path": "repo1/private.txt"},
+        }
+    )
+    assert result.exit_code == 2, result.output
+    assert "[x] private:" in result.stderr
+    assert "[x] user:private:" in result.stderr
+
+
+def test_apply_patch_checks_targets_in_each_repository(tmp_path: Path) -> None:
+    for name in ("repo1", "repo2"):
+        (tmp_path / name / ".git").mkdir(parents=True)
+    _write_guardrail(tmp_path / "repo1", hook_cli.GUARDRAIL_FILE, "first")
+    _write_guardrail(tmp_path / "repo2", hook_cli.GUARDRAIL_FILE, "second")
+
+    result = _invoke(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(tmp_path / "repo1"),
+            "tool_name": "apply_patch",
+            "tool_input": {
+                "command": "*** Begin Patch\n*** Add File: first-ok.txt\n"
+                "*** Add File: ../repo2/second.txt\n*** End Patch"
+            },
+        },
+        harness="codex",
+    )
+    assert result.exit_code == 2, result.output
+    assert "second is forbidden" in result.stderr
+
+
+def test_command_uses_its_tool_cwd_repository(tmp_path: Path) -> None:
+    target_repo = tmp_path / "repo1"
+    (target_repo / ".git").mkdir(parents=True)
+    _guardrail_path(target_repo).write_text(
+        'schema_version: "1.0"\npolicy:\n  id: test\ngates:\n'
+        "  - id: no-force-push\n    type: command\n    runs: [pre_tool_use.command]\n    enforcement: required\n"
+        '    forbidden: ["git push --force"]\n    message: force push is forbidden\n',
+        encoding="utf-8",
+    )
+    result = _invoke(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(tmp_path),
+            "tool_name": "Bash",
+            "tool_input": {"command": "git push --force", "cwd": "repo1"},
+        }
+    )
+    assert result.exit_code == 2, result.output
+    assert "force push is forbidden" in result.stderr
+
+
+def test_a_user_level_gate_blocks_an_edit_outside_a_repository(tmp_path: Path, isolated_home: Path) -> None:
+    _write_guardrail(isolated_home, hook_cli.GUARDRAIL_FILE, "private")
+    result = _invoke(_edit_payload(tmp_path, "private.txt"))
+    assert result.exit_code == 2, result.output
+    assert "user:private" in result.stderr
 
 
 def test_malformed_stdin_is_a_no_op() -> None:

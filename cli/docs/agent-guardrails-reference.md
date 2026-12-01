@@ -429,6 +429,8 @@ A deterministic gate written `advisory` uses `systemMessage` alone.
 
 **On `PreToolUse`**, `otari hook` reads the tool call's own arguments before they execute. An `Edit`/`Write`/`NotebookEdit` call yields a target path; a `Read` call yields a read target; a `Bash` call yields its command, in `call` scope. A single call yields only the evidence of its own kind, so a `command` gate resolves `not_applicable`, not `pass`, on an edit call.
 
+Edits use the guardrail of the Git repository that contains the target, including edits to a different checkout from the session's working directory. An `apply_patch` call can check several repositories. Shell calls use the tool's working directory when supplied and the session's working directory otherwise. In each case, the user's gates in `~/.otari/` are included unless `--repo-only` is set. For edits outside Git, user path gates see paths relative to the session's working directory, or the filename for targets beyond that directory. Outside Git with no active user guardrail, the hook reports that no gate is being enforced.
+
 **On `Stop`**, `otari hook` collects two kinds of evidence itself, because Claude Code's Stop payload carries neither directly:
 
 - Changed paths, from `git status --porcelain`, which covers anything a `Bash` call wrote.
@@ -437,6 +439,8 @@ A deterministic gate written `advisory` uses `systemMessage` alone.
 `command` gates do not evaluate against the session list. A forbidden command is judged at the `PreToolUse` call about to run it, and `otari hook setup` puts `Bash` in the matcher whenever the guardrail has a `command` gate.
 
 `judge` and `verifier` gates run on `Stop` only.
+
+Outside Git, `Stop` reports that there is no working tree to check and lets the turn end.
 
 **A blocking `Stop` gate has a finite budget.** Claude Code overrides a `Stop` hook after it blocks eight times in a row without progress, and ends the turn with a warning; `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` raises the limit. `otari hook` keeps blocking when Claude Code sets `stop_hook_active`, and on a repeat block says that the budget is running out, so the remaining attempts go to fixing the gate or telling the user why it cannot be fixed.
 
