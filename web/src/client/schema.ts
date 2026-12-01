@@ -13729,6 +13729,16 @@ export interface components {
          */
         DeploymentBootstrap: {
             /**
+             * Aws Waf Captcha Api Key
+             * @description Public AWS WAF CAPTCHA API key for the signup page. Null when AWS WAF signup verification is off.
+             */
+            aws_waf_captcha_api_key?: string | null;
+            /**
+             * Aws Waf Integration Url
+             * @description AWS WAF application integration URL the signup page loads jsapi.js from. Null when AWS WAF signup verification is off.
+             */
+            aws_waf_integration_url?: string | null;
+            /**
              * Docs Url
              * @description Where this deployment's documentation lives, when it is not docs.otari.ai. Set, the dashboard's Documentation links open it in a new tab; null, they open https://docs.otari.ai/. A link target an operator configured, validated at startup as an absolute http(s) URL carrying no credential, since this response is unauthenticated.
              */

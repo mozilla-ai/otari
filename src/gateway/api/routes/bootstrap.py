@@ -243,6 +243,19 @@ class DeploymentBootstrap(BaseModel):
             "rather than one per feature."
         )
     )
+    aws_waf_integration_url: str | None = Field(
+        default=None,
+        description=(
+            "AWS WAF application integration URL the signup page loads jsapi.js from. "
+            "Null when AWS WAF signup verification is off."
+        ),
+    )
+    aws_waf_captcha_api_key: str | None = Field(
+        default=None,
+        description=(
+            "Public AWS WAF CAPTCHA API key for the signup page. Null when AWS WAF signup verification is off."
+        ),
+    )
 
 
 @router.get("", response_model=DeploymentBootstrap)
@@ -286,6 +299,8 @@ async def get_bootstrap(
         # has no transport would otherwise get a page inviting registrations
         # that every visitor's submit answers with a 503.
         open_signup=config.open_signup and config.mail_ready,
+        aws_waf_integration_url=config.aws_waf_integration_url,
+        aws_waf_captcha_api_key=config.aws_waf_captcha_api_key,
     )
 
 

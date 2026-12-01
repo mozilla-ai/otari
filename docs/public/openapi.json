@@ -8298,6 +8298,30 @@
       "DeploymentBootstrap": {
         "description": "What the dashboard shell needs before it can render anything.",
         "properties": {
+          "aws_waf_captcha_api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Public AWS WAF CAPTCHA API key for the signup page. Null when AWS WAF signup verification is off.",
+            "title": "Aws Waf Captcha Api Key"
+          },
+          "aws_waf_integration_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "AWS WAF application integration URL the signup page loads jsapi.js from. Null when AWS WAF signup verification is off.",
+            "title": "Aws Waf Integration Url"
+          },
           "docs_url": {
             "anyOf": [
               {

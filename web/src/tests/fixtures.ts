@@ -220,6 +220,8 @@ export function bootstrap(
     // Closed, matching the default posture: the signup tests that want
     // registration turn it on rather than every other test turning it off.
     open_signup: false,
+    aws_waf_integration_url: null,
+    aws_waf_captcha_api_key: null,
     ...overrides,
   }
 }

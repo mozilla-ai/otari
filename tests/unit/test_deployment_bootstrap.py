@@ -58,6 +58,8 @@ def _gateway_config(
     terms_url: str | None = None,
     privacy_url: str | None = None,
     site_url: str | None = None,
+    aws_waf_integration_url: str | None = None,
+    aws_waf_captcha_api_key: str | None = None,
 ) -> GatewayConfig:
     return GatewayConfig(
         database_url=f"sqlite:///{tmp_path / 'bootstrap.db'}",
@@ -66,6 +68,8 @@ def _gateway_config(
         site_url=site_url,
         terms_url=terms_url,
         privacy_url=privacy_url,
+        aws_waf_integration_url=aws_waf_integration_url,
+        aws_waf_captcha_api_key=aws_waf_captcha_api_key,
     )
 
 
@@ -96,6 +100,8 @@ def test_the_bootstrap_reports_the_full_surface_set(tmp_path: Path) -> None:
         "mail": "none",
         "public_catalog": False,
         "open_signup": False,
+        "aws_waf_integration_url": None,
+        "aws_waf_captcha_api_key": None,
     }
 
 
@@ -525,3 +531,65 @@ def test_the_unauthenticated_bootstrap_cannot_publish_a_legal_page_credential(tm
 
     for field in ('"terms_url"', '"privacy_url"'):
         assert "@" not in body.split(field)[1].split(",")[0]
+
+
+def test_aws_waf_fields_are_published_when_both_are_set(tmp_path: Path) -> None:
+    url = "https://111111111111.edge.sdk.awswaf.com/111111111111/test/"
+    app = create_app(
+        _gateway_config(
+            tmp_path,
+            aws_waf_integration_url=url,
+            aws_waf_captcha_api_key="waf-public-key",
+        )
+    )
+
+    with TestClient(app) as client:
+        body = client.get(f"{API_ROOT}/bootstrap").json()
+
+    assert body["aws_waf_integration_url"] == url
+    assert body["aws_waf_captcha_api_key"] == "waf-public-key"
+
+
+def test_aws_waf_fields_are_read_from_the_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    url = "https://111111111111.edge.sdk.awswaf.com/111111111111/test/"
+    monkeypatch.setenv("OTARI_AWS_WAF_INTEGRATION_URL", url)
+    monkeypatch.setenv("OTARI_AWS_WAF_CAPTCHA_API_KEY", "waf-public-key")
+
+    config = GatewayConfig(database_url=f"sqlite:///{tmp_path / 'env.db'}")
+
+    assert config.aws_waf_integration_url == url
+    assert config.aws_waf_captcha_api_key == "waf-public-key"
+
+
+def test_blank_aws_waf_fields_are_unset() -> None:
+    config = GatewayConfig(aws_waf_integration_url="   ", aws_waf_captcha_api_key="  ")
+
+    assert config.aws_waf_integration_url is None
+    assert config.aws_waf_captcha_api_key is None
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"aws_waf_integration_url": "https://111111111111.edge.sdk.awswaf.com/a/b/"},
+        {"aws_waf_captcha_api_key": "waf-public-key"},
+    ],
+)
+def test_half_configured_aws_waf_settings_fail_at_load(values: dict[str, str]) -> None:
+    with pytest.raises(ValidationError, match="aws_waf_integration_url"):
+        GatewayConfig.model_validate(values)
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://111111111111.edge.sdk.awswaf.com/a/b/",
+        "https://user:secret@111111111111.edge.sdk.awswaf.com/a/b/",
+        "https://token@111111111111.edge.sdk.awswaf.com/a/b/",
+        "javascript:alert(1)",
+        "/relative/path",
+    ],
+)
+def test_invalid_aws_waf_integration_url_is_refused_at_load(bad_url: str) -> None:
+    with pytest.raises(ValidationError, match="aws_waf_integration_url"):
+        GatewayConfig(aws_waf_integration_url=bad_url, aws_waf_captcha_api_key="waf-public-key")

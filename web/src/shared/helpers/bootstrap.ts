@@ -79,6 +79,8 @@ export function normalizeBootstrap(wire: WireBootstrap): DeploymentBootstrap {
     // a visitor, and guessing open would render pages that then 401.
     public_catalog: wire.public_catalog ?? false,
     open_signup: wire.open_signup ?? false,
+    aws_waf_integration_url: wire.aws_waf_integration_url ?? null,
+    aws_waf_captcha_api_key: wire.aws_waf_captcha_api_key ?? null,
   }
 }
 

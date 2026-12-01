@@ -50,6 +50,8 @@ describe("normalizeBootstrap", () => {
         "docs_url",
         "terms_url",
         "privacy_url",
+        "aws_waf_integration_url",
+        "aws_waf_captcha_api_key",
       ),
     )
 
@@ -61,6 +63,8 @@ describe("normalizeBootstrap", () => {
     expect(completed.docs_url).toBeNull()
     expect(completed.terms_url).toBeNull()
     expect(completed.privacy_url).toBeNull()
+    expect(completed.aws_waf_integration_url).toBeNull()
+    expect(completed.aws_waf_captcha_api_key).toBeNull()
   })
 
   it("reads an absent switch over an existing feature as on", () => {

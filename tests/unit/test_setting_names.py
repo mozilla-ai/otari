@@ -25,6 +25,8 @@ _SETTING_NAMES = frozenset(
         "api_keys",
         "auto_migrate",
         "automatic_routing",
+        "aws_waf_captcha_api_key",
+        "aws_waf_integration_url",
         "bootstrap",
         "bootstrap_api_key",
         "budget_estimate_default_output_tokens",
