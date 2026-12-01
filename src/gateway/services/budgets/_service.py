@@ -14,6 +14,8 @@ from gateway.exceptions import TenancyError
 from gateway.exceptions.budget_exceptions import (
     DeclaredAccessError,
     DeploymentBudgetIsEndUserDefaultError,
+    OrganizationBudgetNotFoundError,
+    OrganizationScopeNotFoundError,
 )
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
@@ -138,6 +140,48 @@ class BudgetService:
         async with self._uow:
             scopes = await self._scopes.get_scope_ids_in(organization_id)
             return await self._repositories.ceilings.get_in_scopes(ceiling_id, scopes)
+
+    async def get_deployment_ceiling_with_budget(
+        self, ceiling_id: str, organization_id: uuid.UUID
+    ) -> tuple[ScopedBudget, Budget] | None:
+        """The ceiling with this ID and the budget it names, when its scope is inside the operator's organization."""
+        async with self._uow:
+            scopes = await self._scopes.get_scope_ids_in(organization_id)
+            ceiling = await self._repositories.ceilings.get_in_scopes(ceiling_id, scopes)
+            if ceiling is None:
+                return None
+            budget = await self._budgets.get(ceiling.budget_id)
+        if budget is None:  # pragma: no cover - RESTRICT keeps the budget alive
+            raise OrganizationBudgetNotFoundError(ceiling.budget_id)
+        return ceiling, budget
+
+    async def require_reachable_budget(self, budget_id: str, organization_id: uuid.UUID) -> Budget:
+        """The budget a deployment-wide ceiling write names, refused as not found when it is out of reach.
+
+        In reach is the deployment's own, which belongs to no tenant, and one the
+        caller's organization owns. Another organization's is refused, or an
+        operator could hand a ceiling to a budget that tenant then edits or
+        deletes, moving the cap of the organization the ceiling actually caps.
+        """
+        async with self._uow:
+            budget = await self._budgets.get_in_reach_of(budget_id, organization_id)
+        if budget is None:
+            raise OrganizationBudgetNotFoundError(budget_id)
+        return budget
+
+    async def require_scope_in_organization(
+        self, scope_type: ScopeType, scope_id: str, organization_id: uuid.UUID
+    ) -> None:
+        """Refuse a ceiling on a scope that resolves to nothing or into another organization.
+
+        One answer for both, so another tenant's id cannot be told from one that
+        was never created. A scope id is a bare uuid with nothing in it saying
+        whose it is, which is why the write surface needs this as much as the read
+        surface does.
+        """
+        owner = await self._scopes.get_organization_id_for(scope_type, scope_id)
+        if owner != organization_id:
+            raise OrganizationScopeNotFoundError(scope_type, scope_id)
 
     async def apply_declared_access(
         self,

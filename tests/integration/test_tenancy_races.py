@@ -1019,10 +1019,13 @@ async def test_a_deployment_ceiling_created_during_a_workspace_delete_leaves_no_
 
     async def create(session: AsyncSession, ready: asyncio.Event) -> object:
         ready.set()
+        organizations = OrganizationService(session, membership_listener=None)
         return await create_scoped_budget(
             CreateScopedBudgetRequest(scope_type=scope_type, scope_id=scope_id, budget_id=budget_id),
             session,
-            OrganizationService(session, membership_listener=None),
+            target.organization_id,
+            organizations,
+            _budget_service(session, organizations),
         )
 
     race = await _race_a_workspace_delete(

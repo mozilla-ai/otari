@@ -60844,7 +60844,7 @@
         ]
       },
       "post": {
-        "description": "Create a scoped budget.\n\nAnswers 404 when the scope names nothing, rather than creating a ceiling\nthat can never bind.",
+        "description": "Create a scoped budget.\n\nAnswers 404 when the scope names nothing, and when the scope or the budget\nsits in another organization than the one this request acts in, rather than\ncreating a ceiling that can never bind or that another tenant can move.",
         "operationId": "scoped-budgets-create_scoped_budget",
         "requestBody": {
           "content": {
