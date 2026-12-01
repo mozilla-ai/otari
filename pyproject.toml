@@ -224,12 +224,13 @@ loadtest = [
 # with no difference to what installs, in a diff that explains none of it. This
 # is the one place that version is decided.
 #
-# `astral-sh/setup-uv` reads this field, so no workflow names a version of its
-# own. A container that installs uv itself cannot read it, and uv refuses every
-# command when the two disagree, so `Dockerfile` and
-# `loadtest/uv-tools.Dockerfile` each pin an exact version and
-# `tests/unit/test_uv_version_pin.py` holds both of them to this range.
-required-version = ">=0.13.0,<0.14.0"
+# One exact release, not a range: `astral-sh/setup-uv` installs the newest
+# release a range admits, so CI and an image pinned inside the same range would
+# drift apart. Every setup-uv step reads this line through `version-file`, each
+# Dockerfile copies this file in and installs what it requires, and a
+# contributor's uv refuses to run at any other version (`uv self update <version>`
+# fixes that). `tests/unit/test_uv_version_pin.py` keeps it that way.
+required-version = "==0.13.10"
 
 # Otari is deployed as a Linux server and developed on Linux / macOS; it is
 # never packaged for Windows, so the lock resolves for those two platforms only.

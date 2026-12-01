@@ -58,6 +58,7 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
         python-version: "3.14"
 
     - name: Install the gateway
@@ -87,6 +88,7 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
         python-version: "3.10"
 
     - name: Install the declared minimum versions
