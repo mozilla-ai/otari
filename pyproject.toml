@@ -67,6 +67,11 @@ dependencies = [
     # is IDNA2003 and folds `faß.de` into `fass.de`, which would let a proof
     # taken on one domain admit addresses at another.
     "idna>=3.10",
+    # Reads the country of a request's address from a MaxMind-format country
+    # file, for the provider country gate. A core dependency because the file
+    # can be uploaded from the dashboard, where a missing reader has no fix
+    # short of rebuilding the deployment.
+    "maxminddb>=3.0",
     # Pinned to one minor line, not just below the next major. The major
     # ceiling is #689: mcp 2.0 removed
     # `mcp.client.streamable_http.streamablehttp_client`, which
@@ -167,13 +172,9 @@ redis = [
 metrics = [
     "prometheus-client>=0.20.0",
 ]
-# Reads the country of a request's address from a MaxMind-format file
-# (`client_country_database`), for the provider country gate. Only that
-# setting imports it, and the gateway refuses to start without it when the
-# setting is on. The Docker image installs it.
-geoip = [
-    "maxminddb>=3.0",
-]
+# Empty: maxminddb is a core dependency now. Kept so an install that still
+# names `gateway[geoip]` resolves.
+geoip = []
 
 [dependency-groups]
 dev = [
@@ -182,9 +183,6 @@ dev = [
     # that pin the exposed metric families need the real library, and mypy checks
     # gateway.metrics against it rather than against its no-op fallback.
     "prometheus-client>=0.20.0",
-    # The geoip extra, for the same reason: the country lookup tests read a
-    # real MaxMind-format file.
-    "maxminddb>=3.0",
     # Validating payloads against the published code-execution contract
     # (docs/public/code-execution-openapi.yaml), in its conformance script and
     # the test that keeps the spec and the doc in agreement. Nothing at runtime
