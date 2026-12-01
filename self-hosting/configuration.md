@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/v0.58.0/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/v0.59.0/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -83,7 +83,7 @@ the corresponding startup value after the database is available.
 | `auto_migrate` | Apply Alembic migrations at startup. |
 | `require_pricing` | Reject unpriced, budgeted traffic. Defaults to `true`. |
 | `default_pricing` | Use the models.dev price snapshot when no stored price exists. |
-| `models_dev_base_url` | Where the models.dev catalog is fetched from. Defaults to [Mozilla.ai's fork of models.dev](https://github.com/mozilla-ai/models.dev), which serves models.dev's catalog plus the models it does not list yet; set `https://models.dev` to read models.dev itself. |
+| `models_dev_base_url` | Where the models.dev catalog is fetched from. Defaults to [Mozilla AI's fork of models.dev](https://github.com/mozilla-ai/models.dev), which serves models.dev's catalog plus the models it does not list yet; set `https://models.dev` to read models.dev itself. |
 | `pricing_refresh` | Whether the catalog updates itself on a schedule, and whether its price changes wait for review: `manual`, `review`, or `auto`. |
 | `feedback_enabled` | Offer **Contact**, which sends a message to the Otari team. Defaults to `false`; startup setting. See [Contacting the Otari team](#contacting-the-otari-team). |
 | `platform_url` | The otari.ai address **Connect otari.ai** asks for a key. Defaults to `https://api.otari.ai`; an empty value removes the option. Startup setting. See [Connecting otari.ai](hosted-providers.md#connecting-otariai). |
@@ -808,13 +808,43 @@ request evades provider blocks, which Otari cannot detect; block that customer.
 
 | Provider | Field |
 | --- | --- |
-| OpenAI, Azure OpenAI | `safety_identifier` |
+| OpenAI | `safety_identifier` |
+| Azure OpenAI, an OpenAI model or a deployment whose model is not recognized | `safety_identifier` |
+| Azure OpenAI, a recognized model from another vendor | No field: these deployments reject `safety_identifier` |
 | Cerebras, DeepSeek, Fireworks, Groq, OpenRouter, xAI | `user` on chat completions (DeepSeek's `user_id`) |
 | Anthropic, including Azure and Vertex AI | `metadata.user_id` |
 | Bedrock | `requestMetadata.otari_user`, except `metadata.user_id` on Messages to a Claude model that sets no `output_format` |
 | Gemini API | the `safety_identifier` label, cut to the 63 characters a label value allows, on chat completions and Messages |
 | Meta | `safety_identifier` on chat completions |
 | Any other provider with a native Messages API, on Messages | `metadata.user_id` |
+
+One Azure OpenAI endpoint serves both OpenAI's models and other vendors'
+deployments. An unknown field fails the whole call rather than being ignored,
+so recognized third-party models get no identifier by default. Set
+`model_end_user_fields` where you know which field a deployment accepts, or to
+override the automatic choice. Keys are `provider:model`, `provider/model`, or
+the bare model name, matched exactly against the provider and model a request
+sends, so a deployment name in another case is another key; a key that names
+both the provider and the model wins over a bare one. Values are:
+
+- `default`: no override, so the provider's own field applies, except that a
+  recognized third-party Azure deployment still gets nothing.
+- `none`: withhold the identifier from this model.
+- `safety_identifier`: send `safety_identifier`, whatever the provider's
+  default is. This is the value that restores the field on a third-party Azure
+  deployment.
+- `user`: send `user`.
+
+```yaml
+model_end_user_fields:
+  "azureopenai:Kimi-K3.1-Pro": user
+  "azureopenai:customer-deployment": safety_identifier
+```
+
+The field-naming values are sent as written, without checking that the
+deployment accepts them, so a field the call does not support fails the
+request. Azure deprecates `user` in favor of `safety_identifier`, so use `user`
+only where the deployment is known to accept it.
 
 Bedrock's abuse detection reads no identifier, but `requestMetadata` lands in
 the account's invocation logs, where an AWS abuse report's prompt ids are
@@ -823,8 +853,9 @@ such field; for others an unknown field can fail the call). A Responses or
 Messages request served as a chat completion gets the provider's chat field.
 The `vision_describe_model` call carries the identifier too.
 
-The identifier cannot be turned off; OpenAI's partner program for gateways
-requires one on every request.
+There is no deployment-wide switch for the identifier; OpenAI's partner program
+for gateways requires one on every request. The per-model overrides above can
+withhold it only from the model they name.
 
 Set `OTARI_PROVIDER_USER_IDENTIFIER_KEY` to a random value of at least 32
 characters (`openssl rand -base64 32`) to key the digest. Without it the digest
@@ -874,7 +905,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/v0.58.0/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/v0.59.0/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -1094,7 +1125,7 @@ serves, with their history; the cleanup never runs on a schedule.
 An update fetches models.dev's v2 catalog, and its v1 catalog when v2 fails,
 from `models_dev_base_url`. It carries every rate the catalog states, per
 second, image, character and minute as well as per token, so a video, image,
-speech or transcription model is priced by an update as a chat model is. The default is Mozilla.ai's fork of models.dev,
+speech or transcription model is priced by an update as a chat model is. The default is Mozilla AI's fork of models.dev,
 which publishes the same documents at the same paths, built from models.dev's
 catalog plus the models it does not list yet; each of those is also offered to
 models.dev, and leaves the fork once it lands there. `https://models.dev` reads
@@ -1571,8 +1602,9 @@ file or environment, then to the built-in default.
   describe (`web_search_provider` with its key, else `web_search_url`), else the
   only search instance, when there is exactly one and the in-loop tool can search
   with its provider. Several search instances with neither log a warning at
-  startup. A deployment with no search instance also serves the legacy backend
-  to [direct search](https://docs.otari.ai/reference/gateway/tools#direct-search), under its provider's name.
+  startup. A deployment with no search instance also serves the search the
+  legacy settings describe to [direct search](https://docs.otari.ai/reference/gateway/tools#direct-search), under its
+  provider's name.
 - `web_fetch_default_tool`: the fetch instance for the fetch tool and for
   enrichment. Default `builtin_fetch`.
 - `web_search_max_calls`: how many search and fetch calls one request may make
@@ -1756,19 +1788,41 @@ smtp_password: ${SMTP_PASSWORD}
 `mail_from_name` sets the name shown beside it.
 With `mail_transport: smtp`, Otari does not start when `mail_from_email` is anything else.
 
-`mail_transport: console` writes complete messages to logs for local testing.
-Those messages can contain invitation or password-reset tokens, so never use it
-where logs are shared. Test delivery from Settings or
-`POST /api/v1/settings/mail/test`.
+For local development, Docker Compose carries a mail sink. It accepts messages and delivers them to
+nobody, holding each one in a web inbox instead:
 
-Nothing reaches a recipient on that transport, so anything whose outcome depends
-on somebody receiving the message behaves as it does with no mail at all. An
-invitation hands its accept link back, a password link is shown instead of
-emailed, and health check alerts tell nobody. Signing up without an invitation,
-a verification resend and a password reset need `public_base_url` as well, and
-are refused without it. With it set they are accepted, because their message is
-written to the log for an operator to pass on, and the page that follows says to
-ask for the link rather than to watch an inbox. Signing up from an invitation is
+```bash
+docker compose --profile mail up -d mailpit
+```
+
+Then point `config.yml` at it, and read what arrives at `http://localhost:8025`:
+
+```yaml
+public_base_url: "http://localhost:8000"
+mail_transport: smtp
+smtp_host: "mailpit"
+smtp_port: 1025
+smtp_tls: false
+mail_from_email: "otari@example.com"
+```
+
+The host is `mailpit` for a gateway in the same Compose network, and `localhost` on the mapped port
+for one running beside it, which is what `.env.example` carries as `OTARI_` variables. The sink holds
+every message in a temporary database inside its container, which goes when the container does, and
+it accepts any credential. So it belongs in development and never in a deployment that serves
+anybody.
+
+No transport writes a message to the log, because a verification or invitation
+link is a bearer credential and a log is read by people the message was never
+addressed to. Use the development mail sink above instead. Test delivery from
+Settings or `POST /api/v1/settings/mail/test`.
+
+Every outcome that depends on somebody receiving a message is decided by one
+question: whether a link reaches a mailbox. Where it does not, an invitation
+hands its accept link back, a password link is shown instead of emailed, and
+health check alerts tell nobody. Signing up without an invitation, a
+verification resend and a password reset are refused outright, because each one
+exists to put a link in somebody's inbox. Signing up from an invitation is
 accepted either way, because the invitation names the address and the account
 needs no verification link.
 
@@ -1836,9 +1890,9 @@ See [Built-in tools](https://docs.otari.ai/reference/gateway/tools), [MCP](https
 ### Sandbox environments
 
 An environment is the image a sandbox runs: a container image on a `protocol`
-backend, a template's name or id on `e2b`. `sandbox_session_image` is the
-default, and `sandbox_allowed_session_images` lists the others a workspace may
-pin and a direct run may name. `sandbox_environments` describes them for
+backend, a template's name or id on `e2b`, a snapshot's name on `boxd`.
+`sandbox_session_image` is the default, and `sandbox_allowed_session_images`
+lists the others a workspace may pin and a direct run may name. `sandbox_environments` describes them for
 `GET /api/v1/code/environments`; an image with no entry is listed under its own
 name.
 
@@ -1922,12 +1976,21 @@ ui_base_url: "https://app.example.com/dashboard"
 
 Unset, `public_base_url` is used.
 
-- Supply an absolute http(s) URL with no trailing slash.
-- Credentials and fragments are refused, since the value goes into redirects
-  and mail.
-- A query string is kept and joined to every link's own query, ahead of its
-  fragment (`https://app.example.com/dashboard/verify-email?edge=a#token=…`),
-  for an edge that serves one interface for several deployments.
+Supply an absolute http(s) URL with no trailing slash for either setting. A
+username or password in one is refused, because the value goes into redirects
+and into everybody's inbox. What may follow the host differs, because the two
+are joined to a path in different ways:
+
+- `public_base_url` refuses a query string and a fragment. Every URL naming this
+  deployment is built by appending to it, so either one would land in the middle
+  of the result instead of at its end.
+- `ui_base_url` refuses a fragment and keeps a query string, which is joined to
+  every link's own query ahead of its fragment
+  (`https://app.example.com/dashboard/verify-email?edge=a#token=…`), for an edge
+  that serves one interface for several deployments.
+
+An edge that tags its links therefore sets `ui_base_url` for the query, and
+leaves `public_base_url` as the plain address this process answers on.
 
 A dashboard served from a sibling host of this process may hold a session here
 only when that host is listed in `cors_allow_origins`: the session cookie is
@@ -1946,7 +2009,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/v0.58.0/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/v0.59.0/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team

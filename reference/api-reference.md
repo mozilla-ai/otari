@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.58.0/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.59.0/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -69,9 +69,9 @@ with a fixed `forbidden` error that names none):
 - the inference routes (`inference:run`), files, batches, search, fetch, code
   execution, MCP, OpenTelemetry ingest and the coding-agent hooks, each under a
   scope of its own;
-- `GET /api/v1/usage/requests/{request_id}` and
-  [`/api/v1/key`](#a-keys-own-budget-and-usage) for its own requests, budget and
-  usage (`usage:read`);
+- `GET /api/v1/usage/requests/{request_id}` for its own requests, and
+  `GET /api/v1/key/budget`, `/key/usage/summary` and `/key/usage/series` for its
+  own [budget and usage](#a-keys-own-budget-and-usage) (`usage:read`);
 - for a [service key](https://docs.otari.ai/guides/control/end-users), the end-user routes (the `end-users`
   scopes).
 
@@ -720,7 +720,7 @@ for it works against Otari with its base URL changed. `include_raw` and
   a call that names it runs on it in any case; any other name is a 400 listing
   it. The deployment pays: it is priced under `otari:web_search`, and an
   `allowed_tools` grants it by that name. Once any search tool exists, the
-  legacy backend is neither served nor listed here.
+  search the legacy settings describe is neither served nor listed here.
 - The access check reads the key's `allowed_tools`, else its user's, for the
   tool's name or `*`. With neither set, it follows the key's model access, or
   its user's when the key has none: unrestricted model access runs every search
