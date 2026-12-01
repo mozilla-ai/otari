@@ -1069,18 +1069,16 @@ class OrganizationService:
         takes the management authority a plain member has not got, so nobody but a manager
         could resolve it.
 
-        The workspace is the one named ``DEFAULT_WORKSPACE_NAME``, which every path that provisions
-        a workspace gives the first one, or else the organization's oldest, because an owner may
-        have renamed the default and a member admitted without any workspace could not do anything
-        in the organization (the same resolution as ``organization_default_workspace_id``). A
-        membership of that workspace the user already holds is set to the role named here and made
-        active.
+        Keyed on ``DEFAULT_WORKSPACE_NAME``, the name every path that provisions a workspace gives
+        the first one, or else the organization's only workspace, whatever its name. An organization
+        with several workspaces, none of that name, is granted nothing. A membership of that
+        workspace the user already holds is set to the role named here and made active.
 
         Owns every failure of its own, the workspace lookup included, rather than passing one
         up, because the admission this completes matters more than the workspace it adds. Both
         statements run in one savepoint, so a refusal is discarded and logged while the
         admission around it still lands, leaving the member exactly where an organization with
-        no such workspace leaves them. Without that, contending for the workspace row with
+        no workspace to grant leaves them. Without that, contending for the workspace row with
         another membership write would refuse the admission, and on the paths that admit
         somebody as they sign in it would refuse the sign-in. The lookup is inside the savepoint
         rather than merely inside the handler because a failed statement leaves the transaction
@@ -1097,10 +1095,12 @@ class OrganizationService:
                     organization_id, DEFAULT_WORKSPACE_NAME
                 )
                 if workspace is None:
-                    workspace = await self.workspace_rows.get_oldest_by_organization(organization_id)
+                    workspace = await self.workspace_rows.get_sole_by_organization(organization_id)
                 if workspace is None:
                     logger.info(
-                        "Organization %s has no workspace, so identity %s holds none in it", organization_id, user_id
+                        "Organization %s has no workspace to grant, so identity %s holds none in it",
+                        organization_id,
+                        user_id,
                     )
                     return
                 await self._apply_workspace_assignments(

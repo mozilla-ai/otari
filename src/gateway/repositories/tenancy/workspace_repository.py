@@ -208,18 +208,13 @@ class WorkspaceRepository(BaseRepository[Workspace, WorkspaceCreate, WorkspaceUp
         )
         return result.scalars().first()
 
-    async def get_oldest_by_organization(self, organization_id: uuid.UUID) -> Workspace | None:
-        """Return the organization's first workspace, or None when it has none.
-
-        The id breaks a ``created_at`` tie, so every process picks the same one.
-        """
+    async def get_sole_by_organization(self, organization_id: uuid.UUID) -> Workspace | None:
+        """Return the organization's workspace when it has exactly one, or None."""
         result = await self.db.execute(
-            select(Workspace)
-            .where(col(Workspace.organization_id) == organization_id)
-            .order_by(col(Workspace.created_at), col(Workspace.id))
-            .limit(1)
+            select(Workspace).where(col(Workspace.organization_id) == organization_id).limit(2)
         )
-        return result.scalars().first()
+        workspaces = result.scalars().all()
+        return workspaces[0] if len(workspaces) == 1 else None
 
     async def create_workspace(
         self,

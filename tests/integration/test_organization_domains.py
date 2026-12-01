@@ -460,7 +460,7 @@ async def test_a_viewer_claim_makes_a_viewer_of_the_default_workspace(async_db: 
 
 @pytest.mark.asyncio
 async def test_a_newcomer_joins_the_renamed_default_workspace(async_db: AsyncSession) -> None:
-    """An owner renaming the first workspace must not leave the people admitted after it with none."""
+    """An organization's only workspace is granted whatever it is called."""
     organization = await _organization(async_db, slug="acme")
     admin = await _identity(async_db, organization, role="admin", email="admin@acme.example")
     workspace = await create_workspace(async_db, organization, name="Renamed", owner=admin)
@@ -477,7 +477,7 @@ async def test_a_newcomer_joins_the_renamed_default_workspace(async_db: AsyncSes
 
 @pytest.mark.asyncio
 async def test_the_default_name_wins_over_an_older_workspace_without_it(async_db: AsyncSession) -> None:
-    """The oldest workspace is the fallback for a missing default, not a replacement for one that exists."""
+    """A workspace of the default name is granted beside others, whichever is older."""
     organization = await _organization(async_db, slug="acme")
     admin = await _identity(async_db, organization, role="admin", email="admin@acme.example")
     older = await create_workspace(async_db, organization, name="Platform", owner=admin)
@@ -490,6 +490,43 @@ async def test_the_default_name_wins_over_an_older_workspace_without_it(async_db
     members = WorkspaceMemberRepository(async_db)
     assert await members.get_active_by_workspace_and_user(default.id, newcomer.id) is not None
     assert await members.get_active_by_workspace_and_user(older.id, newcomer.id) is None
+
+
+@pytest.mark.asyncio
+async def test_no_workspace_is_granted_among_several_none_of_the_default_name(async_db: AsyncSession) -> None:
+    """With more than one workspace and none of the default name, nobody chose one, so none is granted."""
+    organization = await _organization(async_db, slug="acme")
+    admin = await _identity(async_db, organization, role="admin", email="admin@acme.example")
+    finance = await create_workspace(async_db, organization, name="Finance", owner=admin)
+    engineering = await create_workspace(async_db, organization, name="Engineering", owner=admin)
+    await _claim(async_db, organization, domain="acme.example")
+    newcomer = await _identity(async_db, organization, role=None, email="new@acme.example")
+
+    membership = await _auto_join(async_db, newcomer)
+
+    assert membership is not None
+    members = WorkspaceMemberRepository(async_db)
+    assert await members.get_active_by_workspace_and_user(finance.id, newcomer.id) is None
+    assert await members.get_active_by_workspace_and_user(engineering.id, newcomer.id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_default_among_several_workspaces_grants_none(async_db: AsyncSession) -> None:
+    """Deleting the unused default does not hand its newcomers to a workspace that is left."""
+    organization = await _organization(async_db, slug="acme")
+    admin = await _identity(async_db, organization, role="admin", email="admin@acme.example")
+    default = await create_workspace(async_db, organization, name=DEFAULT_WORKSPACE_NAME, owner=admin)
+    finance = await create_workspace(async_db, organization, name="Finance", owner=admin)
+    engineering = await create_workspace(async_db, organization, name="Engineering", owner=admin)
+    await WorkspaceRepository(async_db).delete_workspace(default)
+    await _claim(async_db, organization, domain="acme.example")
+    newcomer = await _identity(async_db, organization, role=None, email="new@acme.example")
+
+    await _auto_join(async_db, newcomer)
+
+    members = WorkspaceMemberRepository(async_db)
+    assert await members.get_active_by_workspace_and_user(finance.id, newcomer.id) is None
+    assert await members.get_active_by_workspace_and_user(engineering.id, newcomer.id) is None
 
 
 @pytest.mark.asyncio

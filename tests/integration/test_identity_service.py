@@ -367,7 +367,7 @@ async def test_a_connections_viewer_default_is_a_viewer_of_the_default_workspace
 async def test_a_first_sso_sign_in_joins_the_renamed_default_workspace(
     async_db: AsyncSession,
 ) -> None:
-    """An owner renaming the first workspace must not leave the people signing in after it with none."""
+    """An organization's only workspace is joined on a first SSO sign-in whatever it is called."""
     organization = await create_organization(async_db, slug="acme")
     owner = await create_member(async_db, organization, role="owner", full_name="Owner")
     workspace = await create_workspace(async_db, organization, name="Renamed", owner=owner)
