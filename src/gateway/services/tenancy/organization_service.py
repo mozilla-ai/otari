@@ -1333,11 +1333,11 @@ class OrganizationService:
         Owners and admins only. ``None`` returns to the default, which
         allows it unless the organization mandates guardrails.
         """
-        organization = await self.get_active_organization_for_user(user)
-        membership = await self.require_active_organization_management_access(user=user, organization=organization)
-
-        updated = await self.organizations.update_organization(organization, {"private_inference_enabled": enabled})
-        await self.db.commit()
+        async with self._require_unit_of_work():
+            organization = await self.get_active_organization_for_user(user)
+            membership = await self.require_active_organization_management_access(user=user, organization=organization)
+            # An explicit None is kept: it returns the organization to the default.
+            updated = await self.organizations.update_organization(organization, {"private_inference_enabled": enabled})
 
         return await self._to_context(
             user=user,

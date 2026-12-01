@@ -10,6 +10,7 @@ from collections.abc import Iterator
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import NotAuthorizedError
 from gateway.models.tenancy import Organization, User, Workspace
 from gateway.repositories.tenancy import (
@@ -62,7 +63,7 @@ async def _mandate_a_guardrail(db: AsyncSession, owner: User, workspace: Workspa
 
 
 async def _refusal(db: AsyncSession, organization: Organization, workspace: Workspace) -> str | None:
-    return await OrganizationService(db, membership_listener=None).private_inference_refusal(
+    return await OrganizationService(db, membership_listener=None, uow=UnitOfWork(db)).private_inference_refusal(
         organization_id=organization.id, workspace_id=workspace.id
     )
 
@@ -83,7 +84,7 @@ async def test_a_mandated_guardrail_turns_the_default_off(async_db: AsyncSession
 async def test_an_admin_can_allow_it_despite_a_mandate_and_return_to_the_default(async_db: AsyncSession) -> None:
     organization, owner, workspace = await _setup(async_db)
     await _mandate_a_guardrail(async_db, owner, workspace)
-    service = OrganizationService(async_db, membership_listener=None)
+    service = OrganizationService(async_db, membership_listener=None, uow=UnitOfWork(async_db))
 
     context = await service.set_private_inference_for_user(user=owner, enabled=True)
     assert context.organization.private_inference_enabled is True
@@ -96,9 +97,9 @@ async def test_an_admin_can_allow_it_despite_a_mandate_and_return_to_the_default
 async def test_an_admin_can_turn_it_off_with_no_mandate(async_db: AsyncSession) -> None:
     organization, owner, workspace = await _setup(async_db)
 
-    await OrganizationService(async_db, membership_listener=None).set_private_inference_for_user(
-        user=owner, enabled=False
-    )
+    await OrganizationService(
+        async_db, membership_listener=None, uow=UnitOfWork(async_db)
+    ).set_private_inference_for_user(user=owner, enabled=False)
 
     assert await _refusal(async_db, organization, workspace) == PRIVATE_INFERENCE_OFF_DETAIL
 
@@ -107,8 +108,8 @@ async def test_a_plain_member_cannot_change_it(async_db: AsyncSession) -> None:
     organization, member, workspace = await _setup(async_db, role="member")
 
     with pytest.raises(NotAuthorizedError):
-        await OrganizationService(async_db, membership_listener=None).set_private_inference_for_user(
-            user=member, enabled=True
-        )
+        await OrganizationService(
+            async_db, membership_listener=None, uow=UnitOfWork(async_db)
+        ).set_private_inference_for_user(user=member, enabled=True)
 
     assert await _refusal(async_db, organization, workspace) is None
