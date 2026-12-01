@@ -76,12 +76,15 @@ async def _model_rule(session: AsyncSession, billed: BilledModel | None) -> NrMo
     )
     matches: list[NrModelRule] = []
     for rule in rules:
+        if not fnmatchcase(billed.model, rule.model_glob):
+            continue
+        # A matching row with a corrupt category or scope fails the whole match closed:
+        # letting it drop could let a broader rule silently apply in its place.
         if rule.category not in MODEL_CATEGORIES:
-            continue
+            return None
         if rule.free_tier_scope is not None and not _SCOPE_PATTERN.fullmatch(rule.free_tier_scope):
-            continue
-        if fnmatchcase(billed.model, rule.model_glob):
-            matches.append(rule)
+            return None
+        matches.append(rule)
     if not matches:
         return None
     policies = {(rule.category, rule.free_tier_scope) for rule in matches}
@@ -283,6 +286,9 @@ class NorthRouterBillingAdapter(BillingPort):
 
         await lock_org(session, org.id)
         await session.refresh(org)
+        if org.program != "free_tier":
+            # A concurrent unenrollment landed while this call waited on the lock.
+            return
         now = datetime.now(UTC)
         if _money(org.balance) > 0 or await lot_balance(session, org.id, now) > 0:
             return
@@ -333,7 +339,7 @@ class NorthRouterBillingAdapter(BillingPort):
                     org_id=org.id,
                     entry_type="grant",
                     amount=amount,
-                    ref=f"freegrant:{org.id}:{year:04d}-{month:02d}",
+                    ref=f"grant:lot:{lot_id}",
                     description="Monthly free-tier credit",
                     scope=org.program,
                 )

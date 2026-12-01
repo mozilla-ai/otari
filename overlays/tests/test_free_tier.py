@@ -33,6 +33,7 @@ from northrouter_billing.routes import (
     BillingReader,
     GrantRequest,
     ProgramRequest,
+    _aware,
     billing_router,
     get_account,
     get_my_account,
@@ -522,7 +523,7 @@ async def test_charge_evidence_categories_deduplicate_and_account_reads_lots(db:
         tools=NO_TOOLS,
     )
     await db.refresh(org)
-    assert paid_at is not None and org.ever_paid_model_at == paid_at.replace(tzinfo=None)
+    assert paid_at is not None and _aware(org.ever_paid_model_at) == paid_at
     assert json.loads(org.categories_used) == ["text", "vision"]
 
     internal = await get_account(
@@ -562,3 +563,95 @@ def test_free_tier_settings_default_to_disabled_monthly_credit_and_one_year_expi
     settings = _settings()
     assert settings.monthly_free_credit_usd == Decimal("0.000000")
     assert settings.onboarding_expiry_days == 365
+
+
+@pytest.mark.asyncio
+async def test_omitted_expiry_replays_as_omitted_and_conflicts_with_explicit(db: AsyncSession) -> None:
+    """The fingerprint hashes caller intent, not the stamped wall clock (Argon M1)."""
+    org_id, _org_row = await _org(db)
+    body = GrantRequest(amount="5", idempotency_key="intent-a", reason="Milestone", scope="free_tier")
+    first = await grant_funds(org_id, body, db, "service", _settings())
+    assert first["granted"] is True
+    replay = await grant_funds(org_id, body, db, "service", _settings())
+    assert replay["replayed"] is True and replay["expires_at"] == first["expires_at"]
+    explicit = GrantRequest(
+        amount="5",
+        idempotency_key="intent-a",
+        reason="Milestone",
+        scope="free_tier",
+        expires_at=datetime.fromisoformat(first["expires_at"]),
+    )
+    with pytest.raises(HTTPException) as raised:
+        await grant_funds(org_id, explicit, db, "service", _settings())
+    assert raised.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_same_source_ref_under_new_key_replays_without_double_credit(db: AsyncSession) -> None:
+    """Two keys, one source_ref: the lot is reused and no second grant lands (Argon M1/M2)."""
+    org_id, org = await _org(db)
+    first = await grant_funds(
+        org_id,
+        GrantRequest(
+            amount="5", idempotency_key="key-a", reason="Milestone", scope="free_tier", source_ref="shared-ref"
+        ),
+        db,
+        "service",
+        _settings(),
+    )
+    second = await grant_funds(
+        org_id,
+        GrantRequest(
+            amount="5", idempotency_key="key-b", reason="Milestone", scope="free_tier", source_ref="shared-ref"
+        ),
+        db,
+        "service",
+        _settings(),
+    )
+    assert second["granted"] is False and second["replayed"] is True
+    assert second["lot_id"] == first["lot_id"]
+    assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == org.id)) == 1
+    grants = list(
+        await db.scalars(select(NrLedgerEntry).where(NrLedgerEntry.type == "grant", NrLedgerEntry.org_id == org.id))
+    )
+    assert len(grants) == 1
+
+
+@pytest.mark.asyncio
+async def test_lazy_allotment_and_scheduled_push_never_double_fund_one_period(db: AsyncSession) -> None:
+    """apply_due_credit and a web-service push for the same period share one lot and one entry (Argon M2)."""
+    org_id, org = await _org(db)
+    now = datetime.now(UTC)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    org.program = "free_tier"
+    # Enrolled inside the current month, so exactly one period (this month) is due.
+    org.program_enrolled_at = month_start + timedelta(hours=1)
+    adapter = NorthRouterBillingAdapter(db, _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5"))
+    await adapter.apply_due_credit(organization_id=org_id)
+    period = now.strftime("%Y-%m")
+    period_ref = f"free:{org.id}:{period}"
+    assert (await db.scalar(select(func.count()).select_from(NrCreditLot))) == 1
+
+    response = await grant_funds(
+        org_id,
+        GrantRequest(
+            amount="5",
+            idempotency_key=f"web-push:{period}",
+            reason="Monthly allotment",
+            scope="free_tier",
+            source_ref=period_ref,
+        ),
+        db,
+        "service",
+        _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5"),
+    )
+    assert response["granted"] is False and response["replayed"] is True
+    assert await db.scalar(select(func.count()).select_from(NrCreditLot)) == 1
+    scoped_grants = list(
+        await db.scalars(
+            select(NrLedgerEntry).where(
+                NrLedgerEntry.type == "grant", NrLedgerEntry.org_id == org.id, NrLedgerEntry.scope != "general"
+            )
+        )
+    )
+    assert len(scoped_grants) == 1

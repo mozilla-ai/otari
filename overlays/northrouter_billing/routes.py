@@ -351,14 +351,13 @@ async def grant_funds(
     source_ref = body.source_ref.strip() if body.source_ref is not None and body.source_ref.strip() else None
 
     existing = await db.get(NrGrantEvent, body.idempotency_key)
-    if body.scope != "general" and body.expires_at is None and existing is not None:
-        effective_expiry = _aware(existing.expires_at) if existing.scope == body.scope else None
-    elif body.scope != "general":
-        effective_expiry = (
-            body.expires_at.astimezone(UTC)
-            if body.expires_at is not None
-            else datetime.now(UTC) + timedelta(days=settings.onboarding_expiry_days)
-        )
+    # The fingerprint hashes the caller's INTENT, never the stamped wall clock: an
+    # omitted expires_at replays as an omitted expires_at (409 against an explicit
+    # one), and two concurrent retries of the same omitted-expiry grant cannot
+    # disagree about the fingerprint because neither embeds its own ``now``.
+    intent_expiry = body.expires_at.astimezone(UTC) if body.expires_at is not None else None
+    if body.scope != "general":
+        effective_expiry = intent_expiry or (datetime.now(UTC) + timedelta(days=settings.onboarding_expiry_days))
     else:
         effective_expiry = None
 
@@ -368,7 +367,7 @@ async def grant_funds(
         reason=reason,
         source_ref=source_ref,
         scope=body.scope,
-        expires_at=effective_expiry,
+        expires_at=intent_expiry,
     )
     if existing is not None:
         _reject_fingerprint_mismatch(existing, fingerprint)
@@ -377,6 +376,7 @@ async def grant_funds(
     org = await NorthRouterBillingAdapter(db, settings).ensure_org(organization_id)
     lot_id: uuid.UUID | None = None
     lot_source_ref: str | None = None
+    lot_reused = False
     if body.scope != "general":
         lot_source_ref = source_ref or body.idempotency_key
         if len(lot_source_ref) > 255:
@@ -389,13 +389,13 @@ async def grant_funds(
             )
         )
         if existing_lot is not None:
-            if (
-                existing_lot.scope != body.scope
-                or _money(existing_lot.amount) != amount
-                or _aware(existing_lot.expires_at) != effective_expiry
-            ):
+            if existing_lot.scope != body.scope or _money(existing_lot.amount) != amount:
+                raise HTTPException(status_code=409, detail="source_ref was already used for a different credit lot")
+            if intent_expiry is not None and _aware(existing_lot.expires_at) != intent_expiry:
                 raise HTTPException(status_code=409, detail="source_ref was already used for a different credit lot")
             lot_id = existing_lot.id
+            lot_reused = True
+            effective_expiry = _aware(existing_lot.expires_at)
         else:
             lot_id = uuid.uuid4()
 
@@ -422,6 +422,7 @@ async def grant_funds(
     ledger_ref = _grant_ledger_ref(body.idempotency_key)
     if body.scope == "general":
         await post_ledger(db, org_id=org.id, entry_type=ledger_type, amount=amount, ref=ledger_ref, description=reason)
+        money_moved = True
     else:
         if lot_id is not None and await db.get(NrCreditLot, lot_id) is None:
             inserted = await insert_if_absent(
@@ -449,29 +450,31 @@ async def grant_funds(
                 )
                 if existing_lot is None:
                     raise RuntimeError("Credit lot source reference collision was not visible")
-                if (
-                    existing_lot.scope != body.scope
-                    or _money(existing_lot.amount) != amount
-                    or _aware(existing_lot.expires_at) != effective_expiry
-                ):
+                if existing_lot.scope != body.scope or _money(existing_lot.amount) != amount:
+                    raise HTTPException(
+                        status_code=409, detail="source_ref was already used for a different credit lot"
+                    )
+                if intent_expiry is not None and _aware(existing_lot.expires_at) != intent_expiry:
                     raise HTTPException(
                         status_code=409, detail="source_ref was already used for a different credit lot"
                     )
                 lot_id = existing_lot.id
-        scoped_ref = f"grant:{hashlib.sha256(f'{org.id}:{lot_source_ref}'.encode()).hexdigest()}"
-        existing_ledger = await db.scalar(
-            select(NrLedgerEntry).where(NrLedgerEntry.type == "grant", NrLedgerEntry.ref == scoped_ref)
+                lot_reused = True
+                effective_expiry = _aware(existing_lot.expires_at)
+        # The scoped ledger ref is keyed on the LOT, not the idempotency key, so the
+        # lazy allotment (apply_due_credit) and a scheduled grant push for the same
+        # period can never both write a grant entry for one lot.
+        scoped_ref = f"grant:lot:{lot_id}"
+        landed = await post_ledger(
+            db,
+            org_id=org.id,
+            entry_type="grant",
+            amount=amount,
+            ref=scoped_ref,
+            description=reason,
+            scope=body.scope,
         )
-        if existing_ledger is None:
-            await post_ledger(
-                db,
-                org_id=org.id,
-                entry_type="grant",
-                amount=amount,
-                ref=scoped_ref,
-                description=reason,
-                scope=body.scope,
-            )
+        money_moved = landed and not lot_reused
         ledger_ref = scoped_ref
     ledger_entry = await db.scalar(
         select(NrLedgerEntry).where(NrLedgerEntry.type == ledger_type, NrLedgerEntry.ref == ledger_ref)
@@ -495,8 +498,8 @@ async def grant_funds(
         _key_digest(body.idempotency_key),
     )
     result: dict[str, Any] = {
-        "granted": True,
-        "replayed": False,
+        "granted": money_moved,
+        "replayed": not money_moved,
         "amount": str(amount),
         "ledger_entry_id": str(ledger_entry.id),
         "balance_after": str(balance_after),
