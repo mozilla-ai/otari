@@ -96,7 +96,7 @@ from gateway.api.routes._attempts import (
 )
 from gateway.api.routes._guardrail_answers import finish_result, guarded_stream
 from gateway.api.routes._guardrail_targets import RequestTarget
-from gateway.api.routes._guardrails import RequestGuardrails
+from gateway.api.routes._guardrails import RequestGuardrails, deployment_guardrails_url
 from gateway.api.routes._helpers import (
     GUARDRAILS_RESULT_HEADER,
     country_gate_for,
@@ -256,6 +256,12 @@ from gateway.services.code_execution import (
     names_provider_container,
 )
 from gateway.services.files import SandboxFileBridge
+from gateway.services.guardrail_catalog import (
+    held_arguments,
+    reaches_service,
+    refused_arguments,
+    tenant_arguments,
+)
 from gateway.services.guardrails import InProcessGuardrail
 from gateway.services.inference import (
     BlockedCaller,
@@ -3735,6 +3741,8 @@ def merge_guardrail_layers(
     ctx: RequestContext,
     requested: list[GuardrailConfig] | None,
     organization: Sequence[ResolvedOrganizationGuardrail],
+    *,
+    policy: Sequence[GuardrailConfig] | None = None,
 ) -> EffectiveGuardrails:
     """The effective guardrails for this request, and the credentials they need.
 
@@ -3763,7 +3771,8 @@ def merge_guardrail_layers(
     as "no guardrails ran", and it is what keeps a deployment that configures
     nothing behaving exactly as it did.
     """
-    policy = ctx.plan.guardrails if ctx.plan is not None else []
+    if policy is None:
+        policy = ctx.plan.guardrails if ctx.plan is not None else []
     if not organization and not policy:
         return EffectiveGuardrails(requested, _caller_credentials(requested, frozenset()), frozenset(), {})
 
@@ -3823,6 +3832,72 @@ def _in_process_guardrails(ctx: RequestContext, effective: EffectiveGuardrails) 
         profile: guardrail_handle(organization_id, definition_id)
         for profile, definition_id in effective.in_process.items()
     }
+
+
+# Profiles and arguments already reported as dropped, so a mandate stored before the rule is
+# logged once per worker rather than on every request it runs on. Bounded, since tenants name them.
+_DROPPED_ARGUMENTS_REPORTED: set[tuple[str, tuple[str, ...]]] = set()
+_DROPPED_ARGUMENTS_REPORT_LIMIT = 1024
+
+
+async def _held_to_the_catalog(service: str, guardrail: GuardrailConfig) -> GuardrailConfig:
+    """A stored entry with what it sends the operator's service held to `held_arguments`."""
+    if not reaches_service(guardrail.url, service) or not guardrail.validate_kwargs:
+        return guardrail
+    kept = held_arguments(guardrail.validate_kwargs, await tenant_arguments(service, guardrail.profile))
+    if kept == guardrail.validate_kwargs:
+        return guardrail
+    dropped = (guardrail.profile, tuple(sorted(set(guardrail.validate_kwargs) - set(kept))))
+    if (
+        dropped not in _DROPPED_ARGUMENTS_REPORTED
+        and len(_DROPPED_ARGUMENTS_REPORTED) < _DROPPED_ARGUMENTS_REPORT_LIMIT
+    ):
+        _DROPPED_ARGUMENTS_REPORTED.add(dropped)
+        logger.warning("Guardrail %s keeps arguments its service's catalog does not admit; dropped %s", *dropped)
+    return guardrail.model_copy(update={"validate_kwargs": kept})
+
+
+async def _hold_tenant_arguments_to_the_catalog(
+    adapter: FormatAdapter[Any, Any],
+    ctx: RequestContext,
+    requested: list[GuardrailConfig] | None,
+    organization: list[ResolvedOrganizationGuardrail],
+) -> tuple[list[GuardrailConfig] | None, list[ResolvedOrganizationGuardrail], list[GuardrailConfig]]:
+    """Every layer's guardrails, with what they send the operator's service held to its catalog.
+
+    An entry with no ``url`` of its own, or one naming that service (`reaches_service`), goes to the
+    deployment's guardrails service, which answers with the operator's provider keys and may let an
+    argument choose where they go (an ``api_base``), so it is sent only what `tenant_arguments`
+    admits for the profile. A caller's
+    entry asking for more is refused; the caller's entry for a profile another layer mandates is
+    replaced whole, so it is not checked. An organization's mandate and a routing policy's entry
+    are stored configuration, which an organization writes too, so they keep what
+    `held_arguments` holds and the check still runs. Returned in the three layers'
+    order: the caller's, the organization's, the routing policy's.
+    """
+    policy = list(ctx.plan.guardrails) if ctx.plan is not None else []
+    service = deployment_guardrails_url(ctx.config)
+    if service is None:
+        return requested, organization, policy
+    mandated = {guardrail.profile for guardrail in policy} | {entry.config.profile for entry in organization}
+    for guardrail in requested or []:
+        if reaches_service(guardrail.url, service) and guardrail.validate_kwargs and guardrail.profile not in mandated:
+            refused = refused_arguments(guardrail.validate_kwargs, await tenant_arguments(service, guardrail.profile))
+            if refused:
+                raise adapter.error(
+                    400,
+                    f"Guardrail '{guardrail.profile}' goes to this deployment's guardrails service, which takes "
+                    "only the validate_kwargs its catalog declares for the profile, and never model_id or "
+                    f"system_prompt: {', '.join(refused)} cannot be sent. Name a url of your own to send "
+                    "anything else.",
+                    ErrorKind.INVALID_REQUEST,
+                )
+    held: list[ResolvedOrganizationGuardrail] = []
+    for entry in organization:
+        if entry.definition_id is None:
+            entry = replace(entry, config=await _held_to_the_catalog(service, entry.config))
+        held.append(entry)
+    return requested, held, [await _held_to_the_catalog(service, guardrail) for guardrail in policy]
 
 
 async def _resolve_organization_guardrails(
@@ -4413,7 +4488,10 @@ async def _admit_guardrails(
     answer goes on checking the results of the tools the gateway runs.
     """
     # Merged here rather than in each route, so no completion endpoint can skip a mandate.
-    effective = merge_guardrail_layers(ctx, declared.guardrails, await _resolve_organization_guardrails(adapter, ctx))
+    requested, organization, policy = await _hold_tenant_arguments_to_the_catalog(
+        adapter, ctx, declared.guardrails, await _resolve_organization_guardrails(adapter, ctx)
+    )
+    effective = merge_guardrail_layers(ctx, requested, organization, policy=policy)
     guardrails = RequestGuardrails(
         effective.configs,
         response=response,

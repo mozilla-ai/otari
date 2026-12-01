@@ -62,6 +62,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.exceptions.guardrails_exceptions import (
     OrganizationGuardrailAlreadyExistsError,
+    OrganizationGuardrailArgumentsNotDeclaredError,
     OrganizationGuardrailArgumentsUnreadableError,
     OrganizationGuardrailCheckFailedError,
     OrganizationGuardrailCredentialNeedsUrlError,
@@ -100,6 +101,7 @@ from gateway.models.secret_fields import (
 from gateway.models.tenancy import User
 from gateway.ports.growth_signal_port import GrowthAction, GrowthActivationEvent, GrowthSignalPort
 from gateway.repositories.tenancy import WorkspaceRepository
+from gateway.services.guardrail_catalog import reaches_service, refused_arguments, tenant_arguments
 from gateway.services.guardrails import GuardrailsNotReachableError, require_base_url, run_input_guardrails
 from gateway.services.secret_box import (
     SecretBoxUnavailableError,
@@ -598,6 +600,28 @@ def _require_single_backend(url: str | None, has_credential: bool, definition_id
         raise OrganizationGuardrailSingleBackendError()
 
 
+async def _require_declared_arguments(
+    profile: str,
+    url: str | None,
+    definition_id: uuid.UUID | None,
+    arguments: dict[str, Any] | None,
+    deployment_url: str | None,
+) -> None:
+    """Refuse arguments a mandate would send the operator's guardrails service beyond what it admits.
+
+    Only a mandate with no definition, and no ``url`` or one naming that service (`reaches_service`),
+    goes there, and `tenant_arguments` says what it admits. Arguments that cannot be read are not
+    checked: nothing can send them either.
+    """
+    if definition_id is not None or not arguments or not deployment_url:
+        return
+    if not reaches_service(url, deployment_url):
+        return
+    refused = refused_arguments(arguments, await tenant_arguments(deployment_url, profile))
+    if refused:
+        raise OrganizationGuardrailArgumentsNotDeclaredError(profile, refused)
+
+
 def _keeps_stored_arguments(stored: dict[str, Any] | None, request: OrganizationGuardrailUpdate) -> bool:
     """Whether an edit leaves a readable stored secret argument in place that its caller did not enter.
 
@@ -826,8 +850,12 @@ class OrganizationGuardrailService:
         request: OrganizationGuardrailCreate,
         growth: GrowthSignalPort | None = None,
         background_tasks: BackgroundTasks | None = None,
+        deployment_url: str | None = None,
     ) -> OrganizationGuardrailPublic:
         """Mandate a guardrail, encrypting its credential before it is stored.
+
+        ``deployment_url`` is the operator's guardrails service, which a mandate with no ``url`` of
+        its own is sent to and whose catalog holds what it may send there.
 
         With ``growth``, the guardrail is reported as ``GUARDRAIL_CREATED``, and
         the organization's first as ``FIRST_GUARDRAIL_CONFIGURED`` for ``user``
@@ -854,6 +882,9 @@ class OrganizationGuardrailService:
             await _validate_url(url, has_credential=credential is not None)
         if request.definition_id is not None:
             await self._require_definition_in_organization(organization_id, request.definition_id)
+        await _require_declared_arguments(
+            request.profile, url, request.definition_id, request.validate_kwargs, deployment_url
+        )
         workspace_ids = await self._require_workspaces_in_organization(
             organization_id, [] if request.applies_to_all_workspaces else request.workspace_ids
         )
@@ -903,9 +934,17 @@ class OrganizationGuardrailService:
         return await self._public(guardrail)
 
     async def update_guardrail(
-        self, *, user: User, guardrail_id: uuid.UUID, request: OrganizationGuardrailUpdate
+        self,
+        *,
+        user: User,
+        guardrail_id: uuid.UUID,
+        request: OrganizationGuardrailUpdate,
+        deployment_url: str | None = None,
     ) -> OrganizationGuardrailPublic:
-        """Apply the fields this request set, leaving the rest as they were."""
+        """Apply the fields this request set, leaving the rest as they were.
+
+        ``deployment_url`` is as for `create_guardrail`.
+        """
         organization_id = await self._manageable_organization_id(user)
         guardrail = await self._get_or_404(organization_id, guardrail_id)
         # Locked and read again: an edit that moved the endpoint meanwhile must be what this one decides
@@ -966,6 +1005,24 @@ class OrganizationGuardrailService:
             await _validate_url(effective_url, has_credential=effective_has_credential)
         if new_definition_id is not _UNSET and new_definition_id is not None:
             await self._require_definition_in_organization(organization_id, new_definition_id)
+        # Checked when the edit sends arguments, renames the profile, or brings the entry to the
+        # operator's service; an edit of anything else (pausing it in an outage, say) is let through.
+        reaches_the_service = bool(deployment_url) and (
+            effective_definition_id is None
+            and reaches_service(effective_url, deployment_url or "")
+            and not (guardrail.definition_id is None and reaches_service(guardrail.url, deployment_url or ""))
+        )
+        renames = request.profile is not None and request.profile != guardrail.profile
+        if "validate_kwargs" in fields or renames or reaches_the_service:
+            await _require_declared_arguments(
+                request.profile if request.profile is not None else guardrail.profile,
+                effective_url,
+                effective_definition_id,
+                request.validate_kwargs
+                if "validate_kwargs" in fields
+                else readable_mapping(guardrail.encrypted_validate_kwargs),
+                deployment_url,
+            )
 
         applies_to_all = (
             request.applies_to_all_workspaces
@@ -1082,6 +1139,8 @@ class OrganizationGuardrailService:
         ) or {}
         # Ends the read, so no transaction idles over a call of up to 30 seconds.
         await self.db.rollback()
+        # After the read has ended, since the catalog may be fetched from the service.
+        await _require_declared_arguments(profile, url, None, validate_kwargs, default_url)
 
         config = GuardrailConfig(
             profile=profile, url=url, mode="block", on_unavailable="block", validate_kwargs=validate_kwargs

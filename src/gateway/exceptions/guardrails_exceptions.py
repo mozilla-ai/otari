@@ -61,6 +61,22 @@ class OrganizationGuardrailCredentialNeedsUrlError(TenancyValidationError):
         )
 
 
+class OrganizationGuardrailArgumentsNotDeclaredError(TenancyValidationError):
+    """A mandate with no endpoint of its own would send the operator's guardrails service undeclared arguments.
+
+    The service answers with the operator's own provider keys and may let an argument choose where
+    they go, so an organization sends it only what its catalog declares for the profile, and never
+    ``model_id`` or ``system_prompt``.
+    """
+
+    def __init__(self, profile: str, refused: list[str]) -> None:
+        super().__init__(
+            f"Guardrail '{profile}' goes to this deployment's guardrails service, which takes only the "
+            "validate_kwargs its catalog declares for the profile, and never model_id or system_prompt: "
+            f"{', '.join(refused)} cannot be sent. Name a url of your own to send anything else."
+        )
+
+
 class OrganizationGuardrailCredentialRequiredError(TenancyValidationError):
     """An edit sent a mandate's check somewhere else and would have kept the secrets stored for where it went.
 
@@ -360,6 +376,7 @@ class AnswerRefused(HTTPException):
 __all__ = [
     "AnswerRefused",
     "OrganizationGuardrailAlreadyExistsError",
+    "OrganizationGuardrailArgumentsNotDeclaredError",
     "OrganizationGuardrailCheckFailedError",
     "OrganizationGuardrailCredentialNeedsUrlError",
     "OrganizationGuardrailCredentialRequiredError",

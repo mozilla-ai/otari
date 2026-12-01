@@ -4097,6 +4097,11 @@ export interface paths {
          *     ``applies_to_all_workspaces`` for it to cover workspaces created later;
          *     otherwise a new workspace inherits nothing and the entry runs only in the
          *     workspaces ``workspace_ids`` lists.
+         *
+         *     An entry with no ``url`` of its own goes to the deployment's guardrails
+         *     service, and may send it only the ``validate_kwargs`` its catalog declares
+         *     for the profile, never ``model_id`` or ``system_prompt``: anything else is
+         *     a 400.
          */
         post: operations["organization-guardrails-create_organization_guardrail"];
         delete?: never;
@@ -4132,6 +4137,8 @@ export interface paths {
          *     Organization owners and admins only. Omitted fields are left as they are;
          *     ``workspace_ids`` replaces the scope whole when sent, and ``url`` and
          *     ``credential`` are cleared by sending an empty string rather than null.
+         *     An entry left with no ``url`` of its own is held to the deployment
+         *     guardrails service's catalog, as on a create.
          *     A change that sends the checks somewhere else (another ``url``, a new path
          *     included, a definition, or the deployment's guardrails URL) must send ``credential``
          *     and any secret ``validate_kwargs`` again, or clear them, while any are

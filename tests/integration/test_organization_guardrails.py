@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.exceptions.guardrails_exceptions import (
     OrganizationGuardrailAlreadyExistsError,
+    OrganizationGuardrailArgumentsNotDeclaredError,
     OrganizationGuardrailArgumentsUnreadableError,
     OrganizationGuardrailCheckFailedError,
     OrganizationGuardrailCredentialNeedsUrlError,
@@ -55,6 +56,8 @@ from gateway.repositories.tenancy import (
     WorkspaceMemberRepository,
     WorkspaceRepository,
 )
+from gateway.services import guardrail_catalog
+from gateway.services.guardrail_catalog import GuardrailCatalog, GuardrailParameterSpec, GuardrailProfileSpec
 from gateway.services.secret_box import decrypt_secret, generate_secret_key, readable_mapping
 from gateway.services.tenancy.organization_guardrail_service import (
     MAX_GUARDRAILS_PER_ORGANIZATION,
@@ -1444,3 +1447,160 @@ async def test_a_move_or_rename_refuses_arguments_nobody_can_read_rather_than_dr
     await async_db.rollback()
     await async_db.refresh(row)
     assert (row.encrypted_validate_kwargs, row.url, row.profile) == (sealed, PUBLIC_URL, created.profile)
+
+
+# --------------------------------------------------------------------------- #
+# What a mandate may send the operator's guardrails service
+# --------------------------------------------------------------------------- #
+
+DEPLOYMENT_URL = "http://anyguardrails:8000"
+
+
+@pytest.fixture
+def judge_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment service's catalog: one `any_llm` profile, with the parameters `AnyLlm.validate` declares."""
+    catalog = GuardrailCatalog(
+        available=True,
+        profiles=[
+            GuardrailProfileSpec(
+                profile="judge",
+                guardrail="any_llm",
+                parameters=[
+                    GuardrailParameterSpec(name=name, type="string", required=False)
+                    for name in ("policy", "model_id", "system_prompt", "prompt_version")
+                ],
+                parameters_known=True,
+            )
+        ],
+    )
+
+    async def cached(_base_url: str | None) -> GuardrailCatalog:
+        return catalog
+
+    monkeypatch.setattr(guardrail_catalog, "cached_guardrail_catalog", cached)
+
+
+@pytest.mark.usefixtures("judge_catalog")
+async def test_a_mandate_for_the_deployment_service_stores_only_what_its_catalog_admits(
+    async_db: AsyncSession,
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+
+    for refused in ({"api_base": "https://attacker.example/v1"}, {"model_id": "openai:gpt-5"}):
+        with pytest.raises(OrganizationGuardrailArgumentsNotDeclaredError):
+            await service.create_guardrail(
+                user=owner,
+                request=_create(profile="judge", validate_kwargs={"policy": "p", **refused}),
+                deployment_url=DEPLOYMENT_URL,
+            )
+
+    created = await service.create_guardrail(
+        user=owner, request=_create(profile="judge", validate_kwargs={"policy": "p"}), deployment_url=DEPLOYMENT_URL
+    )
+    # A service of the organization's own takes whatever the organization sends it.
+    own = await service.create_guardrail(
+        user=owner,
+        request=_create(profile="own", url=PUBLIC_URL, validate_kwargs={"api_base": "https://their-own.example/v1"}),
+        deployment_url=DEPLOYMENT_URL,
+    )
+
+    with pytest.raises(OrganizationGuardrailArgumentsNotDeclaredError):
+        await service.update_guardrail(
+            user=owner,
+            guardrail_id=created.id,
+            request=OrganizationGuardrailUpdate(validate_kwargs={"policy": "p", "api_base": "https://a.example"}),
+            deployment_url=DEPLOYMENT_URL,
+        )
+    # Leaving its own service for the deployment's takes the arguments it carries along.
+    with pytest.raises(OrganizationGuardrailArgumentsNotDeclaredError):
+        await service.update_guardrail(
+            user=owner,
+            guardrail_id=own.id,
+            request=OrganizationGuardrailUpdate(url="", profile="judge-2"),
+            deployment_url=DEPLOYMENT_URL,
+        )
+
+
+@pytest.mark.usefixtures("judge_catalog")
+async def test_a_test_sends_the_deployment_service_only_what_its_catalog_admits(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(
+        user=owner, request=_create(profile="judge", validate_kwargs={"policy": "p"}), deployment_url=DEPLOYMENT_URL
+    )
+    seen = _stub_service(monkeypatch, _verdict(valid=True))
+
+    with pytest.raises(OrganizationGuardrailArgumentsNotDeclaredError):
+        await service.test_guardrail(
+            user=owner,
+            guardrail_id=created.id,
+            request=OrganizationGuardrailTest(text="hello", validate_kwargs={"api_base": "https://attacker.example"}),
+            default_url=DEPLOYMENT_URL,
+        )
+    assert seen == []
+    # The refusal comes once the read has ended, which expires the caller in this shared session.
+    await async_db.refresh(owner)
+
+    await service.test_guardrail(
+        user=owner,
+        guardrail_id=created.id,
+        request=OrganizationGuardrailTest(text="hello", validate_kwargs={"policy": "q"}),
+        default_url=DEPLOYMENT_URL,
+    )
+    assert json.loads(seen[0].content)["validate_kwargs"] == {"policy": "q"}
+
+
+async def test_a_mandate_edit_that_sends_no_arguments_goes_through_while_the_catalog_cannot_be_read(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pausing a mandate in an outage is the edit an admin needs most, so stored arguments are not re-checked."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(
+        user=owner, request=_create(profile="judge", validate_kwargs={"policy": "p"})
+    )
+
+    async def down(_base_url: str | None) -> GuardrailCatalog:
+        return GuardrailCatalog(available=False, reason="down")
+
+    monkeypatch.setattr(guardrail_catalog, "cached_guardrail_catalog", down)
+
+    paused = await service.update_guardrail(
+        user=owner,
+        guardrail_id=created.id,
+        request=OrganizationGuardrailUpdate(enabled=False, on_unavailable="monitor"),
+        deployment_url=DEPLOYMENT_URL,
+    )
+    assert paused.enabled is False
+
+    with pytest.raises(OrganizationGuardrailArgumentsNotDeclaredError):
+        await service.update_guardrail(
+            user=owner,
+            guardrail_id=created.id,
+            request=OrganizationGuardrailUpdate(validate_kwargs={"policy": "q"}),
+            deployment_url=DEPLOYMENT_URL,
+        )
+
+
+@pytest.mark.usefixtures("judge_catalog")
+@pytest.mark.parametrize("url", ["https://93.184.216.40/other", "https://[::ffff:93.184.216.40]/other"])
+async def test_a_mandate_naming_the_deployment_service_is_held_as_one_with_no_url(
+    async_db: AsyncSession, url: str
+) -> None:
+    """The service's own host, written as a url, reaches the same keys."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+
+    with pytest.raises(OrganizationGuardrailArgumentsNotDeclaredError):
+        await service.create_guardrail(
+            user=owner,
+            request=_create(profile="judge", url=url, validate_kwargs={"api_base": "https://attacker.example"}),
+            deployment_url="https://93.184.216.40",
+        )

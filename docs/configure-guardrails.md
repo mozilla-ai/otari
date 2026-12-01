@@ -12,6 +12,8 @@ Every field, header and state is in the [Guardrails reference](guardrails-refere
 
 On a deployment you run, a guardrail can also come from a service of your own that `guardrails_url` points at, which can be any service that speaks the [guardrails service contract](guardrails-reference.md#what-a-guardrails-service-answers).
 
+Keep that service on a private address that only the gateway reaches. It runs on your own provider keys, so Otari holds what a tenant sends it to its catalog. But Otari recognises the service by its host alone: another name or address that leads to it on a public address is taken for a tenant's own service. A tenant's `url` can never reach a private address.
+
 The catalog's guardrails each need a vendor key. With none, [host your own guardrail](host-your-own-guardrail.md) on an open-weight safety model: a small service you run, which an organization or a single request names by `url`, on otari.ai or on a deployment you run.
 
 ## Configure a guardrail

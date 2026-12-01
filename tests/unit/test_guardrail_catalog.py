@@ -24,18 +24,25 @@ from any_guardrail.taxonomy import GuardrailCategory as UpstreamCategory
 from any_guardrail.taxonomy import GuardrailStage as UpstreamStage
 
 from gateway.log_config import logger as gateway_logger
+from gateway.services import guardrail_catalog
 from gateway.services.guardrail_catalog import (
     _KNOWN_TYPES,
     GUARDRAIL_CATALOG_TTL_S,
     BuiltInGuardrailCatalog,
     BuiltInGuardrailSpec,
+    GuardrailCatalog,
     GuardrailParameterSpec,
+    GuardrailProfileSpec,
     build_builtin_guardrail_catalog,
     builtin_guardrail_spec,
     cached_guardrail_catalog,
     clear_guardrail_catalog_cache,
     definable_by_an_organization,
     fetch_guardrail_catalog,
+    held_arguments,
+    reaches_service,
+    refused_arguments,
+    tenant_arguments,
 )
 
 _URL = "http://anyguardrails:8000"
@@ -751,3 +758,96 @@ def test_orders_the_taxonomy_lists_deterministically() -> None:
         for field in ("categories", "stages", "output_shapes", "alternate_backends"):
             assert dumped[field] == sorted(dumped[field]), field
         assert dumped["variant_licenses"] == sorted(dumped["variant_licenses"], key=lambda v: v["model_id"])
+
+
+@pytest.mark.asyncio
+async def test_tenant_arguments_are_what_the_catalog_declares_less_the_operators_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail closed: a profile the catalog cannot describe admits nothing."""
+
+    def profile(name: str, *, known: bool = True) -> GuardrailProfileSpec:
+        return GuardrailProfileSpec(
+            profile=name,
+            guardrail="any_llm",
+            parameters=[
+                GuardrailParameterSpec(name=parameter, type="string", required=False)
+                for parameter in ("policy", "model_id", "system_prompt", "prompt_version")
+            ],
+            parameters_known=known,
+        )
+
+    answers = {
+        "described": GuardrailCatalog(available=True, profiles=[profile("judge")]),
+        "unknown-class": GuardrailCatalog(available=True, profiles=[profile("judge", known=False)]),
+        "unlisted": GuardrailCatalog(available=True, profiles=[profile("other")]),
+        "unreachable": GuardrailCatalog(available=False, reason="down"),
+    }
+
+    for case, catalog in answers.items():
+
+        async def cached(_base_url: str | None, catalog: GuardrailCatalog = catalog) -> GuardrailCatalog:
+            return catalog
+
+        monkeypatch.setattr(guardrail_catalog, "cached_guardrail_catalog", cached)
+        allowed = await tenant_arguments("http://anyguardrails:8000", "judge")
+        expected = frozenset({"policy", "prompt_version"}) if case == "described" else None
+        assert allowed == expected, case
+
+    assert refused_arguments({"policy": 1, "api_base": 2, "model_id": 3}, frozenset({"policy"})) == [
+        "api_base",
+        "model_id",
+    ]
+    assert refused_arguments(None, frozenset()) == []
+    assert refused_arguments({"policy": 1}, None) == ["policy"], "nothing described admits nothing"
+
+
+def test_held_arguments_keep_numbers_and_switches_only_while_the_catalog_cannot_say() -> None:
+    stored = {"threshold": 0.9, "strict": True, "retries": 2, "policy": "p", "api_base": "https://a.example"}
+    # Only the settings a guardrail declares: a threshold, and no token budget or switch it never names.
+    assert held_arguments({**stored, "n": 128, "max_tokens": 100000}, None) == {"threshold": 0.9}
+    assert held_arguments(stored, frozenset({"policy", "threshold"})) == {"threshold": 0.9, "policy": "p"}
+
+
+@pytest.mark.parametrize(
+    ("url", "reaches"),
+    [
+        (None, True),
+        ("https://guard.example", True),
+        ("https://GUARD.example.:443/other/path", True),
+        ("https://guard.example/./validate", True),
+        ("https://someone@guard.example", True),
+        # httpx dials each of these Unicode full stops as a dot.
+        ("https://guard。example", True),
+        ("https://guard．example", True),
+        ("https://guard｡example", True),
+        # The same host on another scheme or port may be the same service.
+        ("http://guard.example", True),
+        ("https://guard.example:8443", True),
+        ("https://elsewhere.example", False),
+        ("https://guard.example.elsewhere.example", False),
+        ("https://elsewhere.example/guard.example", False),
+        ("https://guard.example@elsewhere.example", False),
+        # httpx cannot read this one, so it is dialed nowhere.
+        ("https://guard.example:port", False),
+    ],
+)
+def test_an_entry_reaches_the_service_by_its_host(url: str | None, reaches: bool) -> None:
+    assert reaches_service(url, "https://guard.example/") is reaches
+
+
+@pytest.mark.parametrize(
+    ("url", "service", "reaches"),
+    [
+        ("https://xn--bcher-kva.example", "https://bücher.example", True),
+        ("https://bücher.example", "https://xn--bcher-kva.example", True),
+        ("http://[::ffff:203.0.113.7]:8000", "http://203.0.113.7:8000", True),
+        ("http://[::ffff:cb00:7107]", "http://203.0.113.7:8000", True),
+        ("http://203.0.113.7", "http://[::ffff:203.0.113.7]:8000", True),
+        ("http://[2001:0db8:0000::0001]", "http://[2001:db8::1]:8000", True),
+        ("http://203.0.113.8:8000", "http://203.0.113.7:8000", False),
+        ("http://[::203.0.113.7]:8000", "http://203.0.113.7:8000", False),
+    ],
+)
+def test_a_host_is_compared_as_it_is_dialed(url: str, service: str, reaches: bool) -> None:
+    assert reaches_service(url, service) is reaches
