@@ -18,5 +18,5 @@ class NullAccountCountryAdapter(AccountCountryPort):
         # there is no account record to read.
         del session
 
-    async def country(self, *, organization_id: uuid.UUID) -> str | None:
-        return None
+    async def countries(self, *, organization_id: uuid.UUID) -> frozenset[str]:
+        return frozenset()
