@@ -68,18 +68,24 @@ async def lot_balance(session: AsyncSession, org_id: uuid.UUID, now: datetime, *
 
 
 async def _model_rule(session: AsyncSession, billed: BilledModel | None) -> NrModelRule | None:
-    """Resolve a well-formed exact-provider rule against the raw billed model id."""
+    """Resolve an unambiguous exact-provider rule against the raw billed model id."""
     if billed is None:
         return None
-    rules = await session.scalars(select(NrModelRule).where(NrModelRule.provider == billed.provider))
+    rules = await session.scalars(
+        select(NrModelRule).where(NrModelRule.provider == billed.provider).order_by(NrModelRule.model_glob)
+    )
+    matches: list[NrModelRule] = []
     for rule in rules:
         if rule.category not in MODEL_CATEGORIES:
             continue
         if rule.free_tier_scope is not None and not _SCOPE_PATTERN.fullmatch(rule.free_tier_scope):
             continue
         if fnmatchcase(billed.model, rule.model_glob):
-            return rule
-    return None
+            matches.append(rule)
+    if not matches:
+        return None
+    policies = {(rule.category, rule.free_tier_scope) for rule in matches}
+    return matches[0] if len(policies) == 1 else None
 
 
 def _has_minimum_available(available: Decimal, settings: BillingSettings) -> bool:
@@ -279,23 +285,6 @@ class NorthRouterBillingAdapter(BillingPort):
         await session.refresh(org)
         now = datetime.now(UTC)
         if _money(org.balance) > 0 or await lot_balance(session, org.id, now) > 0:
-            return
-
-        month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
-        next_month = datetime(now.year + (now.month == 12), 1 if now.month == 12 else now.month + 1, 1, tzinfo=UTC)
-        # A backfill may already be expired, so it cannot itself stop same-month retries.
-        granted_this_month = await session.scalar(
-            select(NrCreditLot.id)
-            .where(
-                NrCreditLot.org_id == org.id,
-                NrCreditLot.scope == org.program,
-                NrCreditLot.source_ref.like(f"free:{org.id}:%"),
-                NrCreditLot.created_at >= month_start,
-                NrCreditLot.created_at < next_month,
-            )
-            .limit(1)
-        )
-        if granted_this_month is not None:
             return
 
         enrolled = _utc(org.program_enrolled_at or org.created_at)

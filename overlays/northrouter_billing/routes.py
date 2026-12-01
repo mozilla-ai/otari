@@ -257,15 +257,17 @@ def _grant_fingerprint(
     scope: str = "general",
     expires_at: datetime | None = None,
 ) -> str:
+    payload_values: dict[str, str | None] = {
+        "amount": str(amount),
+        "organization_id": str(organization_id),
+        "reason": reason,
+        "source_ref": source_ref,
+    }
+    if scope != "general":
+        payload_values["expires_at"] = _utc(expires_at).isoformat() if expires_at is not None else None
+        payload_values["scope"] = scope
     payload = json.dumps(
-        {
-            "amount": str(amount),
-            "expires_at": _utc(expires_at).isoformat() if expires_at is not None else None,
-            "organization_id": str(organization_id),
-            "reason": reason,
-            "scope": scope,
-            "source_ref": source_ref,
-        },
+        payload_values,
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -290,6 +292,21 @@ def _grant_result(event: NrGrantEvent, lot_id: uuid.UUID | None = None) -> dict[
             }
         )
     return result
+
+
+async def _replayed_grant_result(db: AsyncSession, event: NrGrantEvent) -> dict[str, Any]:
+    """Return a replay response only when a scoped grant's lot and ledger still exist."""
+    if event.scope == "general":
+        return _grant_result(event)
+    lot = await db.scalar(
+        select(NrCreditLot).where(
+            NrCreditLot.org_id == event.org_id,
+            NrCreditLot.source_ref == event.source_ref,
+        )
+    )
+    if lot is None or event.ledger_entry_id is None or await db.get(NrLedgerEntry, event.ledger_entry_id) is None:
+        raise HTTPException(status_code=409, detail="scoped grant records are incomplete")
+    return _grant_result(event, lot.id)
 
 
 def _reject_fingerprint_mismatch(event: NrGrantEvent, fingerprint: str) -> None:
@@ -355,17 +372,7 @@ async def grant_funds(
     )
     if existing is not None:
         _reject_fingerprint_mismatch(existing, fingerprint)
-        lot = (
-            await db.scalar(
-                select(NrCreditLot).where(
-                    NrCreditLot.org_id == existing.org_id,
-                    NrCreditLot.source_ref == existing.source_ref,
-                )
-            )
-            if existing.scope != "general"
-            else None
-        )
-        return _grant_result(existing, lot.id if lot is not None else None)
+        return await _replayed_grant_result(db, existing)
 
     org = await NorthRouterBillingAdapter(db, settings).ensure_org(organization_id)
     lot_id: uuid.UUID | None = None
@@ -409,17 +416,7 @@ async def grant_funds(
         if existing is None:
             raise RuntimeError("Grant idempotency record was not visible after a key collision")
         _reject_fingerprint_mismatch(existing, fingerprint)
-        lot = (
-            await db.scalar(
-                select(NrCreditLot).where(
-                    NrCreditLot.org_id == existing.org_id,
-                    NrCreditLot.source_ref == existing.source_ref,
-                )
-            )
-            if existing.scope != "general"
-            else None
-        )
-        return _grant_result(existing, lot.id if lot is not None else None)
+        return await _replayed_grant_result(db, existing)
 
     ledger_type = "grant" if amount > 0 else "refund"
     ledger_ref = _grant_ledger_ref(body.idempotency_key)

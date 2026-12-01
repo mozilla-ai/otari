@@ -1,5 +1,6 @@
 """Scoped credit lots, eligibility, monthly grants, and evidence behavior."""
 
+import hashlib
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -8,7 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,11 +30,9 @@ from northrouter_billing.models import (
     _money,
 )
 from northrouter_billing.routes import (
-    GrantRequest,
     BillingReader,
-    ModelRuleRequest,
+    GrantRequest,
     ProgramRequest,
-    _grant_ledger_ref,
     billing_router,
     get_account,
     get_my_account,
@@ -159,6 +158,13 @@ async def test_scoped_grant_replay_returns_same_lot_and_conflicting_reuse_is_rej
     assert replay["lot_id"] == first["lot_id"] and replay["expires_at"] == first["expires_at"]
     assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == org.id)) == 1
     assert await db.scalar(select(func.count()).select_from(NrLedgerEntry)) == 1
+    lot = await db.scalar(select(NrCreditLot).where(NrCreditLot.org_id == org.id))
+    assert lot is not None
+    await db.delete(lot)
+    await db.flush()
+    with pytest.raises(HTTPException) as missing_lot:
+        await grant_funds(org_id, body, db, "service", _settings())
+    assert missing_lot.value.status_code == 409
 
     for changed in (
         GrantRequest(amount="5", idempotency_key="replay", reason="Milestone", scope="other"),
@@ -170,15 +176,51 @@ async def test_scoped_grant_replay_returns_same_lot_and_conflicting_reuse_is_rej
             expires_at=datetime.now(UTC) + timedelta(days=2),
         ),
     ):
-        with pytest.raises(Exception) as raised:
+        with pytest.raises(HTTPException) as raised:
             await grant_funds(org_id, changed, db, "service", _settings())
         assert getattr(raised.value, "status_code", None) == 409
 
 
 @pytest.mark.asyncio
+async def test_general_grant_replay_accepts_pre_free_tier_fingerprint(db: AsyncSession) -> None:
+    org_id, org = await _org(db)
+    body = GrantRequest(amount="5", idempotency_key="legacy-grant", reason="Legacy")
+    legacy_payload = json.dumps(
+        {
+            "amount": "5.000000",
+            "organization_id": str(org_id),
+            "reason": "Legacy",
+            "source_ref": None,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    db.add(
+        NrGrantEvent(
+            idempotency_key=body.idempotency_key,
+            payload_fingerprint=hashlib.sha256(legacy_payload.encode()).hexdigest(),
+            source_ref=None,
+            org_id=org.id,
+            amount=Decimal("5"),
+            reason="Legacy",
+            principal="service",
+            ledger_entry_id=None,
+            balance_after=Decimal("5"),
+            created_at=datetime.now(UTC),
+        )
+    )
+    await db.flush()
+
+    replay = await grant_funds(org_id, body, db, "service", _settings())
+
+    assert replay["replayed"] is True
+    assert _money(replay["balance_after"]) == Decimal("5.000000")
+
+
+@pytest.mark.asyncio
 async def test_scoped_grant_validation_and_default_expiry(db: AsyncSession) -> None:
     org_id, _org_row = await _org(db)
-    with pytest.raises(Exception) as raised:
+    with pytest.raises(HTTPException) as raised:
         await grant_funds(
             org_id,
             GrantRequest(
@@ -192,7 +234,7 @@ async def test_scoped_grant_validation_and_default_expiry(db: AsyncSession) -> N
             _settings(),
         )
     assert getattr(raised.value, "status_code", None) == 422
-    with pytest.raises(Exception) as raised:
+    with pytest.raises(HTTPException) as raised:
         await grant_funds(
             org_id,
             GrantRequest(amount="-1", idempotency_key="negative", reason="No", scope="free_tier"),
@@ -217,7 +259,7 @@ async def test_scoped_grant_validation_and_default_expiry(db: AsyncSession) -> N
 @pytest.mark.asyncio
 async def test_scoped_grant_still_obeys_configured_cap(db: AsyncSession) -> None:
     org_id, _org_row = await _org(db)
-    with pytest.raises(Exception) as raised:
+    with pytest.raises(HTTPException) as raised:
         await grant_funds(
             org_id,
             GrantRequest(amount="2", idempotency_key="capped", reason="Too much", scope="free_tier"),
@@ -279,6 +321,22 @@ async def test_free_model_glob_matches_provider_raw_model_id(db: AsyncSession) -
         await adapter.require_funds_on_deposit(
             organization_id=org_id,
             billed=BilledModel(provider="other", model="google/gemma-4-12b", open_weights=True),
+            tools=frozenset(),
+            actor_user_id=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_conflicting_overlapping_model_rules_fail_closed(db: AsyncSession) -> None:
+    org_id, org = await _org(db)
+    await _lot(db, org, "5")
+    await _rule(db, model_glob="google/*", scope=None)
+    await _rule(db, model_glob="google/gemma-*", category="text", scope="free_tier")
+
+    with pytest.raises(InsufficientFundsError):
+        await NorthRouterBillingAdapter(db).require_funds_on_deposit(
+            organization_id=org_id,
+            billed=BilledModel(provider="google", model="google/gemma-4-12b", open_weights=True),
             tools=frozenset(),
             actor_user_id=None,
         )
@@ -376,7 +434,14 @@ async def test_holds_count_unexpired_free_lots_as_available(db: AsyncSession) ->
 @pytest.mark.asyncio
 async def test_apply_due_credit_disabled_and_grants_two_oldest_months(db: AsyncSession) -> None:
     org_id, org = await _org(db)
-    enrolled = datetime.now(UTC).replace(day=1) - timedelta(days=70)
+    current_period = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    enrolled_year, enrolled_month = current_period.year, current_period.month
+    for _ in range(3):
+        enrolled_month -= 1
+        if enrolled_month == 0:
+            enrolled_year -= 1
+            enrolled_month = 12
+    enrolled = current_period.replace(year=enrolled_year, month=enrolled_month)
     org.program = "free_tier"
     org.program_enrolled_at = enrolled
     adapter = NorthRouterBillingAdapter(db, _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5"))
@@ -385,13 +450,20 @@ async def test_apply_due_credit_disabled_and_grants_two_oldest_months(db: AsyncS
     assert len(lots) == 2
     periods = sorted(lot.source_ref.rsplit(":", 1)[-1] for lot in lots if lot.source_ref is not None)
     assert periods[0] == enrolled.strftime("%Y-%m")
+
+    await adapter.apply_due_credit(organization_id=org_id)
+    lots = list(await db.scalars(select(NrCreditLot).where(NrCreditLot.org_id == org.id)))
+    assert len(lots) == 4
+    periods = sorted(lot.source_ref.rsplit(":", 1)[-1] for lot in lots if lot.source_ref is not None)
+    assert periods[-1] == current_period.strftime("%Y-%m")
+
     for lot in lots:
         assert lot.source_ref is not None and lot.expires_at is not None
         year, month = (int(value) for value in lot.source_ref.rsplit(":", 1)[-1].split("-"))
         next_month = (year + (month == 12), 1 if month == 12 else month + 1)
         assert lot.expires_at.replace(tzinfo=UTC) == datetime(next_month[0], next_month[1], 1, tzinfo=UTC)
     await adapter.apply_due_credit(organization_id=org_id)
-    assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == org.id)) == 2
+    assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == org.id)) == 4
 
     disabled_id, disabled = await _org(db)
     disabled.program = "free_tier"
@@ -415,9 +487,7 @@ async def test_apply_due_credit_noops_when_organization_already_has_general_fund
 @pytest.mark.asyncio
 async def test_program_enrollment_route_sets_and_clears_program(db: AsyncSession) -> None:
     org_id, _org_row = await _org(db)
-    result = await set_organization_program(
-        org_id, ProgramRequest(program="free_tier"), db, "service", _settings()
-    )
+    result = await set_organization_program(org_id, ProgramRequest(program="free_tier"), db, "service", _settings())
     assert result["program"] == "free_tier" and result["enrolled_at"] is not None
     result = await set_organization_program(org_id, ProgramRequest(program=None), db, "service", _settings())
     assert result == {"program": None, "enrolled_at": None}
