@@ -231,6 +231,12 @@ check.
 Organization-mandated and request-provided guardrails compose with policy
 guardrails. See [How the layers compose](guardrails-reference.md#how-the-layers-compose).
 
+A policy guardrail with no `url` of its own goes to the deployment's guardrails
+service, and, because an organization can write policies too, its
+`validate_kwargs` are held to that service's catalog like a mandate's: only the
+parameters it declares for the profile are sent, never `model_id` or
+`system_prompt`. Set those on the profile in the guardrails service itself.
+
 ## Explain a policy
 
 Inspect a policy without calling a provider:

@@ -49007,7 +49007,7 @@
         ]
       },
       "post": {
-        "description": "Mandate a guardrail across the organization. Organization owners and admins only.\n\nThe guardrail runs on every request from the workspaces it is scoped to, in\naddition to whatever the caller asked for, with the stricter of the two\nsettings applying to a profile both name. Set\n``applies_to_all_workspaces`` for it to cover workspaces created later;\notherwise a new workspace inherits nothing and the entry runs only in the\nworkspaces ``workspace_ids`` lists.",
+        "description": "Mandate a guardrail across the organization. Organization owners and admins only.\n\nThe guardrail runs on every request from the workspaces it is scoped to, in\naddition to whatever the caller asked for, with the stricter of the two\nsettings applying to a profile both name. Set\n``applies_to_all_workspaces`` for it to cover workspaces created later;\notherwise a new workspace inherits nothing and the entry runs only in the\nworkspaces ``workspace_ids`` lists.\n\nAn entry with no ``url`` of its own goes to the deployment's guardrails\nservice, and may send it only the ``validate_kwargs`` its catalog declares\nfor the profile, never ``model_id`` or ``system_prompt``: anything else is\na 400.",
         "operationId": "organization-guardrails-create_organization_guardrail",
         "requestBody": {
           "content": {
@@ -49107,7 +49107,7 @@
         ]
       },
       "patch": {
-        "description": "Change a guardrail's profile, endpoint, credential, modes, or scope.\n\nOrganization owners and admins only. Omitted fields are left as they are;\n``workspace_ids`` replaces the scope whole when sent, and ``url`` and\n``credential`` are cleared by sending an empty string rather than null.\nA change that sends the checks somewhere else (another ``url``, a new path\nincluded, a definition, or the deployment's guardrails URL) must send ``credential``\nand any secret ``validate_kwargs`` again, or clear them, while any are\nstored: otherwise it is a 400. A change of ``profile``, or of anything in\n``validate_kwargs`` beside a ``***`` but a top-level number or switch,\nmust send the secret ``validate_kwargs`` again; the credential may stay.\nWhile the stored arguments cannot be decrypted, a move or a ``profile``\nchange is a 400: they would go with it, and nothing overwrites them.",
+        "description": "Change a guardrail's profile, endpoint, credential, modes, or scope.\n\nOrganization owners and admins only. Omitted fields are left as they are;\n``workspace_ids`` replaces the scope whole when sent, and ``url`` and\n``credential`` are cleared by sending an empty string rather than null.\nAn entry left with no ``url`` of its own is held to the deployment\nguardrails service's catalog, as on a create.\nA change that sends the checks somewhere else (another ``url``, a new path\nincluded, a definition, or the deployment's guardrails URL) must send ``credential``\nand any secret ``validate_kwargs`` again, or clear them, while any are\nstored: otherwise it is a 400. A change of ``profile``, or of anything in\n``validate_kwargs`` beside a ``***`` but a top-level number or switch,\nmust send the secret ``validate_kwargs`` again; the credential may stay.\nWhile the stored arguments cannot be decrypted, a move or a ``profile``\nchange is a 400: they would go with it, and nothing overwrites them.",
         "operationId": "organization-guardrails-update_organization_guardrail",
         "parameters": [
           {
