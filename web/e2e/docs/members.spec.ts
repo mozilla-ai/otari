@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test"
 
-import { login, nav, openOrganization } from "../helpers"
+import { login, nav, openAccountMenu } from "../helpers"
 import { call, docScreenshot, listed } from "./fixtures"
 
 const DOMAIN = "docs-example.com"
@@ -16,7 +16,8 @@ async function removeClaim(page: Page): Promise<void> {
 // The dialog is captured filled in and never submitted, so nobody is invited.
 test("invite a member", async ({ page }) => {
   await login(page)
-  await openOrganization(page)
+  const menu = await openAccountMenu(page)
+  await menu.getByRole("link", { name: "Organization settings" }).click()
   await nav(page).getByRole("link", { name: "Members & roles" }).click()
 
   await page.getByRole("button", { name: "Invite member" }).click()
@@ -42,7 +43,8 @@ test("claim an email domain", async ({ page }) => {
   await removeClaim(page)
   try {
     await login(page)
-    await openOrganization(page)
+    const menu = await openAccountMenu(page)
+    await menu.getByRole("link", { name: "Organization settings" }).click()
     await nav(page).getByRole("link", { name: "Email domains" }).click()
     await page.getByRole("button", { name: "Claim domain" }).click()
     const dialog = page.getByRole("dialog")

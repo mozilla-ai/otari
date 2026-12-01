@@ -2,7 +2,7 @@ import { expect, type Page, test } from "@playwright/test"
 
 import { API_ROOT } from "@/shared/api/client"
 
-import { authHeaders, expectOk, nav, openOrganization } from "../helpers"
+import { authHeaders, expectOk, nav, openAccountMenu } from "../helpers"
 import { call, docScreenshot, listed } from "./fixtures"
 
 const ADMIN = "dana@example.com"
@@ -83,7 +83,8 @@ async function cleanUp(page: Page): Promise<void> {
 test("create a budget and a spend ceiling", async ({ page }) => {
   try {
     await signInAsAdmin(page)
-    await openOrganization(page)
+    const menu = await openAccountMenu(page)
+    await menu.getByRole("link", { name: "Organization settings" }).click()
     await nav(page).getByRole("link", { name: "Spend & budgets" }).click()
 
     await page.getByRole("button", { name: "Add budget" }).click()

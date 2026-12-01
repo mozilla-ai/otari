@@ -4,7 +4,7 @@ import {
   dismissComboBoxInDialog,
   login,
   nav,
-  openOrganization,
+  openAccountMenu,
   openRow,
 } from "../helpers"
 import { docScreenshot } from "./fixtures"
@@ -15,7 +15,8 @@ import { docScreenshot } from "./fixtures"
 test("create a fallback policy", async ({ page }) => {
   await login(page)
 
-  await openOrganization(page)
+  const menu = await openAccountMenu(page)
+  await menu.getByRole("link", { name: "Organization settings" }).click()
   await nav(page).getByRole("button", { name: "Providers" }).click()
   await nav(page).getByRole("link", { name: "Inference" }).click()
   await page.getByRole("button", { name: "Add provider key" }).click()

@@ -5,7 +5,7 @@ import {
   gotoRoute,
   login,
   nav,
-  openOrganization,
+  openAccountMenu,
   pressRowAction,
 } from "../helpers"
 import { call, docScreenshot, listed } from "./fixtures"
@@ -30,7 +30,8 @@ async function cleanUp(page: Page): Promise<void> {
 }
 
 async function openProviders(page: Page): Promise<void> {
-  await openOrganization(page)
+  const menu = await openAccountMenu(page)
+  await menu.getByRole("link", { name: "Organization settings" }).click()
   await nav(page).getByRole("button", { name: "Providers" }).click()
   await nav(page).getByRole("link", { name: "Inference" }).click()
 }

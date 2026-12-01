@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 
-import { login, nav, openOrganization, tableRows } from "../helpers"
+import { login, nav, openAccountMenu, tableRows } from "../helpers"
 import { PARITY_SESSION } from "../parity-data"
 import { docScreenshot } from "./fixtures"
 
@@ -32,7 +32,8 @@ test("look at a session", async ({ page }) => {
 // be turned on depends on the deployment.
 test("find the content switch", async ({ page }) => {
   await login(page)
-  await openOrganization(page)
+  const menu = await openAccountMenu(page)
+  await menu.getByRole("link", { name: "Organization settings" }).click()
   await nav(page).getByRole("link", { name: "Workspaces" }).click()
   await page
     .getByRole("main")
