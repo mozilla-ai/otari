@@ -94,9 +94,14 @@ export function useModeration(isManager: boolean): Moderation {
       )
       .sort((a, b) => a.profile.localeCompare(b.profile)),
     workspace: selected ? { name: selected.name } : undefined,
+    // Pending and not idle, not TanStack's `isLoading`: that is false while a
+    // read is paused (offline), which would read as "none run here". A read
+    // that is off on purpose is idle, so it is never waited on.
     isLoading:
       isManager &&
-      (mandates.isLoading || definitions.isLoading || workspaces.isLoading),
+      [mandates, definitions, workspaces].some(
+        (read) => read.isPending && read.fetchStatus !== "idle",
+      ),
     error: isManager
       ? (mandates.error ?? definitions.error ?? workspaces.error)
       : undefined,

@@ -1,5 +1,7 @@
+import { onlineManager } from "@tanstack/react-query"
 import { Outlet } from "@tanstack/react-router"
-import { screen, within } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import type { ReactElement } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { GuardrailsPage } from "@/features/rules/GuardrailsPage"
@@ -155,6 +157,8 @@ interface Data {
   definitions?: unknown[]
   /** The deployment's operator, who reads every key. */
   operator?: boolean
+  /** Runs as the role read answers, so what is asked next sees what it changes. */
+  onContext?: () => void
 }
 
 const FULL: Data = {
@@ -181,6 +185,7 @@ async function renderAs(
       Response.json({ data: rows, count: rows.length })
     switch (path) {
       case "/organizations/me":
+        data.onContext?.()
         return Response.json(
           organizationContext({
             role,
@@ -412,6 +417,51 @@ describe("Guardrails, when a read fails or is slow", () => {
     expect(screen.queryByRole("heading", { name: /^Budget/ })).toBeNull()
   })
 
+  it("shows no count on a band whose read failed", async () => {
+    await renderAs("owner", <GuardrailsPage />, "/guardrails", {
+      ...FULL,
+      failing: ["/organizations/me/keys"],
+    })
+    await screen.findByRole("alert")
+    const access = await screen.findByRole("heading", {
+      name: /^Model & provider access/,
+    })
+    expect(access.textContent).toBe("Model & provider access")
+    expect(screen.getByRole("heading", { name: /^Budget/ }).textContent).toBe(
+      "Budget",
+    )
+  })
+
+  it("shows no moderation count when the guardrails read failed", async () => {
+    await renderAs("owner", <GuardrailsPage />, "/guardrails", {
+      ...FULL,
+      failing: ["/organizations/me/guardrails"],
+    })
+    await screen.findByRole("alert")
+    const heading = await screen.findByRole("heading", {
+      name: /^Content moderation/,
+    })
+    expect(heading.textContent).toBe("Content moderation")
+  })
+
+  it("does not call a paused read empty", async () => {
+    // The role answers, then the connection drops: what is asked next waits.
+    try {
+      await renderAs("owner", <GuardrailsPage />, "/guardrails", {
+        ...FULL,
+        onContext: () => onlineManager.setOnline(false),
+      })
+      const heading = await screen.findByRole("heading", {
+        name: /^Content moderation/,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(heading.textContent).toBe("Content moderation")
+      expect(screen.queryByText(/No content moderation runs/)).toBeNull()
+    } finally {
+      onlineManager.setOnline(true)
+    }
+  })
+
   for (const role of ["member", "viewer"] as const) {
     it(`asks nothing a ${role} would be refused`, async () => {
       await renderAs(role, <GuardrailsPage />, "/guardrails")
@@ -520,5 +570,62 @@ describe("Guardrails, per caller and workspace", () => {
     expect(
       within(grid).getByRole("row", { name: /^toxicity/ }),
     ).toHaveTextContent("Requests served unchecked")
+  })
+})
+
+describe("Guardrails, New guardrail", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  /** Step 1 to step 2 on Everyone, then leave step 2 with `leave`. */
+  const walk = async (
+    user: ReturnType<typeof userEvent.setup>,
+    open: HTMLElement,
+    leave: "Cancel" | "Save limit",
+  ) => {
+    await user.click(open)
+    await user.click(await screen.findByRole("radio", { name: "Everyone" }))
+    const next = screen.getByRole("button", { name: /^(Next|Edit limit)$/ })
+    await waitFor(() => expect(next).toBeEnabled())
+    await user.click(next)
+    const amount = await screen.findByRole("textbox", {
+      name: /spend limit/i,
+    })
+    if (leave === "Save limit") {
+      await user.type(amount, "10")
+      await user.click(screen.getByRole("radio", { name: "Month" }))
+    }
+    await user.click(screen.getByRole("button", { name: leave }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  }
+
+  it("returns focus to the header button when step 2 is cancelled", async () => {
+    const user = userEvent.setup()
+    await renderAs("owner", <GuardrailsPage />, "/guardrails")
+    await screen.findByRole("heading", { name: /^Budget/ })
+    const open = screen.getByRole("button", { name: "New guardrail" })
+    await walk(user, open, "Cancel")
+    await waitFor(() => expect(open).toHaveFocus())
+  })
+
+  it("returns focus to the empty state's button when step 2 is cancelled", async () => {
+    const user = userEvent.setup()
+    await renderAs("owner", <GuardrailsPage />, "/guardrails", {})
+    await screen.findByRole("heading", { name: "No guardrails yet" })
+    const [, action] = screen.getAllByRole("button", { name: "New guardrail" })
+    if (!action) throw new Error("no empty-state action")
+    await walk(user, action, "Cancel")
+    await waitFor(() => expect(action).toHaveFocus())
+  })
+
+  it("returns focus to the header button after Save limit", async () => {
+    const user = userEvent.setup()
+    await renderAs("owner", <GuardrailsPage />, "/guardrails")
+    await screen.findByRole("heading", { name: /^Budget/ })
+    const open = screen.getByRole("button", { name: "New guardrail" })
+    await walk(user, open, "Save limit")
+    await waitFor(() => expect(open).toHaveFocus())
   })
 })

@@ -71,7 +71,11 @@ export function ModerationBand({ moderation }: { moderation: Moderation }) {
   return (
     <Band
       title={RULE_TYPE_LABEL.data}
-      count={moderation.isLoading ? undefined : moderation.rows.length}
+      count={
+        moderation.isLoading || moderation.error
+          ? undefined
+          : moderation.rows.length
+      }
       isLast
     >
       <TableScrollFrame className="otari-rules-table is-data">

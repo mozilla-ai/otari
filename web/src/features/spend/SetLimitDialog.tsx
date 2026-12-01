@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { type RefObject, useState } from "react"
 import { Button } from "@/design-system/actions/Button"
 import { ConfirmButton } from "@/design-system/actions/ConfirmButton"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
@@ -55,11 +55,14 @@ export function SetLimitDialog({
   title,
   description,
   onClose,
+  returnFocusRef,
 }: {
   target: LimitTarget
   title: string
   description: string
   onClose: () => void
+  /** Where focus lands if the control that opened this dialog is gone. */
+  returnFocusRef?: RefObject<HTMLElement | null>
 }) {
   const writer = useLimitWriter()
   const initialAmount = target.own ? String(target.own.max) : ""
@@ -88,6 +91,7 @@ export function SetLimitDialog({
       }}
       title={title}
       description={description}
+      returnFocusRef={returnFocusRef}
       submitLabel="Save limit"
       isPending={writer.isPending}
       error={writer.error}

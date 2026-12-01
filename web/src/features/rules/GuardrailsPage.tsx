@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router"
-import { useState } from "react"
+import { type RefObject, useMemo, useRef, useState } from "react"
 import { FiPlus } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
 import { RowMenu } from "@/design-system/actions/RowMenu"
@@ -70,6 +70,27 @@ export function GuardrailsPage() {
   const moderation = useModeration(isManager)
   const context = useOrganizationContext().data
   const [isNewOpen, setNewOpen] = useState(false)
+  const headerButtonRef = useRef<HTMLButtonElement>(null)
+  const openerRef = useRef<HTMLElement | null>(null)
+  // The two-step dialog replaces itself, so the focus restore of the first
+  // step has nothing to return to. Focus goes back to the control that opened
+  // it, or to the header's when that is gone (the empty state is replaced by
+  // the bands once a guardrail exists).
+  const returnFocusRef = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        const opener = openerRef.current
+        return opener?.isConnected ? opener : headerButtonRef.current
+      },
+    }),
+    [],
+  )
+  const openNew = () => {
+    const active = document.activeElement
+    openerRef.current =
+      active instanceof HTMLElement && active !== document.body ? active : null
+    setNewOpen(true)
+  }
   const organizationName = context?.organization?.name
 
   const budgets = rulesOfType(rules, "spend")
@@ -92,7 +113,7 @@ export function GuardrailsPage() {
           title="Guardrails"
           action={
             isManager ? (
-              <Button variant="primary" onPress={() => setNewOpen(true)}>
+              <Button ref={headerButtonRef} variant="primary" onPress={openNew}>
                 <FiPlus aria-hidden className="size-4" />
                 New guardrail
               </Button>
@@ -111,7 +132,7 @@ export function GuardrailsPage() {
           title="No guardrails yet"
           description={`Guardrails set budgets, model and provider access, and content moderation for the people and API keys in ${organizationName ?? "your organization"}.`}
           actionLabel="New guardrail"
-          onAction={() => setNewOpen(true)}
+          onAction={openNew}
         />
       ) : isFailed ? null : (
         <div className="flex flex-col gap-6">
@@ -140,7 +161,12 @@ export function GuardrailsPage() {
           on one person or one API key, and content moderation.
         </p>
       )}
-      {isNewOpen ? <NewRuleDialog onClose={() => setNewOpen(false)} /> : null}
+      {isNewOpen ? (
+        <NewRuleDialog
+          returnFocusRef={returnFocusRef}
+          onClose={() => setNewOpen(false)}
+        />
+      ) : null}
     </div>
   )
 }
@@ -273,7 +299,7 @@ function RuleBand({
   return (
     <Band
       title={RULE_TYPE_LABEL[type]}
-      count={isLoading ? undefined : rules.length}
+      count={isLoading || hasError ? undefined : rules.length}
       isLast={isLast}
     >
       <TableScrollFrame
