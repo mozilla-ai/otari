@@ -24,8 +24,7 @@ NORTHROUTER_BILLING_OAUTH_CLIENT_ID=northrouter-billing
 NORTHROUTER_ORG_CONCURRENCY_LIMIT=8
 NORTHROUTER_MIN_AVAILABLE_USD=1.00
 NORTHROUTER_MAX_GRANT_USD=10000
-NORTHROUTER_MONTHLY_FREE_CREDIT_USD=0
-NORTHROUTER_ONBOARDING_EXPIRY_DAYS=365
+NORTHROUTER_FREE_CREDIT_DEFAULT_EXPIRY_DAYS=365
 ```
 
 | Variable | Meaning |
@@ -36,8 +35,7 @@ NORTHROUTER_ONBOARDING_EXPIRY_DAYS=365
 | `NORTHROUTER_ORG_CONCURRENCY_LIMIT` | Deployment-paid model calls one organization may have in flight at once. Defaults to 8. |
 | `NORTHROUTER_MIN_AVAILABLE_USD` | Balance below which deployment-paid requests are refused with `402 insufficient_funds`. Defaults to 1.00. |
 | `NORTHROUTER_MAX_GRANT_USD` | Largest single grant or reversal accepted. Defaults to 10000. |
-| `NORTHROUTER_MONTHLY_FREE_CREDIT_USD` | Free credit an organization enrolled in `free_tier` receives for the current month when it holds no credit at all. Defaults to 0, which turns the monthly allotment off. See [Free credit](#free-credit). |
-| `NORTHROUTER_ONBOARDING_EXPIRY_DAYS` | How long a free-credit grant lasts when the web service sends no `expires_at`. Between 1 and 365; defaults to 365. |
+| `NORTHROUTER_FREE_CREDIT_DEFAULT_EXPIRY_DAYS` | How long a free-credit grant lasts when it names no `expires_at`. Between 1 and 365; defaults to 365. See [Free credit](#free-credit). |
 
 `OTARI_DEPLOYMENT_PAID_JOBS=false` is a core setting, not the overlay's. Leave
 it out and the overlay logs a warning at startup: a batch or video job on a
@@ -53,9 +51,10 @@ from a balance at the floor. Direct gateway tool calls (web search, code
 execution) take no concurrency slot. Raise the floor or lower the limit if the
 models you host cost more per request.
 
-A request on a free-tier model never takes the balance below zero: what free
-credit and the balance cannot cover is absorbed (see [Free credit](#free-credit)),
-so the same exposure is a cost to the deployment rather than a debt.
+The model's share of a request on a free-tier model never takes the balance
+below zero: what free credit and the balance cannot cover is absorbed (see
+[Free credit](#free-credit)), so that exposure is a cost to the deployment
+rather than a debt.
 
 ### Rotating the service token
 
@@ -105,10 +104,10 @@ capability:
 | --- | --- |
 | `POST /orgs/{organization_id}/grants` | Service token or master key |
 | `POST /orgs/{organization_id}/status` | Service token or master key |
-| `PUT /orgs/{organization_id}/program` | Service token or master key |
 | `POST /orgs/{organization_id}/lots/{lot_id}/expire` | Service token or master key |
+| `GET /free-tier/models` | Service token or master key |
 | `PUT /free-tier/models` | Service token or master key |
-| `DELETE /free-tier/models?provider=&model_glob=` | Service token or master key |
+| `DELETE /free-tier/models?provider=&model=` | Service token or master key |
 | `POST /holds/sweep` | Service token or master key |
 | `GET /orgs/{organization_id}/account` | Service token, master key, or the billing app's key of an organization owner/admin |
 | `GET /orgs/{organization_id}/ledger?limit=&cursor=` | Service token, master key, or the billing app's key of an organization owner/admin |
@@ -133,7 +132,7 @@ so keep internal notes in `source_ref` or in the web service.
 
 A grant with a `scope` other than `general` (for example `free_tier`) creates a
 free-credit lot instead of adding to the balance. It must be positive, may set
-an `expires_at` (timezone required; otherwise `NORTHROUTER_ONBOARDING_EXPIRY_DAYS`
+an `expires_at` (timezone required; otherwise `NORTHROUTER_FREE_CREDIT_DEFAULT_EXPIRY_DAYS`
 from now), and is still capped by `NORTHROUTER_MAX_GRANT_USD`. An `expires_at`
 less than one hour or more than one year from now is a `422`, as is one on a
 `general` grant; a retry of a grant already made replays even after its expiry
@@ -171,32 +170,58 @@ also see each entry's `ref`.
 
 ### Free credit
 
-Free credit pays only for models a rule makes free-tier compatible.
-`PUT /free-tier/models` takes a `provider` (the any-llm provider name), a
-`model_glob` matched case-sensitively against that provider's raw model id, a
-`category` (`text`, `vision`, `embedding`, `audio` or `other`) and an optional
-`free_tier_scope`. A model no rule matches is paid from the balance. Where
-several rules match and disagree, none applies, so the model is paid from the
-balance.
+Free credit is promotional money held apart from the balance, in lots that
+each carry their own expiry. It pays only for the models a rule marks
+free-tier, and a model no rule names is never free-tier.
+
+`PUT /free-tier/models` takes a `provider`, the provider instance name as
+`instance:model` selectors use it (`lan_sovereign`, not its API type), the
+exact `model` id on that provider, a `category` (`text`, `vision`,
+`embedding`, `audio` or `other`) and an optional `free_tier_scope`. There are
+no wildcards, so adding a model never makes it free-tier. A rule for a hosted
+provider also covers its regions (`lan_sovereign@ca`), unless a region has a
+rule of its own. `GET /free-tier/models` lists every rule.
+
+Signed-in users and API keys see which models are free-tier through Otari's
+own model listing: `GET /api/v1/models?free_tier=true` lists the models free
+credit can pay for on at least one provider that serves them.
 
 A request on a free-tier model is admitted when the organization holds any
 unexpired credit in that scope, or a balance at the floor. Its charge draws
-the lots soonest-expiring first, then the balance, and whatever neither covers
-is absorbed: it is recorded as a scoped `consume` whose `ref` ends in
-`:absorbed` and leaves the balance untouched. Lots never fund holds, since a
-held request's charge is never a free-tier model's.
+the model's share from the lots soonest-expiring first, then from the balance,
+and whatever neither covers is absorbed: it is recorded as a scoped `consume`
+whose `ref` ends in `:absorbed` and leaves the balance untouched. Gateway-run
+tools (web search, code execution) are paid usage even inside a free-tier
+model's request: they need a funded balance to run and are always charged to
+it. Lots never fund holds, since a held request's charge is never a free-tier
+model's. An organization holding only free credit that calls anything else is
+told that free credit only pays for free-tier models.
 
-`PUT /orgs/{organization_id}/program` with `{"program": "free_tier"}` enrolls an
-organization in the monthly allotment (`{"program": null}` unenrolls it). The
-response's `enrolled_at` is when the organization joined, which enrolling it
-again keeps; it does not change what the organization is granted. When
-`NORTHROUTER_MONTHLY_FREE_CREDIT_USD` is positive, an enrolled organization's
-first deployment-paid request in a month grants that amount for the month,
-expiring at the start of the next month (UTC), provided it holds no balance, no
-debt and no unexpired lot. Earlier months are never granted. Its `source_ref`
-is `free:{organization_id}:YYYY-MM`, so the web service can push the same
-month itself and the two dedupe. Lots stack: each keeps its own expiry, so the
-web service grants onboarding or milestone credit as further lots.
+Lots stack, each with its own expiry, so milestone credit (signing up, a first
+API key, a first vision call) and any future monthly allotment are all just
+grants. A monthly allotment is a grant whose `source_ref` names the month
+(`monthly:{organization_id}:YYYY-MM`) and whose `expires_at` is the month's
+end, so a retried or duplicated push lands one lot. The overlay grants nothing
+on its own.
+
+To try it, mark a model free-tier, grant an organization some credit, and read
+it back (with `NR` as `https://<otari>/api/v1/nr/billing` and `TOKEN` as the
+service token):
+
+```bash
+curl -X PUT "$NR/free-tier/models" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"provider": "lan_sovereign", "model": "google/gemma-4-12b", "category": "text", "free_tier_scope": "free_tier"}'
+
+curl -X POST "$NR/orgs/$ORG_ID/grants" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"amount": "5", "idempotency_key": "signup-'"$ORG_ID"'", "reason": "Welcome credit", "scope": "free_tier"}'
+
+curl "$NR/orgs/$ORG_ID/account" -H "Authorization: Bearer $TOKEN"
+```
+
+The organization's members then see the model under
+`GET /api/v1/models?free_tier=true`, and `/me/account` shows the credit.
 
 `POST /orgs/{organization_id}/lots/{lot_id}/expire` with a `reason` writes off
 what a lot has left, as a scoped `expire` entry whose metadata records the

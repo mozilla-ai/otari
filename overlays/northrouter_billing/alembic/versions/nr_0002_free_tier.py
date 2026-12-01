@@ -18,8 +18,6 @@ _MONEY = sa.Numeric(18, 6)
 
 
 def upgrade() -> None:
-    op.add_column("nr_orgs", sa.Column("program", sa.String(length=32), nullable=True))
-    op.add_column("nr_orgs", sa.Column("program_enrolled_at", sa.DateTime(timezone=True), nullable=True))
     op.add_column("nr_orgs", sa.Column("ever_paid_model_at", sa.DateTime(timezone=True), nullable=True))
     op.add_column(
         "nr_orgs",
@@ -76,7 +74,7 @@ def upgrade() -> None:
         "nr_model_rules",
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column("provider", sa.String(length=128), nullable=False),
-        sa.Column("model_glob", sa.String(length=255), nullable=False),
+        sa.Column("model", sa.String(length=255), nullable=False),
         sa.Column("category", sa.String(length=16), nullable=False),
         sa.Column("free_tier_scope", sa.String(length=64), nullable=True),
         sa.CheckConstraint(
@@ -84,7 +82,7 @@ def upgrade() -> None:
             name="ck_nr_model_rules_category",
         ),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("provider", "model_glob", name="uq_nr_model_rules_provider_model"),
+        sa.UniqueConstraint("provider", "model", name="uq_nr_model_rules_provider_model"),
     )
 
 
@@ -104,5 +102,3 @@ def downgrade() -> None:
     op.drop_column("nr_ledger_entries", "scope")
     op.drop_column("nr_orgs", "categories_used")
     op.drop_column("nr_orgs", "ever_paid_model_at")
-    op.drop_column("nr_orgs", "program_enrolled_at")
-    op.drop_column("nr_orgs", "program")

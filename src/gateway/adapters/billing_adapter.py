@@ -49,6 +49,9 @@ class NullBillingAdapter(BillingPort):
     ) -> bool:
         return True
 
+    async def free_tier_offerings(self, offerings: frozenset[tuple[str, str]]) -> frozenset[tuple[str, str]]:
+        return frozenset()
+
     async def concurrency_limit(
         self, *, organization_id: uuid.UUID, billed: BilledModel, actor_user_id: uuid.UUID | None
     ) -> int | None:

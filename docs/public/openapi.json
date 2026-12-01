@@ -46899,6 +46899,18 @@
             }
           },
           {
+            "description": "Only the models free credit can pay for on at least one provider serving them. A deployment that grants no free credit lists none.",
+            "in": "query",
+            "name": "free_tier",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Only the models free credit can pay for on at least one provider serving them. A deployment that grants no free credit lists none.",
+              "title": "Free Tier",
+              "type": "boolean"
+            }
+          },
+          {
             "description": "For a signed-in caller, only the models a request billed to this workspace may call.",
             "in": "query",
             "name": "workspace_id",

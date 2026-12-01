@@ -86,12 +86,14 @@ class GrantRequest(BaseModel):
 
 
 class ModelRuleRequest(BaseModel):
-    """A model category and optional free-tier eligibility rule."""
+    """One model on one provider instance: its category, and the free-credit scope that pays for it, if any."""
 
     model_config = ConfigDict(extra="forbid")
 
-    provider: str = Field(min_length=1, max_length=128)
-    model_glob: str = Field(min_length=1, max_length=255)
+    provider: str = Field(
+        min_length=1, max_length=128, description="The provider instance name, as `instance:model` selectors use it."
+    )
+    model: str = Field(min_length=1, max_length=255, description="The exact model id on that provider.")
     category: Literal["text", "vision", "embedding", "audio", "other"]
     free_tier_scope: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,63}$")
 
@@ -102,14 +104,6 @@ class ExpireLotRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: str = Field(min_length=1, max_length=500)
-
-
-class ProgramRequest(BaseModel):
-    """An organization's monthly credit program enrollment."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    program: Literal["free_tier"] | None
 
 
 class StatusRequest(BaseModel):
@@ -365,7 +359,9 @@ async def grant_funds(
     # retries of one omitted-expiry grant cannot disagree on the fingerprint.
     intent_expiry = body.expires_at.astimezone(UTC) if body.expires_at is not None else None
     if body.scope != "general":
-        effective_expiry = intent_expiry or (datetime.now(UTC) + timedelta(days=settings.onboarding_expiry_days))
+        effective_expiry = intent_expiry or (
+            datetime.now(UTC) + timedelta(days=settings.free_credit_default_expiry_days)
+        )
     else:
         effective_expiry = None
 
@@ -530,21 +526,40 @@ async def grant_funds(
     return result
 
 
+def _rule_view(rule: NrModelRule) -> dict[str, str | None]:
+    return {
+        "provider": rule.provider,
+        "model": rule.model,
+        "category": rule.category,
+        "free_tier_scope": rule.free_tier_scope,
+    }
+
+
+@billing_router.get("/free-tier/models")
+async def list_model_rules(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _principal: Annotated[str, Depends(require_billing_service)],
+) -> dict[str, list[dict[str, str | None]]]:
+    """Every model rule, ordered by provider instance and model."""
+    rules = await db.scalars(select(NrModelRule).order_by(NrModelRule.provider, NrModelRule.model))
+    return {"data": [_rule_view(rule) for rule in rules]}
+
+
 @billing_router.put("/free-tier/models")
 async def upsert_model_rule(
     body: ModelRuleRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
     _principal: Annotated[str, Depends(require_billing_service)],
-) -> dict[str, Any]:
-    """Create or replace a provider model's category and free-tier eligibility."""
+) -> dict[str, str | None]:
+    """Create or replace one model's category and free-tier eligibility on one provider instance."""
     provider = body.provider.strip()
-    model_glob = body.model_glob.strip()
-    if not provider or not model_glob:
-        raise HTTPException(status_code=422, detail="provider and model_glob must not be blank")
+    model = body.model.strip()
+    if not provider or not model:
+        raise HTTPException(status_code=422, detail="provider and model must not be blank")
     values = {
         "id": uuid.uuid4(),
         "provider": provider,
-        "model_glob": model_glob,
+        "model": model,
         "category": body.category,
         "free_tier_scope": body.free_tier_scope,
     }
@@ -554,7 +569,7 @@ async def upsert_model_rule(
             sqlite_insert(NrModelRule)
             .values(**values)
             .on_conflict_do_update(
-                index_elements=["provider", "model_glob"],
+                index_elements=["provider", "model"],
                 set_={"category": body.category, "free_tier_scope": body.free_tier_scope},
             )
         )
@@ -564,15 +579,13 @@ async def upsert_model_rule(
             pg_insert(NrModelRule)
             .values(**values)
             .on_conflict_do_update(
-                index_elements=["provider", "model_glob"],
+                index_elements=["provider", "model"],
                 set_={"category": body.category, "free_tier_scope": body.free_tier_scope},
             )
         )
         await db.execute(postgres_statement)
     else:
-        rule = await db.scalar(
-            select(NrModelRule).where(NrModelRule.provider == provider, NrModelRule.model_glob == model_glob)
-        )
+        rule = await db.scalar(select(NrModelRule).where(NrModelRule.provider == provider, NrModelRule.model == model))
         if rule is None:
             db.add(NrModelRule(**values))
         else:
@@ -580,16 +593,13 @@ async def upsert_model_rule(
             rule.free_tier_scope = body.free_tier_scope
     await db.flush()
     rule = await db.scalar(
-        select(NrModelRule).where(NrModelRule.provider == provider, NrModelRule.model_glob == model_glob)
+        select(NrModelRule)
+        .where(NrModelRule.provider == provider, NrModelRule.model == model)
+        .execution_options(populate_existing=True)
     )
     if rule is None:
         raise RuntimeError("Model rule upsert did not produce a row")
-    result = {
-        "provider": rule.provider,
-        "model_glob": rule.model_glob,
-        "category": rule.category,
-        "free_tier_scope": rule.free_tier_scope,
-    }
+    result = _rule_view(rule)
     await db.commit()
     return result
 
@@ -599,12 +609,10 @@ async def delete_model_rule(
     db: Annotated[AsyncSession, Depends(get_db)],
     _principal: Annotated[str, Depends(require_billing_service)],
     provider: Annotated[str, Query(min_length=1, max_length=128)],
-    model_glob: Annotated[str, Query(min_length=1, max_length=255)],
+    model: Annotated[str, Query(min_length=1, max_length=255)],
 ) -> dict[str, bool]:
-    """Delete one exact provider model rule."""
-    rule = await db.scalar(
-        select(NrModelRule).where(NrModelRule.provider == provider, NrModelRule.model_glob == model_glob)
-    )
+    """Delete the rule for one model on one provider instance."""
+    rule = await db.scalar(select(NrModelRule).where(NrModelRule.provider == provider, NrModelRule.model == model))
     if rule is None:
         raise HTTPException(status_code=404, detail="model rule not found")
     await db.delete(rule)
@@ -667,37 +675,6 @@ async def expire_lot(
         "scope": lot.scope,
         "written_off": str(written_off),
         "remaining": str(_money(lot.remaining)),
-    }
-
-
-@billing_router.put("/orgs/{organization_id}/program")
-async def set_organization_program(
-    organization_id: uuid.UUID,
-    body: ProgramRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    _principal: Annotated[str, Depends(require_billing_service)],
-    settings: SettingsDep,
-) -> dict[str, Any]:
-    """Enroll or unenroll an organization in its monthly free-credit program.
-
-    ``enrolled_at`` records when the organization joined its current program; enrolling
-    it again in the same program keeps that time.
-    """
-    org = await NorthRouterBillingAdapter(db, settings).ensure_org(organization_id)
-    await lock_org(db, org.id)
-    await db.refresh(org)
-    if body.program is None:
-        org.program = None
-        org.program_enrolled_at = None
-    elif org.program != body.program or org.program_enrolled_at is None:
-        org.program = body.program
-        org.program_enrolled_at = datetime.now(UTC)
-    applied_program = org.program
-    enrolled_at = _aware(org.program_enrolled_at)
-    await db.commit()
-    return {
-        "program": applied_program,
-        "enrolled_at": enrolled_at.isoformat() if enrolled_at is not None else None,
     }
 
 

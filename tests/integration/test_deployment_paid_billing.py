@@ -389,7 +389,7 @@ def test_a_deployment_paid_completion_is_gated_then_charged_its_settled_cost(
     assert [gate for gate, _ in probe.GATES] == ["apply_due_credit", "require_funds_on_deposit"]
     # Landed with the settlement's commit, once, on the organization that was gated.
     assert probe.LEDGER == [("charge", organization, COST, "openai:gpt-4o", key["id"])]
-    served = BilledModel(provider="openai", model="gpt-4o", open_weights=False)
+    served = BilledModel(provider="openai", model="gpt-4o", open_weights=False, instance="openai")
     assert probe.BILLED == [("gate", served), ("charge", served)]
     user = _user(client)
     assert user["spend"] == pytest.approx(float(COST))

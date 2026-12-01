@@ -1303,7 +1303,11 @@ async def _admit_or_refuse(
             billing,
             deployment_paid=resolved.deployment_paid,
             organization_id=organization_id,
-            billed=billed_model(resolved.provider, resolved.model) if resolved.deployment_paid else None,
+            billed=(
+                billed_model(resolved.provider, resolved.model, instance=resolved.instance)
+                if resolved.deployment_paid
+                else None
+            ),
             api_key_id=ctx.api_key_id,
             user_id=ctx.user_id,
             request_id=ctx.request_id,
@@ -1592,7 +1596,7 @@ def _hosted_candidate(
                 billing,
                 deployment_paid=True,
                 organization_id=ctx.organization_id,
-                billed=billed_model(hosted.provider, hosted.model),
+                billed=billed_model(hosted.provider, hosted.model, instance=hosted.instance),
                 api_key_id=ctx.api_key_id,
                 user_id=ctx.user_id,
                 request_id=ctx.request_id,

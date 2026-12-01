@@ -77,8 +77,6 @@ class NrOrg(BillingBase):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )
-    program: Mapped[str | None] = mapped_column(String(32))
-    program_enrolled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ever_paid_model_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     categories_used: Mapped[str] = mapped_column(String(128), nullable=False, server_default=text("'[]'"))
 
@@ -178,19 +176,20 @@ class NrCreditLot(BillingBase):
 
 
 class NrModelRule(BillingBase):
-    """Provider model category and optional free-tier eligibility rule."""
+    """One model on one provider instance: its category, and the free-credit scope that pays for it, if any."""
 
     __tablename__ = "nr_model_rules"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    # The provider instance name a request is served under (``lan_sovereign``), never its API type.
     provider: Mapped[str] = mapped_column(String(128), nullable=False)
-    model_glob: Mapped[str] = mapped_column(String(255), nullable=False)
+    model: Mapped[str] = mapped_column(String(255), nullable=False)
     category: Mapped[str] = mapped_column(String(16), nullable=False)
     free_tier_scope: Mapped[str | None] = mapped_column(String(64))
 
     __table_args__ = (
         CheckConstraint(_in_list("category", MODEL_CATEGORIES), name="ck_nr_model_rules_category"),
-        UniqueConstraint("provider", "model_glob", name="uq_nr_model_rules_provider_model"),
+        UniqueConstraint("provider", "model", name="uq_nr_model_rules_provider_model"),
     )
 
 

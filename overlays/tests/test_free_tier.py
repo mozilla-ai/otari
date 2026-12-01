@@ -1,4 +1,4 @@
-"""Scoped credit lots, eligibility, monthly grants, and evidence behavior."""
+"""Free-credit lots, model rules, the free-tier listing, and evidence behavior."""
 
 import hashlib
 import json
@@ -10,7 +10,6 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
-from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +19,7 @@ from gateway.container import build_container
 from gateway.core.config import GatewayConfig
 from gateway.exceptions import TenancyError
 from gateway.models.tenancy import Organization
-from gateway.ports.billing_port import NO_TOOLS, BilledModel, InsufficientFundsError
+from gateway.ports.billing_port import NO_TOOLS, BilledModel, InsufficientFundsError, ToolUse
 from northrouter_billing import routes as billing_routes
 from northrouter_billing.adapter import NorthRouterBillingAdapter, post_ledger
 from northrouter_billing.models import (
@@ -35,20 +34,21 @@ from northrouter_billing.routes import (
     BillingReader,
     ExpireLotRequest,
     GrantRequest,
-    ProgramRequest,
     _aware,
     billing_router,
     expire_lot,
     get_account,
     get_my_account,
     grant_funds,
-    set_organization_program,
 )
 from northrouter_billing.settings import BillingSettings, load_settings
 
 MASTER_KEY = "master-secret-token"
 SERVICE = {"Authorization": f"Bearer {SERVICE_TOKEN}"}
 MASTER = {"Authorization": f"Bearer {MASTER_KEY}"}
+# A model the default rule makes free-tier, served on the instance that rule names.
+FREE = BilledModel(provider="openai", model="google/gemma-4-12b", open_weights=True, instance="lan_free")
+PAID = BilledModel(provider="openai", model="gpt-4o", open_weights=False, instance="openai")
 
 
 async def _org(db: AsyncSession) -> tuple[uuid.UUID, NrOrg]:
@@ -87,15 +87,15 @@ async def _lot(
 async def _rule(
     db: AsyncSession,
     *,
-    provider: str = "google",
-    model_glob: str = "google/gemma-*",
+    provider: str = "lan_free",
+    model: str = "google/gemma-4-12b",
     category: str = "text",
     scope: str | None = "free_tier",
 ) -> NrModelRule:
     """Add a model registry row."""
     rule = NrModelRule(
         provider=provider,
-        model_glob=model_glob,
+        model=model,
         category=category,
         free_tier_scope=scope,
     )
@@ -355,74 +355,92 @@ async def test_registry_routes_auth_upsert_delete_and_missing_row(db: AsyncSessi
     async with _client(db) as client:
         path = "/api/v1/nr/billing/free-tier/models"
         payload = {
-            "provider": "google",
-            "model_glob": "google/gemma-*",
+            "provider": "lan_free",
+            "model": "google/gemma-4-12b",
             "category": "text",
             "free_tier_scope": "free_tier",
         }
         assert (await client.put(path, json=payload)).status_code == 401
         assert (await client.put(path, json=payload, headers={"Authorization": "Bearer org-key"})).status_code == 401
+        assert (await client.get(path, headers={"Authorization": "Bearer org-key"})).status_code == 401
         assert (await client.put(path, json=payload, headers=MASTER)).status_code == 200
         payload["category"] = "vision"
         updated = await client.put(path, json=payload, headers=SERVICE)
         assert updated.status_code == 200 and updated.json()["category"] == "vision"
         assert await db.scalar(select(func.count()).select_from(NrModelRule)) == 1
-        assert (
-            await client.delete(
-                path,
-                params={"provider": "google", "model_glob": "google/gemma-*"},
-                headers=SERVICE,
-            )
-        ).status_code == 200
-        missing = await client.delete(
+        await client.put(
             path,
-            params={"provider": "google", "model_glob": "google/gemma-*"},
+            json={"provider": "openai", "model": "gpt-4o", "category": "vision", "free_tier_scope": None},
             headers=SERVICE,
         )
-        assert missing.status_code == 404
+        listed = await client.get(path, headers=SERVICE)
+        assert listed.status_code == 200
+        assert [(rule["provider"], rule["model"], rule["free_tier_scope"]) for rule in listed.json()["data"]] == [
+            ("lan_free", "google/gemma-4-12b", "free_tier"),
+            ("openai", "gpt-4o", None),
+        ]
+        glob = {**payload, "model_glob": "google/*"}
+        assert (await client.put(path, json=glob, headers=SERVICE)).status_code == 422
+        target = {"provider": "lan_free", "model": "google/gemma-4-12b"}
+        assert (await client.delete(path, params=target, headers=SERVICE)).status_code == 200
+        assert (await client.delete(path, params=target, headers=SERVICE)).status_code == 404
 
 
 @pytest.mark.asyncio
-async def test_free_model_glob_matches_provider_raw_model_id(db: AsyncSession) -> None:
+async def test_rule_matches_the_exact_model_on_the_named_instance_only(db: AsyncSession) -> None:
     org_id, org = await _org(db)
     await _lot(db, org, "0.25")
     await _rule(db)
     adapter = NorthRouterBillingAdapter(db)
-    await adapter.require_funds_on_deposit(
-        organization_id=org_id,
-        billed=BilledModel(provider="google", model="google/gemma-4-12b", open_weights=True),
-        tools=frozenset(),
-        actor_user_id=None,
-    )
-    with pytest.raises(InsufficientFundsError):
-        await adapter.require_funds_on_deposit(
-            organization_id=org_id,
-            billed=BilledModel(provider="other", model="google/gemma-4-12b", open_weights=True),
-            tools=frozenset(),
-            actor_user_id=None,
-        )
+    await adapter.require_funds_on_deposit(organization_id=org_id, billed=FREE, tools=frozenset(), actor_user_id=None)
+    # A region of the named instance falls back to its rule.
+    region = BilledModel(provider="openai", model=FREE.model, open_weights=True, instance="lan_free@ca-east")
+    await adapter.require_funds_on_deposit(organization_id=org_id, billed=region, tools=frozenset(), actor_user_id=None)
+    for unmatched in (
+        BilledModel(provider="openai", model=FREE.model, open_weights=True, instance="other"),
+        BilledModel(provider="openai", model="google/gemma-4-27b", open_weights=True, instance="lan_free"),
+        # A call whose instance was not recorded is billed as paid.
+        BilledModel(provider="openai", model=FREE.model, open_weights=True),
+    ):
+        with pytest.raises(InsufficientFundsError):
+            await adapter.require_funds_on_deposit(
+                organization_id=org_id, billed=unmatched, tools=frozenset(), actor_user_id=None
+            )
 
 
 @pytest.mark.asyncio
-async def test_conflicting_overlapping_model_rules_fail_closed(db: AsyncSession) -> None:
+async def test_a_region_rule_overrides_its_provider_rule(db: AsyncSession) -> None:
     org_id, org = await _org(db)
     await _lot(db, org, "5")
-    await _rule(db, model_glob="google/*", scope=None)
-    await _rule(db, model_glob="google/gemma-*", category="text", scope="free_tier")
+    await _rule(db)
+    await _rule(db, provider="lan_free@us-west", scope=None)
+    region = BilledModel(provider="openai", model=FREE.model, open_weights=True, instance="lan_free@us-west")
 
     with pytest.raises(InsufficientFundsError):
         await NorthRouterBillingAdapter(db).require_funds_on_deposit(
-            organization_id=org_id,
-            billed=BilledModel(provider="google", model="google/gemma-4-12b", open_weights=True),
-            tools=frozenset(),
-            actor_user_id=None,
+            organization_id=org_id, billed=region, tools=frozenset(), actor_user_id=None
         )
+    offerings = frozenset({("lan_free", FREE.model), ("lan_free@us-west", FREE.model), ("lan_free@ca", FREE.model)})
+    assert await NorthRouterBillingAdapter(db).free_tier_offerings(offerings) == {
+        ("lan_free", FREE.model),
+        ("lan_free@ca", FREE.model),
+    }
+
+
+@pytest.mark.asyncio
+async def test_free_tier_offerings_names_only_rules_with_a_scope(db: AsyncSession) -> None:
+    await _rule(db)
+    await _rule(db, provider="openai", model="gpt-4o", category="vision", scope=None)
+    adapter = NorthRouterBillingAdapter(db)
+    asked = frozenset({("lan_free", FREE.model), ("openai", "gpt-4o"), ("other", FREE.model)})
+    assert await adapter.free_tier_offerings(asked) == {("lan_free", FREE.model)}
+    assert await adapter.free_tier_offerings(frozenset()) == frozenset()
 
 
 @pytest.mark.asyncio
 async def test_free_tier_gate_matrix(db: AsyncSession) -> None:
-    free = BilledModel(provider="google", model="google/gemma-4-12b", open_weights=True)
-    paid = BilledModel(provider="openai", model="gpt-4o", open_weights=False)
+    free = FREE
+    paid = PAID
     adapter = NorthRouterBillingAdapter(db)
 
     free_only_id, free_only = await _org(db)
@@ -482,7 +500,7 @@ async def test_charge_drains_earliest_expiry_then_general_and_never_overspends_l
     await NorthRouterBillingAdapter(db).charge(
         organization_id=org_id,
         amount=Decimal("7"),
-        billed=BilledModel(provider="google", model="google/gemma-4-12b", open_weights=True),
+        billed=FREE,
         tools=NO_TOOLS,
     )
     await db.refresh(sooner)
@@ -510,7 +528,7 @@ async def test_free_tier_overshoot_is_absorbed_and_leaves_no_debt(db: AsyncSessi
     await NorthRouterBillingAdapter(db).charge(
         organization_id=org_id,
         amount=Decimal("0.01"),
-        billed=BilledModel(provider="google", model="google/gemma-4-12b", open_weights=True),
+        billed=FREE,
         tools=NO_TOOLS,
     )
     await db.refresh(lot)
@@ -522,15 +540,6 @@ async def test_free_tier_overshoot_is_absorbed_and_leaves_no_debt(db: AsyncSessi
     assert len(absorbed) == 1 and absorbed[0].amount == Decimal("0.006000")
     assert json.loads(absorbed[0].metadata_json or "{}")["absorbed"] is True
 
-    # With no debt, next month's allotment still lands.
-    org.program = "free_tier"
-    org.program_enrolled_at = datetime.now(UTC)
-    await NorthRouterBillingAdapter(db, _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5")).apply_due_credit(
-        organization_id=org_id
-    )
-    credit = await db.scalar(select(func.sum(NrCreditLot.remaining)).where(NrCreditLot.org_id == org.id))
-    assert _money(credit) == Decimal("5.000000")
-
 
 @pytest.mark.asyncio
 async def test_free_tier_overshoot_draws_paid_balance_before_absorbing(db: AsyncSession) -> None:
@@ -541,7 +550,7 @@ async def test_free_tier_overshoot_draws_paid_balance_before_absorbing(db: Async
     await NorthRouterBillingAdapter(db).charge(
         organization_id=org_id,
         amount=Decimal("2"),
-        billed=BilledModel(provider="google", model="google/gemma-4-12b", open_weights=True),
+        billed=FREE,
         tools=NO_TOOLS,
     )
     assert (await db.get(NrOrg, org.id)).balance == Decimal("0.000000")
@@ -560,11 +569,78 @@ async def test_paid_model_overshoot_still_becomes_debt(db: AsyncSession) -> None
     await NorthRouterBillingAdapter(db).charge(
         organization_id=org_id,
         amount=Decimal("1"),
-        billed=BilledModel(provider="openai", model="gpt-4o", open_weights=False),
+        billed=PAID,
         tools=NO_TOOLS,
     )
     assert (await db.get(NrOrg, org.id)).balance == Decimal("-1.000000")
     assert await db.scalar(select(NrLedgerEntry).where(NrLedgerEntry.ref.like("%:absorbed"))) is None
+
+
+@pytest.mark.asyncio
+async def test_tool_calls_in_a_free_model_charge_are_paid_from_the_balance(db: AsyncSession) -> None:
+    """Free credit pays for the model's share only; gateway-run tools are paid usage, debt included."""
+    org_id, org = await _org(db)
+    await _rule(db)
+    lot = await _lot(db, org, "5")
+    await NorthRouterBillingAdapter(db).charge(
+        organization_id=org_id,
+        amount=Decimal("1.5"),
+        billed=FREE,
+        tools={"otari:web_search": ToolUse(calls=2, amount=Decimal("0.5"))},
+    )
+    await db.refresh(lot)
+    assert lot.remaining == Decimal("4.000000")
+    assert (await db.get(NrOrg, org.id)).balance == Decimal("-0.500000")
+    general = await db.scalar(
+        select(NrLedgerEntry).where(NrLedgerEntry.type == "consume", NrLedgerEntry.scope == "general")
+    )
+    assert general is not None and general.amount == Decimal("0.500000")
+    assert await db.scalar(select(NrLedgerEntry).where(NrLedgerEntry.ref.like("%:absorbed"))) is None
+
+
+@pytest.mark.asyncio
+async def test_tools_take_the_paid_balance_before_an_overshoot_is_absorbed(db: AsyncSession) -> None:
+    org_id, org = await _org(db)
+    await _rule(db)
+    await _lot(db, org, "1")
+    await post_ledger(db, org_id=org.id, entry_type="grant", amount=Decimal("0.75"), ref="some-paid")
+    await NorthRouterBillingAdapter(db).charge(
+        organization_id=org_id,
+        amount=Decimal("2.5"),
+        billed=FREE,
+        tools={"otari:code_execution": ToolUse(calls=1, amount=Decimal("0.5"))},
+    )
+    # The tools take 0.50 of the 0.75; the model's 2.00 draws the 1.00 lot, then the 0.25 left; 0.75 is absorbed.
+    assert (await db.get(NrOrg, org.id)).balance == Decimal("0.000000")
+    absorbed = await db.scalar(select(NrLedgerEntry).where(NrLedgerEntry.ref.like("%:absorbed")))
+    assert absorbed is not None and absorbed.amount == Decimal("0.750000")
+
+
+@pytest.mark.asyncio
+async def test_a_free_only_org_calling_a_paid_model_is_told_free_credit_does_not_cover_it(db: AsyncSession) -> None:
+    org_id, org = await _org(db)
+    await _rule(db)
+    await _lot(db, org, "5")
+    with pytest.raises(InsufficientFundsError) as raised:
+        await NorthRouterBillingAdapter(db).require_funds_on_deposit(
+            organization_id=org_id, billed=PAID, tools=frozenset(), actor_user_id=None
+        )
+    assert "Free credit only pays for free-tier models" in raised.value.public_message
+
+    no_credit_id, _no_credit = await _org(db)
+    with pytest.raises(InsufficientFundsError) as plain:
+        await NorthRouterBillingAdapter(db).require_funds_on_deposit(
+            organization_id=no_credit_id, billed=PAID, tools=frozenset(), actor_user_id=None
+        )
+    assert "Free credit" not in plain.value.public_message
+
+
+@pytest.mark.asyncio
+async def test_apply_due_credit_grants_nothing(db: AsyncSession) -> None:
+    org_id, org = await _org(db)
+    await NorthRouterBillingAdapter(db).apply_due_credit(organization_id=org_id)
+    assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == org.id)) == 0
+    assert await db.scalar(select(func.count()).select_from(NrLedgerEntry).where(NrLedgerEntry.org_id == org.id)) == 0
 
 
 @pytest.mark.asyncio
@@ -579,82 +655,16 @@ async def test_free_lots_do_not_count_toward_holds(db: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-async def test_apply_due_credit_grants_current_month_only(db: AsyncSession) -> None:
-    """Backfilling expired months would mint dead lots and refuse the org's requests."""
-    org_id, org = await _org(db)
-    current_period = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    enrolled_year, enrolled_month = current_period.year, current_period.month
-    for _ in range(3):
-        enrolled_month -= 1
-        if enrolled_month == 0:
-            enrolled_year -= 1
-            enrolled_month = 12
-    org.program = "free_tier"
-    org.program_enrolled_at = current_period.replace(year=enrolled_year, month=enrolled_month)
-    adapter = NorthRouterBillingAdapter(db, _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5"))
-    await adapter.apply_due_credit(organization_id=org_id)
-    lots = list(await db.scalars(select(NrCreditLot).where(NrCreditLot.org_id == org.id)))
-    assert len(lots) == 1
-    # Keyed on the Otari organization id, which the web service can build the same ref from.
-    assert lots[0].source_ref == f"free:{org_id}:{current_period:%Y-%m}"
-    assert lots[0].expires_at is not None
-    await adapter.apply_due_credit(organization_id=org_id)
-    assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == org.id)) == 1
-
-    # Debt from paid usage blocks the next allotment until it is settled.
-    debt_id, debt = await _org(db)
-    debt.program = "free_tier"
-    debt.program_enrolled_at = current_period
-    await post_ledger(db, org_id=debt.id, entry_type="consume", amount=Decimal("1"), ref="overshoot")
-    await NorthRouterBillingAdapter(db, _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5")).apply_due_credit(
-        organization_id=debt_id
-    )
-    assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == debt.id)) == 0
-
-    # Disabled by default.
-    disabled_id, disabled = await _org(db)
-    disabled.program = "free_tier"
-    disabled.program_enrolled_at = current_period
-    await NorthRouterBillingAdapter(db, _settings()).apply_due_credit(organization_id=disabled_id)
-    assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == disabled.id)) == 0
-
-
-@pytest.mark.asyncio
-async def test_apply_due_credit_noops_when_organization_already_has_general_funds(db: AsyncSession) -> None:
-    org_id, org = await _org(db)
-    org.program = "free_tier"
-    org.program_enrolled_at = datetime.now(UTC) - timedelta(days=60)
-    await post_ledger(db, org_id=org.id, entry_type="grant", amount=Decimal("1"), ref="has-funds")
-    await NorthRouterBillingAdapter(db, _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5")).apply_due_credit(
-        organization_id=org_id
-    )
-    assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == org.id)) == 0
-
-
-@pytest.mark.asyncio
-async def test_program_enrollment_route_sets_and_clears_program(db: AsyncSession) -> None:
-    org_id, _org_row = await _org(db)
-    result = await set_organization_program(org_id, ProgramRequest(program="free_tier"), db, "service", _settings())
-    assert result["program"] == "free_tier" and result["enrolled_at"] is not None
-    again = await set_organization_program(org_id, ProgramRequest(program="free_tier"), db, "service", _settings())
-    assert again["enrolled_at"] == result["enrolled_at"]
-    result = await set_organization_program(org_id, ProgramRequest(program=None), db, "service", _settings())
-    assert result == {"program": None, "enrolled_at": None}
-    with pytest.raises(ValidationError):
-        ProgramRequest.model_validate({"program": "free_tier", "enrolled_at": datetime.now(UTC).isoformat()})
-
-
-@pytest.mark.asyncio
 async def test_charge_evidence_categories_deduplicate_and_account_reads_lots(db: AsyncSession) -> None:
     org_id, org = await _org(db)
-    await _rule(db, provider="google", model_glob="google/gemma-*", category="text", scope="free_tier")
-    await _rule(db, provider="openai", model_glob="gpt-*", category="vision", scope=None)
+    await _rule(db)
+    await _rule(db, provider="openai", model="gpt-4o", category="vision", scope=None)
     await _lot(db, org, "5")
     adapter = NorthRouterBillingAdapter(db)
     await adapter.charge(
         organization_id=org_id,
         amount=Decimal("1"),
-        billed=BilledModel(provider="google", model="google/gemma-4-12b", open_weights=True),
+        billed=FREE,
         tools=NO_TOOLS,
     )
     await db.refresh(org)
@@ -662,14 +672,14 @@ async def test_charge_evidence_categories_deduplicate_and_account_reads_lots(db:
     await adapter.charge(
         organization_id=org_id,
         amount=Decimal("1"),
-        billed=BilledModel(provider="openai", model="gpt-4o", open_weights=False),
+        billed=PAID,
         tools=NO_TOOLS,
     )
     paid_at = org.ever_paid_model_at
     await adapter.charge(
         organization_id=org_id,
         amount=Decimal("1"),
-        billed=BilledModel(provider="openai", model="gpt-4o", open_weights=False),
+        billed=PAID,
         tools=NO_TOOLS,
     )
     await db.refresh(org)
@@ -717,24 +727,15 @@ async def test_free_credit_with_no_expiring_lot_reports_no_nearest_expiry(db: As
     assert internal["free_credit"]["nearest_expiry_amount"] is None
 
 
-@pytest.mark.parametrize(
-    ("name", "value"),
-    [
-        ("NORTHROUTER_MONTHLY_FREE_CREDIT_USD", "-0.01"),
-        ("NORTHROUTER_ONBOARDING_EXPIRY_DAYS", "0"),
-        ("NORTHROUTER_ONBOARDING_EXPIRY_DAYS", "-1"),
-        ("NORTHROUTER_ONBOARDING_EXPIRY_DAYS", "366"),
-    ],
-)
-def test_free_tier_settings_refuse_invalid_values(name: str, value: str) -> None:
-    with pytest.raises(ValueError, match=name):
-        _settings(**{name: value})
+@pytest.mark.parametrize("value", ["0", "-1", "366", "soon"])
+def test_free_credit_default_expiry_refuses_invalid_values(value: str) -> None:
+    with pytest.raises(ValueError, match="NORTHROUTER_FREE_CREDIT_DEFAULT_EXPIRY_DAYS"):
+        _settings(NORTHROUTER_FREE_CREDIT_DEFAULT_EXPIRY_DAYS=value)
 
 
-def test_free_tier_settings_default_to_disabled_monthly_credit_and_one_year_expiry() -> None:
-    settings = _settings()
-    assert settings.monthly_free_credit_usd == Decimal("0.000000")
-    assert settings.onboarding_expiry_days == 365
+def test_free_credit_default_expiry_defaults_to_one_year() -> None:
+    assert _settings().free_credit_default_expiry_days == 365
+    assert _settings(NORTHROUTER_FREE_CREDIT_DEFAULT_EXPIRY_DAYS="30").free_credit_default_expiry_days == 30
 
 
 @pytest.mark.asyncio
@@ -790,43 +791,37 @@ async def test_same_source_ref_under_new_key_replays_without_double_credit(db: A
 
 
 @pytest.mark.asyncio
-async def test_lazy_allotment_and_scheduled_push_never_double_fund_one_period(db: AsyncSession) -> None:
-    """apply_due_credit and a web-service push for the same period share one lot and one entry."""
+async def test_a_monthly_allotment_is_a_grant_keyed_by_month(db: AsyncSession) -> None:
+    """Two senders pushing one month's allotment (a retry, a second worker) land one lot."""
     org_id, org = await _org(db)
     now = datetime.now(UTC)
-    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    org.program = "free_tier"
-    # Enrolled inside the current month, so exactly one period (this month) is due.
-    org.program_enrolled_at = month_start + timedelta(hours=1)
-    adapter = NorthRouterBillingAdapter(db, _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5"))
-    await adapter.apply_due_credit(organization_id=org_id)
-    period = now.strftime("%Y-%m")
-    period_ref = f"free:{org_id}:{period}"
-    assert (await db.scalar(select(func.count()).select_from(NrCreditLot))) == 1
-
-    response = await grant_funds(
-        org_id,
-        GrantRequest(
-            amount="5",
-            idempotency_key=f"web-push:{period}",
-            reason="Monthly allotment",
-            scope="free_tier",
-            source_ref=period_ref,
-        ),
-        db,
-        "service",
-        _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5"),
-    )
-    assert response["granted"] is False and response["replayed"] is True
-    assert await db.scalar(select(func.count()).select_from(NrCreditLot)) == 1
-    scoped_grants = list(
-        await db.scalars(
-            select(NrLedgerEntry).where(
-                NrLedgerEntry.type == "grant", NrLedgerEntry.org_id == org.id, NrLedgerEntry.scope != "general"
-            )
+    month_end = datetime(now.year + (now.month == 12), 1 if now.month == 12 else now.month + 1, 1, tzinfo=UTC)
+    period_ref = f"monthly:{org_id}:{now:%Y-%m}"
+    responses = [
+        await grant_funds(
+            org_id,
+            GrantRequest(
+                amount="5",
+                idempotency_key=f"{sender}:{now:%Y-%m}",
+                reason="Monthly allotment",
+                scope="free_tier",
+                source_ref=period_ref,
+                expires_at=max(month_end, now + timedelta(hours=2)),
+            ),
+            db,
+            "service",
+            _settings(),
         )
+        for sender in ("scheduler-a", "scheduler-b")
+    ]
+    assert [response["granted"] for response in responses] == [True, False]
+    assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == org.id)) == 1
+    grants = await db.scalar(
+        select(func.count())
+        .select_from(NrLedgerEntry)
+        .where(NrLedgerEntry.type == "grant", NrLedgerEntry.org_id == org.id)
     )
-    assert len(scoped_grants) == 1
+    assert grants == 1
 
 
 @pytest.mark.asyncio
@@ -864,7 +859,7 @@ async def test_expire_lot_claws_back_and_records_writeoff(db: AsyncSession) -> N
     with pytest.raises(InsufficientFundsError):
         await adapter.require_funds_on_deposit(
             organization_id=org_id,
-            billed=BilledModel(provider="google", model="google/gemma-4-12b", open_weights=True),
+            billed=FREE,
             tools=frozenset(),
             actor_user_id=None,
         )
@@ -874,14 +869,10 @@ async def test_expire_lot_claws_back_and_records_writeoff(db: AsyncSession) -> N
 
 
 @pytest.mark.asyncio
-async def test_monthly_lot_is_found_through_the_account_and_expired(db: AsyncSession) -> None:
-    """A lot the lazy hook granted has no grant response, so its id comes from the internal account read."""
+async def test_a_lot_is_found_through_the_account_and_expired(db: AsyncSession) -> None:
+    """A lot whose grant response was not kept is found, by id, through the internal account read."""
     org_id, org = await _org(db)
-    org.program = "free_tier"
-    org.program_enrolled_at = datetime.now(UTC)
-    await NorthRouterBillingAdapter(db, _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5")).apply_due_credit(
-        organization_id=org_id
-    )
+    await _lot(db, org, "5", expires_at=datetime.now(UTC) + timedelta(days=30))
     account = await get_account(BillingReader(org_id, True), db, _settings())
     [listed] = account["free_credit"]["lots"]
     result = await expire_lot(org_id, uuid.UUID(listed["id"]), ExpireLotRequest(reason="Abuse"), db, "service")

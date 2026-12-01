@@ -7,7 +7,6 @@ import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from fnmatch import fnmatchcase
 from typing import Any
 
 from sqlalchemy import case, func, select, update
@@ -16,6 +15,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from gateway.core.config import REGION_SEPARATOR
 from gateway.exceptions.organizations_exceptions import OrganizationNotFoundError
 from gateway.ports.billing_port import BilledModel, BillingPort, InsufficientFundsError, ToolUse
 from gateway.services.tenancy import OrganizationService
@@ -35,6 +35,8 @@ from northrouter_billing.settings import BillingSettings, current_settings
 # release must not strand funds forever.
 HOLD_TTL = timedelta(hours=1)
 _SUSPENDED_MESSAGE = "This organization is suspended; sign in at northrouter.ca to review your account details."
+# Told to an organization whose only funds are free credit, when it calls something that credit does not cover.
+_FREE_CREDIT_ONLY_MESSAGE = "Free credit only pays for free-tier models; add funds to use this one."
 _ZERO = Decimal("0.000000")
 _SCOPE_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 logger = logging.getLogger(__name__)
@@ -67,28 +69,45 @@ async def lot_balance(session: AsyncSession, org_id: uuid.UUID, now: datetime, *
     return _money(await session.scalar(query) or 0)
 
 
-async def _model_rule(session: AsyncSession, billed: BilledModel | None) -> NrModelRule | None:
-    """Resolve an unambiguous exact-provider rule against the raw billed model id."""
-    if billed is None:
-        return None
-    rules = await session.scalars(
-        select(NrModelRule).where(NrModelRule.provider == billed.provider).order_by(NrModelRule.model_glob)
-    )
-    matches: list[NrModelRule] = []
-    for rule in rules:
-        if not fnmatchcase(billed.model, rule.model_glob):
+def _instance_names(instance: str) -> list[str]:
+    """The names a rule for ``instance`` may be stored under, most specific first.
+
+    A hosted provider's region (``name@slug``) falls back to the provider's own rule.
+    """
+    base, separator, _region = instance.rpartition(REGION_SEPARATOR)
+    return [instance, base] if separator and base else [instance]
+
+
+def _resolve_rule(rules: Mapping[tuple[str, str], NrModelRule], instance: str, model: str) -> NrModelRule | None:
+    """The rule for ``model`` on ``instance``, or ``None`` when none applies.
+
+    The most specific name decides, so a region's own rule overrides its provider's.
+    A rule with a corrupt category or scope applies as none, which bills the call as paid.
+    """
+    for name in _instance_names(instance):
+        rule = rules.get((name, model))
+        if rule is None:
             continue
-        # A matching row with a corrupt category or scope fails the whole match closed:
-        # letting it drop could let a broader rule silently apply in its place.
         if rule.category not in MODEL_CATEGORIES:
             return None
         if rule.free_tier_scope is not None and not _SCOPE_PATTERN.fullmatch(rule.free_tier_scope):
             return None
-        matches.append(rule)
-    if not matches:
+        return rule
+    return None
+
+
+async def _model_rule(session: AsyncSession, billed: BilledModel | None) -> NrModelRule | None:
+    """The rule for the provider instance and exact model a call is billed on.
+
+    A call that names no instance has none, so it is billed as paid.
+    """
+    if billed is None or billed.instance is None:
         return None
-    policies = {(rule.category, rule.free_tier_scope) for rule in matches}
-    return matches[0] if len(policies) == 1 else None
+    names = _instance_names(billed.instance)
+    rules = await session.scalars(
+        select(NrModelRule).where(NrModelRule.provider.in_(names), NrModelRule.model == billed.model)
+    )
+    return _resolve_rule({(rule.provider, rule.model): rule for rule in rules}, billed.instance, billed.model)
 
 
 def _has_minimum_available(available: Decimal, settings: BillingSettings) -> bool:
@@ -275,82 +294,24 @@ class NorthRouterBillingAdapter(BillingPort):
         return org
 
     async def apply_due_credit(self, *, organization_id: uuid.UUID) -> None:
-        """Grant the current month's allotment to an enrolled organization that holds no credit.
+        """Grant nothing: free credit arrives only as grants the billing service makes."""
+        del organization_id
 
-        Earlier months are never granted, since their lots would already be expired.
-        The source ref keys on the Otari organization id, which the web service also
-        knows, so a scheduled push for the same month dedupes against this one. The
-        common path (this month already granted) answers without taking the org lock.
-        """
-        amount = self.settings.monthly_free_credit_usd
-        if amount <= 0:
-            return
-        session = self._session()
-        org = await self._find(organization_id)
-        if org is None or org.program != "free_tier":
-            return
-        now = datetime.now(UTC)
-        source_ref = f"free:{organization_id}:{now:%Y-%m}"
-
-        async def _granted_this_month() -> bool:
-            return (
-                await session.scalar(
-                    select(NrCreditLot.id)
-                    .where(
-                        NrCreditLot.org_id == org.id,
-                        NrCreditLot.source_ref == source_ref,
-                    )
-                    .limit(1)
-                )
-                is not None
+    async def free_tier_offerings(self, offerings: frozenset[tuple[str, str]]) -> frozenset[tuple[str, str]]:
+        """The offerings a model rule gives a free-credit scope, judged as a charge on them would be."""
+        if not offerings:
+            return frozenset()
+        rules = {
+            (rule.provider, rule.model): rule
+            for rule in await self._session().scalars(
+                select(NrModelRule).where(NrModelRule.model.in_({model for _, model in offerings}))
             )
-
-        async def _holds_credit() -> bool:
-            return _money(org.balance) > 0 or await lot_balance(session, org.id, now) > 0
-
-        if await _granted_this_month() or await _holds_credit():
-            return
-        if _money(org.balance) < 0:
-            # Free-tier charges never go below zero (see ``charge``), so this is debt
-            # from paid usage, which is settled before more free credit flows.
-            return
-
-        await lock_org(session, org.id)
-        await session.refresh(org)
-        if org.program != "free_tier" or _money(org.balance) != 0:
-            # A concurrent enrollment change or funding landed while waiting on the lock.
-            return
-        if await _holds_credit() or await _granted_this_month():
-            return
-
-        expires_at = datetime(now.year + (now.month == 12), 1 if now.month == 12 else now.month + 1, 1, tzinfo=UTC)
-        lot_id = uuid.uuid4()
-        inserted = await insert_if_absent(
-            session,
-            NrCreditLot,
-            {
-                "id": lot_id,
-                "org_id": org.id,
-                "scope": org.program,
-                "amount": amount,
-                "remaining": amount,
-                "expires_at": expires_at,
-                "source_ref": source_ref,
-                "created_at": now,
-            },
-            ["org_id", "source_ref"],
-            conflict_where=NrCreditLot.source_ref.is_not(None),
+        }
+        return frozenset(
+            (instance, model)
+            for instance, model in offerings
+            if (rule := _resolve_rule(rules, instance, model)) is not None and rule.free_tier_scope is not None
         )
-        if inserted:
-            await post_ledger(
-                session,
-                org_id=org.id,
-                entry_type="grant",
-                amount=amount,
-                ref=f"grant:lot:{lot_id}",
-                description="Monthly free-tier credit",
-                scope=org.program,
-            )
 
     async def require_funds_on_deposit(
         self,
@@ -374,7 +335,8 @@ class NorthRouterBillingAdapter(BillingPort):
                 return
             raise NorthRouterInsufficientFundsError(_money(available + scoped))
         if not _has_minimum_available(available, self.settings):
-            raise NorthRouterInsufficientFundsError(available)
+            free_credit = await lot_balance(self._session(), org.id, datetime.now(UTC))
+            raise NorthRouterInsufficientFundsError(available, _FREE_CREDIT_ONLY_MESSAGE if free_credit > 0 else None)
 
     async def has_funds_on_deposit(
         self,
@@ -494,9 +456,14 @@ class NorthRouterBillingAdapter(BillingPort):
         rule = await _model_rule(session, billed)
         scope = rule.free_tier_scope if rule is not None else None
         category = rule.category if rule is not None else "other"
-        audit = {
+        audit: dict[str, Any] = {
             "billed": (
-                {"provider": billed.provider, "model": billed.model, "open_weights": billed.open_weights}
+                {
+                    "provider": billed.provider,
+                    "instance": billed.instance,
+                    "model": billed.model,
+                    "open_weights": billed.open_weights,
+                }
                 if billed is not None
                 else None
             ),
@@ -505,8 +472,73 @@ class NorthRouterBillingAdapter(BillingPort):
             },
         }
         charge_id = uuid.uuid4()
-        left = amount
-        if scope is not None and amount > 0:
+        paid = amount
+        if scope is not None:
+            # Free credit pays for the model's share only; gateway-run tools are paid usage.
+            tool_share = _money(min(sum((_money(usage.amount) for usage in tools.values()), _ZERO), amount))
+            model_share = await self._charge_free_credit(
+                org,
+                scope,
+                _money(amount - tool_share),
+                tool_share=tool_share,
+                now=now,
+                charge_id=charge_id,
+                audit=audit,
+                description=description,
+                actor_user_id=actor_user_id,
+                api_key_id=api_key_id,
+            )
+            paid = _money(tool_share + model_share)
+
+        if paid > 0 or amount == 0:
+            await post_ledger(
+                session,
+                org_id=org.id,
+                entry_type="consume",
+                amount=paid,
+                ref=f"charge:{charge_id}",
+                description=description,
+                actor_user_id=actor_user_id,
+                api_key_id=api_key_id,
+                metadata_json=json.dumps(audit, sort_keys=True, separators=(",", ":")),
+            )
+
+        if billed is not None and scope is None and org.ever_paid_model_at is None:
+            org.ever_paid_model_at = now
+        try:
+            categories = json.loads(org.categories_used)
+        except (TypeError, json.JSONDecodeError):
+            categories = []
+        if not isinstance(categories, list) or not all(isinstance(item, str) for item in categories):
+            categories = []
+        if billed is not None and category not in categories:
+            categories.append(category)
+            org.categories_used = json.dumps(categories, separators=(",", ":"))
+        await session.flush()
+
+    async def _charge_free_credit(
+        self,
+        org: NrOrg,
+        scope: str,
+        share: Decimal,
+        *,
+        tool_share: Decimal,
+        now: datetime,
+        charge_id: uuid.UUID,
+        audit: dict[str, Any],
+        description: str | None,
+        actor_user_id: uuid.UUID | None,
+        api_key_id: str | None,
+    ) -> Decimal:
+        """Draw a free-tier model's ``share`` from ``scope``'s lots, soonest-expiring first.
+
+        Returns what the paid balance owes for it. That never takes the balance
+        below zero after ``tool_share``: the rest is absorbed as the free tier's
+        cost, so using up free credit leaves no debt behind.
+        """
+        session = self._session()
+        left = share
+        if left > 0:
             lots = list(
                 await session.scalars(
                     select(NrCreditLot)
@@ -547,47 +579,19 @@ class NorthRouterBillingAdapter(BillingPort):
                     scope=scope,
                 )
 
-            # A free-tier charge never takes the paid balance below zero: whatever
-            # neither the lots nor the paid balance cover is absorbed as the free
-            # tier's cost, so using up free credit leaves no debt behind.
-            absorbed = _money(max(left - max(_money(org.balance), _ZERO), _ZERO))
-            if absorbed > 0:
-                left = _money(left - absorbed)
-                await post_ledger(
-                    session,
-                    org_id=org.id,
-                    entry_type="consume",
-                    amount=absorbed,
-                    ref=f"charge:{charge_id}:absorbed",
-                    description=description,
-                    actor_user_id=actor_user_id,
-                    api_key_id=api_key_id,
-                    metadata_json=json.dumps({**audit, "absorbed": True}, sort_keys=True, separators=(",", ":")),
-                    scope=scope,
-                )
-
-        if left > 0 or amount == 0:
+        absorbed = _money(max(left - max(_money(org.balance) - tool_share, _ZERO), _ZERO))
+        if absorbed > 0:
+            left = _money(left - absorbed)
             await post_ledger(
                 session,
                 org_id=org.id,
                 entry_type="consume",
-                amount=left,
-                ref=f"charge:{charge_id}",
+                amount=absorbed,
+                ref=f"charge:{charge_id}:absorbed",
                 description=description,
                 actor_user_id=actor_user_id,
                 api_key_id=api_key_id,
-                metadata_json=json.dumps(audit, sort_keys=True, separators=(",", ":")),
+                metadata_json=json.dumps({**audit, "absorbed": True}, sort_keys=True, separators=(",", ":")),
+                scope=scope,
             )
-
-        if billed is not None and scope is None and org.ever_paid_model_at is None:
-            org.ever_paid_model_at = now
-        try:
-            categories = json.loads(org.categories_used)
-        except (TypeError, json.JSONDecodeError):
-            categories = []
-        if not isinstance(categories, list) or not all(isinstance(item, str) for item in categories):
-            categories = []
-        if billed is not None and category not in categories:
-            categories.append(category)
-            org.categories_used = json.dumps(categories, separators=(",", ":"))
-        await session.flush()
+        return left

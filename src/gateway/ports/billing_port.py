@@ -47,6 +47,11 @@ class BilledModel:
     model: str
     """The model as that provider names it."""
     open_weights: bool
+    instance: str | None = None
+    """The provider instance the call settles under (``tokenhub``, or ``tokenhub@sg`` for a region).
+
+    ``None`` where the caller did not record one, as for a job charged after its request returned.
+    """
 
 
 @dataclass(frozen=True)
@@ -144,6 +149,16 @@ class BillingPort(Protocol):
         tool the request's own gate still refuses.
         """
         return True
+
+    async def free_tier_offerings(self, offerings: frozenset[tuple[str, str]]) -> frozenset[tuple[str, str]]:
+        """Which of ``offerings``, as ``(instance, model)`` pairs, promotional credit can pay for.
+
+        Lets the model listing narrow itself to what such credit covers. Reads
+        nothing about any organization, so the answer is the same for every
+        caller. An adapter that does not override it covers none.
+        """
+        del offerings
+        return frozenset()
 
     async def concurrency_limit(
         self, *, organization_id: uuid.UUID, billed: BilledModel, actor_user_id: uuid.UUID | None
