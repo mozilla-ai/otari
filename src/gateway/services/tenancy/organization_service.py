@@ -1069,10 +1069,12 @@ class OrganizationService:
         takes the management authority a plain member has not got, so nobody but a manager
         could resolve it.
 
-        Keyed on ``DEFAULT_WORKSPACE_NAME``, the name every path that provisions a workspace
-        gives the first one. An organization whose workspaces are all named something else is
-        granted nothing. A membership of that workspace the user already holds is set to the
-        role named here and made active.
+        The workspace is the one named ``DEFAULT_WORKSPACE_NAME``, which every path that provisions
+        a workspace gives the first one, or else the organization's oldest, because an owner may
+        have renamed the default and a member admitted without any workspace could not do anything
+        in the organization (the same resolution as ``organization_default_workspace_id``). A
+        membership of that workspace the user already holds is set to the role named here and made
+        active.
 
         Owns every failure of its own, the workspace lookup included, rather than passing one
         up, because the admission this completes matters more than the workspace it adds. Both
@@ -1095,11 +1097,10 @@ class OrganizationService:
                     organization_id, DEFAULT_WORKSPACE_NAME
                 )
                 if workspace is None:
+                    workspace = await self.workspace_rows.get_oldest_by_organization(organization_id)
+                if workspace is None:
                     logger.info(
-                        "Organization %s has no workspace named %r, so identity %s holds none in it",
-                        organization_id,
-                        DEFAULT_WORKSPACE_NAME,
-                        user_id,
+                        "Organization %s has no workspace, so identity %s holds none in it", organization_id, user_id
                     )
                     return
                 await self._apply_workspace_assignments(
