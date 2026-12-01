@@ -140,7 +140,10 @@ class BlockedEmailCreatedPublic(BlockedEmailPublic):
     """A new entry, and how many existing accounts it now blocks."""
 
     blocked_account_count: int = Field(
-        description="How many existing accounts the entry matches. Their dashboard sessions were ended."
+        description=(
+            "How many existing accounts the entry matches. Their dashboard sessions were ended, and their API keys "
+            "are refused while the entry stands."
+        )
     )
 
 

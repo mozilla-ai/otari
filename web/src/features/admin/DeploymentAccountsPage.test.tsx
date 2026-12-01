@@ -772,7 +772,7 @@ describe("Blocked emails", () => {
 
     expect(
       await screen.findByText(
-        "Blocked spam.example. 2 existing accounts can no longer sign in, and their sessions were ended.",
+        "Blocked spam.example. 2 existing accounts can no longer sign in or use their API keys, and their sessions were ended.",
       ),
     ).toBeInTheDocument()
     const posted = requests.find(
