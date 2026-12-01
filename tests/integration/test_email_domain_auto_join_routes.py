@@ -15,7 +15,6 @@ at A is the "never moves the pointer" rule observed from outside.
 
 import re
 import uuid
-from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -26,7 +25,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail, token_in
-from _roster_support import SeededMember
+from _roster_support import SeedMember
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.tenancy import DOMAIN_VERIFICATION_TXT_PREFIX, OrganizationMember
 from gateway.repositories.identity import DashboardSessionRepository
@@ -121,7 +120,7 @@ def _switch_to(client: TestClient, master_key_header: dict[str, str], organizati
 def _seeded_identity(
     client: TestClient,
     master_key_header: dict[str, str],
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
     *,
     not_in: str,
 ) -> str:
@@ -190,7 +189,7 @@ def test_a_password_sign_in_joins_the_organization_that_proved_the_domain(
     mail_configured: None,
     claiming_organization: str,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     home = _active_organization(client, master_key_header)
     _seeded_identity(client, master_key_header, seed_member, not_in=claiming_organization)
@@ -238,7 +237,7 @@ def test_an_oauth_sign_in_joins_the_organization_that_proved_the_domain(
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
     claiming_organization: str,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     from gateway.models.identity import EmailAssertion, ProviderIdentity
 
@@ -274,7 +273,7 @@ def test_a_passkey_sign_in_joins_the_organization_that_proved_the_domain(
     mail_configured: None,
     claiming_organization: str,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     home = _active_organization(client, master_key_header)
     _seeded_identity(client, master_key_header, seed_member, not_in=claiming_organization)
@@ -312,7 +311,7 @@ def test_a_membership_does_not_survive_a_sign_in_that_fails_after_it_is_staged(
     mail_configured: None,
     claiming_organization: str,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """The transactional claim, which nothing else exercises.
 

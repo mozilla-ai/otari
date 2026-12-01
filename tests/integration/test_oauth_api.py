@@ -14,7 +14,7 @@ nothing here can stand in for it.
 import json
 import uuid
 from base64 import urlsafe_b64encode
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col, delete, update
 
 from _mail_support import RecordingTransport, configure_mail, token_in
-from _roster_support import SeededMember
+from _roster_support import SeedMember
 from gateway.api.routes import auth_oauth
 from gateway.api.routes._flow_cookies import MAX_LIVE_FLOWS
 from gateway.core.config import API_ROOT, GatewayConfig
@@ -273,7 +273,7 @@ def test_a_rostered_member_signs_in_and_gets_the_same_session_a_password_would(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     user_id = str(seed_member(email="ada@example.com").user_id)
     spent = stub_exchange(monkeypatch)
@@ -303,7 +303,7 @@ def test_the_provider_is_recorded_on_the_identity_it_signed_in(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     # Read from the column rather than an endpoint: `user.oauth_provider` is
     # carried for schema parity with the platform and no route publishes it, so
@@ -324,7 +324,7 @@ def test_a_verified_provider_address_lifts_the_local_verification_gate(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     # A member an operator added has never verified their address here, and the
     # password sign-in hard-blocks that. The provider's assertion is a stronger
@@ -340,7 +340,7 @@ def test_a_provider_sign_in_reports_that_it_holds_no_password_and_can_set_one(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """mozilla-ai/otari-ai#2099: the account page has to be able to tell, and the way out has to exist.
 
@@ -373,7 +373,7 @@ def test_a_second_change_from_that_session_asks_for_the_password_it_now_holds(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     # The other side of the flag: once it is true the change form is the right
     # one, and the gateway refuses the shape that was correct a moment earlier.
@@ -438,7 +438,7 @@ def test_a_provider_cannot_claim_an_identity_the_roster_no_longer_holds(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     ending: str,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """Inviting an address creates its identity, and ending the membership leaves the identity behind.
 
@@ -477,7 +477,7 @@ def test_a_removed_member_who_already_signed_in_with_a_provider_still_can(
     master_key_header: dict[str, str],
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """The rule is about claiming an account, not signing in to one: a password sign-in is not refused here either."""
     seeded = seed_member(email="ada@example.com")
@@ -639,7 +639,7 @@ def test_open_signup_does_not_register_a_deactivated_identity_afresh(
     signup_open: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     # A new account here would undo the deactivation.
     seed_member(email="ada@example.com")
@@ -663,7 +663,7 @@ def test_an_account_deleted_during_its_sign_in_is_refused(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """An account deleted while its sign-in is in progress is refused."""
     seed_member(email="ada@example.com")
@@ -688,7 +688,7 @@ def test_an_account_deactivated_during_its_sign_in_is_refused(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """An account deactivated while its sign-in is in progress is refused, and nothing is written."""
     seed_member(email="ada@example.com")
@@ -719,7 +719,7 @@ def test_an_account_that_moves_to_another_address_during_its_sign_in_is_refused(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """An account whose address changes while its sign-in is in progress is refused."""
     seed_member(email="ada@example.com")
@@ -783,7 +783,7 @@ def test_open_signup_claims_a_rostered_address_rather_than_founding_a_second_ten
     oauth_configured: None,
     signup_open: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     # An existing member signs in to their organization, and no new organization is created.
     user_id = str(seed_member(email="ada@example.com").user_id)
@@ -800,7 +800,7 @@ def test_a_provider_sign_in_after_removal_names_no_organization(
     master_key_header: dict[str, str],
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """The same answer a password sign-in gives, rather than the organization the member was removed from."""
     member_id = seed_member(email="ada@example.com").organization_member_id
@@ -850,7 +850,7 @@ def test_an_unverified_provider_address_is_refused_even_when_it_is_on_the_roster
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="ada@example.com")
     stub_exchange(monkeypatch, email_verified=EmailAssertion.UNVERIFIED)
@@ -893,7 +893,7 @@ def test_a_deactivated_identity_cannot_sign_in_with_a_provider_either(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     # Deactivating somebody has to close every road in, or OAuth becomes the
     # door left open behind them. Flipped in the database because this edition
@@ -919,7 +919,7 @@ def test_a_differently_cased_provider_address_still_finds_its_roster_row(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="ada@example.com")
     stub_exchange(monkeypatch, email="Ada@Example.COM")
@@ -948,7 +948,7 @@ def test_maintenance_mode_freezes_an_oauth_sign_in_before_the_exchange(
     master_key_header: dict[str, str],
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     # The freeze is on starting a session, not on a credential, so an OAuth
     # sign-in has to answer to it or the switch is bypassable by anybody holding
@@ -971,7 +971,7 @@ def test_the_callback_body_carries_the_code_and_nothing_else_the_server_trusts(
     test_config: GatewayConfig,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     # No redirect_uri: it is derived from public_base_url, so a browser cannot
     # choose what this server sends to a provider. (``state`` is a real field
@@ -1009,7 +1009,7 @@ def test_a_database_failure_while_staging_the_session_rolls_back_and_says_nothin
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """Staging the session row is inside the route's error handling, not beside it.
 
@@ -1040,7 +1040,7 @@ def test_a_sign_in_that_loses_a_race_is_not_counted_as_an_auth_failure(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="ada@example.com")
     stub_exchange(monkeypatch)
@@ -1063,7 +1063,7 @@ def test_a_session_that_cannot_be_stored_leaves_the_account_and_its_links_as_the
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     user_id = str(seed_member(email="ada@example.com").user_id)
     stub_exchange(monkeypatch)
@@ -1109,7 +1109,7 @@ def test_a_provider_sign_in_keeps_the_date_an_address_was_first_verified(
     signup_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """The first verification is when the address became usable, so proving it later does not move that date."""
     monkeypatch.setattr(test_config, "open_signup", False)
@@ -1140,7 +1140,7 @@ def test_a_linked_sign_in_proves_an_address_an_operator_link_left_unproved(
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     # A password chosen through a shared operator link never reached the mailbox, so the owner signing in
     # through their existing provider link takes the account back, as a first sign-in would.
@@ -1192,7 +1192,7 @@ def test_a_linked_sign_in_keeps_a_proven_password(
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """An account that holds both a link and a proven password keeps the password at every sign-in.
 
@@ -1220,7 +1220,7 @@ def test_a_second_provider_sign_in_leaves_the_identity_as_the_first_left_it(
     signup_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     # The owner of the address set this password from the session of the first sign-in.
     seed_member(email="ada@example.com")
@@ -1249,7 +1249,7 @@ def test_a_second_identity_at_one_provider_cannot_sign_in_to_a_linked_account(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="ada@example.com")
     stub_exchange(monkeypatch, subject="ada-subject")
@@ -1268,7 +1268,7 @@ def test_a_linked_account_still_signs_in_after_the_provider_changes_its_address(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     user_id = str(seed_member(email="ada@example.com").user_id)
     stub_exchange(monkeypatch, subject="ada-subject")
@@ -1304,7 +1304,7 @@ def test_a_first_sign_in_links_the_account_to_the_provider_identity(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     user_id = str(seed_member(email="ada@example.com").user_id)
     stub_exchange(monkeypatch, subject="ada-subject")
@@ -1321,7 +1321,7 @@ def test_a_second_provider_does_not_reach_the_account_the_first_signed_in(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """A second way in is a second account, so GitHub links nothing to the account Google is the way into."""
     user_id = str(seed_member(email="ada@example.com").user_id)
@@ -1339,7 +1339,7 @@ def test_a_linked_identity_is_refused_when_the_provider_denies_its_address(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="ada@example.com")
     stub_exchange(monkeypatch)
@@ -1356,7 +1356,7 @@ def test_a_linked_identity_signs_in_when_the_provider_says_nothing_about_its_add
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     user_id = str(seed_member(email="ada@example.com").user_id)
     stub_exchange(monkeypatch)
@@ -1374,7 +1374,7 @@ def test_an_address_the_provider_says_nothing_about_links_no_account(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     user_id = str(seed_member(email="ada@example.com").user_id)
     stub_exchange(monkeypatch, email_verified=EmailAssertion.UNASSERTED)
@@ -1391,7 +1391,7 @@ def test_a_deactivated_account_is_refused_through_its_link(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="ada@example.com")
     stub_exchange(monkeypatch)
@@ -1412,7 +1412,7 @@ def test_a_refused_second_identity_leaves_the_account_and_its_link_as_they_were(
     signup_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     user_id = str(seed_member(email="ada@example.com").user_id)
     stub_exchange(monkeypatch, subject="ada-subject")
@@ -1435,7 +1435,7 @@ def test_a_refused_provider_sign_in_writes_nothing_to_a_deactivated_identity(
     signup_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="ada@example.com")
     sign_up(client, email="ada@example.com", password=UNPROVEN_PASSWORD)
@@ -1528,7 +1528,7 @@ def test_a_refused_provider_sign_in_keeps_the_access_a_proven_password_opened(
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """A proved address is the account's own, and still names no way into it that this sign-in proved."""
     seed_member(email="ada@example.com")
@@ -1573,7 +1573,7 @@ def test_an_account_that_names_this_provider_and_holds_no_password_signs_in(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """The cohort the lookup by address still carries signs in, and gains the link row it lacked."""
     user_id = str(seed_member(email="ada@example.com").user_id)
@@ -1591,7 +1591,7 @@ def test_an_account_that_names_another_provider_is_refused(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """A second method is a second account, so GitHub does not reach the account Google made."""
     user_id = str(seed_member(email="ada@example.com").user_id)
@@ -1610,7 +1610,7 @@ def test_an_account_holding_a_password_is_refused_a_provider_it_never_linked(
     signup_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
     recorded_mail: RecordingTransport,
 ) -> None:
     """A proved address is not a way into the account that holds it: the password account stays a password account."""
@@ -1639,7 +1639,7 @@ def test_an_account_holding_an_unverified_password_is_refused_a_provider_sign_in
     signup_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
     open_signup: bool,
 ) -> None:
     """The provider asserting the address no longer takes the account over, so the password it held survives.
@@ -1667,7 +1667,7 @@ def test_an_account_naming_no_provider_that_nobody_can_claim_is_refused(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """A verified address, no password and no provider names no way in, so nothing says this sign-in is its owner's."""
     seed_member(email="ada@example.com")
@@ -1685,7 +1685,7 @@ def test_an_unclaimed_account_that_names_another_provider_is_refused(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """Naming a provider is a way in even on an account nobody has verified, so the other one is refused.
 
@@ -1710,7 +1710,7 @@ def test_a_refused_account_is_told_what_its_own_way_in_is(
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
     label: str,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """The person proved the address to the provider, so the refusal names what is wrong with their own account.
 
@@ -1735,7 +1735,7 @@ def test_the_refusal_sends_the_person_to_the_provider_their_account_uses(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """Three reasons, three remedies, and only one of them needs a deployment operator."""
     seed_member(email="ada@example.com")
@@ -1754,7 +1754,7 @@ def test_an_account_with_no_way_in_is_told_to_ask_the_deployment_operator(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """A passkey is not read here, so the advice names it rather than claiming the account has nothing."""
     seed_member(email="ada@example.com")
@@ -1912,7 +1912,7 @@ def test_a_linked_account_signs_in_without_the_terms_published_after_it_was_crea
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """Out of scope here: an account that never accepted terms is not asked to on a later sign-in."""
     seed_member(email="ada@example.com")
@@ -1932,7 +1932,7 @@ def test_an_account_this_provider_already_signs_in_needs_no_terms(
     terms_published: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """An account somebody already holds is not a new one, so its sign-in asks for no acceptance."""
     seed_member(email="ada@example.com")
@@ -2044,7 +2044,7 @@ def test_a_code_with_no_authorize_behind_it_is_refused(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """The finding this table exists for: a leaked code, spent by whoever holds it.
 
@@ -2072,7 +2072,7 @@ def test_a_state_is_single_use(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="ada@example.com")
     stub_token_endpoint(monkeypatch)
@@ -2090,7 +2090,7 @@ def test_a_state_minted_for_one_provider_does_not_answer_the_other(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="ada@example.com")
     stub_token_endpoint(monkeypatch)
@@ -2109,7 +2109,7 @@ def test_the_exchange_sends_the_verifier_the_authorize_call_minted(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """PKCE end to end: the challenge on the consent URL answers to the verifier sent here."""
     seed_member(email="ada@example.com")
@@ -2134,7 +2134,7 @@ def test_the_exchange_checks_the_nonce_the_authorize_call_sent(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """The nonce on the consent URL survives the round trip through the pending-state row."""
     seed_member(email="ada@example.com")
@@ -2152,7 +2152,7 @@ def test_an_id_token_carrying_another_nonce_is_a_refused_sign_in(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """A token response that does not answer this request is the caller's failure, not the provider's.
 
@@ -2179,7 +2179,7 @@ def test_a_google_state_minted_without_a_nonce_asks_for_a_fresh_sign_in(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """A sign-in in flight across the upgrade is refused as a stale state, before the code is spent."""
     seed_member(email="ada@example.com")
@@ -2199,7 +2199,7 @@ def test_a_refused_exchange_leaves_the_state_spendable_for_the_retry(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """The claim is staged on the request's transaction, so a rollback restores it.
 
@@ -2243,7 +2243,7 @@ def test_a_callback_from_a_browser_that_did_not_start_the_flow_is_refused(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """The reviewer's vector: the redirect URL, code and state both, read out of a log.
 
@@ -2277,7 +2277,7 @@ def test_two_tabs_in_one_browser_both_finish(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """The browser holds a token per live flow, under a name the state that flow sends derives.
 
@@ -2300,7 +2300,7 @@ def test_two_tabs_that_start_together_both_finish(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """Neither authorize response has landed when the other request is sent."""
     seed_member(email="ada@example.com")
@@ -2321,7 +2321,7 @@ def test_a_browser_that_starts_one_flow_too_many_loses_its_oldest(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """The cookies a browser keeps adding need a bound, and the oldest flow is the one to drop."""
     seed_member(email="ada@example.com")
@@ -2341,7 +2341,7 @@ def test_a_state_the_cookie_does_not_name_is_left_to_the_library_to_refuse(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """Nothing here refuses first: the state travels to apron-auth with no token and it decides.
 
@@ -2374,7 +2374,7 @@ def test_a_finished_sign_in_takes_its_own_flow_out_of_the_browser(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """A redeemed flow's token can buy nothing, so the browser stops holding it."""
     seed_member(email="ada@example.com")
@@ -2445,7 +2445,7 @@ def test_the_refusal_does_not_say_which_way_the_state_was_wrong(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     # Never minted and already spent answer identically: telling them apart
     # tells an attacker their guess was in the right shape.

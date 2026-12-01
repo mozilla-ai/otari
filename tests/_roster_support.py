@@ -17,6 +17,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import Protocol
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, select
@@ -35,6 +36,16 @@ class SeededMember:
 
     user_id: uuid.UUID
     organization_member_id: uuid.UUID
+
+
+class SeedMember(Protocol):
+    """What a member-seeding fixture hands the test that asks for one.
+
+    Named so a call site is checked against the keyword-only signature, which
+    ``Callable[..., SeededMember]`` erases.
+    """
+
+    def __call__(self, *, email: str, role: OrganizationMemberRole = "member") -> SeededMember: ...
 
 
 def write_member_rows(

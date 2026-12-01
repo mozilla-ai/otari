@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail, token_in
-from _roster_support import SeededMember
+from _roster_support import SeedMember
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
@@ -90,7 +90,7 @@ def _session_count(session_factory: Callable[[], Session], user_id: uuid.UUID) -
 
 def _signed_up_and_verified(
     client: TestClient,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
     mail: RecordingTransport,
     *,
     email: str,
@@ -200,7 +200,7 @@ def test_a_blocked_account_cannot_sign_in_until_it_is_unblocked(
     master_key_header: dict[str, str],
     mail: None,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     _signed_up_and_verified(client, seed_member, recorded_mail, email="ada@example.com")
     entry = _block(client, master_key_header, "ada@example.com")
@@ -260,7 +260,7 @@ def test_signup_resend_and_reset_send_nothing_to_a_blocked_address(
     master_key_header: dict[str, str],
     mail: None,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="ada@spam.example")
     _block(client, master_key_header, "spam.example")
@@ -325,7 +325,7 @@ def test_a_verification_link_mailed_before_the_block_verifies_nothing(
     master_key_header: dict[str, str],
     mail: None,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="ada@spam.example")
     signed_up, signup_mail = recorded_mail.sent_during(
@@ -341,7 +341,7 @@ def test_a_verification_link_mailed_before_the_block_verifies_nothing(
 
 
 def test_an_operator_cannot_send_a_blocked_account_a_password_link(
-    client: TestClient, master_key_header: dict[str, str], seed_member: Callable[..., SeededMember]
+    client: TestClient, master_key_header: dict[str, str], seed_member: SeedMember
 ) -> None:
     blocked = seed_member(email="ada@spam.example")
     _block(client, master_key_header, "spam.example")

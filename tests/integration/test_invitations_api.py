@@ -10,7 +10,6 @@ second identity, and what is here is the route wiring.
 """
 
 import uuid
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -21,7 +20,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail
-from _roster_support import SeededMember
+from _roster_support import SeedMember
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.tenancy import Invitation, Organization, OrganizationMember, User
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
@@ -455,7 +454,7 @@ def test_a_link_from_another_organization_cannot_claim_an_address_already_on_a_r
     client: TestClient,
     master_key_header: dict[str, str],
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """Any session can create an organization and invite any address, so its link must not claim one.
 
@@ -664,7 +663,7 @@ def test_inviting_an_address_with_a_live_membership_conflicts(
 def test_inviting_an_address_who_is_already_an_active_member_conflicts(
     client: TestClient,
     master_key_header: dict[str, str],
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="iris@example.com")
 
@@ -1113,7 +1112,7 @@ def test_a_revoked_invitation_elsewhere_does_not_stop_a_link_setting_a_first_pas
 
 
 def test_a_refused_first_password_names_the_way_in_this_deployment_offers(
-    client: TestClient, master_key_header: dict[str, str], seed_member: Callable[..., SeededMember]
+    client: TestClient, master_key_header: dict[str, str], seed_member: SeedMember
 ) -> None:
     seed_member(email="kay@example.com")
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Mallory"}, headers=master_key_header)
@@ -1134,7 +1133,7 @@ def test_a_refused_first_password_offers_the_provider_and_the_reset_this_deploym
     master_key_header: dict[str, str],
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="kay@example.com")
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Mallory"}, headers=master_key_header)
@@ -1206,7 +1205,7 @@ def test_a_deactivated_account_cannot_be_invited(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session: Session,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     seed_member(email="dee@example.com")
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Second"}, headers=master_key_header)

@@ -14,10 +14,11 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx2 import Response
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
-from _roster_support import SeededMember
+from _roster_support import SeedMember
 from gateway.core.config import API_ROOT
 from gateway.models.platform import RuntimeSetting
 from gateway.models.tenancy import (
@@ -102,7 +103,7 @@ def _invite(
     *,
     email: str,
     workspace_assignments: list[dict[str, Any]] | None = None,
-) -> Any:
+) -> Response:
     """Issue an invitation, and answer with the response rather than its body.
 
     Several callers here assert a refusal, so the status is what they read.
@@ -683,7 +684,7 @@ def test_the_last_workspace_cannot_be_deleted(client: TestClient, master_key_hea
 def test_a_member_cannot_be_parked_in_a_status_by_patch(
     client: TestClient,
     master_key_header: dict[str, str],
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """``invited`` is a real stored status, but ``PATCH`` is not how it is produced.
 
@@ -706,7 +707,7 @@ def test_a_member_cannot_be_parked_in_a_status_by_patch(
 def test_a_null_role_or_status_leaves_the_membership_alone(
     client: TestClient,
     master_key_header: dict[str, str],
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     """Both columns are NOT NULL, and the generated client types both as nullable.
 

@@ -35,7 +35,7 @@ if str(SRC) not in sys.path:
 if "gateway" in sys.modules:
     del sys.modules["gateway"]
 
-from _roster_support import SeededMember, operator_organization_id, write_member_rows
+from _roster_support import SeededMember, SeedMember, operator_organization_id, write_member_rows
 from gateway.api.deps import (
     build_hosted_provider_service,
     build_unavailable_model_reporter,
@@ -738,9 +738,7 @@ def live_server(test_config: GatewayConfig, api_key_obj: dict[str, Any]) -> Gene
 
 
 @pytest.fixture
-def seed_member(
-    db_session: Session, client: TestClient, master_key_header: dict[str, str]
-) -> Callable[..., SeededMember]:
+def seed_member(db_session: Session, client: TestClient, master_key_header: dict[str, str]) -> SeedMember:
     """Put a member at an address into the operator's organization, writing the rows directly.
 
     Yields a function taking the address and the role, for a test that needs a
@@ -759,9 +757,7 @@ def seed_member(
 
 
 @pytest.fixture
-def signed_in_member(
-    db_session: Session, client: TestClient, seed_member: Callable[..., SeededMember]
-) -> Callable[..., TenancyUser]:
+def signed_in_member(db_session: Session, client: TestClient, seed_member: SeedMember) -> Callable[..., TenancyUser]:
     """Seed a member and sign the client in as them, returning the identity it signed in as.
 
     Yields a function taking the address and the role, for a test that acts as

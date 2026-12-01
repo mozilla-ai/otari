@@ -11,13 +11,12 @@ covers it instead, against SQLite.
 """
 
 import re
-from collections.abc import Callable
 
 import pytest
 from fastapi.testclient import TestClient
 
 from _mail_support import RecordingTransport, configure_mail, token_in
-from _roster_support import SeededMember
+from _roster_support import SeedMember
 from gateway.core.config import API_ROOT, GatewayConfig
 
 PASSWORD = "a-real-password"  # pragma: allowlist secret
@@ -28,7 +27,7 @@ _TOKEN_IN_LINK = re.compile(r"token=([\w-]+)")
 
 def _claimed_and_verified(
     client: TestClient,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
     mail: RecordingTransport,
     *,
     email: str,
@@ -46,7 +45,7 @@ def test_reset_request_then_confirm_then_sign_in(
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
     recorded_mail: RecordingTransport,
-    seed_member: Callable[..., SeededMember],
+    seed_member: SeedMember,
 ) -> None:
     configure_mail(monkeypatch, test_config)
     monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
