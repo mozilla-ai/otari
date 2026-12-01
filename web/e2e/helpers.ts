@@ -74,11 +74,12 @@ export async function login(page: Page): Promise<void> {
  * Cross from the workspace rail onto the organization one.
  *
  * The two sidebars never render together, so a spec about an organization
- * destination has to enter that context first; the footer entry is the only way
- * in, matching the navigation prototype.
+ * destination has to enter that context first; the account menu's Organization
+ * settings row is the only way in.
  */
 export async function openOrganization(page: Page): Promise<void> {
-  await page.getByRole("link", { name: "Organization", exact: true }).click()
+  const menu = await openAccountMenu(page)
+  await menu.getByRole("link", { name: "Organization settings" }).click()
   await expect(
     nav(page).getByRole("link", { name: "Members & roles" }),
   ).toBeVisible()

@@ -3322,10 +3322,6 @@ body {
 }
 @media (min-width: 48rem) {
   [data-rail="expanded"] {
-    --rail-width: 16.5rem;
-  }
-  /* The dense sidebar, which is narrower (`nav/sidebarDensity.ts`). */
-  [data-rail="dense"] {
     --rail-width: 15rem;
   }
   [data-rail="collapsed"] {

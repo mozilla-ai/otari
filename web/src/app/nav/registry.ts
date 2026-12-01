@@ -46,7 +46,7 @@ import type {
  * and `/members`, the workspace roster, which opens from People.
  *
  * Each thing exists once: Billing, Providers and Email domains are
- * organization pages, reached from the footer's Organization row.
+ * organization pages, reached from the account menu's Organization settings row.
  *
  * Each entry declares its own gating, and the two axes are independent:
  * `surface` (does this deployment host it) and `capability` (is it entitled).
@@ -114,7 +114,7 @@ const BASE_NAV_SECTIONS = [
  * The organization context: what belongs to the tenant rather than to one
  * workspace inside it.
  *
- * Reached from the sidebar footer and left by the "Back to" link at its top,
+ * Reached from the account menu and left by the "Back to" link at its top,
  * so the two contexts never render together. Gated on the caller managing the
  * organization, which today is always true: there is one session, the local
  * operator, and it owns the organization the gateway provisioned for itself.

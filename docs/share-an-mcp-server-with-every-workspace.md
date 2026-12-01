@@ -14,7 +14,7 @@ Only the organization's owners and admins add and change these servers.
 
 ## Add a server for the whole organization
 
-1. Go to **Organization** → **MCP servers**.
+1. Open the account menu and choose **Organization settings** → **MCP servers**.
 2. Click **Add server**.
 3. Fill in the server as you would for a workspace: its name, URL, sign-in mode,
    token or OAuth client, purpose hint, allowed tools, availability and default

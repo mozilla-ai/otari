@@ -1,6 +1,12 @@
 import { expect, test } from "@playwright/test"
 
-import { dismissComboBoxInDialog, login, nav, openRow } from "../helpers"
+import {
+  dismissComboBoxInDialog,
+  login,
+  nav,
+  openOrganization,
+  openRow,
+} from "../helpers"
 import { docScreenshot } from "./fixtures"
 
 // The guide's provider key and API key steps are the dialogs the
@@ -9,7 +15,7 @@ import { docScreenshot } from "./fixtures"
 test("create a fallback policy", async ({ page }) => {
   await login(page)
 
-  await page.getByRole("link", { name: "Organization", exact: true }).click()
+  await openOrganization(page)
   await nav(page).getByRole("button", { name: "Providers" }).click()
   await nav(page).getByRole("link", { name: "Inference" }).click()
   await page.getByRole("button", { name: "Add provider key" }).click()

@@ -4,7 +4,7 @@ Organization **Admins and Owners** can invite other members to collaborate and c
 
 ## Invite a member
 
-1. Go to **Organization** → **Members & roles**.
+1. Open the account menu and choose **Organization settings** → **Members & roles**.
 2. Click **Invite member**.
 3. Enter one or more **Email addresses** separated by commas or new lines.
 4. Select the **Role** you want to assign: Owner, Admin, Member, or Viewer.

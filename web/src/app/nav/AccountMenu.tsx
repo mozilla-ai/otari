@@ -5,7 +5,6 @@ import { useState } from "react"
 import type { IconType } from "react-icons"
 import { FaDiscord } from "react-icons/fa"
 import {
-  FiAlignJustify,
   FiBookOpen,
   FiChevronDown,
   FiChevronRight,
@@ -17,6 +16,7 @@ import {
   FiSettings,
   FiShield,
   FiSun,
+  FiUser,
 } from "react-icons/fi"
 
 import {
@@ -25,7 +25,6 @@ import {
 } from "@/app/nav/overlayAccountBadge"
 import { AccountMenuRows } from "@/app/nav/overlayAccountMenuRows"
 import { PLAYGROUND_NAV_ITEM } from "@/app/nav/registry"
-import { useDenseSidebarPreference } from "@/app/nav/sidebarDensity"
 import { useNavVisibility } from "@/app/nav/useNavVisibility"
 import type { OrganizationContext } from "@/client"
 import { useAuth } from "@/features/auth/AuthContext"
@@ -58,9 +57,9 @@ import {
 // settings surface it will become is coming, and a menu that silently lacks it
 // reads as a menu that never will.
 
-// 36px rows at 13.5px, which is the menu's own scale: a step down from the
-// rail's 44px/14px, because a menu row is read once on the way to a decision
-// rather than scanned as a standing list.
+// 36px rows at 13.5px, which is the menu's own scale rather than the rail's,
+// because a menu row is read once on the way to a decision rather than scanned
+// as a standing list.
 //
 // That 36px is a desk figure. This menu also renders inside the mobile drawer,
 // where these rows are tapped, so below `md` they take the 44px touch floor and
@@ -264,43 +263,23 @@ function AppearanceControl() {
   )
 }
 
-/**
- * The dense sidebar, on or off: a comparison switch for the rail's 32px rows
- * (`nav/sidebarDensity.ts`). A desk setting on the expanded rail: a phone's menu
- * and the collapsed rail keep their own sizes, so neither offers it.
- */
-function DenseSidebarControl() {
-  const [isOn, setOn] = useDenseSidebarPreference()
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={isOn}
-      aria-label="Dense sidebar"
-      onClick={() => setOn(!isOn)}
-      className={`${MENU_ROW} ${MENU_ROW_RESTING} max-md:hidden`}
-    >
-      <FiAlignJustify aria-hidden="true" className={MENU_ICON_CLASS} />
-      <span className="min-w-0 flex-1 truncate">Dense sidebar</span>
-      <span className="w-11 shrink-0 text-right text-shell-secondary font-normal text-muted">
-        {isOn ? "On" : "Off"}
-      </span>
-      <span aria-hidden="true" className="-ml-0.5 size-4 shrink-0" />
-    </button>
-  )
-}
-
 export function AccountMenu({
   isCollapsed,
-  isDense = false,
   deploymentLanding,
+  organizationLanding,
   triggerRef,
   onOpenDeploymentLevel,
+  onOpenOrganizationLevel,
+  onOrganizationNavigate,
   onOpenFeedback,
 }: {
   isCollapsed: boolean
-  /** The dense sidebar's smaller account name. */
-  isDense?: boolean
+  /**
+   * Where the Organization settings row goes, or nothing when the caller does
+   * not manage the organization. Resolved by the shell, which owns the memory
+   * of where each rail was left.
+   */
+  organizationLanding?: LinkProps["to"]
   /**
    * Where the Deployment row goes, or nothing when that rail has no rows for
    * this caller. Resolved by the shell rather than here, because it is the
@@ -314,6 +293,10 @@ export function AccountMenu({
    * opens it as a level inside the drawer, and this popover has closed by then.
    */
   onOpenDeploymentLevel?: () => void
+  /** The same, for the Organization settings row. */
+  onOpenOrganizationLevel?: () => void
+  /** Called when the Organization settings row navigates, to record the move. */
+  onOrganizationNavigate?: () => void
   /**
    * Below `md`, opens the Contact dialog, which the shell mounts outside this
    * popover. From `md` up the top bar carries it beside Docs.
@@ -353,7 +336,6 @@ export function AccountMenu({
         className={navRowClass({
           isCollapsed,
           isBand: true,
-          isDense,
           expandedJustify: "start",
         })}
       >
@@ -381,16 +363,52 @@ export function AccountMenu({
         >
           <MenuLink
             label="Account settings"
-            icon={FiSettings}
+            icon={FiUser}
             to="/account"
             onNavigate={() => setOpen(false)}
           />
+          {/* Below `md` this opens the organization rail as a level inside the
+              drawer rather than navigating, for the reason the Deployment row
+              below does. */}
+          {organizationLanding ? (
+            onOpenOrganizationLevel ? (
+              <MenuItem
+                label="Organization settings"
+                icon={FiSettings}
+                trailingIcon={
+                  <FiChevronRight
+                    aria-hidden="true"
+                    className={MENU_ICON_CLASS}
+                  />
+                }
+                onPress={() => {
+                  setOpen(false)
+                  onOpenOrganizationLevel()
+                }}
+              />
+            ) : (
+              <MenuLink
+                label="Organization settings"
+                icon={FiSettings}
+                to={organizationLanding}
+                onNavigate={() => {
+                  setOpen(false)
+                  onOrganizationNavigate?.()
+                }}
+                trailing={
+                  <FiChevronRight
+                    aria-hidden="true"
+                    className={MENU_ICON_CLASS}
+                  />
+                }
+              />
+            )
+          ) : null}
           {/* Whatever an edition adds under the account itself, before the
               appearance row: it belongs with who is signed in, not with how
               the page looks. */}
           <AccountMenuRows closeMenu={() => setOpen(false)} />
           <AppearanceControl />
-          {isCollapsed ? null : <DenseSidebarControl />}
           {/* The deployment's own pages, which used to sit in the organization
               rail's General section. They are the deployment talking about
               itself rather than the tenant, and that rail is where a tenant
@@ -407,7 +425,7 @@ export function AccountMenu({
               404s), so a caller can be refused both, and a label over nothing
               names a group that is not there. */}
           {/* One row, not the pages themselves: it changes which rail the
-              shell is showing, the way the Organization row in the footer does.
+              shell is showing, the way the Organization settings row does.
               The pages behind it are the deployment's own (the running process,
               and every account across the organizations on it), which is why
               they are a context rather than a section inside a tenant's rail.

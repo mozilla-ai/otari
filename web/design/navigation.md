@@ -98,11 +98,13 @@ transparent when unselected, so a selection adds no width and nothing shifts.
 | Selected | `surface-subtle` plus a 2px `border-foreground`. The one 2px rule in the product |
 | Ancestor | Full ink, no fill: the open parent of the selected child |
 
-Every row is `min-h-11` (44px) rather than vertical padding, so a two-line label
-grows the row instead of breaking the touch floor.
+Every row is `min-h-8` (32px) with a pointer and `min-h-11` (44px) on touch, set
+as a minimum rather than as vertical padding, so a two-line label grows the row
+instead of breaking the touch floor. Labels are 13px (`text-shell-label`) and the
+glyph sits 8px from its label.
 
-Expanded rail is `16.5rem`, collapsed is `4.5rem` with icons centered in a 44px row
-and labels in a tooltip. The states are the same values; only the label goes.
+Expanded rail is `15rem`, collapsed is `4.5rem` with icons centered in the same
+row and labels in a tooltip. The states are the same values; only the label goes.
 
 Never hand-write a nav row. `rowStyles.ts` owns the classes and
 `rowStyles.test.ts` asserts them; a page adds a route to the registry instead.
@@ -112,10 +114,18 @@ page too. A destination with no row of its own selects the row that stands for
 it: the workspace's guardrails select Rules, the workspace roster People
 (`railPathForPath`).
 
-The workspace rail opens with its one action, **Create API key**, a primary
+The workspace rail opens with its one action, **Create API key**, a 32px primary
 button above the rows for anyone who may create a key; collapsed, it is a "+"
 named by a tooltip. Its foot carries the team budget for an organization owner
 or admin once a limit exists: spent, of how much, and a meter.
+
+The rail ends in the account band and holds no other footer row. The account
+menu above it carries **Account settings** (a person) and, for anyone who manages
+the organization, **Organization settings** (a gear) directly under it. On the
+desk the second goes to the last organization page visited and swaps the rail; in
+the phone drawer it opens the organization rail as a level inside the drawer, and
+Back returns focus to the account control. Both rows stay reachable with the rail
+collapsed, because the control that opens the menu does.
 
 ## Section headings in the rail
 

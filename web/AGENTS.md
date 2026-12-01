@@ -247,12 +247,13 @@ pnpm --dir web run build
 ```
 
 **`nav[aria-label="Sidebar"]` is not the whole rail.** The scope band above it
-(the workspace switcher, the back row) and the footer below it (the Organization
-switch, the account control) are siblings of the landmark inside the `<aside>`,
-not children of it. A query scoped to the landmark misses them while they sit
-visibly in the rail, and the failure reads as the element not rendering rather
-than as the query looking in the wrong place. Query the page for anything in the
-band or the footer.
+(the workspace switcher, the back row) and the account band below it are
+siblings of the landmark inside the `<aside>`, not children of it. A query
+scoped to the landmark misses them while they sit visibly in the rail, and the
+failure reads as the element not rendering rather than as the query looking in
+the wrong place. Query the page for anything in either band. The account menu is
+a popover, and while it is open it hides the rest of the page from the
+accessibility tree, so read the rail before opening it.
 
 **After resolving a conflict, go looking by name for every fix that landed in
 that file since the merge base.** A conflict resolution reverts a review fix more

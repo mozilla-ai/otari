@@ -3,16 +3,17 @@
  *
  * Every row in either rail goes through `navRowClass`: the leaves, a group's
  * expand trigger, the "Back to" link at the head of the organization rail, the
- * Organization row in the footer, and the collapsed icon buttons. Keeping them
+ * account control, and the collapsed icon buttons. Keeping them
  * in one module is what stops the rail drifting a row at a time, and it mirrors
  * `otari-ai/frontend/src/app/navigationRowStyles.ts` so the two shells stay
  * recognizably the same file at M5.
  *
  * Three decisions worth knowing before editing:
  *
- * **44px is the floor, everywhere.** `min-h-11` rather than vertical padding, so
- * a row with a longer label that wraps grows instead of squashing, and so a row
- * is a comfortable touch target on the mobile drawer without a second rule.
+ * **32px with a pointer, 44px on touch.** `min-h-8` and `pointer-coarse:min-h-11`
+ * rather than vertical padding, so a row with a longer label that wraps grows
+ * instead of squashing, and a row stays a comfortable touch target on the mobile
+ * drawer.
  *
  * **Hover and selection are steps off the rail.** Every
  * state is one or two steps along the neutral ramp from whatever the rail is.
@@ -50,8 +51,8 @@
  * losing "is the row under my pointer the page I am on" costs more than losing
  * a hover response on a row that does nothing when clicked.
  *
- * **A nested child is indented with padding, not a narrower box.** `3.125rem`
- * clears the parent's icon lane (0.75rem padding + 1rem icon + 0.75rem gap) and
+ * **A nested child is indented with padding, not a narrower box.** `2.875rem`
+ * clears the parent's icon lane (0.75rem padding + 1rem icon + 0.5rem gap) and
  * adds 0.625rem on top, which is what tells the eye the row is one level down,
  * and the row's fill still spans the rail. This is the one measurement where
  * `otari-ai/frontend`'s rail and the Paper design disagree: the design draws the
@@ -114,22 +115,22 @@ const ROW_FOCUS =
  *
  * Deliberately no `w-full` and no `cursor-pointer`; a call site adds the width
  * where its row needs it, and the cursor is the case below. Nearly every element
- * this dresses already resolves to `pointer` on its own: the leaves and the footer's desktop rows are `Link`s, so the
- * `<a href>` takes it from the user agent, and the expand triggers and the
- * account control carry HeroUI's `.disclosure__trigger` or `.button`, which set
- * `cursor: var(--cursor-interactive)`. The exceptions are the mobile drawer's
- * two bare `<button>`s, the row that opens the organization submenu and the row
- * that leaves it again, where the user agent gives a plain button the default
- * arrow; both add the utility themselves. It stays out of the base because here
- * it would also outrank `status-disabled`'s `--cursor-disabled` on the account
- * control, so a disabled row would promise a click.
+ * this dresses already resolves to `pointer` on its own: the leaves are `Link`s,
+ * so the `<a href>` takes it from the user agent, and the expand triggers and
+ * the account control carry HeroUI's `.disclosure__trigger` or `.button`, which
+ * set `cursor: var(--cursor-interactive)`. The exception is the mobile drawer's
+ * bare `<button>` that leaves a submenu level, where the user agent gives a
+ * plain button the default arrow; it adds the utility itself. It stays out of
+ * the base because here it would also outrank `status-disabled`'s
+ * `--cursor-disabled` on the account control, so a disabled row would promise a
+ * click.
  */
 // The 2px selection edge is reserved on every row here, and *colored* by the
 // two state constants below: `border-transparent` on a resting row,
 // `border-foreground` on the selected one. Reserving the width is what keeps
 // the indent honest: a selected state that added `border-l-2` and subtracted
 // 2px of left padding to compensate would collide with a nested row's own
-// `pl-[3.125rem]` and drop a selected child back into its parent's lane. A
+// `pl-[2.875rem]` and drop a selected child back into its parent's lane. A
 // border every row already carries cannot move anything.
 //
 // The color cannot live here alongside the width, and the trap is invisible in
@@ -143,15 +144,7 @@ const ROW_FOCUS =
 // the reason the border color above is: a row in a chrome band pads by 24px and
 // a collapsed one by nothing, and three padding utilities on one row would leave
 // which of them wins to Tailwind's emitted order.
-const ROW_BASE = `flex min-h-11 items-center gap-3 rounded-lg border-l-2 font-sans text-sm font-medium leading-[1.375rem] ${NAV_TRANSITION} ${ROW_FOCUS}`
-
-/**
- * The dense sidebar's row (see `sidebarDensity.ts`): 32px with a mouse or
- * trackpad and still 44px on touch, a 13px label from the type scale's rail-row
- * role, and 8px between the glyph and the label. A comparison mode; the default
- * above is unchanged.
- */
-const ROW_BASE_DENSE = `flex min-h-8 pointer-coarse:min-h-11 items-center gap-2 rounded-lg border-l-2 font-sans text-shell-label font-medium ${NAV_TRANSITION} ${ROW_FOCUS}`
+const ROW_BASE = `flex min-h-8 pointer-coarse:min-h-11 items-center gap-2 rounded-lg border-l-2 font-sans text-shell-label font-medium ${NAV_TRANSITION} ${ROW_FOCUS}`
 
 /**
  * `data-pressed` alongside `active` because a rail row is three different
@@ -223,7 +216,7 @@ const ROW_ANCESTOR = `border-transparent text-foreground hover:bg-surface-alt ${
  * without any label moving.
  *
  * `w-full!` because HeroUI's `Button` variant sets a width of its own, and
- * `h-full` because a row's 44px floor is shorter than a band's 56px.
+ * `h-full` because a row's 32px height is shorter than a band's 56px.
  */
 export function navBandRowClass({
   isCollapsed = false,
@@ -240,7 +233,6 @@ export function navRowClass({
   isCollapsed = false,
   isNested = false,
   isBand = false,
-  isDense = false,
   expandedJustify,
 }: {
   isActive?: boolean
@@ -250,8 +242,6 @@ export function navRowClass({
   isNested?: boolean
   /** This row is the whole of a chrome band rather than one row in a list. */
   isBand?: boolean
-  /** The dense sidebar's row: see `sidebarDensity.ts`. */
-  isDense?: boolean
   /**
    * How the row's contents sit along its main axis while the rail is expanded.
    * Collapsed rows are always centered, so the icon column holds whether or not
@@ -268,11 +258,10 @@ export function navRowClass({
   expandedJustify?: "start"
 } = {}): string {
   return [
-    isDense ? ROW_BASE_DENSE : ROW_BASE,
+    ROW_BASE,
     isActive ? ROW_SELECTED : isAncestor ? ROW_ANCESTOR : ROW_RESTING,
-    // 0.75rem of padding, the 1rem glyph, the gap and 0.625rem on top: the gap
-    // is 8px when dense, so the indent follows it.
-    isNested ? (isDense ? "pl-[2.875rem]" : "pl-[3.125rem]") : "",
+    // 0.75rem of padding, the 1rem glyph, the 0.5rem gap and 0.625rem on top.
+    isNested ? "pl-[2.875rem]" : "",
     isCollapsed
       ? "min-w-11 justify-center"
       : expandedJustify === "start"

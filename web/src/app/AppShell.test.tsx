@@ -82,6 +82,23 @@ function mockMatchMedia(matches: boolean, options: { legacy?: boolean } = {}) {
   return { mql, listeners }
 }
 
+// Organization is a row of the account menu, which is where the rail's footer
+// used to hold it. On the desk it is a link; in the drawer it opens the
+// organization rail as a level, so it is a button there.
+async function enterOrganization(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: /^Account:/ }))
+  await user.click(
+    await screen.findByRole("link", { name: "Organization settings" }),
+  )
+}
+
+async function openOrganizationLevel(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: /^Account:/ }))
+  await user.click(
+    await screen.findByRole("button", { name: "Organization settings" }),
+  )
+}
+
 // AppShell is the root route's component in the real tree, so it renders its
 // page through an <Outlet>. Here it is the component under test and the pages
 // are the router's children, which is what makes clicking a nav link swap them.
@@ -368,7 +385,7 @@ describe("AppShell responsive layout", () => {
       "page",
     )
 
-    await user.click(await screen.findByRole("link", { name: "Organization" }))
+    await enterOrganization(user)
     await user.click(await screen.findByRole("button", { name: "Providers" }))
     const inference = await screen.findByRole("link", { name: "Inference" })
     expect(inference).not.toHaveAttribute("aria-current")
@@ -395,7 +412,7 @@ describe("AppShell responsive layout", () => {
     // Desktop keeps the in-flow rail rather than an overlay, and it is one
     // width: no inline style, because nothing drags it any more.
     expect(aside?.className).not.toContain("absolute")
-    expect(aside?.className).toContain("w-[16.5rem]")
+    expect(aside?.className).toContain("w-[15rem]")
     expect(aside?.getAttribute("style")).toBeNull()
     expect(
       screen.queryByRole("separator", { name: "Resize sidebar" }),
@@ -417,9 +434,7 @@ describe("AppShell responsive layout", () => {
     const { container } = await renderShell()
 
     await user.click(screen.getByRole("button", { name: "Open navigation" }))
-    await user.click(
-      await screen.findByRole("button", { name: "Organization" }),
-    )
+    await openOrganizationLevel(user)
     expect(
       await screen.findByRole("link", { name: "Members & roles" }),
     ).toBeInTheDocument()
@@ -630,6 +645,7 @@ describe("AppShell for a caller with no organization", () => {
 
   it("draws the index alone, with no way into an organization rail", async () => {
     mockMatchMedia(false)
+    const user = userEvent.setup()
     await renderShell(bootstrap(), { noOrganization: true })
 
     const sidebar = await screen.findByRole("navigation", { name: "Sidebar" })
@@ -639,7 +655,11 @@ describe("AppShell for a caller with no organization", () => {
     // A 404 is no organization, not an unavailable context, which would fail
     // open onto the operator rows and the organization rail.
     expect(within(sidebar).getAllByRole("link")).toHaveLength(1)
-    expect(screen.queryByRole("link", { name: "Organization" })).toBeNull()
+    await user.click(screen.getByRole("button", { name: /^Account:/ }))
+    await screen.findByRole("link", { name: "Account settings" })
+    expect(
+      screen.queryByRole("link", { name: "Organization settings" }),
+    ).toBeNull()
     // There is no workspace to mint a key in, and the server would refuse it.
     expect(screen.queryByRole("button", { name: "Create API key" })).toBeNull()
   })
@@ -688,36 +708,36 @@ describe("the invitations page in the chrome", () => {
 })
 
 describe("the rail's closing rules", () => {
-  // The footer block and the closing band each draw a rule. Between them sits
-  // one row, the way onto the organization rail, and on that rail it is gated
-  // out: the two rules then land 4px apart and read as a single doubled
-  // hairline, which is what a reader reported. The band's rule is the
-  // unconditional one, mirroring the scope band at the head of the rail, so the
-  // footer's is the one that gives way.
-  const footerOf = (container: HTMLElement) =>
-    container.querySelector('[class*="-mx-3 flex flex-col gap-1 px-3 pt-1"]')
+  // The rail ends in the account band, which draws the one rule above it. A
+  // second rule from a block around it would land 4px from the band's and read
+  // as a single doubled hairline, which is what a reader reported.
+  const bandOf = () => {
+    const band = screen
+      .getByRole("button", { name: /^Account:/ })
+      .closest("div.border-t")
+    if (!band) throw new Error("the account control is in no band")
+    return band as HTMLElement
+  }
 
-  it("keeps the footer rule where a row sits below it", async () => {
+  it.each([
+    ["the workspace rail", "/"],
+    ["the organization rail", "/organization/members"],
+  ])("closes %s with the band's rule alone", async (_name, url) => {
     mockMatchMedia(false)
-    const { container } = await renderShell(bootstrap(), { url: "/" })
+    await renderShell(bootstrap(), { url })
 
+    await screen.findByRole("button", { name: /^Account:/ })
+    const band = bandOf()
+    expect(band).toHaveClass("border-t", "h-14")
+    // Nothing between the band and the rail's edge draws a rule of its own.
+    expect(band.parentElement).not.toHaveClass("border-t")
+    expect(band.parentElement?.lastElementChild).toBe(band)
+    expect(band.previousElementSibling?.className ?? "").not.toMatch(
+      /\bborder-b\b/,
+    )
     expect(
-      await screen.findByRole("link", { name: "Organization" }),
-    ).toBeInTheDocument()
-    expect(footerOf(container)).toHaveClass("border-t")
-  })
-
-  it("drops it on the organization rail, where that row is gone", async () => {
-    mockMatchMedia(false)
-    const { container } = await renderShell(bootstrap(), {
-      url: "/organization/members",
-    })
-
-    expect(
-      await screen.findByRole("link", { name: /^Back to/ }),
-    ).toBeInTheDocument()
-    expect(screen.queryByRole("link", { name: "Organization" })).toBeNull()
-    expect(footerOf(container)).not.toHaveClass("border-t")
+      screen.queryByRole("link", { name: /^Organization$/ }),
+    ).not.toBeInTheDocument()
   })
 })
 
@@ -1096,7 +1116,7 @@ describe("AppShell entitlement gating", () => {
     mockMatchMedia(false)
     // Same prefix collision, seen from the panel: resolving the parent would
     // tell someone who followed a /organization/members link that
-    // "Organization" is not available here.
+    // "Org settings" is not available here.
     await renderShell(bootstrap({ surfaces: ["models"] }), {
       url: "/organization/members",
     })
@@ -1140,15 +1160,25 @@ describe("AppShell entitlement gating", () => {
 
   it("offers a way into the organization rail, and a way back out", async () => {
     mockMatchMedia(false)
+    const user = userEvent.setup()
     await renderShell()
 
-    // In: a footer entry, not a nav section.
-    const enter = await screen.findByRole("link", { name: "Organization" })
+    // In: a row of the account menu, not a nav section and not a footer row.
+    const sidebar = await screen.findByRole("navigation", { name: "Sidebar" })
+    expect(
+      within(sidebar).queryByRole("link", { name: /^Organization/ }),
+    ).toBeNull()
+    await user.click(await screen.findByRole("button", { name: /^Account:/ }))
+    const enter = await screen.findByRole("link", {
+      name: "Organization settings",
+    })
     expect(enter).toHaveAttribute("href", "/organization/members")
     // A link on the desk, where the rail it swaps to stays on screen to read.
-    // The drawer's submenu trigger is the mobile shape of this row and must not
+    // The drawer's level trigger is the mobile shape of this row and must not
     // turn up beside it.
-    expect(screen.queryByRole("button", { name: "Organization" })).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: "Organization settings" }),
+    ).toBeNull()
     // Out only exists on the other rail.
     expect(screen.queryByText(/^Back to /)).toBeNull()
   })
@@ -1159,9 +1189,7 @@ describe("AppShell entitlement gating", () => {
     await renderShell()
 
     await user.click(screen.getByRole("button", { name: "Open navigation" }))
-    await user.click(
-      await screen.findByRole("button", { name: "Organization" }),
-    )
+    await openOrganizationLevel(user)
 
     // The rail swapped, one level down inside the drawer: the organization's
     // destinations are all there to choose from, and the workspace's are not.
@@ -1176,8 +1204,8 @@ describe("AppShell entitlement gating", () => {
       screen.getByRole("button", { name: "Close navigation" }),
     ).toHaveAttribute("aria-expanded", "true")
     // Focus follows the level, onto the control that leaves it again: the row
-    // that opened it is gone, so without this a keyboard or AT cursor would be
-    // dropped to the top of the document.
+    // that opened it went with its popover, so without this a keyboard or AT
+    // cursor would be dropped to the top of the document.
     expect(screen.getByRole("button", { name: /^Back to / })).toHaveFocus()
   })
 
@@ -1187,9 +1215,7 @@ describe("AppShell entitlement gating", () => {
     await renderShell()
 
     await user.click(screen.getByRole("button", { name: "Open navigation" }))
-    await user.click(
-      await screen.findByRole("button", { name: "Organization" }),
-    )
+    await openOrganizationLevel(user)
     await user.click(
       await screen.findByRole("link", { name: "Members & roles" }),
     )
@@ -1212,9 +1238,7 @@ describe("AppShell entitlement gating", () => {
     await renderShell()
 
     await user.click(screen.getByRole("button", { name: "Open navigation" }))
-    await user.click(
-      await screen.findByRole("button", { name: "Organization" }),
-    )
+    await openOrganizationLevel(user)
     // A button, not the link the organization rail's own head is: the page
     // under the drawer never left the workspace, so there is nowhere to go.
     await user.click(screen.getByRole("button", { name: /^Back to / }))
@@ -1227,8 +1251,9 @@ describe("AppShell entitlement gating", () => {
     expect(
       screen.getByRole("button", { name: "Close navigation" }),
     ).toHaveAttribute("aria-expanded", "true")
-    // Focus comes back to the row that opened the level.
-    expect(screen.getByRole("button", { name: "Organization" })).toHaveFocus()
+    // Focus comes back to the account control that opened the menu the level
+    // was chosen from: the row itself closed with its popover.
+    expect(screen.getByRole("button", { name: /^Account:/ })).toHaveFocus()
   })
 
   it("unwinds one level at a time on Escape", async () => {
@@ -1237,9 +1262,7 @@ describe("AppShell entitlement gating", () => {
     await renderShell()
 
     await user.click(screen.getByRole("button", { name: "Open navigation" }))
-    await user.click(
-      await screen.findByRole("button", { name: "Organization" }),
-    )
+    await openOrganizationLevel(user)
 
     // The submenu first: taking the whole drawer would be the wrong amount of
     // dismissal when the row you were after is the level above.
@@ -1263,9 +1286,7 @@ describe("AppShell entitlement gating", () => {
     await renderShell()
 
     await user.click(screen.getByRole("button", { name: "Open navigation" }))
-    await user.click(
-      await screen.findByRole("button", { name: "Organization" }),
-    )
+    await openOrganizationLevel(user)
     await user.click(screen.getByRole("button", { name: "Close navigation" }))
     await user.click(screen.getByRole("button", { name: "Open navigation" }))
 
@@ -1323,8 +1344,7 @@ describe("AppShell entitlement gating", () => {
     await renderShell(bootstrap(), { url: "/organization/members" })
 
     // The organization rail has no switcher; it has the one link back to where
-    // the shell opened. ("Organization" is a destination *on* this rail, so its
-    // absence is not what distinguishes the two.)
+    // the shell opened.
     expect(await screen.findByText(/^Back to /)).toBeInTheDocument()
     expect(
       screen.queryByRole("button", { name: "Switch workspace" }),
@@ -1340,10 +1360,12 @@ describe("AppShell entitlement gating", () => {
       "otari.dashboard.lastOrganizationLocation",
       "/budgets",
     )
+    const user = userEvent.setup()
     await renderShell()
 
+    await user.click(await screen.findByRole("button", { name: /^Account:/ }))
     expect(
-      await screen.findByRole("link", { name: "Organization" }),
+      await screen.findByRole("link", { name: "Organization settings" }),
     ).toHaveAttribute("href", "/budgets")
   })
 
@@ -1351,10 +1373,12 @@ describe("AppShell entitlement gating", () => {
     mockMatchMedia(false)
     // The solo-operator path: nothing remembered, so the way in must still be one
     // click to somewhere useful rather than a dead control.
+    const user = userEvent.setup()
     await renderShell()
 
+    await user.click(await screen.findByRole("button", { name: /^Account:/ }))
     expect(
-      await screen.findByRole("link", { name: "Organization" }),
+      await screen.findByRole("link", { name: "Organization settings" }),
     ).toHaveAttribute("href", "/organization/members")
   })
 
@@ -1368,10 +1392,12 @@ describe("AppShell entitlement gating", () => {
       "otari.dashboard.lastOrganizationLocation",
       "/settings",
     )
+    const user = userEvent.setup()
     await renderShell(bootstrap({ surfaces: ["organizations", "budgets"] }))
 
+    await user.click(await screen.findByRole("button", { name: /^Account:/ }))
     expect(
-      await screen.findByRole("link", { name: "Organization" }),
+      await screen.findByRole("link", { name: "Organization settings" }),
     ).toHaveAttribute("href", "/organization/members")
   })
 
@@ -1485,29 +1511,39 @@ describe("AppShell entitlement gating", () => {
     expect(screen.queryByRole("link", { name: "Deployment" })).toBeNull()
   })
 
-  it("offers the Organization switch on the workspace rail and on neither other", async () => {
+  it("offers Organization settings from the account menu on every rail, and no row for it in the rail", async () => {
     mockMatchMedia(false)
-    // Stated as a rule about the workspace rail rather than as "not the
-    // organization one". Written as a negation, a third rail inherits the row by
-    // being merely not-the-organization, and the deployment rail would carry a
-    // way into a context it is a sibling of rather than a way out of itself.
-    // Queried on the whole shell, not inside the Sidebar landmark: the switch
-    // row sits in the rail's footer, below the nav rather than in it.
+    const user = userEvent.setup()
     const rail = () => screen.getByRole("navigation", { name: "Sidebar" })
+    // Read before the menu opens, which hides the rail from the accessibility
+    // tree while it is up.
+    const expectNoRailRow = () =>
+      expect(
+        within(rail()).queryByRole("link", { name: /^Organization/ }),
+      ).toBeNull()
+    const expectInMenu = async () => {
+      await user.click(await screen.findByRole("button", { name: /^Account:/ }))
+      expect(
+        await screen.findByRole("link", { name: "Organization settings" }),
+      ).toBeInTheDocument()
+    }
+
     await renderShell(bootstrap(), { url: "/" })
-    expect(
-      await screen.findByRole("link", { name: "Organization" }),
-    ).toBeInTheDocument()
+    await within(rail()).findByRole("link", { name: "Models" })
+    expectNoRailRow()
+    await expectInMenu()
 
     cleanup()
     await renderShell(bootstrap(), { url: "/settings", operator: true })
     await within(rail()).findByRole("link", { name: "Accounts" })
-    expect(screen.queryByRole("link", { name: "Organization" })).toBeNull()
+    expectNoRailRow()
+    await expectInMenu()
 
     cleanup()
     await renderShell(bootstrap(), { url: "/organization/members" })
     await within(rail()).findByRole("link", { name: "Members & roles" })
-    expect(screen.queryByRole("link", { name: "Organization" })).toBeNull()
+    expectNoRailRow()
+    await expectInMenu()
   })
 
   it("shows the deployment's own rail on its pages", async () => {
@@ -1626,7 +1662,7 @@ describe("AppShell entitlement gating", () => {
   it("marks one link as the current page on a nested route", async () => {
     mockMatchMedia(false)
     // TanStack's Link matches a prefix by default, so /organization/members
-    // left `aria-current` on "Organization" too. The className was already
+    // left `aria-current` on "Org settings" too. The className was already
     // driven from the registry; this is the half a screen reader reads.
     await renderShell(bootstrap(), { url: "/organization/members" })
 
@@ -1720,7 +1756,7 @@ describe("the telemetry the sidebar records", () => {
     })
   })
 
-  it("records entering the organization rail from the footer row", async () => {
+  it("records entering the organization rail from the account menu", async () => {
     // The row that crosses into the other rail does not go through
     // `NavRowLink`, so tracking the rows alone left every entry to and exit
     // from that rail unrecorded while every row inside it was recorded.
@@ -1728,9 +1764,9 @@ describe("the telemetry the sidebar records", () => {
     const user = userEvent.setup()
     await renderShell()
 
-    // `findByRole`, as the sibling test above does: this row appears only once
-    // the organization context resolves, since it gates on the caller's role.
-    await user.click(await screen.findByRole("link", { name: "Organization" }))
+    // This row appears only once the organization context resolves, since it
+    // gates on the caller's role.
+    await enterOrganization(user)
 
     expect(recordEvent).toHaveBeenCalledWith(TELEMETRY_EVENTS.TAB_CHANGED, {
       tab_name: "members",
@@ -1794,42 +1830,60 @@ describe("the workspace rail, per role", () => {
   })
 
   for (const role of ["owner", "admin"] as const) {
-    it(`gives an ${role} the rail and the Organization row`, async () => {
+    it(`gives an ${role} the rail and Organization settings`, async () => {
       mockMatchMedia(false)
+      const user = userEvent.setup()
       await renderShell(bootstrap(), asRole(role))
+      await screen.findByRole("link", { name: "API keys" })
+      expect(railLinks()).toEqual(WORKSPACE_RAIL)
+      await user.click(await screen.findByRole("button", { name: /^Account:/ }))
       const organization = await screen.findByRole("link", {
-        name: "Organization",
+        name: "Organization settings",
       })
       expect(organization).toHaveAttribute("href", "/organization/members")
-      expect(railLinks()).toEqual(WORKSPACE_RAIL)
     })
   }
 
   for (const role of ["member", "viewer"] as const) {
-    it(`gives a ${role} the same rail without the Organization row`, async () => {
+    it(`gives a ${role} the same rail without Organization settings`, async () => {
       mockMatchMedia(false)
+      const user = userEvent.setup()
       await renderShell(bootstrap(), asRole(role))
       await screen.findByRole("link", { name: "API keys" })
       expect(railLinks()).toEqual(WORKSPACE_RAIL)
-      expect(screen.queryByRole("link", { name: "Organization" })).toBeNull()
-      expect(screen.queryByRole("button", { name: "Organization" })).toBeNull()
+      await user.click(screen.getByRole("button", { name: /^Account:/ }))
+      // Awaited so the absence below is read from an open menu.
+      await screen.findByRole("link", { name: "Account settings" })
+      expect(
+        screen.queryByRole("link", { name: "Organization settings" }),
+      ).toBeNull()
+      expect(
+        screen.queryByRole("button", { name: "Organization settings" }),
+      ).toBeNull()
     })
   }
 
-  it("offers a member no Organization row on a phone either", async () => {
+  it("offers a member no Organization settings on a phone either", async () => {
     mockMatchMedia(true)
     const user = userEvent.setup()
     await renderShell(bootstrap(), asRole("member"))
     await user.click(screen.getByRole("button", { name: "Open navigation" }))
     await screen.findByRole("link", { name: "API keys" })
-    expect(screen.queryByRole("button", { name: "Organization" })).toBeNull()
+    await user.click(screen.getByRole("button", { name: /^Account:/ }))
+    await screen.findByRole("link", { name: "Account settings" })
+    expect(
+      screen.queryByRole("button", { name: "Organization settings" }),
+    ).toBeNull()
+    expect(
+      screen.queryByRole("link", { name: "Organization settings" }),
+    ).toBeNull()
   })
 
-  it("opens the organization rail from the footer row on desktop", async () => {
+  it("opens the organization rail from Organization settings on desktop", async () => {
     mockMatchMedia(false)
     const user = userEvent.setup()
     await renderShell(bootstrap(), asRole("owner"))
-    await user.click(await screen.findByRole("link", { name: "Organization" }))
+    await enterOrganization(user)
     await screen.findByRole("link", { name: "Members & roles" })
     expect(railLinks()).toEqual([
       "/workspaces",
@@ -2097,7 +2151,7 @@ describe("the team budget at the rail's foot", () => {
   })
 })
 
-describe("the dense sidebar switch", () => {
+describe("the rail's density", () => {
   beforeEach(() => {
     resetTelemetrySpy()
   })
@@ -2113,51 +2167,37 @@ describe("the dense sidebar switch", () => {
     return within(sidebar).findByRole("link", { name })
   }
 
-  it("is off by default: a 264px rail of 44px rows", async () => {
+  it("is a 240px rail of 32px rows", async () => {
     mockMatchMedia(false)
     const { container } = await renderShell()
 
-    const aside = container.querySelector("aside")
-    expect(aside).toHaveClass("w-[16.5rem]")
-    expect(aside).not.toHaveClass("w-[15rem]")
-    expect((await railRow("People")).className).toBe(
-      `${navRowClass({ isCollapsed: false })} w-full`,
-    )
-    expect(await railRow("People")).toHaveClass("min-h-11")
-  })
-
-  it("draws a 240px rail of 32px rows once it is on", async () => {
-    mockMatchMedia(false)
-    window.localStorage.setItem("otari.dashboard.sidebarDense", "1")
-    const { container } = await renderShell()
-
-    const aside = container.querySelector("aside")
-    expect(aside).toHaveClass("w-[15rem]")
-    expect(aside).not.toHaveClass("w-[16.5rem]")
+    expect(container.querySelector("aside")).toHaveClass("w-[15rem]")
     const row = await railRow("People")
-    expect(row.className).toBe(
-      `${navRowClass({ isCollapsed: false, isDense: true })} w-full`,
-    )
+    expect(row.className).toBe(`${navRowClass({ isCollapsed: false })} w-full`)
     expect(row).toHaveClass("min-h-8", "pointer-coarse:min-h-11")
   })
 
-  it("makes Create API key 32px in place of 36px", async () => {
+  it("does not read the retired switch's stored value", async () => {
+    // Anyone who turned the old comparison switch off has "0" stored. It is
+    // harmless leftover, and the rail must not follow it back to 264px.
+    window.localStorage.setItem("otari.dashboard.sidebarDense", "0")
     mockMatchMedia(false)
-    await renderShell(bootstrap(), asRole("owner"))
-    const normal = await screen.findByRole("button", { name: "Create API key" })
-    const normalClass = normal.className
-    cleanup()
+    const { container } = await renderShell()
 
-    window.localStorage.setItem("otari.dashboard.sidebarDense", "1")
-    await renderShell(bootstrap(), asRole("owner"))
-    const dense = await screen.findByRole("button", { name: "Create API key" })
-    expect(dense.className).not.toBe(normalClass)
-    expect(dense).toHaveClass("button--sm")
-    expect(normalClass.split(" ")).not.toContain("button--sm")
+    expect(container.querySelector("aside")).toHaveClass("w-[15rem]")
+    expect(await railRow("People")).toHaveClass("min-h-8")
   })
 
-  it("leaves the collapsed rail and the mobile drawer at their own sizes", async () => {
-    window.localStorage.setItem("otari.dashboard.sidebarDense", "1")
+  it("makes Create API key 32px", async () => {
+    mockMatchMedia(false)
+    await renderShell(bootstrap(), asRole("owner"))
+
+    expect(
+      await screen.findByRole("button", { name: "Create API key" }),
+    ).toHaveClass("button--sm")
+  })
+
+  it("gives the collapsed rail and the mobile drawer the same row", async () => {
     window.localStorage.setItem("otari.dashboard.sidebarCollapsed", "1")
     mockMatchMedia(false)
     const collapsed = await renderShell()
@@ -2171,73 +2211,106 @@ describe("the dense sidebar switch", () => {
 
     mockMatchMedia(true)
     const user = userEvent.setup()
-    const drawer = await renderShell()
+    await renderShell()
     await user.click(screen.getByRole("button", { name: "Open navigation" }))
-    expect(drawer.container.querySelector("aside")).not.toHaveClass("w-[15rem]")
     expect((await railRow("People")).className).toBe(
       `${navRowClass({ isCollapsed: false })} w-full`,
     )
+    expect(await railRow("People")).toHaveClass("pointer-coarse:min-h-11")
   })
 
-  it("is turned on and off from the account menu, and records nothing", async () => {
-    mockMatchMedia(false)
-    const user = userEvent.setup()
-    const { container } = await renderShell()
-
-    await user.click(await screen.findByRole("button", { name: /^Account:/ }))
-    const toggle = await screen.findByRole("switch", { name: "Dense sidebar" })
-    expect(toggle).toHaveAttribute("aria-checked", "false")
-    expect(toggle).toHaveTextContent("Off")
-
-    await user.click(toggle)
-    expect(toggle).toHaveAttribute("aria-checked", "true")
-    expect(toggle).toHaveTextContent("On")
-    expect(window.localStorage.getItem("otari.dashboard.sidebarDense")).toBe(
-      "1",
-    )
-    expect(container.querySelector("aside")).toHaveClass("w-[15rem]")
-
-    await user.click(toggle)
-    expect(toggle).toHaveAttribute("aria-checked", "false")
-    expect(window.localStorage.getItem("otari.dashboard.sidebarDense")).toBe(
-      "0",
-    )
-    expect(container.querySelector("aside")).toHaveClass("w-[16.5rem]")
-    expect(recordEvent).not.toHaveBeenCalled()
-  })
-
-  it("publishes the narrower rail's footprint, and the default's when off", async () => {
-    mockMatchMedia(false)
-    const off = await renderShell()
-    expect(off.container.querySelector("[data-rail]")).toHaveAttribute(
-      "data-rail",
-      "expanded",
-    )
-    off.unmount()
-    cleanup()
-
-    window.localStorage.setItem("otari.dashboard.sidebarDense", "1")
-    const on = await renderShell()
-    expect(on.container.querySelector("[data-rail]")).toHaveAttribute(
-      "data-rail",
-      "dense",
-    )
-  })
-
-  it("offers the switch on the expanded rail and not on the collapsed one", async () => {
+  it("offers no density switch in the account menu", async () => {
     mockMatchMedia(false)
     const user = userEvent.setup()
     await renderShell()
 
     await user.click(await screen.findByRole("button", { name: /^Account:/ }))
-    expect(
-      await screen.findByRole("switch", { name: "Dense sidebar" }),
-    ).toBeInTheDocument()
-    await user.keyboard("{Escape}")
-
-    await user.click(screen.getByRole("button", { name: "Collapse sidebar" }))
-    await user.click(await screen.findByRole("button", { name: /^Account:/ }))
     await screen.findByRole("dialog", { name: "Account" })
-    expect(screen.queryByRole("switch", { name: "Dense sidebar" })).toBeNull()
+    expect(screen.queryByRole("switch")).toBeNull()
+    expect(screen.queryByText(/dense/i)).toBeNull()
+  })
+
+  it("publishes the rail's footprint", async () => {
+    mockMatchMedia(false)
+    const { container } = await renderShell()
+    expect(container.querySelector("[data-rail]")).toHaveAttribute(
+      "data-rail",
+      "expanded",
+    )
+  })
+})
+
+describe("Organization settings in the account menu", () => {
+  beforeEach(() => {
+    resetTelemetrySpy()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    window.localStorage.clear()
+  })
+
+  it("is still offered when the rail is collapsed", async () => {
+    window.localStorage.setItem("otari.dashboard.sidebarCollapsed", "1")
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    const { container } = await renderShell()
+    expect(container.querySelector("aside")).toHaveClass("w-[4.5rem]")
+
+    await user.click(await screen.findByRole("button", { name: /^Account:/ }))
+    const row = await screen.findByRole("link", {
+      name: "Organization settings",
+    })
+    expect(row).toHaveAttribute("href", "/organization/members")
+    await user.click(row)
+
+    expect(
+      await screen.findByRole("link", { name: "Members & roles" }),
+    ).toBeInTheDocument()
+  })
+
+  it("sits directly below Account settings, with a person and a gear", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell()
+
+    await user.click(await screen.findByRole("button", { name: /^Account:/ }))
+    const account = await screen.findByRole("link", {
+      name: "Account settings",
+    })
+    const organization = await screen.findByRole("link", {
+      name: "Organization settings",
+    })
+    expect(account.nextElementSibling).toBe(organization)
+    // The two must not share a glyph: a person for the account, the gear for
+    // the organization. Told apart by the paths Feather draws them with.
+    const glyph = (row: HTMLElement) =>
+      row.querySelector("svg")?.innerHTML ?? ""
+    expect(glyph(account)).toContain(
+      "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2",
+    )
+    expect(glyph(organization)).toContain("M19.4 15a1.65 1.65 0 0 0 .33 1.82")
+    expect(glyph(account)).not.toBe(glyph(organization))
+  })
+
+  it("on a phone opens the organization level inside the drawer, and Back returns focus to the account control", async () => {
+    mockMatchMedia(true)
+    const user = userEvent.setup()
+    await renderShell()
+
+    await user.click(screen.getByRole("button", { name: "Open navigation" }))
+    await openOrganizationLevel(user)
+
+    expect(
+      await screen.findByRole("link", { name: "Members & roles" }),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "API keys" })).toBeNull()
+    // Nothing navigated: the menu it was opened from is gone, the page is not.
+    expect(screen.getByText("PAGE CONTENT")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /^Back to / })).toHaveFocus()
+
+    await user.click(screen.getByRole("button", { name: /^Back to / }))
+    expect(screen.getByRole("button", { name: /^Account:/ })).toHaveFocus()
   })
 })

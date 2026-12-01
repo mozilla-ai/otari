@@ -20,7 +20,7 @@ Most organizations use a mix. Hosted providers are convenient for catalog models
 
 ## Add a provider key
 
-1. From the main dashboard, click **Organization**.
+1. From the main dashboard, open the account menu in the bottom-left corner and choose **Organization settings**.
 2. Select **Providers**, then **Inference**.
 3. Click **Add provider key** in the top-right corner.
 4. Select the **Provider** from the dropdown.

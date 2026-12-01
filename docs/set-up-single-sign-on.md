@@ -15,7 +15,7 @@ You also need a deployment that offers single sign-on. It does by default. If **
 
 ## Register Otari with your identity provider
 
-1. Go to **Organization** → **Single sign-on**.
+1. Open the account menu and choose **Organization settings** → **Single sign-on**.
 2. Copy the **Redirect URI** under **Provider setup**.
 3. In your identity provider, create an OIDC web application with that redirect URI. Allow the `openid`, `email` and `profile` scopes.
 4. Keep the application's issuer URL, client ID and client secret for the next section.
