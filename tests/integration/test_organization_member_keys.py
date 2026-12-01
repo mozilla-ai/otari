@@ -322,11 +322,8 @@ def test_an_omitted_workspace_refuses_a_caller_outside_the_default_one(client: T
 def test_a_revoked_spend_identity_cannot_mint_its_way_back(client: TestClient, world: _World) -> None:
     """``DELETE /api/v1/users`` is the operator's revocation, and this surface must not undo it.
 
-    That route soft-deletes the spend identity and deactivates every key it
-    holds, and the data plane refuses a request whose owner is deleted.
-    ``get_or_create_attribution_user`` revives a soft-deleted row, which is what
-    the membership paths want and what a member must not be able to trigger for
-    themselves: the revival makes the identity live again and a fresh key spends.
+    Deletion deactivates every key the identity holds. Creating a personal key must not restore
+    the identity and allow a fresh key to spend.
     """
     owner_id = str(world.users["alpha_member"])
     workspace = str(world.workspaces["alpha_one"])
