@@ -52,9 +52,8 @@ from gateway.models.tools import (
     ResolvedWebSearchConfig,
     WorkspaceWebSearchConfig,
 )
-from gateway.models.users import User
 from gateway.repositories.tenancy import WorkspaceRepository
-from gateway.repositories.users_repository import get_or_create_attribution_user
+from gateway.repositories.users_repository import ensure_attribution_user
 from gateway.services.model_access import resolve_request_mcp_access
 from gateway.services.sandbox_backend import CODE_EXECUTION_TOOL_NAME
 from gateway.services.tenancy import OrganizationService
@@ -174,20 +173,16 @@ async def resolve_playground_principal(
         db, identity=identity, workspace_id=workspace_id, spending=True
     )
 
-    # Deleting a spend identity is an operator's revocation
-    # (``DELETE /api/v1/users`` soft-deletes the row and deactivates every key it
-    # holds), and ``get_or_create_attribution_user`` *revives* a soft-deleted
-    # row, which would undo it. Refused rather than revived, exactly as ``POST
-    # /api/v1/organizations/me/keys`` refuses the same owner.
-    revoked = (await db.execute(select(User.deleted_at).where(User.user_id == str(identity.id)))).scalar_one_or_none()
-    if revoked is not None:
-        raise TenancyConflictError(_SPEND_IDENTITY_REVOKED)
-
-    owner = await get_or_create_attribution_user(
+    # Deleting a spend identity is an operator's revocation: it soft-deletes the
+    # row and deactivates every key it holds. Refused and never revived, exactly
+    # as the member key surface refuses the same owner.
+    owner = await ensure_attribution_user(
         db,
         user_id=str(identity.id),
         alias=identity.full_name or identity.email,
     )
+    if owner.deleted_at is not None:
+        raise TenancyConflictError(_SPEND_IDENTITY_REVOKED)
     return SessionPrincipal(
         user_id=owner.user_id,
         workspace_id=resolved_workspace_id,
