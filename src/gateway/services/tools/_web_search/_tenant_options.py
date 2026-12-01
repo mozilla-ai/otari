@@ -184,6 +184,13 @@ _FETCH_OPTIONS: dict[str, frozenset[str]] = {
     "youdotcom": frozenset({"full_page", "extraction_source", "timeout"}),
 }
 
+# Native search options that can add a charge for each result a search returns. None is on the lists above, and a
+# tool whose own options set one is priced for the most results a search on it returns.
+_CHARGED_PER_RESULT: dict[str, frozenset[str]] = {
+    "firecrawl": frozenset({"scrapeOptions"}),
+    "youdotcom": frozenset({"extraction"}),
+}
+
 
 def tenant_options(kind: ToolKind, provider: str, *, reports_cost: bool) -> frozenset[str] | None:
     """The native options a tenant may set, or ``None`` when reported costs leave them unrestricted."""
@@ -191,3 +198,8 @@ def tenant_options(kind: ToolKind, provider: str, *, reports_cost: bool) -> froz
         return None
     options = _SEARCH_OPTIONS if kind == "search" else _FETCH_OPTIONS
     return options.get(provider, frozenset())
+
+
+def charged_per_result(provider: str) -> frozenset[str]:
+    """The search provider's native options that can add a charge for each result a search returns."""
+    return _CHARGED_PER_RESULT.get(provider, frozenset())

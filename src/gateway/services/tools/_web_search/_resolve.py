@@ -31,7 +31,9 @@ endpoint leaves out the workspace's, and the instance's when an organization
 key serves the call. Fetch takes no workspace layer, which holds search
 options, and a request layer on the direct endpoint alone. The count the
 layers name is taken out of the options, for the caller to apply as its door
-does. Each option is checked as the instance's are: a
+does. The count the instance's or the credential's own options name is the
+search's ceiling: a later layer lowers the count and never raises it. Each
+option is checked as the instance's are: a
 request's option the provider does not take, or takes only from the
 deployment, is refused, and the other layers' are dropped with a warning that
 names the layer and the key, never the value. On a deployment-paid tool whose
@@ -78,7 +80,7 @@ from gateway.models.tools import (
     WebToolCredential,
 )
 from gateway.services.tools._web_names import WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME
-from gateway.services.tools._web_search._cost_tier import refused_cost_tier
+from gateway.services.tools._web_search._cost_tier import refused_cost_tier, refused_count
 from gateway.services.tools._web_search._default import direct_search_fallback, in_loop_default
 from gateway.services.tools._web_search._tenant_options import tenant_options
 from gateway.services.web_retrieval_network import NETWORK_DEADLINE_SECONDS
@@ -131,9 +133,16 @@ class _Resolved:
 
 @dataclass(frozen=True, kw_only=True)
 class ResolvedSearch(_Resolved):
-    """What one web search runs on: the count is ``max_results``, and ``fetch_tool`` the instance's enrichment."""
+    """What one web search runs on.
+
+    ``max_results`` is the count the layered options name, and ``ceiling`` the
+    most results the search returns: the count the options of the instance or
+    the credential serving it name. ``max_results`` is never above it.
+    ``fetch_tool`` is the instance's enrichment.
+    """
 
     max_results: int | None
+    ceiling: int | None = None
     fetch_tool: str | None = None
 
 
@@ -340,8 +349,8 @@ def _search_on_instance(
     if not instance.library_backed:
         # Before the provider's metadata is looked up, which a provider any-search does not serve has none of.
         raise SearchToolMisconfiguredError(instance.name)
-    if refused_cost_tier(instance) is not None:
-        # Before the options are layered, which would drop the tier with a warning for a call that does not run.
+    if refused_cost_tier(instance) is not None or refused_count(instance):
+        # Before the options are layered, which would drop the value with a warning for a call that does not run.
         raise SearchToolMisconfiguredError(instance.name)
     own = dict(instance.options)
     # Contract C8: a searxng instance that names no engines searches the deployment's.
@@ -365,7 +374,7 @@ def _search_on_instance(
         validate_search_tool_transport(instance.name, api_base, instance.api_key)
     except ValueError as exc:
         raise SearchToolMisconfiguredError(instance.name, str(exc)) from None
-    max_results = _count(options, "max_results")
+    ceiling = _ceiling(own)
     label = f"{instance.provider}:{instance.name}"
     return ResolvedSearch(
         name=instance.name,
@@ -373,7 +382,8 @@ def _search_on_instance(
         api_key=instance.api_key or "",
         api_base=api_base,
         options=MappingProxyType(options),
-        max_results=max_results,
+        max_results=_capped(_count(options, "max_results"), ceiling),
+        ceiling=ceiling,
         timeout=instance.timeout or (IN_LOOP_TIMEOUT_S if in_loop else DIRECT_TIMEOUT_S),
         label=label,
         rate_keys=_instance_rate_keys("search", instance),
@@ -455,7 +465,7 @@ def _search_on_credential(
         workspace=workspace,
         request=request,
     )
-    max_results = _count(options, "max_results")
+    ceiling = _ceiling(credential.options)
     label, rate_keys = _credential_billing(credential, _SEARCH_FALLBACK_RATE)
     return ResolvedSearch(
         name=name,
@@ -463,7 +473,8 @@ def _search_on_credential(
         api_key=credential.api_key or "",
         api_base=_base(credential.api_base or default_base),
         options=MappingProxyType(options),
-        max_results=max_results,
+        max_results=_capped(_count(options, "max_results"), ceiling),
+        ceiling=ceiling,
         timeout=timeout,
         label=label,
         rate_keys=rate_keys,
@@ -717,3 +728,15 @@ def _count(options: dict[str, Any], key: str) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     return None
+
+
+def _ceiling(own: Mapping[str, Any]) -> int | None:
+    """The most results a search returns: the count its instance's or its credential's own options name."""
+    return _count(dict(own), "max_results")
+
+
+def _capped(count: int | None, ceiling: int | None) -> int | None:
+    """``count`` lowered to ``ceiling``, which is also the count where a later layer unset it."""
+    if ceiling is None:
+        return count
+    return ceiling if count is None else min(count, ceiling)

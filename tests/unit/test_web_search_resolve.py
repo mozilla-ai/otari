@@ -27,8 +27,8 @@ from gateway.models.tools import (
     WebToolCredentialSource,
 )
 from gateway.services.tools import ResolvedFetch, ResolvedSearch, resolve_fetch, resolve_search
-from gateway.services.tools._web_search import _resolve
-from gateway.services.tools._web_search._tenant_options import tenant_options
+from gateway.services.tools._web_search import _resolve, _tenant_options
+from gateway.services.tools._web_search._tenant_options import charged_per_result, tenant_options
 from gateway.services.web_retrieval_network import NETWORK_DEADLINE_SECONDS
 from gateway.types.tool_charges import ORGANIZATION_KEY_LABEL_PREFIX, InstanceRateKey
 
@@ -579,14 +579,61 @@ def test_the_legacy_settings_options_sit_below_every_layer() -> None:
     assert dict(_in_loop(GatewayConfig(), credential=credential).options) == {"topic": "news"}
 
 
-def test_the_count_is_taken_out_of_the_options_uncapped() -> None:
+def test_the_count_is_taken_out_of_the_options() -> None:
+    config = GatewayConfig(search_tools={"test": _FAKE})
+
+    assert _in_loop(config).max_results is None
+    resolved = _in_loop(config, request={"max_results": 100, "time_range": "week"})
+    assert (resolved.max_results, resolved.ceiling) == (100, None)
+    assert dict(resolved.options) == {"time_range": "week"}
+
+
+def test_an_instances_own_count_is_the_most_a_later_layer_gets() -> None:
     config = GatewayConfig(search_tools={"test": {"provider": "fake", "options": {"max_results": 3}}})
 
-    assert _in_loop(config).max_results == 3
-    assert _in_loop(config, request={"max_results": 2, "time_range": "week"}).max_results == 2
-    assert _in_loop(config, request={"max_results": 100}).max_results == 100
-    resolved = _in_loop(config, request={"time_range": "week"})
-    assert dict(resolved.options) == {"time_range": "week"}
+    resolved = _in_loop(config)
+    assert (resolved.max_results, resolved.ceiling) == (3, 3)
+    assert _in_loop(config, request={"max_results": 2}).max_results == 2
+    assert _in_loop(config, workspace={"max_results": 2}).max_results == 2
+    assert _in_loop(config, request={"max_results": 100}).max_results == 3
+    assert _in_loop(config, workspace={"max_results": 100}).max_results == 3
+    # The library reads ``None`` as unset, so the instance's count stands.
+    assert _in_loop(config, request={"max_results": None}).max_results == 3
+    assert _named(config, "test").ceiling == 3
+
+
+def test_an_organization_keys_own_count_is_the_most_a_later_layer_gets() -> None:
+    credential = WebSearchCredential(provider="fake", source=_ORG, options={"max_results": 4})
+
+    resolved = _in_loop(GatewayConfig(), credential=credential, request={"max_results": 50})
+    assert (resolved.max_results, resolved.ceiling) == (4, 4)
+    assert _in_loop(GatewayConfig(), credential=credential, request={"max_results": 1}).max_results == 1
+    # A direct call the key serves leaves the instance's options out, and its count with them.
+    config = GatewayConfig(search_tools={"test": {"provider": "fake", "options": {"max_results": 9}}})
+    on_key = resolve_search(config, None, requested="test", request_options=None, direct_credential=credential)
+    assert on_key is not None
+    assert (on_key.max_results, on_key.ceiling) == (4, 4)
+
+
+@pytest.mark.parametrize("count", [0, "10", 2.5, True], ids=["zero", "text", "fraction", "boolean"])
+def test_a_search_tool_whose_own_count_is_refused_does_not_run(count: Any, caplog: pytest.LogCaptureFixture) -> None:
+    """A count read from ``${VAR}`` in config.yml is text, which no search can take as its ceiling."""
+    caplog.set_level(logging.WARNING, logger="gateway")
+    config = GatewayConfig(search_tools={"test": {"provider": "fake", "options": {"max_results": count}}})
+
+    with pytest.raises(SearchToolMisconfiguredError) as refused:
+        resolve_search(config, None, requested="test", request_options={"max_results": 7})
+    assert refused.value.message == "Search tool 'test' is not configured correctly."
+    assert "Dropping an option" not in _warnings(caplog)
+    assert resolve_search(config, _policy(), requested=None, request_options=None) is None
+
+
+def test_a_count_an_instance_leaves_unset_is_no_ceiling() -> None:
+    config = GatewayConfig(search_tools={"test": {"provider": "fake", "options": {"max_results": None}}})
+
+    resolved = _in_loop(config, request={"max_results": 7})
+
+    assert (resolved.max_results, resolved.ceiling) == (7, None)
 
 
 def test_a_workspace_count_the_library_refuses_leaves_the_instances_count(caplog: pytest.LogCaptureFixture) -> None:
@@ -773,6 +820,24 @@ def test_tenant_allowlists_name_only_options_the_provider_has(kind: ToolKind) ->
         else:
             assert allowed is not None
             assert allowed <= {option.name for option in metadata.options}, provider
+
+
+@pytest.mark.parametrize("kind", ["search", "fetch"])
+def test_an_option_is_left_off_the_tenant_allowlist_only_for_a_charge_the_gateway_names(kind: ToolKind) -> None:
+    """An option no tenant sets is configuration-only or among those charged per result, never left off unnoticed."""
+    providers = (any_search.AnySearch if kind == "search" else any_fetch.AnyFetch).get_supported_providers()
+    assert set(_tenant_options._CHARGED_PER_RESULT) <= set(any_search.AnySearch.get_supported_providers())
+    for provider in providers:
+        metadata = _resolve._metadata(kind, provider)
+        charged = charged_per_result(provider) if kind == "search" else frozenset()
+        allowed = tenant_options(kind, provider, reports_cost=metadata.reports_cost)
+        if allowed is None:
+            # A reported cost is what the call is billed, so no option of the provider is held for its charge.
+            assert not charged, provider
+            continue
+        names = {option.name for option in metadata.options}
+        assert charged <= names - allowed, provider
+        assert names - allowed - _resolve.configuration_only_options(metadata) <= charged, provider
 
 
 def test_a_new_native_option_is_refused_until_it_is_allowlisted(monkeypatch: pytest.MonkeyPatch) -> None:

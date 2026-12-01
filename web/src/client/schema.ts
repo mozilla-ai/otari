@@ -22637,7 +22637,7 @@ export interface components {
             include_raw: boolean;
             /**
              * Max Results
-             * @description Maximum number of results to return; 10 when unset. Lowered to the workspace's ceiling when it sets one, and to the provider's own maximum.
+             * @description Maximum number of results to return; when unset, the tool's own max_results, else 10. Lowered to the tool's own max_results and to the workspace's ceiling when either is set, and to the provider's own maximum.
              */
             max_results?: number | null;
             /**
