@@ -4,6 +4,19 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.60.0](https://github.com/mozilla-ai/otari/releases/tag/v0.60.0) - 2026-12-01
+
+
+
+### Features
+
+- **inference:** Let the country gate hold more than one account country by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`0e42f68`](https://github.com/mozilla-ai/otari/commit/0e42f68323ce513cedc9304be56646a2ccbdd185))
+- **BREAKING:** **inference:** Let the account country port answer with a set by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`f18e773`](https://github.com/mozilla-ai/otari/commit/f18e7736118da614d8a43f524882e91172b1296a))
+- **web:** Simplify the dashboard sidebar in [#3630](https://github.com/mozilla-ai/otari/pull/3630) by [@jigjigjig](https://github.com/jigjigjig) ([`836d283`](https://github.com/mozilla-ai/otari/commit/836d283a864a453c816b009c31be054c0cae36c7))
+- **web:** Rename Rules to Guardrails, one band per type in [#3631](https://github.com/mozilla-ai/otari/pull/3631) by [@jigjigjig](https://github.com/jigjigjig) ([`9752d5c`](https://github.com/mozilla-ai/otari/commit/9752d5cfdda6b460be550c08715be3661b1dbcd5))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.59.1...v0.60.0
 ## [0.59.1](https://github.com/mozilla-ai/otari/releases/tag/v0.59.1) - 2026-12-01
 
 
