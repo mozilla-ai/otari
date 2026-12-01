@@ -62,6 +62,8 @@ _DECIMAL_AMOUNT = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
 _INVALID_AMOUNT = "amount must be a finite non-zero decimal USD amount"
 # How far ahead of this server's clock a status decision may claim to take effect.
 _STATUS_CLOCK_SKEW = timedelta(minutes=5)
+# The shortest life a free-credit grant's explicit expiry may give its lot.
+_MIN_LOT_LIFETIME = timedelta(hours=1)
 SWEEP_BATCH = 500
 _HIDDEN_LEDGER_TYPES = ("hold", "release")
 
@@ -94,13 +96,20 @@ class ModelRuleRequest(BaseModel):
     free_tier_scope: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,63}$")
 
 
+class ExpireLotRequest(BaseModel):
+    """Why a credit lot is being written off, kept for audit and never shown to the organization."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=500)
+
+
 class ProgramRequest(BaseModel):
     """An organization's monthly credit program enrollment."""
 
     model_config = ConfigDict(extra="forbid")
 
     program: Literal["free_tier"] | None
-    enrolled_at: AwareDatetime | None = None
 
 
 class StatusRequest(BaseModel):
@@ -351,10 +360,9 @@ async def grant_funds(
     source_ref = body.source_ref.strip() if body.source_ref is not None and body.source_ref.strip() else None
 
     existing = await db.get(NrGrantEvent, body.idempotency_key)
-    # The fingerprint hashes the caller's INTENT, never the stamped wall clock: an
-    # omitted expires_at replays as an omitted expires_at (409 against an explicit
-    # one), and two concurrent retries of the same omitted-expiry grant cannot
-    # disagree about the fingerprint because neither embeds its own ``now``.
+    # The fingerprint hashes the expiry as sent, never the defaulted one: an omitted
+    # expires_at replays as omitted (409 against an explicit one), and concurrent
+    # retries of one omitted-expiry grant cannot disagree on the fingerprint.
     intent_expiry = body.expires_at.astimezone(UTC) if body.expires_at is not None else None
     if body.scope != "general":
         effective_expiry = intent_expiry or (datetime.now(UTC) + timedelta(days=settings.onboarding_expiry_days))
@@ -372,6 +380,13 @@ async def grant_funds(
     if existing is not None:
         _reject_fingerprint_mismatch(existing, fingerprint)
         return await _replayed_grant_result(db, existing)
+    # Judged only for a new grant, so a retry still replays after its expiry passes.
+    if intent_expiry is not None:
+        now = datetime.now(UTC)
+        if intent_expiry < now + _MIN_LOT_LIFETIME:
+            raise HTTPException(status_code=422, detail="expires_at must be at least one hour from now")
+        if intent_expiry > _one_year_after(now):
+            raise HTTPException(status_code=422, detail="expires_at must be at most one year from now")
 
     org = await NorthRouterBillingAdapter(db, settings).ensure_org(organization_id)
     lot_id: uuid.UUID | None = None
@@ -461,9 +476,9 @@ async def grant_funds(
                 lot_id = existing_lot.id
                 lot_reused = True
                 effective_expiry = _aware(existing_lot.expires_at)
-        # The scoped ledger ref is keyed on the LOT, not the idempotency key, so the
-        # lazy allotment (apply_due_credit) and a scheduled grant push for the same
-        # period can never both write a grant entry for one lot.
+        # Keyed on the lot rather than the idempotency key, so the lazy allotment
+        # (apply_due_credit) and a scheduled push for the same month never both
+        # write a grant entry for one lot.
         scoped_ref = f"grant:lot:{lot_id}"
         landed = await post_ledger(
             db,
@@ -601,16 +616,19 @@ async def delete_model_rule(
 async def expire_lot(
     organization_id: uuid.UUID,
     lot_id: uuid.UUID,
+    body: ExpireLotRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _principal: Annotated[str, Depends(require_billing_service)],
-    settings: SettingsDep,
+    principal: Annotated[str, Depends(require_billing_service)],
 ) -> dict[str, Any]:
-    """Write off a credit lot's remaining balance: clawback of a mistaken or abused grant.
+    """Write off a credit lot's remaining balance, to claw back a mistaken or abused grant.
 
-    The write-off lands as a scoped ``expire`` ledger entry (idempotent per lot), so
-    scoped grants minus scoped spending still reconcile. Replays on an already-expired
-    lot report zero written off and write nothing new.
+    The write-off lands as a scoped ``expire`` ledger entry (one per lot) recording
+    the reason and the principal, so scoped grants minus scoped spending still
+    reconcile. Calling it again on a written-off lot writes nothing new.
     """
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=422, detail="reason must not be blank")
     org = await db.scalar(select(NrOrg).where(NrOrg.otari_org_id == organization_id))
     if org is None:
         raise OrganizationNotFoundError(organization_id)
@@ -628,9 +646,22 @@ async def expire_lot(
             amount=written_off,
             ref=f"expire:{lot.id}",
             description="Free credit expired or clawed back",
+            metadata_json=json.dumps(
+                {"lot_id": str(lot.id), "principal": principal, "reason": reason},
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
             scope=lot.scope,
         )
     await db.commit()
+    if written_off > 0:
+        logger.info(
+            "Billing write-off of %s USD from lot %s of organization %s by %s",
+            written_off,
+            lot_id,
+            organization_id,
+            principal,
+        )
     return {
         "lot_id": str(lot.id),
         "scope": lot.scope,
@@ -647,18 +678,20 @@ async def set_organization_program(
     _principal: Annotated[str, Depends(require_billing_service)],
     settings: SettingsDep,
 ) -> dict[str, Any]:
-    """Enroll or unenroll an organization in its monthly free-credit program."""
+    """Enroll or unenroll an organization in its monthly free-credit program.
+
+    ``enrolled_at`` records when the organization joined its current program; enrolling
+    it again in the same program keeps that time.
+    """
     org = await NorthRouterBillingAdapter(db, settings).ensure_org(organization_id)
     await lock_org(db, org.id)
     await db.refresh(org)
     if body.program is None:
         org.program = None
         org.program_enrolled_at = None
-    else:
+    elif org.program != body.program or org.program_enrolled_at is None:
         org.program = body.program
-        org.program_enrolled_at = (
-            body.enrolled_at.astimezone(UTC) if body.enrolled_at is not None else datetime.now(UTC)
-        )
+        org.program_enrolled_at = datetime.now(UTC)
     applied_program = org.program
     enrolled_at = _aware(org.program_enrolled_at)
     await db.commit()
@@ -675,6 +708,14 @@ def _utc(value: datetime) -> datetime:
 
 def _aware(value: datetime | None) -> datetime | None:
     return None if value is None else _utc(value)
+
+
+def _one_year_after(value: datetime) -> datetime:
+    """The same moment a calendar year later, with February 29 landing on February 28."""
+    try:
+        return value.replace(year=value.year + 1)
+    except ValueError:
+        return value.replace(year=value.year + 1, day=28)
 
 
 @billing_router.post("/orgs/{organization_id}/status")
@@ -821,6 +862,7 @@ async def get_my_account(
         account["free_credit"] = {
             "balance": credit["balance"],
             "nearest_expiry": credit["nearest_expiry"],
+            "nearest_expiry_amount": credit["nearest_expiry_amount"],
         }
     return account
 
@@ -845,12 +887,20 @@ async def _free_credit(db: AsyncSession, org_id: uuid.UUID, now: datetime) -> di
     )
     balance = _money(sum((_money(lot.remaining) for lot in lots), _money(0)))
     expiries = [_utc(lot.expires_at) for lot in lots if lot.expires_at is not None]
-    nearest = None if any(lot.expires_at is None for lot in lots) else min(expiries, default=None)
+    nearest = min(expiries, default=None)
+    expiring = _money(
+        sum(
+            (_money(lot.remaining) for lot in lots if lot.expires_at is not None and _utc(lot.expires_at) == nearest),
+            _money(0),
+        )
+    )
     return {
         "balance": str(balance),
         "nearest_expiry": nearest.isoformat() if nearest is not None else None,
+        "nearest_expiry_amount": str(expiring) if nearest is not None else None,
         "lots": [
             {
+                "id": str(lot.id),
                 "scope": lot.scope,
                 "remaining": str(_money(lot.remaining)),
                 "expires_at": _utc(lot.expires_at).isoformat() if lot.expires_at is not None else None,
@@ -898,7 +948,12 @@ async def get_account(
         if org is not None:
             account["free_credit"] = await _free_credit(db, org.id, datetime.now(UTC))
         else:
-            account["free_credit"] = {"balance": "0.000000", "nearest_expiry": None, "lots": []}
+            account["free_credit"] = {
+                "balance": "0.000000",
+                "nearest_expiry": None,
+                "nearest_expiry_amount": None,
+                "lots": [],
+            }
         account["ever_used_paid_model"] = org.ever_paid_model_at is not None if org is not None else False
         account["categories_used"] = _categories_used(org)
     return account
@@ -954,9 +1009,8 @@ async def get_ledger(
             "amount": str(entry.amount),
             "description": entry.description,
             "created_at": _utc(entry.created_at).isoformat(),
-            # Scope is customer-facing: without it, free-tier grants look like they
-            # never touched a balance and one charge split across lots reads as
-            # several unexplained spends.
+            # Free-credit grants leave the balance alone, and a charge drawn from
+            # several lots spans several rows; scope is what explains both.
             "scope": entry.scope,
         }
         if reader.internal:

@@ -277,12 +277,10 @@ class NorthRouterBillingAdapter(BillingPort):
     async def apply_due_credit(self, *, organization_id: uuid.UUID) -> None:
         """Grant the current month's allotment to an enrolled organization that holds no credit.
 
-        Only the CURRENT month is ever granted: months whose expiry has passed would
-        land as dead lots (refused by the gate, misleading ledger rows, and a refused
-        request per two months of catch-up). The source ref keys on the Otari
-        organization id — the only id any route returns — so a scheduled web-service
-        push for the same month dedupes against this lazy hook. The common path (this
-        month already granted) answers without taking the org write lock.
+        Earlier months are never granted, since their lots would already be expired.
+        The source ref keys on the Otari organization id, which the web service also
+        knows, so a scheduled push for the same month dedupes against this one. The
+        common path (this month already granted) answers without taking the org lock.
         """
         amount = self.settings.monthly_free_credit_usd
         if amount <= 0:
@@ -313,9 +311,8 @@ class NorthRouterBillingAdapter(BillingPort):
         if await _granted_this_month() or await _holds_credit():
             return
         if _money(org.balance) < 0:
-            # Debt must be settled before more free credit flows; a negative balance
-            # means the last allotment was overshot and free-riding into the next one
-            # is exactly the abuse the floor exists to stop.
+            # Free-tier charges never go below zero (see ``charge``), so this is debt
+            # from paid usage, which is settled before more free credit flows.
             return
 
         await lock_org(session, org.id)
@@ -409,10 +406,9 @@ class NorthRouterBillingAdapter(BillingPort):
         org = await self._find(organization_id)
         if org is None:
             raise NorthRouterInsufficientFundsError(_ZERO)
-        # Holds serve only the pass-through endpoints, whose charge carries no billed
-        # model and therefore never draws a lot; counting free credit here would let a
-        # free-only org pass a hold its charge cannot pay, driving the paid balance
-        # negative. Available for holds is the general balance, as before lots existed.
+        # A held request's charge carries no billed model and so never draws a lot;
+        # counting free credit here would let a free-only org pass a hold its charge
+        # can only pay by driving the paid balance negative.
         available = _money(org.balance - await held_amount(session, org.id, datetime.now(UTC)))
         if org.status != "active":
             raise NorthRouterInsufficientFundsError(available, _SUSPENDED_MESSAGE)
@@ -548,6 +544,25 @@ class NorthRouterBillingAdapter(BillingPort):
                     actor_user_id=actor_user_id,
                     api_key_id=api_key_id,
                     metadata_json=json.dumps(lot_audit, sort_keys=True, separators=(",", ":")),
+                    scope=scope,
+                )
+
+            # A free-tier charge never takes the paid balance below zero: whatever
+            # neither the lots nor the paid balance cover is absorbed as the free
+            # tier's cost, so using up free credit leaves no debt behind.
+            absorbed = _money(max(left - max(_money(org.balance), _ZERO), _ZERO))
+            if absorbed > 0:
+                left = _money(left - absorbed)
+                await post_ledger(
+                    session,
+                    org_id=org.id,
+                    entry_type="consume",
+                    amount=absorbed,
+                    ref=f"charge:{charge_id}:absorbed",
+                    description=description,
+                    actor_user_id=actor_user_id,
+                    api_key_id=api_key_id,
+                    metadata_json=json.dumps({**audit, "absorbed": True}, sort_keys=True, separators=(",", ":")),
                     scope=scope,
                 )
 

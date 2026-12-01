@@ -177,9 +177,8 @@ async def seed_tenancy_org(
         active_organization_id=resolved_org_id,
     )
     db.add_all([workspace, user])
-    # ``api_keys.user_id`` carries a real foreign key to the spend ``users`` table
-    # (upstream re-pointed it); SQLite does not enforce FKs, PostgreSQL does, so the
-    # spend row must exist for the key below on both dialects.
+    # ``api_keys.user_id`` has a foreign key to the spend ``users`` table, which
+    # PostgreSQL enforces and SQLite does not, so the key below needs this row.
     db.add(SpendUser(user_id=str(user.id)))
     await db.flush()
 

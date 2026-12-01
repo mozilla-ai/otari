@@ -24,6 +24,8 @@ NORTHROUTER_BILLING_OAUTH_CLIENT_ID=northrouter-billing
 NORTHROUTER_ORG_CONCURRENCY_LIMIT=8
 NORTHROUTER_MIN_AVAILABLE_USD=1.00
 NORTHROUTER_MAX_GRANT_USD=10000
+NORTHROUTER_MONTHLY_FREE_CREDIT_USD=0
+NORTHROUTER_ONBOARDING_EXPIRY_DAYS=365
 ```
 
 | Variable | Meaning |
@@ -34,6 +36,8 @@ NORTHROUTER_MAX_GRANT_USD=10000
 | `NORTHROUTER_ORG_CONCURRENCY_LIMIT` | Deployment-paid model calls one organization may have in flight at once. Defaults to 8. |
 | `NORTHROUTER_MIN_AVAILABLE_USD` | Balance below which deployment-paid requests are refused with `402 insufficient_funds`. Defaults to 1.00. |
 | `NORTHROUTER_MAX_GRANT_USD` | Largest single grant or reversal accepted. Defaults to 10000. |
+| `NORTHROUTER_MONTHLY_FREE_CREDIT_USD` | Free credit an organization enrolled in `free_tier` receives for the current month when it holds no credit at all. Defaults to 0, which turns the monthly allotment off. See [Free credit](#free-credit). |
+| `NORTHROUTER_ONBOARDING_EXPIRY_DAYS` | How long a free-credit grant lasts when the web service sends no `expires_at`. Between 1 and 365; defaults to 365. |
 
 `OTARI_DEPLOYMENT_PAID_JOBS=false` is a core setting, not the overlay's. Leave
 it out and the overlay logs a warning at startup: a batch or video job on a
@@ -48,6 +52,10 @@ concurrent requests can take an organization below zero. The exposure is about
 from a balance at the floor. Direct gateway tool calls (web search, code
 execution) take no concurrency slot. Raise the floor or lower the limit if the
 models you host cost more per request.
+
+A request on a free-tier model never takes the balance below zero: what free
+credit and the balance cannot cover is absorbed (see [Free credit](#free-credit)),
+so the same exposure is a cost to the deployment rather than a debt.
 
 ### Rotating the service token
 
@@ -86,7 +94,7 @@ The chain was reset to a single `nr_0001_initial` revision before the overlay
 was first deployed. A development database migrated with an earlier revision
 needs its `nr_*` tables and `nr_alembic_version` dropped once before
 `upgrade head`; `overlays/scripts/reset_dev_db.py` does exactly that (dry run
-by default, `--yes` to apply, `nr_*` tables only — never Otari's).
+by default, `--yes` to apply, `nr_*` tables only, never Otari's).
 
 ## Route surface
 
@@ -97,13 +105,18 @@ capability:
 | --- | --- |
 | `POST /orgs/{organization_id}/grants` | Service token or master key |
 | `POST /orgs/{organization_id}/status` | Service token or master key |
+| `PUT /orgs/{organization_id}/program` | Service token or master key |
+| `POST /orgs/{organization_id}/lots/{lot_id}/expire` | Service token or master key |
+| `PUT /free-tier/models` | Service token or master key |
+| `DELETE /free-tier/models?provider=&model_glob=` | Service token or master key |
 | `POST /holds/sweep` | Service token or master key |
 | `GET /orgs/{organization_id}/account` | Service token, master key, or the billing app's key of an organization owner/admin |
 | `GET /orgs/{organization_id}/ledger?limit=&cursor=` | Service token, master key, or the billing app's key of an organization owner/admin |
 | `GET /context` | The billing app's key (any active organization member) or master key |
+| `GET /me/account` | Dashboard session of an owner/admin of the active organization |
 
-The master key is accepted only in a header; a dashboard session never reaches
-these routes.
+The master key is accepted only in a header. A dashboard session reaches only
+`/me/account`.
 
 ### Grants
 
@@ -118,6 +131,18 @@ beyond `NORTHROUTER_MAX_GRANT_USD` either way are a `422`.
 The `reason` is shown to the organization's owners and admins in their ledger,
 so keep internal notes in `source_ref` or in the web service.
 
+A grant with a `scope` other than `general` (for example `free_tier`) creates a
+free-credit lot instead of adding to the balance. It must be positive, may set
+an `expires_at` (timezone required; otherwise `NORTHROUTER_ONBOARDING_EXPIRY_DAYS`
+from now), and is still capped by `NORTHROUTER_MAX_GRANT_USD`. An `expires_at`
+less than one hour or more than one year from now is a `422`, as is one on a
+`general` grant; a retry of a grant already made replays even after its expiry
+has passed. The lot is keyed on `source_ref`, or on the
+idempotency key when there is none: a second grant naming the same `source_ref`
+reuses the lot and credits nothing (`granted: false`), and one that disagrees
+with it on scope, amount or an explicit expiry is a `409`. The response adds
+`scope`, `lot_id` and `expires_at`.
+
 ### Status
 
 A status request sets `status` to `active` or `suspended` with a `reason` and
@@ -131,9 +156,54 @@ the response's `applied` says which happened. Every decision is kept in
 
 `/account` returns the status, balance, held, available and floor; the service
 token and master key also see the suspension reason and when the status took
-effect. `/ledger` pages newest first, without hold and release rows: pass
-`next_cursor` back as `cursor`. The service token and master key also see each
-entry's `ref`.
+effect, plus `free_credit` (the unexpired lots with their `id`, `scope`,
+`remaining`, `expires_at` and `source_ref`, and their total `balance`),
+`ever_used_paid_model` and `categories_used`. `/me/account` adds a
+`free_credit` total when the organization has any. Both summaries carry
+`nearest_expiry`, the soonest date any lot expires, and `nearest_expiry_amount`,
+what expires then; both are `null` when no lot expires. `balance` and
+`available` never include free credit.
+
+`/ledger` pages newest first, without hold and release rows: pass
+`next_cursor` back as `cursor`. Every row carries its `scope`, `general` for
+the balance or the lot scope for free credit. The service token and master key
+also see each entry's `ref`.
+
+### Free credit
+
+Free credit pays only for models a rule makes free-tier compatible.
+`PUT /free-tier/models` takes a `provider` (the any-llm provider name), a
+`model_glob` matched case-sensitively against that provider's raw model id, a
+`category` (`text`, `vision`, `embedding`, `audio` or `other`) and an optional
+`free_tier_scope`. A model no rule matches is paid from the balance. Where
+several rules match and disagree, none applies, so the model is paid from the
+balance.
+
+A request on a free-tier model is admitted when the organization holds any
+unexpired credit in that scope, or a balance at the floor. Its charge draws
+the lots soonest-expiring first, then the balance, and whatever neither covers
+is absorbed: it is recorded as a scoped `consume` whose `ref` ends in
+`:absorbed` and leaves the balance untouched. Lots never fund holds, since a
+held request's charge is never a free-tier model's.
+
+`PUT /orgs/{organization_id}/program` with `{"program": "free_tier"}` enrolls an
+organization in the monthly allotment (`{"program": null}` unenrolls it). The
+response's `enrolled_at` is when the organization joined, which enrolling it
+again keeps; it does not change what the organization is granted. When
+`NORTHROUTER_MONTHLY_FREE_CREDIT_USD` is positive, an enrolled organization's
+first deployment-paid request in a month grants that amount for the month,
+expiring at the start of the next month (UTC), provided it holds no balance, no
+debt and no unexpired lot. Earlier months are never granted. Its `source_ref`
+is `free:{organization_id}:YYYY-MM`, so the web service can push the same
+month itself and the two dedupe. Lots stack: each keeps its own expiry, so the
+web service grants onboarding or milestone credit as further lots.
+
+`POST /orgs/{organization_id}/lots/{lot_id}/expire` with a `reason` writes off
+what a lot has left, as a scoped `expire` entry whose metadata records the
+reason and the principal. Calling it again on a written-off lot writes nothing.
+Lots that expire on their own are not yet written off automatically, so
+reconciling a scope (grants less `consume` entries carrying a `lot_id`, less
+`expire` entries) leaves their remainder unaccounted until a sweep exists.
 
 ### Hold sweep
 

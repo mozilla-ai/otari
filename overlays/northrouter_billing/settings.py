@@ -13,6 +13,8 @@ DEFAULT_MIN_AVAILABLE_USD = Decimal("1.00")
 DEFAULT_MAX_GRANT_USD = Decimal("10000")
 DEFAULT_MONTHLY_FREE_CREDIT_USD = Decimal("0")
 DEFAULT_ONBOARDING_EXPIRY_DAYS = 365
+# Keeps a defaulted expiry within the one year an explicit one is allowed.
+MAX_ONBOARDING_EXPIRY_DAYS = 365
 
 SERVICE = "service"
 SERVICE_PREVIOUS = "service_previous"
@@ -107,9 +109,11 @@ def load_settings(environ: Mapping[str, str] | None = None) -> BillingSettings:
     try:
         expiry_days = int(raw_expiry_days) if raw_expiry_days else DEFAULT_ONBOARDING_EXPIRY_DAYS
     except ValueError as exc:
-        raise ValueError("NORTHROUTER_ONBOARDING_EXPIRY_DAYS must be a positive integer") from exc
-    if expiry_days < 1:
-        raise ValueError("NORTHROUTER_ONBOARDING_EXPIRY_DAYS must be a positive integer")
+        raise ValueError(
+            f"NORTHROUTER_ONBOARDING_EXPIRY_DAYS must be between 1 and {MAX_ONBOARDING_EXPIRY_DAYS}"
+        ) from exc
+    if not 1 <= expiry_days <= MAX_ONBOARDING_EXPIRY_DAYS:
+        raise ValueError(f"NORTHROUTER_ONBOARDING_EXPIRY_DAYS must be between 1 and {MAX_ONBOARDING_EXPIRY_DAYS}")
 
     client_id = env.get("NORTHROUTER_BILLING_OAUTH_CLIENT_ID", "").strip() or None
     return BillingSettings(

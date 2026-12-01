@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +21,7 @@ from gateway.core.config import GatewayConfig
 from gateway.exceptions import TenancyError
 from gateway.models.tenancy import Organization
 from gateway.ports.billing_port import NO_TOOLS, BilledModel, InsufficientFundsError
+from northrouter_billing import routes as billing_routes
 from northrouter_billing.adapter import NorthRouterBillingAdapter, post_ledger
 from northrouter_billing.models import (
     NrCreditLot,
@@ -31,6 +33,7 @@ from northrouter_billing.models import (
 )
 from northrouter_billing.routes import (
     BillingReader,
+    ExpireLotRequest,
     GrantRequest,
     ProgramRequest,
     _aware,
@@ -259,6 +262,78 @@ async def test_scoped_grant_validation_and_default_expiry(db: AsyncSession) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "lifetime",
+    [timedelta(days=-1), timedelta(minutes=59), timedelta(days=367)],
+    ids=["past", "under-an-hour", "over-a-year"],
+)
+async def test_scoped_grant_refuses_expiry_outside_an_hour_to_a_year(db: AsyncSession, lifetime: timedelta) -> None:
+    org_id, org = await _org(db)
+    with pytest.raises(HTTPException) as raised:
+        await grant_funds(
+            org_id,
+            GrantRequest(
+                amount="1",
+                idempotency_key="out-of-range",
+                reason="No",
+                scope="free_tier",
+                expires_at=datetime.now(UTC) + lifetime,
+            ),
+            db,
+            "service",
+            _settings(),
+        )
+    assert raised.value.status_code == 422
+    assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == org.id)) == 0
+    assert await db.scalar(select(func.count()).select_from(NrLedgerEntry).where(NrLedgerEntry.org_id == org.id)) == 0
+    assert await db.get(NrGrantEvent, "out-of-range") is None
+
+
+@pytest.mark.asyncio
+async def test_scoped_grant_accepts_expiry_within_bounds_and_replays_after_it_passes(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org_id, _org_row = await _org(db)
+    body = GrantRequest(
+        amount="1",
+        idempotency_key="short-lived",
+        reason="Promo",
+        scope="free_tier",
+        expires_at=datetime.now(UTC) + timedelta(hours=2),
+    )
+    first = await grant_funds(org_id, body, db, "service", _settings())
+    assert first["granted"] is True
+
+    later = datetime.now(UTC) + timedelta(hours=3)
+
+    class _Later(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> "_Later":
+            return cls.fromtimestamp(later.timestamp(), tz)
+
+    # Three hours on, the expiry has passed; the retry replays rather than failing validation.
+    with monkeypatch.context() as patched:
+        patched.setattr(billing_routes, "datetime", _Later)
+        replay = await grant_funds(org_id, body, db, "service", _settings())
+    assert replay["replayed"] is True and replay["lot_id"] == first["lot_id"]
+
+    year_out = await grant_funds(
+        org_id,
+        GrantRequest(
+            amount="1",
+            idempotency_key="year-out",
+            reason="Promo",
+            scope="free_tier",
+            expires_at=datetime.now(UTC) + timedelta(days=365),
+        ),
+        db,
+        "service",
+        _settings(),
+    )
+    assert year_out["granted"] is True
+
+
+@pytest.mark.asyncio
 async def test_scoped_grant_still_obeys_configured_cap(db: AsyncSession) -> None:
     org_id, _org_row = await _org(db)
     with pytest.raises(HTTPException) as raised:
@@ -427,6 +502,72 @@ async def test_charge_drains_earliest_expiry_then_general_and_never_overspends_l
 
 
 @pytest.mark.asyncio
+async def test_free_tier_overshoot_is_absorbed_and_leaves_no_debt(db: AsyncSession) -> None:
+    """A free-only org's last request costs more than its lot holds; the rest is absorbed."""
+    org_id, org = await _org(db)
+    await _rule(db)
+    lot = await _lot(db, org, "0.004")
+    await NorthRouterBillingAdapter(db).charge(
+        organization_id=org_id,
+        amount=Decimal("0.01"),
+        billed=BilledModel(provider="google", model="google/gemma-4-12b", open_weights=True),
+        tools=NO_TOOLS,
+    )
+    await db.refresh(lot)
+    assert lot.remaining == Decimal("0.000000")
+    assert (await db.get(NrOrg, org.id)).balance == Decimal("0.000000")
+    entries = list(await db.scalars(select(NrLedgerEntry).where(NrLedgerEntry.type == "consume")))
+    assert {entry.scope for entry in entries} == {"free_tier"}
+    absorbed = [entry for entry in entries if entry.ref.endswith(":absorbed")]
+    assert len(absorbed) == 1 and absorbed[0].amount == Decimal("0.006000")
+    assert json.loads(absorbed[0].metadata_json or "{}")["absorbed"] is True
+
+    # With no debt, next month's allotment still lands.
+    org.program = "free_tier"
+    org.program_enrolled_at = datetime.now(UTC)
+    await NorthRouterBillingAdapter(db, _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5")).apply_due_credit(
+        organization_id=org_id
+    )
+    credit = await db.scalar(select(func.sum(NrCreditLot.remaining)).where(NrCreditLot.org_id == org.id))
+    assert _money(credit) == Decimal("5.000000")
+
+
+@pytest.mark.asyncio
+async def test_free_tier_overshoot_draws_paid_balance_before_absorbing(db: AsyncSession) -> None:
+    org_id, org = await _org(db)
+    await _rule(db)
+    await _lot(db, org, "1")
+    await post_ledger(db, org_id=org.id, entry_type="grant", amount=Decimal("0.5"), ref="small-paid")
+    await NorthRouterBillingAdapter(db).charge(
+        organization_id=org_id,
+        amount=Decimal("2"),
+        billed=BilledModel(provider="google", model="google/gemma-4-12b", open_weights=True),
+        tools=NO_TOOLS,
+    )
+    assert (await db.get(NrOrg, org.id)).balance == Decimal("0.000000")
+    entries = list(await db.scalars(select(NrLedgerEntry).where(NrLedgerEntry.type == "consume")))
+    general = [entry for entry in entries if entry.scope == "general"]
+    absorbed = [entry for entry in entries if entry.ref.endswith(":absorbed")]
+    assert len(general) == 1 and general[0].amount == Decimal("0.500000")
+    assert len(absorbed) == 1 and absorbed[0].amount == Decimal("0.500000")
+
+
+@pytest.mark.asyncio
+async def test_paid_model_overshoot_still_becomes_debt(db: AsyncSession) -> None:
+    org_id, org = await _org(db)
+    await _rule(db)
+    await _lot(db, org, "5")
+    await NorthRouterBillingAdapter(db).charge(
+        organization_id=org_id,
+        amount=Decimal("1"),
+        billed=BilledModel(provider="openai", model="gpt-4o", open_weights=False),
+        tools=NO_TOOLS,
+    )
+    assert (await db.get(NrOrg, org.id)).balance == Decimal("-1.000000")
+    assert await db.scalar(select(NrLedgerEntry).where(NrLedgerEntry.ref.like("%:absorbed"))) is None
+
+
+@pytest.mark.asyncio
 async def test_free_lots_do_not_count_toward_holds(db: AsyncSession) -> None:
     """A hold's charge (billed=None) can never draw a lot, so lots never fund a hold."""
     org_id, org = await _org(db)
@@ -454,14 +595,13 @@ async def test_apply_due_credit_grants_current_month_only(db: AsyncSession) -> N
     await adapter.apply_due_credit(organization_id=org_id)
     lots = list(await db.scalars(select(NrCreditLot).where(NrCreditLot.org_id == org.id)))
     assert len(lots) == 1
-    # The ref keys on the OTARI org id — the only id any route returns — so a
-    # scheduled web-service push can build the same ref and dedupe against it.
+    # Keyed on the Otari organization id, which the web service can build the same ref from.
     assert lots[0].source_ref == f"free:{org_id}:{current_period:%Y-%m}"
     assert lots[0].expires_at is not None
     await adapter.apply_due_credit(organization_id=org_id)
     assert await db.scalar(select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == org.id)) == 1
 
-    # Debt blocks the next allotment until it is settled.
+    # Debt from paid usage blocks the next allotment until it is settled.
     debt_id, debt = await _org(db)
     debt.program = "free_tier"
     debt.program_enrolled_at = current_period
@@ -496,8 +636,12 @@ async def test_program_enrollment_route_sets_and_clears_program(db: AsyncSession
     org_id, _org_row = await _org(db)
     result = await set_organization_program(org_id, ProgramRequest(program="free_tier"), db, "service", _settings())
     assert result["program"] == "free_tier" and result["enrolled_at"] is not None
+    again = await set_organization_program(org_id, ProgramRequest(program="free_tier"), db, "service", _settings())
+    assert again["enrolled_at"] == result["enrolled_at"]
     result = await set_organization_program(org_id, ProgramRequest(program=None), db, "service", _settings())
     assert result == {"program": None, "enrolled_at": None}
+    with pytest.raises(ValidationError):
+        ProgramRequest.model_validate({"program": "free_tier", "enrolled_at": datetime.now(UTC).isoformat()})
 
 
 @pytest.mark.asyncio
@@ -546,10 +690,31 @@ async def test_charge_evidence_categories_deduplicate_and_account_reads_lots(db:
 async def test_me_account_shows_public_free_credit_summary(db: AsyncSession) -> None:
     org_id, owner, _workspace, _key = await seed_tenancy_org(db)
     nr_org = await NorthRouterBillingAdapter(db).ensure_org(org_id)
-    await _lot(db, nr_org, "3", expires_at=datetime.now(UTC) + timedelta(days=2))
+    soon = datetime.now(UTC) + timedelta(days=2)
+    await _lot(db, nr_org, "3", expires_at=soon)
+    await _lot(db, nr_org, "1.5", expires_at=soon)
+    await _lot(db, nr_org, "4", expires_at=soon + timedelta(days=30))
+    # A lot that never expires does not hide the ones that do.
+    await _lot(db, nr_org, "10")
     account = await get_my_account(owner, db)
-    assert account["free_credit"]["balance"] == "3.000000"
-    assert account["free_credit"]["nearest_expiry"] is not None
+    assert account["free_credit"] == {
+        "balance": "18.500000",
+        "nearest_expiry": soon.isoformat(),
+        "nearest_expiry_amount": "4.500000",
+    }
+
+    internal = await get_account(BillingReader(org_id, True), db, _settings())
+    assert internal["free_credit"]["nearest_expiry"] == soon.isoformat()
+    assert internal["free_credit"]["nearest_expiry_amount"] == "4.500000"
+
+
+@pytest.mark.asyncio
+async def test_free_credit_with_no_expiring_lot_reports_no_nearest_expiry(db: AsyncSession) -> None:
+    org_id, org = await _org(db)
+    await _lot(db, org, "2")
+    internal = await get_account(BillingReader(org_id, True), db, _settings())
+    assert internal["free_credit"]["nearest_expiry"] is None
+    assert internal["free_credit"]["nearest_expiry_amount"] is None
 
 
 @pytest.mark.parametrize(
@@ -558,6 +723,7 @@ async def test_me_account_shows_public_free_credit_summary(db: AsyncSession) -> 
         ("NORTHROUTER_MONTHLY_FREE_CREDIT_USD", "-0.01"),
         ("NORTHROUTER_ONBOARDING_EXPIRY_DAYS", "0"),
         ("NORTHROUTER_ONBOARDING_EXPIRY_DAYS", "-1"),
+        ("NORTHROUTER_ONBOARDING_EXPIRY_DAYS", "366"),
     ],
 )
 def test_free_tier_settings_refuse_invalid_values(name: str, value: str) -> None:
@@ -573,7 +739,7 @@ def test_free_tier_settings_default_to_disabled_monthly_credit_and_one_year_expi
 
 @pytest.mark.asyncio
 async def test_omitted_expiry_replays_as_omitted_and_conflicts_with_explicit(db: AsyncSession) -> None:
-    """The fingerprint hashes caller intent, not the stamped wall clock (Argon M1)."""
+    """The fingerprint hashes the expiry as sent, not the defaulted one."""
     org_id, _org_row = await _org(db)
     body = GrantRequest(amount="5", idempotency_key="intent-a", reason="Milestone", scope="free_tier")
     first = await grant_funds(org_id, body, db, "service", _settings())
@@ -594,7 +760,7 @@ async def test_omitted_expiry_replays_as_omitted_and_conflicts_with_explicit(db:
 
 @pytest.mark.asyncio
 async def test_same_source_ref_under_new_key_replays_without_double_credit(db: AsyncSession) -> None:
-    """Two keys, one source_ref: the lot is reused and no second grant lands (Argon M1/M2)."""
+    """Two keys, one source_ref: the lot is reused and no second grant lands."""
     org_id, org = await _org(db)
     first = await grant_funds(
         org_id,
@@ -625,7 +791,7 @@ async def test_same_source_ref_under_new_key_replays_without_double_credit(db: A
 
 @pytest.mark.asyncio
 async def test_lazy_allotment_and_scheduled_push_never_double_fund_one_period(db: AsyncSession) -> None:
-    """apply_due_credit and a web-service push for the same period share one lot and one entry (Argon M2)."""
+    """apply_due_credit and a web-service push for the same period share one lot and one entry."""
     org_id, org = await _org(db)
     now = datetime.now(UTC)
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -676,14 +842,23 @@ async def test_expire_lot_claws_back_and_records_writeoff(db: AsyncSession) -> N
         _settings(),
     )
     lot_id = uuid.UUID(response["lot_id"])
-    result = await expire_lot(org_id, lot_id, db, "service", _settings())
+    clawback = ExpireLotRequest(reason="Duplicate signup")
+    result = await expire_lot(org_id, lot_id, clawback, db, "service")
     assert result["written_off"] == "5.000000" and result["remaining"] == "0.000000"
     entry = await db.scalar(select(NrLedgerEntry).where(NrLedgerEntry.type == "expire"))
     assert entry is not None and entry.scope == "free_tier" and entry.ref == f"expire:{lot_id}"
+    assert json.loads(entry.metadata_json or "{}") == {
+        "lot_id": str(lot_id),
+        "principal": "service",
+        "reason": "Duplicate signup",
+    }
 
-    replay = await expire_lot(org_id, lot_id, db, "service", _settings())
+    replay = await expire_lot(org_id, lot_id, clawback, db, "master")
     assert replay["written_off"] == "0.000000"
     assert await db.scalar(select(func.count()).select_from(NrLedgerEntry).where(NrLedgerEntry.type == "expire")) == 1
+    with pytest.raises(HTTPException) as blank:
+        await expire_lot(org_id, lot_id, ExpireLotRequest(reason="  "), db, "service")
+    assert blank.value.status_code == 422
 
     adapter = NorthRouterBillingAdapter(db, _settings())
     with pytest.raises(InsufficientFundsError):
@@ -694,5 +869,20 @@ async def test_expire_lot_claws_back_and_records_writeoff(db: AsyncSession) -> N
             actor_user_id=None,
         )
     with pytest.raises(HTTPException) as raised:
-        await expire_lot(org_id, uuid.uuid4(), db, "service", _settings())
+        await expire_lot(org_id, uuid.uuid4(), clawback, db, "service")
     assert raised.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_monthly_lot_is_found_through_the_account_and_expired(db: AsyncSession) -> None:
+    """A lot the lazy hook granted has no grant response, so its id comes from the internal account read."""
+    org_id, org = await _org(db)
+    org.program = "free_tier"
+    org.program_enrolled_at = datetime.now(UTC)
+    await NorthRouterBillingAdapter(db, _settings(NORTHROUTER_MONTHLY_FREE_CREDIT_USD="5")).apply_due_credit(
+        organization_id=org_id
+    )
+    account = await get_account(BillingReader(org_id, True), db, _settings())
+    [listed] = account["free_credit"]["lots"]
+    result = await expire_lot(org_id, uuid.UUID(listed["id"]), ExpireLotRequest(reason="Abuse"), db, "service")
+    assert result["written_off"] == "5.000000"
