@@ -46,12 +46,13 @@ class AccountRelease:
         return organization_ids
 
     async def lock_workspaces(self, organization_ids: Collection[uuid.UUID]) -> None:
-        """Serialize key cascades against setup guides holding a workspace before their state rows."""
-        workspace_ids: list[uuid.UUID] = []
-        for organization_id in organization_ids:
-            workspace_ids.extend(await self._workspaces.get_ids_by_organization(organization_id))
-        for workspace_id in sorted(workspace_ids, key=str):
-            await self._workspaces.lock(workspace_id)
+        """Make the account's deletion wait for a setup guide that holds one of these organizations' workspaces.
+
+        Deleting the account's keys clears the key a guide's state row names, and a guide locks its
+        workspace before that row. Usage rows and keys written for the account meanwhile still land:
+        they reference a workspace and the billing user that the deletion locks next.
+        """
+        await self._workspaces.lock_in_organizations_for_no_key_update(organization_ids)
 
     async def release(
         self, identity_id: uuid.UUID, *, locked_organization_ids: Collection[uuid.UUID]

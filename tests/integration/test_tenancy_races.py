@@ -10,7 +10,7 @@ with separate sessions rather than asserting the branch in isolation.
 import asyncio
 import functools
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 from unittest.mock import AsyncMock
@@ -74,6 +74,7 @@ from gateway.models.tenancy import (
     WorkspaceMemberActivationState,
     WorkspacePublic,
 )
+from gateway.models.usage import UsageLog
 from gateway.models.users import User as BillingUser
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
 from gateway.repositories.budgets import BudgetRepositories, EndUserRepository
@@ -2308,6 +2309,83 @@ async def test_account_deletion_does_not_deadlock_with_membership_admission(
 
     failures = [outcome for outcome in outcomes if isinstance(outcome, BaseException)]
     assert not failures, failures
+    async_db.expire_all()
+    assert await UserRepository(async_db).get(holder_id) is None
+
+
+@pytest.mark.parametrize("row", ["usage", "api_key"])
+async def test_a_row_written_for_the_account_does_not_wait_for_its_deletion(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    row: str,
+) -> None:
+    """A row referencing the billing user and a workspace must not block on the deletion's workspace locks.
+
+    Its insert takes the billing user's row first, which the deletion locks after the workspaces.
+    """
+    _, workspace_id, holder_id = await _workspace_held_by(async_db, organization_role="member", workspace_role="member")
+    holder = await UserRepository(async_db).get(holder_id)
+    assert holder is not None
+    holder.email = "leaving@example.com"
+    async_db.add(holder)
+    async_db.add(BillingUser(user_id=str(holder_id)))
+    await async_db.commit()
+    workspaces_held, resume_deletion = asyncio.Event(), asyncio.Event()
+    original_lock = AccountRelease.lock_workspaces
+
+    async def hold_workspaces(release: AccountRelease, organization_ids: Collection[uuid.UUID]) -> None:
+        await original_lock(release, organization_ids)
+        workspaces_held.set()
+        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+            await resume_deletion.wait()
+
+    monkeypatch.setattr(AccountRelease, "lock_workspaces", hold_workspaces)
+
+    async def delete() -> object:
+        async with sessions() as session:
+            user = await UserRepository(session).get(holder_id)
+            assert user is not None
+            return await _account_deletion_on(session).delete(
+                user, confirm_email="leaving@example.com", current_password=None
+            )
+
+    async def write() -> None:
+        async with sessions() as session:
+            if row == "usage":
+                session.add(
+                    UsageLog(
+                        workspace_id=workspace_id,
+                        user_id=str(holder_id),
+                        model="gpt-4o",
+                        endpoint="/chat/completions",
+                        status="success",
+                    )
+                )
+            else:
+                session.add(
+                    APIKey(
+                        id=str(uuid.uuid4()),
+                        key_hash=hash_key(uuid.uuid4().hex),
+                        workspace_id=workspace_id,
+                        user_id=str(holder_id),
+                    )
+                )
+            await session.commit()
+
+    deletion = asyncio.create_task(delete())
+    try:
+        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+            await workspaces_held.wait()
+        # Bounded well inside the hold, so a writer that waits for the deletion fails here.
+        async with asyncio.timeout(_CHECKPOINT_TIMEOUT / 2):
+            await write()
+    finally:
+        resume_deletion.set()
+        async with asyncio.timeout(15):
+            outcome = (await asyncio.gather(deletion, return_exceptions=True))[0]
+
+    assert not isinstance(outcome, BaseException), str(outcome)
     async_db.expire_all()
     assert await UserRepository(async_db).get(holder_id) is None
 
