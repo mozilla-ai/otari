@@ -29,6 +29,7 @@ from gateway.services.tenancy import OrganizationService
 
 from .conftest import _to_async_url
 from .tenancy_helpers import create_organization, membership_writes
+from .test_organization_invitation_repository import _backend_pid, _wait_until_one_backend_blocks_another
 
 
 def _add_member(client: TestClient, headers: dict[str, str], email: str) -> dict[str, Any]:
@@ -259,12 +260,14 @@ async def test_provisioning_adopts_a_concurrent_insert_without_changing_it(postg
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     deleted_at = datetime.now(UTC) if revoked else None
     try:
-        async with sessions() as inserting, sessions() as provisioning:
+        async with sessions() as inserting, sessions() as provisioning, sessions() as watcher:
             inserting.add(GatewayUser(user_id="raced", alias="Original", deleted_at=deleted_at, spend=Decimal("12.5")))
             await inserting.flush()
+            holder = await _backend_pid(inserting)
+            waiter = await _backend_pid(provisioning)
             pending = asyncio.create_task(ensure_attribution_user(provisioning, user_id="raced", alias="Replacement"))
-            finished, _ = await asyncio.wait({pending}, timeout=0.25)
-            assert not finished, "provisioning must wait for the conflicting insert"
+            # Committing only once the insert is waiting is what puts the conflict inside the SAVEPOINT.
+            await _wait_until_one_backend_blocks_another(watcher, blocked=waiter, by=holder)
             await inserting.commit()
             owner = await asyncio.wait_for(pending, timeout=10)
             assert owner.deleted_at == deleted_at
