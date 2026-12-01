@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from gateway.core.config import GatewayConfig
 from gateway.log_config import logger as gateway_logger
 from gateway.models.routing import PolicySpec
+from gateway.services.provider_kwargs import ResolvedProvider, resolve_provider_selector
 from gateway.services.routing.backends import (
     RoutingContext,
     RoutingDecision,
@@ -326,6 +327,50 @@ async def test_an_unresolvable_candidate_is_left_out(config: GatewayConfig, reco
     assert "not-a-provider:whatever" not in recorder.seen.candidate_pool
     assert ordering is not None
     assert [(item.selector, item.reason) for item in ordering.dropped] == [("not-a-provider:whatever", "unresolvable")]
+
+
+@pytest.mark.asyncio
+async def test_an_unresolvable_detail_keeps_the_exception_in_the_log(
+    config: GatewayConfig,
+    recorder: _Recorder,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dropped detail is stored on the usage row and read back by organization
+    members, so the resolver's message, which can name provider config, goes to the
+    log only.
+    """
+    leaked = "api_base https://internal-proxy.corp:8443 refused"
+
+    def resolve(
+        config: GatewayConfig, selector: str, user_id: str | None = None, *, workspace_id: uuid.UUID | None = None
+    ) -> ResolvedProvider:
+        if selector == "anthropic:claude-haiku-4-5":
+            raise ValueError(leaked)
+        return resolve_provider_selector(config, selector, user_id, workspace_id=workspace_id)
+
+    monkeypatch.setattr("gateway.services.routing.decide.resolve_provider_selector", resolve)
+    gateway_logger.addHandler(caplog.handler)
+    caplog.set_level(logging.WARNING, logger="gateway")
+    try:
+        ordering = await decide_ordering(
+            config,
+            _spec("openai:gpt-5-mini", "anthropic:claude-haiku-4-5"),
+            policy_name="smart",
+            user_id="u",
+            allowlist=None,
+            signal=_signal(),
+        )
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    assert ordering is not None
+    assert [(item.selector, item.reason, item.detail) for item in ordering.dropped] == [
+        ("anthropic:claude-haiku-4-5", "unresolvable", "could not be resolved to a provider")
+    ]
+    messages = [record.getMessage() for record in caplog.records]
+    assert "Router pool: 'anthropic:claude-haiku-4-5' does not resolve (ValueError)" in messages
+    assert not any(leaked in message for message in messages)
 
 
 @pytest.mark.asyncio
