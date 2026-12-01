@@ -317,6 +317,10 @@ class UsageEntry(BaseModel):
     provider_latency_ms: int | None
     # Milliseconds to the first streamed chunk; null on a request that did not stream.
     ttft_ms: int | None
+    # Milliseconds from request start until the gateway first called a provider; null
+    # where none was called. The rest of latency_ms (or ttft_ms) is upstream: the
+    # provider, plus any failed candidates and gateway-run tools before it answered.
+    dispatch_ms: int | None = None
     # Output tokens over the whole request, as the catalog's throughput counts them;
     # null on a response too short to measure or a stream cut short, whose count may be estimated.
     output_tokens_per_second: float | None
@@ -397,6 +401,7 @@ class UsageEntry(BaseModel):
             latency_ms=log.latency_ms,
             provider_latency_ms=log.provider_latency_ms,
             ttft_ms=log.ttft_ms,
+            dispatch_ms=log.dispatch_ms,
             output_tokens_per_second=(
                 None if log.stream_cut_by else output_tokens_per_second(log.completion_tokens, log.latency_ms)
             ),

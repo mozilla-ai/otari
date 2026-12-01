@@ -31578,6 +31578,17 @@
             "title": "Deployment Paid",
             "type": "boolean"
           },
+          "dispatch_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dispatch Ms"
+          },
           "enclave_attestation": {
             "anyOf": [
               {

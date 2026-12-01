@@ -4844,6 +4844,13 @@ def _ttft_ms(started_at: float | None, first_chunk_at: float | None) -> int | No
     return round((first_chunk_at - started_at) * 1000)
 
 
+def _dispatch_ms(ctx: RequestContext) -> int | None:
+    """Milliseconds from request start to its first provider attempt, or None before one."""
+    if ctx.dispatched_at is None:
+        return None
+    return round((ctx.dispatched_at - ctx.started_at) * 1000)
+
+
 # Per-process memory of when each unpriced model was last warned about, so a busy
 # unpriced model logs once per interval rather than once per request. Bounded:
 # a full map drops expired entries, then the oldest if none had expired.
@@ -4936,6 +4943,7 @@ async def record_usage(
     cost_override: Decimal | float | None = None,
     latency_ms: int | None = None,
     ttft_ms: int | None = None,
+    dispatch_ms: int | None = None,
     counts_toward_budget: bool = True,
     attribution: RoutingAttribution | None = None,
     tool_tally: ToolUsageTally | None = None,
@@ -4997,6 +5005,8 @@ async def record_usage(
             when the caller has no meaningful duration to record
         ttft_ms: Milliseconds from request start to the first streamed chunk, or
             None for a non-streaming request or a stream that never yielded one
+        dispatch_ms: Milliseconds from request start to its first provider
+            attempt, or None when no provider was called
         attribution: Which routing policy produced this row and where in its plan,
             or None for a request that named a plain model
         workspace_id: The workspace already resolved for this request (from
@@ -5051,6 +5061,7 @@ async def record_usage(
         status_code=status_code,
         latency_ms=latency_ms,
         ttft_ms=ttft_ms,
+        dispatch_ms=dispatch_ms,
         counts_toward_budget=counts_toward_budget,
         policy_name=attribution.policy_name if attribution else None,
         selection_reason=attribution.selection_reason if attribution else None,
@@ -5623,6 +5634,7 @@ async def _log_failure_and_refund(
         error=error,
         status_code=status_code,
         latency_ms=_elapsed_ms(ctx.started_at),
+        dispatch_ms=_dispatch_ms(ctx),
         counts_toward_budget=_handle_counts_toward_budget(ctx.reservation),
         attribution=attribution,
         tool_tally=tool_tally,
@@ -6094,6 +6106,7 @@ def build_streaming_response(
     rate_limit_info: RateLimitInfo | None,
     reservation: ReservationHandle | None,
     started_at: float | None = None,
+    dispatch_ms: int | None = None,
     request_id: str | None = None,
     display_model: str | None = None,
     attribution: RoutingAttribution | None = None,
@@ -6211,6 +6224,7 @@ def build_streaming_response(
             usage_override=usage_data,
             latency_ms=_elapsed_ms(started_at),
             ttft_ms=_ttft_ms(started_at, first_chunk_at),
+            dispatch_ms=dispatch_ms,
             counts_toward_budget=_handle_counts_toward_budget(reservation),
             attribution=attribution,
             tool_tally=tool_tally,
@@ -6261,6 +6275,7 @@ def build_streaming_response(
                 user_id=user_id,
                 latency_ms=_elapsed_ms(started_at),
                 ttft_ms=_ttft_ms(started_at, first_chunk_at),
+                dispatch_ms=dispatch_ms,
                 counts_toward_budget=reservation.counts_toward_budget,
                 attribution=attribution,
                 tool_tally=tool_tally,
@@ -6290,6 +6305,7 @@ def build_streaming_response(
                 user_id=user_id,
                 latency_ms=_elapsed_ms(started_at),
                 ttft_ms=_ttft_ms(started_at, first_chunk_at),
+                dispatch_ms=dispatch_ms,
                 counts_toward_budget=reservation.counts_toward_budget,
                 attribution=attribution,
                 tool_tally=tool_tally,
@@ -6328,6 +6344,7 @@ def build_streaming_response(
                 cost_override=reservation.estimate,
                 latency_ms=_elapsed_ms(started_at),
                 ttft_ms=_ttft_ms(started_at, first_chunk_at),
+                dispatch_ms=dispatch_ms,
                 counts_toward_budget=reservation.counts_toward_budget,
                 attribution=attribution,
                 tool_tally=tool_tally,
@@ -6427,6 +6444,7 @@ def build_streaming_response(
             answered=isinstance(exc, AnswerRefused),
             latency_ms=_elapsed_ms(started_at),
             ttft_ms=_ttft_ms(started_at, first_chunk_at),
+            dispatch_ms=dispatch_ms,
             counts_toward_budget=_handle_counts_toward_budget(reservation),
             attribution=attribution,
             tool_tally=tool_tally,
@@ -6492,6 +6510,7 @@ def build_streaming_response(
                 stream_cut_by="client",
                 latency_ms=_elapsed_ms(started_at),
                 ttft_ms=_ttft_ms(started_at, first_chunk_at),
+                dispatch_ms=dispatch_ms,
                 counts_toward_budget=_handle_counts_toward_budget(reservation),
                 attribution=attribution,
                 tool_tally=tool_tally,
@@ -6987,6 +7006,7 @@ async def run_single_attempt_stream(
         rate_limit_grant=ctx.rate_limit_grant,
         prices=ctx.prices,
         started_at=ctx.started_at,
+        dispatch_ms=_dispatch_ms(ctx),
         workspace_id=ctx.workspace_id,
         request_id=ctx.request_id,
         display_model=display_model,
@@ -7130,6 +7150,7 @@ async def log_exhausted_plan(
         error=str(exc.detail),
         status_code=exc.status_code,
         latency_ms=_elapsed_ms(ctx.started_at),
+        dispatch_ms=_dispatch_ms(ctx),
         counts_toward_budget=_handle_counts_toward_budget(ctx.reservation),
         attribution=_failure_attribution(ctx, last),
         tool_tally=tool_tally,
@@ -7240,6 +7261,7 @@ async def _log_absorbed_row(
             error=error,
             status_code=status_code,
             latency_ms=_elapsed_ms(ctx.started_at),
+            dispatch_ms=_dispatch_ms(ctx),
             counts_toward_budget=False,
             attribution=_attribution_for(ctx, attempt, absorbed=True),
             workspace_id=ctx.workspace_id,
@@ -7434,6 +7456,7 @@ async def run_non_stream(
                 status_code=refused.status_code if refused is not None else None,
                 answered=refused is not None,
                 latency_ms=_elapsed_ms(ctx.started_at),
+                dispatch_ms=_dispatch_ms(ctx),
                 requested_model=ctx.requested_model,
                 counts_toward_budget=_handle_counts_toward_budget(ctx.reservation),
                 attribution=attribution,

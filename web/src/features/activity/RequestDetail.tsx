@@ -190,6 +190,10 @@ export function RequestDetail({
         <DetailField label="Time to first token">
           {formatLatencyCell(entry.ttft_ms)}
         </DetailField>
+        {/* Otari's share of the two times above: until it first called a provider. */}
+        <DetailField label="Time to dispatch">
+          {formatLatencyCell(entry.dispatch_ms ?? null)}
+        </DetailField>
         <DetailField label="Throughput">
           {entry.output_tokens_per_second == null
             ? "—"
