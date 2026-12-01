@@ -33,8 +33,6 @@ from conftest import (
 )
 from gateway.adapters.api_key_format_adapter import DefaultApiKeyFormatAdapter
 from gateway.api.deps import build_budget_service, get_config, get_db
-from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService
-from gateway.types.key_scope import KeyScopeSet
 from gateway.api.routes.organization_keys import CreateOwnKeyRequest, create_own_key
 from gateway.auth.models import hash_key
 from gateway.container import build_container
@@ -47,6 +45,8 @@ from gateway.ports.billing_port import NO_TOOLS, BilledModel, BillingPort, Insuf
 from gateway.repositories.api_keys.api_key_repository import ApiKeyRepository
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.tenancy import OrganizationService
+from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService
+from gateway.types.key_scope import KeyScopeSet
 from northrouter_billing.adapter import NorthRouterBillingAdapter, post_ledger
 from northrouter_billing.migration_filter import include_object
 from northrouter_billing.models import (

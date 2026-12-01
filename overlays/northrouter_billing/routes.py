@@ -16,6 +16,8 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import and_, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
@@ -39,8 +41,18 @@ from northrouter_billing.adapter import (
     insert_if_absent,
     lock_org,
     post_ledger,
+    unexpired_lot_condition,
 )
-from northrouter_billing.models import NrGrantEvent, NrHold, NrLedgerEntry, NrOrg, NrStatusEvent, _money
+from northrouter_billing.models import (
+    NrCreditLot,
+    NrGrantEvent,
+    NrHold,
+    NrLedgerEntry,
+    NrModelRule,
+    NrOrg,
+    NrStatusEvent,
+    _money,
+)
 from northrouter_billing.settings import MASTER, BillingSettings, current_settings
 
 billing_router = APIRouter(prefix="/nr/billing", tags=["NorthRouter billing"])
@@ -67,6 +79,28 @@ class GrantRequest(BaseModel):
     source_ref: str | None = Field(
         default=None, max_length=255, description="The billing service's own reference, such as a payment id."
     )
+    scope: str = Field(default="general", pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    expires_at: AwareDatetime | None = None
+
+
+class ModelRuleRequest(BaseModel):
+    """A model category and optional free-tier eligibility rule."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str = Field(min_length=1, max_length=128)
+    model_glob: str = Field(min_length=1, max_length=255)
+    category: Literal["text", "vision", "embedding", "audio", "other"]
+    free_tier_scope: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,63}$")
+
+
+class ProgramRequest(BaseModel):
+    """An organization's monthly credit program enrollment."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    program: Literal["free_tier"] | None
+    enrolled_at: AwareDatetime | None = None
 
 
 class StatusRequest(BaseModel):
@@ -214,12 +248,22 @@ def _key_digest(idempotency_key: str) -> str:
     return hashlib.sha256(idempotency_key.encode()).hexdigest()[:12]
 
 
-def _grant_fingerprint(*, organization_id: uuid.UUID, amount: Decimal, reason: str, source_ref: str | None) -> str:
+def _grant_fingerprint(
+    *,
+    organization_id: uuid.UUID,
+    amount: Decimal,
+    reason: str,
+    source_ref: str | None,
+    scope: str = "general",
+    expires_at: datetime | None = None,
+) -> str:
     payload = json.dumps(
         {
             "amount": str(amount),
+            "expires_at": _utc(expires_at).isoformat() if expires_at is not None else None,
             "organization_id": str(organization_id),
             "reason": reason,
+            "scope": scope,
             "source_ref": source_ref,
         },
         sort_keys=True,
@@ -228,14 +272,24 @@ def _grant_fingerprint(*, organization_id: uuid.UUID, amount: Decimal, reason: s
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def _grant_result(event: NrGrantEvent) -> dict[str, Any]:
-    return {
+def _grant_result(event: NrGrantEvent, lot_id: uuid.UUID | None = None) -> dict[str, Any]:
+    result: dict[str, Any] = {
         "granted": False,
         "replayed": True,
         "amount": str(event.amount),
         "ledger_entry_id": str(event.ledger_entry_id) if event.ledger_entry_id is not None else None,
         "balance_after": str(event.balance_after) if event.balance_after is not None else None,
     }
+    if event.scope != "general":
+        expiry = _aware(event.expires_at)
+        result.update(
+            {
+                "scope": event.scope,
+                "lot_id": str(lot_id) if lot_id is not None else None,
+                "expires_at": expiry.isoformat() if expiry is not None else None,
+            }
+        )
+    return result
 
 
 def _reject_fingerprint_mismatch(event: NrGrantEvent, fingerprint: str) -> None:
@@ -268,6 +322,10 @@ async def grant_funds(
 ) -> dict[str, Any]:
     """Apply one signed credit or reversal, replay-safe by idempotency key."""
     amount = _parse_amount(body.amount, settings)
+    if body.scope == "general" and body.expires_at is not None:
+        raise HTTPException(status_code=422, detail="expires_at is only valid for a scoped grant")
+    if body.scope != "general" and amount < 0:
+        raise HTTPException(status_code=422, detail="scoped grants cannot be negative")
     if not body.idempotency_key.strip():
         raise HTTPException(status_code=422, detail="idempotency_key must not be blank")
     reason = body.reason.strip()
@@ -275,35 +333,149 @@ async def grant_funds(
         raise HTTPException(status_code=422, detail="reason must not be blank")
     source_ref = body.source_ref.strip() if body.source_ref is not None and body.source_ref.strip() else None
 
-    fingerprint = _grant_fingerprint(
-        organization_id=organization_id, amount=amount, reason=reason, source_ref=source_ref
-    )
     existing = await db.get(NrGrantEvent, body.idempotency_key)
+    if body.scope != "general" and body.expires_at is None and existing is not None:
+        effective_expiry = _aware(existing.expires_at) if existing.scope == body.scope else None
+    elif body.scope != "general":
+        effective_expiry = (
+            body.expires_at.astimezone(UTC)
+            if body.expires_at is not None
+            else datetime.now(UTC) + timedelta(days=settings.onboarding_expiry_days)
+        )
+    else:
+        effective_expiry = None
+
+    fingerprint = _grant_fingerprint(
+        organization_id=organization_id,
+        amount=amount,
+        reason=reason,
+        source_ref=source_ref,
+        scope=body.scope,
+        expires_at=effective_expiry,
+    )
     if existing is not None:
         _reject_fingerprint_mismatch(existing, fingerprint)
-        return _grant_result(existing)
+        lot = (
+            await db.scalar(
+                select(NrCreditLot).where(
+                    NrCreditLot.org_id == existing.org_id,
+                    NrCreditLot.source_ref == existing.source_ref,
+                )
+            )
+            if existing.scope != "general"
+            else None
+        )
+        return _grant_result(existing, lot.id if lot is not None else None)
 
     org = await NorthRouterBillingAdapter(db, settings).ensure_org(organization_id)
+    lot_id: uuid.UUID | None = None
+    lot_source_ref: str | None = None
+    if body.scope != "general":
+        lot_source_ref = source_ref or body.idempotency_key
+        if len(lot_source_ref) > 255:
+            raise HTTPException(status_code=422, detail="source_ref is too long")
+        await lock_org(db, org.id)
+        existing_lot = await db.scalar(
+            select(NrCreditLot).where(
+                NrCreditLot.org_id == org.id,
+                NrCreditLot.source_ref == lot_source_ref,
+            )
+        )
+        if existing_lot is not None:
+            if (
+                existing_lot.scope != body.scope
+                or _money(existing_lot.amount) != amount
+                or _aware(existing_lot.expires_at) != effective_expiry
+            ):
+                raise HTTPException(status_code=409, detail="source_ref was already used for a different credit lot")
+            lot_id = existing_lot.id
+        else:
+            lot_id = uuid.uuid4()
+
     event_values: dict[str, Any] = {
         "idempotency_key": body.idempotency_key,
         "payload_fingerprint": fingerprint,
-        "source_ref": source_ref,
+        "source_ref": lot_source_ref if body.scope != "general" else source_ref,
         "org_id": org.id,
         "amount": amount,
         "reason": reason,
         "principal": principal,
         "created_at": datetime.now(UTC),
+        "scope": body.scope,
+        "expires_at": effective_expiry,
     }
     if not await insert_if_absent(db, NrGrantEvent, event_values, ["idempotency_key"]):
         existing = await db.get(NrGrantEvent, body.idempotency_key, populate_existing=True)
         if existing is None:
             raise RuntimeError("Grant idempotency record was not visible after a key collision")
         _reject_fingerprint_mismatch(existing, fingerprint)
-        return _grant_result(existing)
+        lot = (
+            await db.scalar(
+                select(NrCreditLot).where(
+                    NrCreditLot.org_id == existing.org_id,
+                    NrCreditLot.source_ref == existing.source_ref,
+                )
+            )
+            if existing.scope != "general"
+            else None
+        )
+        return _grant_result(existing, lot.id if lot is not None else None)
 
     ledger_type = "grant" if amount > 0 else "refund"
     ledger_ref = _grant_ledger_ref(body.idempotency_key)
-    await post_ledger(db, org_id=org.id, entry_type=ledger_type, amount=amount, ref=ledger_ref, description=reason)
+    if body.scope == "general":
+        await post_ledger(db, org_id=org.id, entry_type=ledger_type, amount=amount, ref=ledger_ref, description=reason)
+    else:
+        if lot_id is not None and await db.get(NrCreditLot, lot_id) is None:
+            inserted = await insert_if_absent(
+                db,
+                NrCreditLot,
+                {
+                    "id": lot_id,
+                    "org_id": org.id,
+                    "scope": body.scope,
+                    "amount": amount,
+                    "remaining": amount,
+                    "expires_at": effective_expiry,
+                    "source_ref": lot_source_ref,
+                    "created_at": datetime.now(UTC),
+                },
+                ["org_id", "source_ref"],
+                conflict_where=NrCreditLot.source_ref.is_not(None),
+            )
+            if not inserted:
+                existing_lot = await db.scalar(
+                    select(NrCreditLot).where(
+                        NrCreditLot.org_id == org.id,
+                        NrCreditLot.source_ref == lot_source_ref,
+                    )
+                )
+                if existing_lot is None:
+                    raise RuntimeError("Credit lot source reference collision was not visible")
+                if (
+                    existing_lot.scope != body.scope
+                    or _money(existing_lot.amount) != amount
+                    or _aware(existing_lot.expires_at) != effective_expiry
+                ):
+                    raise HTTPException(
+                        status_code=409, detail="source_ref was already used for a different credit lot"
+                    )
+                lot_id = existing_lot.id
+        scoped_ref = f"grant:{hashlib.sha256(f'{org.id}:{lot_source_ref}'.encode()).hexdigest()}"
+        existing_ledger = await db.scalar(
+            select(NrLedgerEntry).where(NrLedgerEntry.type == "grant", NrLedgerEntry.ref == scoped_ref)
+        )
+        if existing_ledger is None:
+            await post_ledger(
+                db,
+                org_id=org.id,
+                entry_type="grant",
+                amount=amount,
+                ref=scoped_ref,
+                description=reason,
+                scope=body.scope,
+            )
+        ledger_ref = scoped_ref
     ledger_entry = await db.scalar(
         select(NrLedgerEntry).where(NrLedgerEntry.type == ledger_type, NrLedgerEntry.ref == ledger_ref)
     )
@@ -325,12 +497,132 @@ async def grant_funds(
         principal,
         _key_digest(body.idempotency_key),
     )
-    return {
+    result: dict[str, Any] = {
         "granted": True,
         "replayed": False,
         "amount": str(amount),
         "ledger_entry_id": str(ledger_entry.id),
         "balance_after": str(balance_after),
+    }
+    if body.scope != "general":
+        result.update(
+            {
+                "scope": body.scope,
+                "lot_id": str(lot_id) if lot_id is not None else None,
+                "expires_at": effective_expiry.isoformat() if effective_expiry is not None else None,
+            }
+        )
+    return result
+
+
+@billing_router.put("/free-tier/models")
+async def upsert_model_rule(
+    body: ModelRuleRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _principal: Annotated[str, Depends(require_billing_service)],
+) -> dict[str, Any]:
+    """Create or replace a provider model's category and free-tier eligibility."""
+    provider = body.provider.strip()
+    model_glob = body.model_glob.strip()
+    if not provider or not model_glob:
+        raise HTTPException(status_code=422, detail="provider and model_glob must not be blank")
+    values = {
+        "id": uuid.uuid4(),
+        "provider": provider,
+        "model_glob": model_glob,
+        "category": body.category,
+        "free_tier_scope": body.free_tier_scope,
+    }
+    dialect = db.get_bind().dialect.name
+    if dialect == "sqlite":
+        sqlite_statement = (
+            sqlite_insert(NrModelRule)
+            .values(**values)
+            .on_conflict_do_update(
+                index_elements=["provider", "model_glob"],
+                set_={"category": body.category, "free_tier_scope": body.free_tier_scope},
+            )
+        )
+        await db.execute(sqlite_statement)
+    elif dialect == "postgresql":
+        postgres_statement = (
+            pg_insert(NrModelRule)
+            .values(**values)
+            .on_conflict_do_update(
+                index_elements=["provider", "model_glob"],
+                set_={"category": body.category, "free_tier_scope": body.free_tier_scope},
+            )
+        )
+        await db.execute(postgres_statement)
+    else:
+        rule = await db.scalar(
+            select(NrModelRule).where(NrModelRule.provider == provider, NrModelRule.model_glob == model_glob)
+        )
+        if rule is None:
+            db.add(NrModelRule(**values))
+        else:
+            rule.category = body.category
+            rule.free_tier_scope = body.free_tier_scope
+    await db.flush()
+    rule = await db.scalar(
+        select(NrModelRule).where(NrModelRule.provider == provider, NrModelRule.model_glob == model_glob)
+    )
+    if rule is None:
+        raise RuntimeError("Model rule upsert did not produce a row")
+    result = {
+        "provider": rule.provider,
+        "model_glob": rule.model_glob,
+        "category": rule.category,
+        "free_tier_scope": rule.free_tier_scope,
+    }
+    await db.commit()
+    return result
+
+
+@billing_router.delete("/free-tier/models")
+async def delete_model_rule(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _principal: Annotated[str, Depends(require_billing_service)],
+    provider: Annotated[str, Query(min_length=1, max_length=128)],
+    model_glob: Annotated[str, Query(min_length=1, max_length=255)],
+) -> dict[str, bool]:
+    """Delete one exact provider model rule."""
+    rule = await db.scalar(
+        select(NrModelRule).where(NrModelRule.provider == provider, NrModelRule.model_glob == model_glob)
+    )
+    if rule is None:
+        raise HTTPException(status_code=404, detail="model rule not found")
+    await db.delete(rule)
+    await db.commit()
+    return {"deleted": True}
+
+
+@billing_router.put("/orgs/{organization_id}/program")
+async def set_organization_program(
+    organization_id: uuid.UUID,
+    body: ProgramRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _principal: Annotated[str, Depends(require_billing_service)],
+    settings: SettingsDep,
+) -> dict[str, Any]:
+    """Enroll or unenroll an organization in its monthly free-credit program."""
+    org = await NorthRouterBillingAdapter(db, settings).ensure_org(organization_id)
+    await lock_org(db, org.id)
+    await db.refresh(org)
+    if body.program is None:
+        org.program = None
+        org.program_enrolled_at = None
+    else:
+        org.program = body.program
+        org.program_enrolled_at = (
+            body.enrolled_at.astimezone(UTC) if body.enrolled_at is not None else datetime.now(UTC)
+        )
+    applied_program = org.program
+    enrolled_at = _aware(org.program_enrolled_at)
+    await db.commit()
+    return {
+        "program": applied_program,
+        "enrolled_at": enrolled_at.isoformat() if enrolled_at is not None else None,
     }
 
 
@@ -474,7 +766,7 @@ async def get_my_account(
         raise OrganizationNotFoundError(active_org.id)
     balance = _money(org.balance)
     held = await held_amount(db, org.id, datetime.now(UTC))
-    return {
+    account: dict[str, Any] = {
         "organization_id": str(active_org.id),
         "status": org.status,
         "balance": str(balance),
@@ -482,6 +774,60 @@ async def get_my_account(
         "available": str(_money(balance - held)),
         "currency": "USD",
     }
+    credit = await _free_credit(db, org.id, datetime.now(UTC))
+    if _money(credit["balance"]) > 0:
+        account["free_credit"] = {
+            "balance": credit["balance"],
+            "nearest_expiry": credit["nearest_expiry"],
+        }
+    return account
+
+
+async def _free_credit(db: AsyncSession, org_id: uuid.UUID, now: datetime) -> dict[str, Any]:
+    """Return the unexpired positive lots and their customer-safe aggregate."""
+    lots = list(
+        await db.scalars(
+            select(NrCreditLot)
+            .where(
+                NrCreditLot.org_id == org_id,
+                NrCreditLot.remaining > 0,
+                unexpired_lot_condition(now),
+            )
+            .order_by(
+                NrCreditLot.expires_at.is_(None),
+                NrCreditLot.expires_at,
+                NrCreditLot.created_at,
+                NrCreditLot.id,
+            )
+        )
+    )
+    balance = _money(sum((_money(lot.remaining) for lot in lots), _money(0)))
+    expiries = [_utc(lot.expires_at) for lot in lots if lot.expires_at is not None]
+    nearest = None if any(lot.expires_at is None for lot in lots) else min(expiries, default=None)
+    return {
+        "balance": str(balance),
+        "nearest_expiry": nearest.isoformat() if nearest is not None else None,
+        "lots": [
+            {
+                "scope": lot.scope,
+                "remaining": str(_money(lot.remaining)),
+                "expires_at": _utc(lot.expires_at).isoformat() if lot.expires_at is not None else None,
+                "source_ref": lot.source_ref,
+            }
+            for lot in lots
+        ],
+    }
+
+
+def _categories_used(org: NrOrg | None) -> list[str]:
+    """Decode the organization's deduplicated model category evidence."""
+    if org is None:
+        return []
+    try:
+        value = json.loads(org.categories_used)
+    except (TypeError, json.JSONDecodeError):
+        return []
+    return value if isinstance(value, list) and all(isinstance(item, str) for item in value) else []
 
 
 @billing_router.get("/orgs/{organization_id}/account", openapi_extra=key_scope(None))
@@ -507,6 +853,12 @@ async def get_account(
         effective_at = _aware(org.status_effective_at) if org is not None else None
         account["suspend_reason"] = org.suspend_reason if org is not None else None
         account["status_effective_at"] = effective_at.isoformat() if effective_at is not None else None
+        if org is not None:
+            account["free_credit"] = await _free_credit(db, org.id, datetime.now(UTC))
+        else:
+            account["free_credit"] = {"balance": "0.000000", "nearest_expiry": None, "lots": []}
+        account["ever_used_paid_model"] = org.ever_paid_model_at is not None if org is not None else False
+        account["categories_used"] = _categories_used(org)
     return account
 
 
@@ -563,5 +915,6 @@ async def get_ledger(
         }
         if reader.internal:
             row["ref"] = entry.ref
+            row["scope"] = entry.scope
         data.append(row)
     return {"data": data, "next_cursor": _encode_cursor(page[-1]) if more and page else None}

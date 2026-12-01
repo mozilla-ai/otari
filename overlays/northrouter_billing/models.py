@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -26,6 +27,7 @@ MONEY_MAX = Decimal("999999999999.999999")
 LEDGER_TYPES = ("grant", "consume", "hold", "release", "refund")
 PAID_IN_TYPES = ("grant", "refund")
 ORG_STATUSES = ("active", "suspended")
+MODEL_CATEGORIES = ("text", "vision", "embedding", "audio", "other")
 
 
 def _money(value: Any) -> Decimal:
@@ -75,6 +77,10 @@ class NrOrg(BillingBase):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )
+    program: Mapped[str | None] = mapped_column(String(32))
+    program_enrolled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ever_paid_model_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    categories_used: Mapped[str] = mapped_column(String(128), nullable=False, server_default=text("'[]'"))
 
     __table_args__ = (CheckConstraint(_in_list("status", ORG_STATUSES), name="ck_nr_orgs_status"),)
 
@@ -94,6 +100,7 @@ class NrLedgerEntry(BillingBase):
     api_key_id: Mapped[str | None] = mapped_column(String(255))
     description: Mapped[str | None] = mapped_column(String(500))
     metadata_json: Mapped[str | None] = mapped_column(String)
+    scope: Mapped[str] = mapped_column(String(64), nullable=False, server_default="general")
 
     __table_args__ = (
         CheckConstraint(_in_list("type", LEDGER_TYPES), name="ck_nr_ledger_type"),
@@ -138,7 +145,53 @@ class NrGrantEvent(BillingBase):
     principal: Mapped[str] = mapped_column(String(32), nullable=False)
     ledger_entry_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     balance_after: Mapped[Decimal | None] = mapped_column(UsdAmount())
+    scope: Mapped[str] = mapped_column(String(64), nullable=False, server_default="general")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class NrCreditLot(BillingBase):
+    """Scoped grant balance with its own optional expiration."""
+
+    __tablename__ = "nr_credit_lots"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("nr_orgs.id", ondelete="CASCADE"), nullable=False)
+    scope: Mapped[str] = mapped_column(String(64), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(UsdAmount(), nullable=False)
+    remaining: Mapped[Decimal] = mapped_column(UsdAmount(), nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source_ref: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        Index("ix_nr_credit_lots_org_scope_expiry", "org_id", "scope", "expires_at"),
+        Index(
+            "uq_nr_credit_lots_org_source",
+            "org_id",
+            "source_ref",
+            unique=True,
+            sqlite_where=text("source_ref IS NOT NULL"),
+            postgresql_where=text("source_ref IS NOT NULL"),
+        ),
+    )
+
+
+class NrModelRule(BillingBase):
+    """Provider model category and optional free-tier eligibility rule."""
+
+    __tablename__ = "nr_model_rules"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    provider: Mapped[str] = mapped_column(String(128), nullable=False)
+    model_glob: Mapped[str] = mapped_column(String(255), nullable=False)
+    category: Mapped[str] = mapped_column(String(16), nullable=False)
+    free_tier_scope: Mapped[str | None] = mapped_column(String(64))
+
+    __table_args__ = (
+        CheckConstraint(_in_list("category", MODEL_CATEGORIES), name="ck_nr_model_rules_category"),
+        UniqueConstraint("provider", "model_glob", name="uq_nr_model_rules_provider_model"),
+    )
 
 
 class NrStatusEvent(BillingBase):
