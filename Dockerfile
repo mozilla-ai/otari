@@ -38,7 +38,7 @@ COPY web ./
 # lands at /app/src/gateway/static/dashboard for the runtime stage to copy.
 RUN pnpm run build
 
-FROM python:3.14-slim@sha256:0514bc76712d64f8bb48adcb95b1ab0d88c69fee95d62fe4c18ee948bee9b1e1 AS builder
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS builder
 
 WORKDIR /app
 
@@ -56,7 +56,7 @@ COPY any-fetch ./any-fetch
 # fresh container spends its first seconds compiling each dependency it imports.
 RUN UV_COMPILE_BYTECODE=1 uv sync --frozen --no-dev --extra e2b --extra boxd --extra metrics --extra redis
 
-FROM python:3.14-slim@sha256:0514bc76712d64f8bb48adcb95b1ab0d88c69fee95d62fe4c18ee948bee9b1e1 AS runtime
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS runtime
 
 WORKDIR /app
 
