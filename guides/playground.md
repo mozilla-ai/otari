@@ -45,7 +45,7 @@ the Requests view of Sessions.
 **Billing.** A Playground request uses no API key. It is billed to you, in the
 workspace selected in the switcher, against your own budget and rate limit, and
 its usage row has no key. A viewer cannot send one. Playground requests do not
-complete the setup guide.
+complete the first-request page.
 
 **Files.** Attach files with the paperclip or by dropping them on the page. The
 model reads them like an API request's [uploaded files](https://docs.otari.ai/reference/gateway/files); in Compare,
