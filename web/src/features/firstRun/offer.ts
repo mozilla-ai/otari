@@ -110,7 +110,7 @@ export function useFirstRunOffer(pathname: string): {
   const mightSend = makesKeys && isEligible && hasModels
   const { hasRequests } = useOrganizationHasRequests(
     workspaceId,
-    isOperator || makesKeys,
+    mightSend || (isOperator && isEligible),
   )
 
   // A failed read leaves the state unknown, and an unknown gateway is not
