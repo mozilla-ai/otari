@@ -13,6 +13,10 @@ import {
   SwapBreakdown,
 } from "@/features/routerSavings/SavingsBreakdowns"
 import {
+  InstallPluginSetup,
+  NoRouterSetup,
+} from "@/features/routerSavings/SavingsSetup"
+import {
   chartPoints,
   coverageLine,
   formatSaved,
@@ -172,15 +176,9 @@ export function RouterSavingsPage() {
         {intro}
         <ErrorBanner error={savings.error} />
         {data.recommender_available ? (
-          <EmptyState
-            title={`No recommendations ${words}`}
-            description="Install the otari-router plugin in Claude Code, or pi-otari in pi, and each subagent it starts shows up here with what it saved."
-          />
+          <InstallPluginSetup window={words} />
         ) : (
-          <EmptyState
-            title="No subagent router is switched on"
-            description="A deployment operator switches one on from the Subagent router page. Until then nothing answers a recommendation, and there is nothing to save."
-          />
+          <NoRouterSetup />
         )}
       </div>
     )
