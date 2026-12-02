@@ -100,11 +100,11 @@ export function MemberIdentityPlaceholder() {
       <Skeleton className="size-[1.625rem] shrink-0" />
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="flex items-center text-body">
-          {"​"}
+          {"\u200b"}
           <Skeleton className="h-2.5 w-28" />
         </span>
         <span className="flex items-center text-caption">
-          {"​"}
+          {"\u200b"}
           <Skeleton className="h-2.5 w-40" />
         </span>
       </div>

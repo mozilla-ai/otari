@@ -40,8 +40,7 @@ function useDisplayClock(intervalMs: number): number {
 // A refresh control paired with a "last updated" timestamp, so an operator can
 // tell stale numbers from fresh ones. The icon spins while a refetch is in
 // flight. `updatedAt` is a TanStack Query `dataUpdatedAt` (ms epoch; 0 before
-// the first successful load, which reads as "never" and is hidden, its room
-// held).
+// the first successful load, which reads as "never" and is hidden).
 export function RefreshButton({
   onRefresh,
   isFetching = false,
@@ -60,10 +59,7 @@ export function RefreshButton({
   return (
     <span className="inline-flex items-center gap-2">
       {updatedAt !== undefined ? (
-        // One line; in a narrow row the label beside it gives the width. The
-        // label is stacked on its widest wording, drawn as generated content
-        // so it is never read, so the row beside it holds still as the label
-        // first arrives and as it ticks.
+        // One line, as wide as its widest wording (generated, so never read).
         <span className="grid text-caption whitespace-nowrap tabular-nums">
           <span
             aria-hidden

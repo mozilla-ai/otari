@@ -6,6 +6,7 @@ import {
   Label,
   TextField,
 } from "@heroui/react"
+import { useQueryClient } from "@tanstack/react-query"
 import { Fragment, useEffect, useRef, useState } from "react"
 import type { ConfigField, UpdateSettingsRequest } from "@/client"
 import { CONCEALED_SECRET, CopyField } from "@/design-system/actions/CopyField"
@@ -30,13 +31,13 @@ import {
   useReencryptHostedProviders,
 } from "@/shared/api/hostedProviders"
 import {
-  useCountryDatabase,
-  useMailSettings,
-  useMaintenanceMode,
+  countryDatabaseQuery,
+  mailSettingsQuery,
+  maintenanceModeQuery,
   useSettings,
   useUpdateSettings,
 } from "@/shared/api/settings"
-import { useUpdateCheck } from "@/shared/api/updateCheck"
+import { updateCheckQuery } from "@/shared/api/updateCheck"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
 
 // A single settable field maps onto one key of UpdateSettingsRequest. The keys
@@ -658,12 +659,19 @@ export function SettingsPage() {
   const isPending = updateSettings.isPending
   // The cards below the config groups wait for the groups to answer, since no
   // placeholder can reserve a list whose length only the server knows. Their
-  // reads start here, beside the settings read, so waiting costs no round trip.
-  const isSettingsPending = settings.isPending && !data
-  useMailSettings()
-  useMaintenanceMode()
-  useCountryDatabase()
-  useUpdateCheck(useSurfaces()("update_check"))
+  // reads start here, beside the settings read, so waiting costs no round trip;
+  // a prefetch, so the page does not re-render on their polls. A retry means
+  // the settings read is in trouble, and the cards stop waiting for it.
+  const isSettingsPending =
+    settings.isPending && !data && settings.failureCount === 0
+  const queryClient = useQueryClient()
+  const checksForUpdates = useSurfaces()("update_check")
+  useEffect(() => {
+    void queryClient.prefetchQuery(mailSettingsQuery)
+    void queryClient.prefetchQuery(maintenanceModeQuery)
+    void queryClient.prefetchQuery(countryDatabaseQuery)
+    if (checksForUpdates) void queryClient.prefetchQuery(updateCheckQuery)
+  }, [queryClient, checksForUpdates])
 
   const [search, setSearch] = useState("")
   const [settableOnly, setSettableOnly] = useState(false)

@@ -394,11 +394,13 @@ export function KeysPage() {
 
   const allKeys = keys.data ?? []
   const usageRead = readOf(usage)
-  // The rows hold their placeholders until their order is known: a key's
-  // spend sorts it, so rows drawn before the usage read would jump when it
-  // landed.
+  // A key's spend sorts it, so the rows wait for the usage read's first
+  // attempt rather than re-sort when it lands. A retry means the read is in
+  // trouble, and the keys are drawn in the order they have.
   const isLoading =
-    (keys.isPending && !keys.data) || !isCallerKnown || usageRead === "pending"
+    (keys.isPending && !keys.data) ||
+    !isCallerKnown ||
+    (usageRead === "pending" && usage.failureCount === 0)
   // Decided while loading too, so the lanes do not move when the rows land:
   // only the operator is listed other people's keys.
   const showOwner = isLoading ? isOperator : listsOtherPeoplesKeys(allKeys, me)

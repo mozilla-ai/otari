@@ -136,8 +136,6 @@ export function ActivityPage({
   )
 }
 
-const MAX_LOADING_ROWS = 12
-
 function ActivityPageContent({
   embedded = false,
   observe,
@@ -999,9 +997,7 @@ function ActivityPageContent({
               rows={rows}
               getRowKey={getActivityRowKey}
               isLoading={usage.isLoading}
-              // Capped at what fills the screen below the table: rows past
-              // the fold move nothing anyone sees, and each one costs a render.
-              loadingRows={Math.min(expectedRows ?? pageSize, MAX_LOADING_ROWS)}
+              loadingRows={expectedRows ?? pageSize}
               emptyContent={
                 anyFilter
                   ? "No requests match these filters."

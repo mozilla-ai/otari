@@ -199,6 +199,11 @@ function LimitCell({ row }: { row: SpendRow }) {
   )
 }
 
+// The Team budget cell always draws a graphic row, so every other cell holds
+// one too: a cell without it stops sharing the strip's rows and its figure sits
+// lower than its neighbors' until a sparkline arrives.
+const GRAPHIC_SLOT = <span aria-hidden />
+
 /**
  * Home for the people who run the organization: what the window cost against
  * the limit, and where it went, with the limit each person, key and workspace
@@ -211,10 +216,6 @@ function LimitCell({ row }: { row: SpendRow }) {
  *   team is using it.
  * - Where it went: who or what spent it, and what stops each of them.
  */
-// The Team budget cell always draws a graphic row, so every other cell holds
-// one too: a cell without it stops sharing the strip's rows and its figure sits
-// lower than its neighbors' until a sparkline arrives.
-const GRAPHIC_SLOT = <span aria-hidden />
 
 export function TeamHome({
   notice,

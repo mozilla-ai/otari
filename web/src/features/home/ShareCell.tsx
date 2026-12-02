@@ -26,7 +26,7 @@ export function SharePlaceholder() {
     <span className="flex items-center gap-3">
       <span className="block h-[0.1875rem] w-[6.25rem] shrink-0 bg-surface-subtle" />
       <span className="flex items-center text-mono-caption">
-        {"​"}
+        {"\u200b"}
         <Skeleton className="h-2.5 w-[3ch]" />
       </span>
     </span>

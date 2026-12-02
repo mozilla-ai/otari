@@ -971,6 +971,27 @@ describe('DataTable on a phone with mobileLayout="cards"', () => {
     expect(within(cards[0]).getByText("Cost")).toBeInTheDocument()
   })
 
+  it("holds the selection bar and checkbox slots on loading cards", () => {
+    stubPhone(true)
+    const { container } = render(
+      <DataTable
+        {...base({
+          columns,
+          rows: [],
+          isLoading: true,
+          loadingRows: 2,
+          selectionMode: "multiple",
+          mobileLayout: "cards",
+        })}
+      />,
+    )
+    // One for the select-all bar and one per card, none of them usable.
+    const boxes = container.querySelectorAll('input[type="checkbox"]')
+    expect(boxes).toHaveLength(3)
+    for (const box of boxes) expect(box).toBeDisabled()
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
+  })
+
   it("pins the grid's empty message to the visible width", () => {
     stubPhone(false)
     render(<DataTable {...base({ rows: [], emptyContent: "No rows yet." })} />)

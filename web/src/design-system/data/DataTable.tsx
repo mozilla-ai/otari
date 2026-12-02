@@ -170,12 +170,14 @@ function placeholderOf<Row>(col: DataTableColumn<Row>): ReactNode {
 
 // The items a table draws while it waits for its first page. Module-level and
 // never rebuilt, so react-aria's row cache holds them like any caller's rows,
-// and recognized by identity, so no caller's key can be mistaken for one.
+// and recognized by identity, so no caller's key can be mistaken for one. At
+// most a screenful: rows past the fold move nothing anyone sees, and each one
+// costs a render.
 interface PlaceholderRow {
   placeholderKey: string
 }
 const PLACEHOLDER_ROWS: PlaceholderRow[] = Array.from(
-  { length: 100 },
+  { length: 12 },
   (_, n) => ({ placeholderKey: `placeholder-row-${n}` }),
 )
 const PLACEHOLDER_KEYS = new Set(
@@ -191,6 +193,13 @@ function isPlaceholder(row: object): row is PlaceholderRow {
 function placeholderRows(isLoading: boolean, rows: unknown[], count = 0) {
   return isLoading && rows.length === 0 ? PLACEHOLDER_ROWS.slice(0, count) : []
 }
+
+// A loading card's checkbox: the loaded one's box, inert.
+const PLACEHOLDER_CHECKBOX = (
+  <Checkbox hasTouchTarget ariaLabel="Select row" isDisabled isSelected={false}>
+    <span className="sr-only">Select row</span>
+  </Checkbox>
+)
 
 // A table drawing placeholder rows says it is loading once, to assistive tech,
 // where the spinner it replaces said it in words.
@@ -337,6 +346,14 @@ function DataCardList<Row extends object>({
     return (
       <section aria-label={ariaLabel}>
         {LOADING_STATUS}
+        {showSelection ? (
+          <div
+            aria-hidden
+            className="flex min-h-11 items-center border-b border-border-subtle"
+          >
+            {PLACEHOLDER_CHECKBOX}
+          </div>
+        ) : null}
         <ul className="flex flex-col">
           {placeholders.map(({ placeholderKey }) => (
             <li
@@ -344,6 +361,14 @@ function DataCardList<Row extends object>({
               className="flex flex-col gap-2 border-b border-border-subtle py-3"
             >
               <div className="flex items-start gap-2">
+                {showSelection ? (
+                  <div
+                    aria-hidden
+                    className="flex min-h-11 shrink-0 items-center"
+                  >
+                    {PLACEHOLDER_CHECKBOX}
+                  </div>
+                ) : null}
                 <div className="flex min-h-11 min-w-0 flex-1 items-center">
                   <div className="min-w-0 flex-1">{placeholderOf(title)}</div>
                 </div>
