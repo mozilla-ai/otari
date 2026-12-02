@@ -21,7 +21,7 @@ def environment_proxy(url: str) -> str | None:
     """
     parts = urlsplit(url)
     proxies = urllib.request.getproxies_environment()
-    if not parts.hostname or urllib.request.proxy_bypass_environment(parts.hostname, proxies):
+    if not parts.hostname or _exempt(parts.hostname, proxies.get("no", "")):
         return None
     proxy = proxies.get(parts.scheme) or proxies.get("all")
     if not proxy:
@@ -32,3 +32,15 @@ def environment_proxy(url: str) -> str | None:
         logger.warning("Ignoring a %s proxy for an outbound request: only HTTP proxies are supported", scheme or "")
         return None
     return proxy
+
+
+def _exempt(host: str, no_proxy: str) -> bool:
+    """Whether ``NO_PROXY`` names ``host``: ``*``, the host itself, or a domain it is under, as curl reads it."""
+    host = host.lower()
+    for entry in no_proxy.split(","):
+        name = entry.strip().lower().lstrip(".")
+        if name.count(":") == 1:  # host:port; an IPv6 address has more colons and no port here
+            name = name.partition(":")[0]
+        if name == "*" or (name and (host == name or host.endswith(f".{name}"))):
+            return True
+    return False

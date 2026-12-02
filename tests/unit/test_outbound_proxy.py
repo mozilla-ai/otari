@@ -72,6 +72,27 @@ def proxy() -> Iterator[tuple[str, list[str]]]:
             "http://p:3128",
             id="no-proxy-other-host",
         ),
+        pytest.param(
+            {"HTTPS_PROXY": "http://p:3128", "NO_PROXY": "example.com, .otari.ai"},
+            "https://api.otari.ai/x",
+            None,
+            id="no-proxy-leading-dot",
+        ),
+        pytest.param(
+            {"HTTPS_PROXY": "http://p:3128", "NO_PROXY": "*"}, "https://api.otari.ai/x", None, id="no-proxy-*"
+        ),
+        pytest.param(
+            {"HTTPS_PROXY": "http://p:3128", "NO_PROXY": "API.otari.ai:443"},
+            "https://api.otari.ai/x",
+            None,
+            id="no-proxy-port-and-case",
+        ),
+        pytest.param(
+            {"HTTPS_PROXY": "http://p:3128", "NO_PROXY": "tari.ai"},
+            "https://api.otari.ai/x",
+            "http://p:3128",
+            id="no-proxy-suffix-is-not-a-domain",
+        ),
         pytest.param({"HTTPS_PROXY": "socks5://p:1080"}, "https://api.otari.ai/x", None, id="socks-ignored"),
     ],
 )
