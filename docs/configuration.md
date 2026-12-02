@@ -2044,7 +2044,8 @@ What is sent:
 On a self-hosted deployment, the gateway forwards the message and that address
 to `https://api.otari.ai/api/v1/feedback/submissions`. It does not forward the
 browser's cookies, authorization, referrer, or IP headers, or the account's
-identifier. Network peers still see connection metadata, so this is private,
+identifier. It goes through the proxy `HTTPS_PROXY` or `ALL_PROXY` names,
+unless `NO_PROXY` lists the host. Network peers still see connection metadata, so this is private,
 not anonymous. Keep request-body capture disabled for the feedback endpoint in
 any additional logging or tracing you configure. On otari.ai, the message is
 emailed to the support team with the account's email as the address to reply

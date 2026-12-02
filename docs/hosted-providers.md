@@ -286,6 +286,11 @@ every mention of it and its routes (`/api/v1/platform/connect`) are gone. The
 exchange itself is specified in the
 [Platform connect protocol](platform-connect-protocol.md).
 
+A gateway that reaches the internet through a proxy sends this exchange
+through the one `HTTPS_PROXY` names (or `HTTP_PROXY` for an `http` address,
+or `ALL_PROXY`, in either case), unless `NO_PROXY` lists the host. Only an
+HTTP proxy is used; a SOCKS one is ignored with a warning in the log.
+
 ## Roster and serving
 
 A hosted provider carries a roster: the models offered on it, each with a
