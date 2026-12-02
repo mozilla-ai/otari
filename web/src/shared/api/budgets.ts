@@ -10,6 +10,7 @@ import type {
   OrganizationContext,
   OrganizationSpendCeiling,
   OrganizationSpendCeilings,
+  OwnSpendCeilings,
   ScopedBudget,
   UpdateBudgetRequest,
   UpdateOrganizationBudget,
@@ -215,7 +216,8 @@ export function useDeleteScopedBudget() {
 // anyone who does not operate the deployment since #821. These read the
 // caller's own organization instead, and are owner-or-admin on both halves:
 // unlike the rate overrides, a cap is a statement about what colleagues may
-// spend, so the roles matrix has it Hidden for a member (otari-ai#1943).
+// spend, so the roles matrix has it Hidden for a member (otari-ai#1943). The
+// exception is `useOwnSpendCeilings`, the limits on the caller themselves.
 //
 // A ceiling naming a budget the organization does not own reports `manageable`
 // false. Those are what the otari-ai cutover writes, and they are listed rather
@@ -294,6 +296,34 @@ export function useOrganizationSpendCeilings(
     // is worked out again from the context now in its hands.
     enabled: () =>
       enabled &&
+      queryClient.getQueryData<OrganizationContext>(ORGANIZATION_CONTEXT) ===
+        context,
+  })
+}
+
+/**
+ * The ceilings on the caller themselves in their organization, which any role
+ * reads: their membership of it and of each of its workspaces they are in.
+ * Keyed under the organization's ceilings, so every write to one reads these
+ * again, and per organization for the reason `useOrganizationSpendCeilings`
+ * gives.
+ */
+export function useOwnSpendCeilings(enabled = true) {
+  const queryClient = useQueryClient()
+  const context = useOrganizationContext().data
+  const organizationId = context?.organization?.id
+  return useQuery({
+    queryKey: [ORGANIZATION_SPEND_CEILINGS, organizationId ?? null, "mine"],
+    queryFn: () =>
+      apiFetch<OwnSpendCeilings>("/organizations/me/spend-ceilings/mine"),
+    select: (page) => page.data,
+    staleTime: 60_000,
+    // Held until the organization is known, so its rows are never cached
+    // under no organization at all, and gated on the context as
+    // `useOrganizationSpendCeilings` is, for the reason it gives.
+    enabled: () =>
+      enabled &&
+      organizationId !== undefined &&
       queryClient.getQueryData<OrganizationContext>(ORGANIZATION_CONTEXT) ===
         context,
   })

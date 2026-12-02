@@ -4,17 +4,13 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type {
   OrganizationMember,
-  UsageEntry,
+  OwnSpendCeiling,
   UsageGroupRow,
   UsageSummary,
   WorkspaceActivation,
   WorkspaceBudgetDefault,
 } from "@/client"
 import { MemberHome } from "@/features/home/MemberHome"
-import {
-  LOWER_LIMIT_NOTE,
-  UNSEEN_LIMIT_NOTE,
-} from "@/features/home/memberHomeModel"
 import { API_ROOT } from "@/shared/api/client"
 import { formatUsd } from "@/shared/helpers/format"
 import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
@@ -24,6 +20,7 @@ import {
   bootstrap,
   organizationContext,
   organizationMember,
+  ownSpendCeiling,
   SURFACES,
   usageTotals,
   workspaceActivation,
@@ -124,28 +121,27 @@ const LAPTOP = apiKey({
 })
 
 /**
- * Wei's Home on the default window, refused over spend just now. The window's
- * summary says `windowCost`; one read from any other start says `periodCost`.
- * Returns every URL the page asked.
+ * Wei's Home on the default window. The window's summary says `windowCost`;
+ * one read from any other start says `periodCost`. Returns every URL the page
+ * asked.
  */
 async function renderMemberHome({
   windowCost,
   periodCost,
   member = WEI,
   defaults = [WEEKLY],
-  refusalMessage = "Member has $0.01 of budget remaining, less than this request's estimated cost",
   hasTraces = false,
   url = "/",
   byModel = [],
   hosted = 0,
   cached = 0,
   firstRun,
+  own = [],
 }: {
   windowCost: number
   periodCost: number
   member?: OrganizationMember
   defaults?: WorkspaceBudgetDefault[]
-  refusalMessage?: string
   /** Whether the deployment captures sessions, as its bootstrap says. */
   hasTraces?: boolean
   /** Where the page opens, query string included. */
@@ -166,14 +162,10 @@ async function renderMemberHome({
     models: string[]
     elsewhere?: number
   }
+  /** The ceilings on Wei, or a read of them that fails. */
+  own?: OwnSpendCeiling[] | "error"
 }): Promise<URL[]> {
   const asked: URL[] = []
-  const refusal: Partial<UsageEntry> = {
-    id: "r-1",
-    timestamp: new Date().toISOString(),
-    user_id: "user-wei",
-    error_message: refusalMessage,
-  }
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     asked.push(new URL(String(input), "http://test"))
     const [path = "", search] = String(input).slice(API_ROOT.length).split("?")
@@ -208,14 +200,16 @@ async function renderMemberHome({
             owned_by: "openai",
           })),
         })
+      case "/organizations/me/spend-ceilings/mine":
+        return own === "error"
+          ? Response.json({ detail: "boom" }, { status: 500 })
+          : Response.json({ data: own, count: own.length })
       case "/organizations/me/members":
         return Response.json({ data: [member], count: 1 })
       case `/workspaces/${PLATFORM}/member-budget-policies`:
         return Response.json({ data: defaults, count: defaults.length })
       case "/organizations/me/keys":
         return Response.json(firstRun ? [] : [LAPTOP])
-      case "/organizations/me/usage":
-        return Response.json([refusal])
       case "/organizations/me/traces/count":
         return Response.json({ count: firstRun ? 0 : 3 })
       case "/organizations/me/usage/summary": {
@@ -429,75 +423,121 @@ describe("MemberHome, by model", () => {
 
 /** Where a row's press landed, with the search it carried. */
 
-describe("MemberHome, a lower limit", () => {
+describe("MemberHome, the limit on the member", () => {
   afterEach(() => {
     vi.restoreAllMocks()
     window.localStorage.clear()
   })
 
-  it("weighs a spend refusal against the week's spend, not the month's", async () => {
-    // Over the weekly figure across the month, and well under it this week.
-    await renderMemberHome({ windowCost: 100, periodCost: 0.48 })
-    expect(await screen.findByText(LOWER_LIMIT_NOTE)).toBeVisible()
-  })
-})
-
-/**
- * Wei as the owner's "Set spend limit…" leaves him: the limit is on his
- * membership of the organization, which the roster does not carry and a
- * member may not read, and Platform sets no limit for everyone.
- */
-const WEI_LIMITED_ALONE = organizationMember({
-  ...WEI,
-  workspaces: [
-    {
-      workspace_id: PLATFORM,
-      workspace_member_id: "wm-wei",
-      workspace_name: "Platform",
-      role: "member",
-      ceiling: null,
-    },
-  ],
-})
-
-describe("MemberHome, a limit set on the member alone", () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-    window.localStorage.clear()
-  })
-
-  it("says it is not shown to them, and that it refused them, rather than none", async () => {
-    await renderMemberHome({
-      windowCost: 41,
-      periodCost: 41,
-      member: WEI_LIMITED_ALONE,
-      defaults: [],
-      refusalMessage: "Member has exceeded budget limit",
+  it("shows a limit set on them alone, with what is left of it", async () => {
+    const asked = await renderMemberHome({
+      windowCost: 2,
+      periodCost: 2,
+      own: [
+        ownSpendCeiling({
+          scope_id: "om-wei",
+          budget_id: "b-wei",
+          max_budget: 30,
+          current_spend: 12.5,
+        }),
+      ],
     })
-    expect(
-      await screen.findByText(
-        "A limit set on you refused requests in the last 30 days.",
-      ),
-    ).toBeVisible()
+    expect(await screen.findByText("$17.50 left this week")).toBeVisible()
     expect(screen.getByText("Your limit")).toBeVisible()
-    expect(screen.getByText("Not shown")).toBeVisible()
-    expect(screen.getByText("Only owners and admins see it")).toBeVisible()
-    expect(screen.queryByText("None")).toBeNull()
-    expect(screen.queryByText(/No spend limit on you/)).toBeNull()
+    expect(screen.getByText(formatUsd(30))).toBeVisible()
+    expect(screen.getByText("Set on you by an owner or admin.")).toBeVisible()
+    // Their own limits, never the organization's list of everyone's.
+    const paths = asked.map((url) => url.pathname)
+    expect(paths.some((path) => path.endsWith("/spend-ceilings/mine"))).toBe(
+      true,
+    )
+    expect(paths.some((path) => path.endsWith("/spend-ceilings"))).toBe(false)
   })
 
-  it("does not read a workspace's or a key's refusal as a limit on them", async () => {
+  it("says the workspace's limit for each person is everyone's", async () => {
     await renderMemberHome({
-      windowCost: 41,
-      periodCost: 41,
-      member: WEI_LIMITED_ALONE,
-      defaults: [],
-      refusalMessage: "Workspace has exceeded budget limit",
+      windowCost: 2,
+      periodCost: 2,
+      own: [
+        ownSpendCeiling({
+          scope_type: "workspace_member",
+          scope_id: "wm-wei",
+          budget_id: "b-weekly",
+          max_budget: 40,
+          current_spend: 41,
+        }),
+      ],
     })
-    expect(await screen.findByText(UNSEEN_LIMIT_NOTE)).toBeVisible()
-    expect(screen.getByText("None for everyone in Platform")).toBeVisible()
-    expect(screen.queryByText(/A limit set on you refused/)).toBeNull()
-    expect(screen.queryByText("None")).toBeNull()
+    expect(await screen.findByText("Used up this week")).toBeVisible()
+    expect(
+      screen.getByText("Everyone in Platform has this limit."),
+    ).toBeVisible()
+  })
+
+  it("shows a cap on requests alone, not none", async () => {
+    await renderMemberHome({
+      windowCost: 2,
+      periodCost: 2,
+      own: [
+        ownSpendCeiling({
+          scope_id: "om-wei",
+          max_budget: null,
+          request_limit: 100,
+          current_requests: 60,
+        }),
+      ],
+    })
+    expect(await screen.findByText("40 left this week")).toBeVisible()
+    expect(screen.getByText("100 requests")).toBeVisible()
+    expect(screen.queryByText("None set on you")).toBeNull()
+  })
+
+  it("says a dollar limit is used up once its request cap is", async () => {
+    await renderMemberHome({
+      windowCost: 2,
+      periodCost: 2,
+      own: [
+        ownSpendCeiling({
+          scope_id: "om-wei",
+          max_budget: 30,
+          current_spend: 5,
+          request_limit: 10,
+          current_requests: 10,
+        }),
+      ],
+    })
+    expect(await screen.findByText("Used up this week")).toBeVisible()
+    expect(screen.getByText(formatUsd(30))).toBeVisible()
+    expect(screen.queryByText(/left this week/)).toBeNull()
+  })
+
+  it("says none is set on them when none is", async () => {
+    await renderMemberHome({ windowCost: 2, periodCost: 2, own: [] })
+    expect(await screen.findByText("None set on you")).toBeVisible()
+    expect(screen.getByText("None")).toBeVisible()
+    expect(screen.queryByText("Not shown")).toBeNull()
+  })
+
+  it("says the limit could not be loaded, not none, without the caller's roster row", async () => {
+    await renderMemberHome({
+      windowCost: 2,
+      periodCost: 2,
+      member: organizationMember({ organization_member_id: "om-someone" }),
+      own: [],
+    })
+    await vi.waitFor(() =>
+      expect(screen.getAllByText("Could not load").length).toBe(1),
+    )
+    expect(screen.queryByText("None set on you")).toBeNull()
+  })
+
+  it("says the limit could not be loaded when its read fails", async () => {
+    await renderMemberHome({ windowCost: 2, periodCost: 2, own: "error" })
+    await vi.waitFor(
+      () => expect(screen.getAllByText("Could not load").length).toBe(1),
+      { timeout: 4000 },
+    )
+    expect(screen.queryByText("None set on you")).toBeNull()
   })
 })
 
@@ -636,27 +676,21 @@ describe("MemberHome, the window", () => {
     window.localStorage.clear()
   })
 
-  it("ends every read of yesterday at midnight, refusals and sessions included", async () => {
+  it("ends every read of yesterday at midnight, sessions included", async () => {
     const asked = await renderMemberHome({
       windowCost: 41,
       periodCost: 41,
-      member: WEI_LIMITED_ALONE,
-      defaults: [],
-      refusalMessage: "Member has exceeded budget limit",
       hasTraces: true,
       url: "/?period=yesterday",
     })
-    expect(
-      await screen.findByText("A limit set on you refused requests yesterday."),
-    ).toBeVisible()
-    expect(screen.getByText("Spent yesterday")).toBeVisible()
+    expect(await screen.findByText("Spent yesterday")).toBeVisible()
     expect(screen.getByText("yesterday in Platform")).toBeVisible()
     const reads = asked.filter(
       (url) =>
         url.searchParams.has("start_date") || url.searchParams.has("start"),
     )
-    // The window, the one before it, the refusals and the session count.
-    expect(reads.length).toBeGreaterThanOrEqual(4)
+    // The window, the one before it and the session count.
+    expect(reads.length).toBeGreaterThanOrEqual(3)
     for (const url of reads) {
       expect(
         url.searchParams.get("end_date") ?? url.searchParams.get("end"),
