@@ -18,6 +18,7 @@ import { MemberFirstRun } from "@/features/home/MemberFirstRun"
 import {
   hasActiveKey,
   memberLimit,
+  memberLimitFigure,
   memberLimitLine,
   memberLimitNote,
 } from "@/features/home/memberHomeModel"
@@ -469,13 +470,7 @@ export function MemberHome({
         />
         <KpiCell
           label="Your limit"
-          value={
-            limit === undefined
-              ? "—"
-              : limit.kind === "none"
-                ? "None"
-                : formatUsd(limit.limit.max)
-          }
+          value={limit === undefined ? "—" : memberLimitFigure(limit)}
           subline={isMobile ? undefined : limitWords}
           // A half-width cell would cut the subline short, so on a phone the
           // words and the note wrap together under the figure, as far apart

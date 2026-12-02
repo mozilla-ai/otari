@@ -474,6 +474,43 @@ describe("MemberHome, the limit on the member", () => {
     ).toBeVisible()
   })
 
+  it("shows a cap on requests alone, not none", async () => {
+    await renderMemberHome({
+      windowCost: 2,
+      periodCost: 2,
+      own: [
+        ownSpendCeiling({
+          scope_id: "om-wei",
+          max_budget: null,
+          request_limit: 100,
+          current_requests: 60,
+        }),
+      ],
+    })
+    expect(await screen.findByText("40 left this week")).toBeVisible()
+    expect(screen.getByText("100 requests")).toBeVisible()
+    expect(screen.queryByText("None set on you")).toBeNull()
+  })
+
+  it("says a dollar limit is used up once its request cap is", async () => {
+    await renderMemberHome({
+      windowCost: 2,
+      periodCost: 2,
+      own: [
+        ownSpendCeiling({
+          scope_id: "om-wei",
+          max_budget: 30,
+          current_spend: 5,
+          request_limit: 10,
+          current_requests: 10,
+        }),
+      ],
+    })
+    expect(await screen.findByText("Used up this week")).toBeVisible()
+    expect(screen.getByText(formatUsd(30))).toBeVisible()
+    expect(screen.queryByText(/left this week/)).toBeNull()
+  })
+
   it("says none is set on them when none is", async () => {
     await renderMemberHome({ windowCost: 2, periodCost: 2, own: [] })
     expect(await screen.findByText("None set on you")).toBeVisible()

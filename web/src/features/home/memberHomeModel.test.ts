@@ -6,6 +6,7 @@ import {
   type MemberLimit,
   memberAttention,
   memberLimit,
+  memberLimitFigure,
   memberLimitLine,
   memberLimitNote,
   ownReadState,
@@ -105,50 +106,177 @@ describe("memberLimit", () => {
       scope_id: "om-wei",
       period_end: new Date(NOW - DAY).toISOString(),
       current_spend: 40,
+      request_limit: 10,
+      current_requests: 10,
     })
-    expect(limitOf([ended])).toMatchObject({ limit: { spent: 0 } })
+    expect(limitOf([ended])).toMatchObject({
+      limit: { spent: 0 },
+      isUsedUp: false,
+    })
+  })
+
+  it("reads a cap on requests alone as a limit, not none", () => {
+    const requests = ownSpendCeiling({
+      scope_id: "om-wei",
+      max_budget: null,
+      request_limit: 100,
+      current_requests: 58,
+      reserved_requests: 2,
+    })
+    const limit = limitOf([requests])
+    expect(limit).toMatchObject({
+      kind: "capped",
+      cap: { unit: "requests", max: 100, used: 60 },
+      isUsedUp: false,
+      period: "this week",
+    })
+    expect(memberLimitFigure(limit)).toBe("100 requests")
+    expect(memberLimitLine(limit)).toBe("40 left this week")
+    expect(memberLimitNote(limit, "Platform")).toBe(
+      "Set on you by an owner or admin.",
+    )
+  })
+
+  it("reads a cap on tokens alone, and says when it is used up", () => {
+    const tokens = (current_tokens: number) =>
+      ownSpendCeiling({
+        scope_id: "om-wei",
+        max_budget: null,
+        token_limit: 2_000_000,
+        current_tokens,
+        reset_alignment: "calendar_day",
+      })
+    const fresh = limitOf([tokens(500_000)])
+    expect(memberLimitFigure(fresh)).toBe("2M tokens")
+    expect(memberLimitLine(fresh)).toBe("1.5M left today")
+    const spent = limitOf([tokens(2_000_000)])
+    expect(spent).toMatchObject({ kind: "capped", isUsedUp: true })
+    expect(memberLimitLine(spent)).toBe("Used up today")
+  })
+
+  it("is used up when a request cap is reached, though dollars are left", () => {
+    const limit = limitOf([
+      ownSpendCeiling({
+        scope_id: "om-wei",
+        max_budget: 40,
+        current_spend: 10,
+        request_limit: 50,
+        current_requests: 50,
+      }),
+    ])
+    expect(limit).toMatchObject({ kind: "set", isUsedUp: true })
+    expect(memberLimitFigure(limit)).toBe("$40.00")
+    expect(memberLimitLine(limit)).toBe("Used up this week")
+  })
+
+  it("is used up by another ceiling's cap, in that ceiling's period", () => {
+    const daily = inPlatform({
+      max_budget: null,
+      request_limit: 20,
+      current_requests: 20,
+      reset_alignment: "calendar_day",
+    })
+    const limit = limitOf([onWei, daily])
+    expect(limit).toMatchObject({
+      kind: "set",
+      count: 2,
+      limit: { ceiling: { id: "c-own" } },
+      isUsedUp: true,
+    })
+    expect(memberLimitLine(limit)).toBe("Used up today")
+  })
+
+  it("counts reserved spend against what is left", () => {
+    const limit = limitOf([
+      ownSpendCeiling({
+        scope_id: "om-wei",
+        max_budget: 40,
+        current_spend: 10,
+        reserved_spend: 5,
+      }),
+    ])
+    expect(memberLimitLine(limit)).toBe("$25.00 left this week")
+    const held = limitOf([
+      ownSpendCeiling({
+        scope_id: "om-wei",
+        max_budget: 40,
+        current_spend: 30,
+        reserved_spend: 10,
+      }),
+    ])
+    expect(memberLimitLine(held)).toBe("Used up this week")
+  })
+
+  it("names the calendar only for a calendar reset", () => {
+    const over = (overrides: Partial<ReturnType<typeof ownSpendCeiling>>) =>
+      memberLimitLine(
+        limitOf([
+          ownSpendCeiling({
+            scope_id: "om-wei",
+            max_budget: 40,
+            current_spend: 12.5,
+            ...overrides,
+          }),
+        ]),
+      )
+    expect(over({ reset_alignment: "calendar_day" })).toBe("$27.50 left today")
+    expect(over({ reset_alignment: "calendar_month" })).toBe(
+      "$27.50 left this month",
+    )
+    // A rolling window starts from its first request, whatever its length.
+    for (const seconds of [3_600, 86_400, 7 * 86_400]) {
+      expect(
+        over({ reset_alignment: null, budget_duration_sec: seconds }),
+      ).toBe("$27.50 left this period")
+    }
+    expect(over({ reset_alignment: null, budget_duration_sec: null })).toBe(
+      "$27.50 left",
+    )
   })
 })
 
 describe("the words under a member's limit", () => {
   const set = (
     max: number,
-    spent: number,
-    per = "a week",
-    more: { count?: number; isEveryone?: boolean } = {},
+    more: Partial<Extract<MemberLimit, { kind: "set" }>> = {},
   ): MemberLimit => ({
     kind: "set",
     count: 1,
     isEveryone: false,
-    limit: { ceiling: onWei, max, spent, per },
+    isUsedUp: false,
+    period: "this week",
+    limit: {
+      ceiling: { ...onWei, current_spend: 12.5 },
+      max,
+      spent: 12.5,
+      per: "a week",
+    },
     ...more,
   })
 
   it("says what is left now, or that it is used up", () => {
-    expect(memberLimitLine(set(40, 12.5))).toBe("$27.50 left this week")
-    expect(memberLimitLine(set(40, 12.5, "a day"))).toBe("$27.50 left today")
-    expect(memberLimitLine(set(40, 12.5, ""))).toBe("$27.50 left")
-    expect(memberLimitLine(set(40, 12.5, "every 10 days"))).toBe(
-      "$27.50 left this period",
+    expect(memberLimitLine(set(40))).toBe("$27.50 left this week")
+    expect(memberLimitLine(set(40, { period: "" }))).toBe("$27.50 left")
+    expect(memberLimitLine(set(40, { isUsedUp: true }))).toBe(
+      "Used up this week",
     )
-    expect(memberLimitLine(set(40, 41))).toBe("Used up this week")
-    expect(memberLimitLine(set(0, 0))).toBe("Nothing may be spent")
+    expect(memberLimitLine(set(0, { isUsedUp: true }))).toBe(
+      "Nothing may be spent",
+    )
     expect(memberLimitLine({ kind: "none" })).toBe("None set on you")
+    expect(memberLimitFigure({ kind: "none" })).toBe("None")
   })
 
   it("says who set it, and how many there are when several are", () => {
-    expect(memberLimitNote(set(40, 1), "Platform")).toBe(
+    expect(memberLimitNote(set(40), "Platform")).toBe(
       "Set on you by an owner or admin.",
     )
     expect(
-      memberLimitNote(
-        set(40, 1, "a week", { isEveryone: true, count: 2 }),
-        "Platform",
-      ),
+      memberLimitNote(set(40, { isEveryone: true, count: 2 }), "Platform"),
     ).toBe("The tightest of 2 limits on you.")
-    expect(
-      memberLimitNote(set(40, 1, "a week", { isEveryone: true }), "Platform"),
-    ).toBe("Everyone in Platform has this limit.")
+    expect(memberLimitNote(set(40, { isEveryone: true }), "Platform")).toBe(
+      "Everyone in Platform has this limit.",
+    )
     expect(memberLimitNote({ kind: "none" }, "Platform")).toBe(undefined)
   })
 })

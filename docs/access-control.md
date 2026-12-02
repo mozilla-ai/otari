@@ -44,8 +44,9 @@ deployment.
   organization's budgets and ceilings, whether or not they also operate the
   deployment. A deployment operator manages the deployment's own budgets, and
   the gateway users assigned to them, under **Deployment budgets** on the
-  deployment's pages. Anyone else sees the spend limits set on themselves, with
-  how much of each is left, but not a teammate's.
+  deployment's pages. Anyone else sees the spend limit on themselves, with
+  how much of it is left, but not a teammate's. Where several limits are on
+  them, it is the one closest to its cap.
 - **API keys.** An operator manages every key in the organization and picks each
   key's owner. A member sees only their own keys, always billed to themselves and
   never budget-exempt. An operator, or an organization owner or admin, can cap a

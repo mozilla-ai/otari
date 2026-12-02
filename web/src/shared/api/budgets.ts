@@ -309,7 +309,9 @@ export function useOrganizationSpendCeilings(
  * gives.
  */
 export function useOwnSpendCeilings(enabled = true) {
-  const organizationId = useOrganizationContext().data?.organization?.id
+  const queryClient = useQueryClient()
+  const context = useOrganizationContext().data
+  const organizationId = context?.organization?.id
   return useQuery({
     queryKey: [ORGANIZATION_SPEND_CEILINGS, organizationId ?? null, "mine"],
     queryFn: () =>
@@ -317,8 +319,13 @@ export function useOwnSpendCeilings(enabled = true) {
     select: (page) => page.data,
     staleTime: 60_000,
     // Held until the organization is known, so its rows are never cached
-    // under no organization at all.
-    enabled: enabled && organizationId !== undefined,
+    // under no organization at all, and gated on the context as
+    // `useOrganizationSpendCeilings` is, for the reason it gives.
+    enabled: () =>
+      enabled &&
+      organizationId !== undefined &&
+      queryClient.getQueryData<OrganizationContext>(ORGANIZATION_CONTEXT) ===
+        context,
   })
 }
 

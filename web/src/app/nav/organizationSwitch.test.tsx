@@ -253,8 +253,7 @@ describe("switching organization", () => {
 
     // The page's own reads are made again in the new role. The organization's
     // ceilings are a manager's alone, so a member is asked only for the ones
-    // on themselves: asking for all once left "Not enough privileges to
-    // perform this action" on a page that was working.
+    // on themselves, and the page reports no refusal.
     await waitFor(() => {
       expect(
         afterSwitch(requests).some((r) => r.includes("usage/summary")),
