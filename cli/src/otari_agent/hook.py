@@ -254,7 +254,9 @@ class _UnrepresentableCommandToken(Exception):
     """A token cannot be represented in its original command position."""
 
 
-def _bound_commands_for_submission(commands: Iterable[str], phrases: tuple[str, ...]) -> list[str] | None:
+def _bound_commands_for_submission(
+    commands: Iterable[str], phrases: tuple[str, ...], report_notice: Callable[[str], None]
+) -> list[str] | None:
     """Keep submitted command evidence within the evaluator's bounds,
     or submit no command evidence at all rather than an arbitrary subset of it.
 
@@ -274,14 +276,14 @@ def _bound_commands_for_submission(commands: Iterable[str], phrases: tuple[str, 
     total_chars = 0
     for command in commands:
         if len(bounded_commands) == _HOOK_MAX_COMMANDS:
-            _hook_not_enforcing(
+            report_notice(
                 f"session command evidence exceeds the {_HOOK_MAX_COMMANDS:,} command limit; "
                 "submitting no command evidence rather than an arbitrary subset of it."
             )
             return None
         total_chars += len(command)
         if total_chars > _HOOK_MAX_TOTAL_COMMAND_CHARS:
-            _hook_not_enforcing(
+            report_notice(
                 f"session command evidence exceeds the {_HOOK_MAX_TOTAL_COMMAND_CHARS:,} character limit; "
                 "submitting no command evidence rather than an arbitrary subset of it."
             )
@@ -292,7 +294,7 @@ def _bound_commands_for_submission(commands: Iterable[str], phrases: tuple[str, 
         distinct_commands = tuple(dict.fromkeys(bounded_commands))
         comparisons = len(phrases) * len(distinct_commands)
         if comparisons > _MAX_COMMAND_COMPARISONS:
-            _hook_not_enforcing(
+            report_notice(
                 f"session command evidence requires {comparisons:,} phrase/command comparisons, over the "
                 f"{_MAX_COMMAND_COMPARISONS:,} limit; submitting no command evidence."
             )
@@ -304,7 +306,7 @@ def _bound_commands_for_submission(commands: Iterable[str], phrases: tuple[str, 
         total_command_tokens = sum(len(segment) for segments in segment_cache.values() for segment in segments)
         work = total_phrase_tokens * total_command_tokens
         if work > _MAX_COMMAND_WORK:
-            _hook_not_enforcing(
+            report_notice(
                 f"session command evidence requires an estimated {work:,} command match operations, over the "
                 f"{_MAX_COMMAND_WORK:,} limit; submitting no command evidence."
             )
@@ -352,7 +354,7 @@ def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
             quoted = shlex.quote(token)
             if len(quoted) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted) != [[token]]:
                 raise _UnrepresentableCommandToken("an executable basename cannot fit as a command token")
-        elif len(shlex.quote(token)) > _HOOK_MAX_COMMAND_LENGTH:
+        elif len(_HOOK_COMMAND_PIECE_PREFIX) + len(shlex.quote(token)) > _HOOK_MAX_COMMAND_LENGTH:
             if current:
                 runs.append(current)
                 current = []
@@ -403,7 +405,9 @@ def _pieces_of_command(command: str, *, phrase_token_count: int) -> Iterator[str
             yield from _pieces_of_segment(normalized, overlap=overlap)
 
 
-def _prepare_hook_commands(commands: list[str], spec: PolicySpec) -> list[str] | None:
+def _prepare_hook_commands(
+    commands: list[str], spec: PolicySpec, *, report_notice: Callable[[str], None] | None = None
+) -> list[str] | None:
     """Command evidence to submit, or None when it cannot be submitted in full.
 
     The evaluator rejects one command over `_HOOK_MAX_COMMAND_LENGTH`, and that
@@ -414,24 +418,26 @@ def _prepare_hook_commands(commands: list[str], spec: PolicySpec) -> list[str] |
     a required command gate resolves `unknown` and blocks, and the miss is
     reported where a person can see it.
     """
+    if report_notice is None:
+        report_notice = _hook_not_enforcing
     if sum(len(command) for command in commands) > _HOOK_MAX_RAW_COMMAND_CHARS:
-        _hook_not_enforcing(
+        report_notice(
             f"session command evidence exceeds the {_HOOK_MAX_RAW_COMMAND_CHARS:,} raw character limit; "
             "submitting no command evidence rather than an arbitrary subset of it."
         )
         return None
     phrases = _hook_command_phrases(spec)
     if all(len(command) <= _HOOK_MAX_COMMAND_LENGTH for command in commands):
-        return _bound_commands_for_submission(commands, phrases)
+        return _bound_commands_for_submission(commands, phrases, report_notice)
     distinct_phrases = tuple(dict.fromkeys(phrases))
     if any(not _phrase_fits_in_command_limit(phrase) for phrase in distinct_phrases):
-        _hook_not_enforcing(
+        report_notice(
             f"a command exceeds {_HOOK_MAX_COMMAND_LENGTH:,} characters and a phrase is too long "
             "to match inside a shorter piece; submitting no command evidence rather than a partial check."
         )
         return None
     if any(tokenize_phrase(phrase)[:1] == [""] for phrase in distinct_phrases):
-        _hook_not_enforcing(
+        report_notice(
             "a phrase starts with an empty token that can match a command piece prefix; "
             "submitting no command evidence rather than a partial check."
         )
@@ -441,9 +447,9 @@ def _prepare_hook_commands(commands: list[str], spec: PolicySpec) -> list[str] |
         piece for command in commands for piece in _pieces_of_command(command, phrase_token_count=phrase_token_count)
     )
     try:
-        return _bound_commands_for_submission(pieces, phrases)
+        return _bound_commands_for_submission(pieces, phrases, report_notice)
     except _UnrepresentableCommandToken as exc:
-        _hook_not_enforcing(
+        report_notice(
             f"{exc} within the {_HOOK_MAX_COMMAND_LENGTH:,} "
             "character limit; submitting no command evidence rather than a partial check."
         )
@@ -2821,6 +2827,7 @@ def hook(
     # setting was ignored. The verdict exits at the end report it. The other
     # exits report nothing, or report that no gate is enforced at all.
     load_notice: str | None = None
+    command_notices: list[str] = []
     try:
         guardrail = _hook_load_guardrail(guardrail_files, root)
     except (GuardrailReadError, PolicyError) as exc:
@@ -2941,7 +2948,7 @@ def hook(
             # Pieces, not a truncated head: the evaluator raises on an oversize
             # command, which fails the whole check open, and cutting the tail
             # lets a forbidden command after a long heredoc through.
-            commands = _prepare_hook_commands([command], spec)
+            commands = _prepare_hook_commands([command], spec, report_notice=command_notices.append)
             path_source = "pre_tool_use.command"
         else:
             return  # A tool this harness integration does not check yet.
@@ -2982,7 +2989,7 @@ def hook(
             # a long heredoc anywhere in the session is past the per-command
             # cap, and one oversize entry would otherwise fail the whole check
             # open.
-            commands = _prepare_hook_commands(commands, spec)
+            commands = _prepare_hook_commands(commands, spec, report_notice=command_notices.append)
 
         max_gates, cap_notice = _hook_judge_gate_cap(max_judges)
         if cap_notice is not None:
@@ -3018,7 +3025,9 @@ def hook(
             check_results=check_results,
         )
     except PolicyCheckError as exc:
-        _hook_not_enforcing(f"could not evaluate {guardrail_name} ({exc}); no gate is being enforced.")
+        _hook_not_enforcing(
+            "\n".join([*command_notices, f"could not evaluate {guardrail_name} ({exc}); no gate is being enforced."])
+        )
         return
     # What a tool call's check read; a Stop check reads the whole tree and session, which says nothing to a reader.
     evidence = None
@@ -3056,14 +3065,17 @@ def hook(
     # "pass": a future gate type's not_applicable is a clean result too, and
     # must not get reported here as something the caller needs to look at.
     if not failing:
-        if load_notice is not None:
-            _hook_not_enforcing(load_notice)
+        notices = [*command_notices, *([load_notice] if load_notice is not None else [])]
+        if notices:
+            _hook_not_enforcing("\n".join(notices))
         return
 
     summary = _failing_summary(failing)
     if load_notice is not None:
         summary += f"\n  ({load_notice})"
     if blocked:
+        if command_notices:
+            _hook_not_enforcing("\n".join(command_notices))
         # stop_hook_active is the harness's own signal that this Stop is
         # already the continuation a previous block forced. It matters because
         # Claude Code overrides a Stop hook that blocks eight times running
@@ -3098,7 +3110,12 @@ def hook(
     # non-blocking hook's stderr in its own debug log, never in the
     # transcript. `systemMessage` on stdout is the documented field for a
     # visible, non-blocking hook message.
-    output: dict[str, Any] = {"systemMessage": f"otari hook: advisory warning(s) ({harness}, {event}):\n{summary}"}
+    message = f"otari hook: advisory warning(s) ({harness}, {event}):\n{summary}"
+    if command_notices:
+        notices = "\n".join(f"otari hook: {notice}" for notice in command_notices)
+        click.echo(notices, err=True)
+        message = f"{notices}\n{message}"
+    output: dict[str, Any] = {"systemMessage": message}
     # A judge gate is advisory by construction: `domain/policy.py` rejects
     # `required` on one, so exit 2, the only path whose stderr Claude Code
     # feeds to the model, is a channel it can never take. Left at

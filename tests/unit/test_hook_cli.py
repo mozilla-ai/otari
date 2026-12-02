@@ -446,7 +446,6 @@ def test_prepare_hook_commands_bounds_raw_length(
         pytest.param(
             "/" + "a" * 4097 + " push --force", "git push --force", "executable basename cannot fit", id="head"
         ),
-        pytest.param("echo " + "a" * 4096, "git push --force", "argument cannot fit", id="argument"),
         pytest.param("echo " + "a" * 5000, "'' push", "phrase starts with an empty token", id="empty-phrase-head"),
     ],
 )
@@ -588,19 +587,42 @@ def test_a_phrase_longer_than_the_cap_does_not_pass_a_required_gate_silently(rep
     assert "systemMessage" in result.stdout
 
 
-def test_a_long_quoted_argument_does_not_block_an_unrelated_required_gate(repo: Path) -> None:
+@pytest.mark.parametrize("argument", ["a" * 4094, "a" * 4095, "a" * 4096, "é" * 5000])
+def test_a_long_argument_does_not_block_an_unrelated_required_gate(repo: Path, argument: str) -> None:
     """A long argument is not a forbidden phrase, so quoting it past the cap does not fail the gate closed."""
     _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
     payload = {
         "hook_event_name": "PreToolUse",
         "cwd": str(repo),
         "tool_name": "Bash",
-        "tool_input": {"command": "echo " + "é" * 5000},
+        "tool_input": {"command": f"echo {argument}"},
     }
     result = _invoke(payload, harness="claude-code")
     assert result.exit_code == 0, result.output
     assert "phrase is too long" not in result.output
     assert "cannot be checked" not in result.output
+
+
+def test_command_notice_and_advisory_warning_share_one_message(monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE.replace("required", "advisory"), encoding="utf-8")
+    monkeypatch.setattr(hook_cli, "_HOOK_MAX_RAW_COMMAND_CHARS", 1)
+
+    result = _invoke(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(repo),
+            "tool_name": "Bash",
+            "tool_input": {"command": "echo hello"},
+        },
+        harness="claude-code",
+    )
+
+    assert result.exit_code == 0, result.output
+    message = _system_message(result)
+    assert "raw character limit" in message
+    assert "advisory warning(s)" in message
+    assert "no-force-push" in message
+    assert "raw character limit" in result.stderr
 
 
 def test_stop_event_submits_a_command_after_a_long_heredoc(
