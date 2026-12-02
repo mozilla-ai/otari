@@ -96,6 +96,8 @@ def test_a_known_key_with_no_value_does_not_hold() -> None:
         {"not": {"region": {"equals": "global"}}},
         {"all": [{"service_tier": {"equals": "flex"}}, {"any": [{"holiday": {"equals": "US"}}]}]},
         {"service_tier": {"equals": "flex"}, "mode": {"equals": "pro"}},
+        {"batch": {"equals": True}},
+        {"not": {"batch": {"equals": True}}},
     ],
 )
 def test_a_rule_naming_a_key_no_fact_answers_is_skipped(when: dict[str, Any]) -> None:

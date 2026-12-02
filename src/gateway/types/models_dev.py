@@ -116,6 +116,7 @@ MODELS_DEV_CONDITION_KEYS = (
     "websocket",
     "style",
     "voice_control",
+    "batch",
 )
 CONDITION_COMBINATORS = ("all", "any", "not")
 

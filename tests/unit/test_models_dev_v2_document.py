@@ -395,6 +395,18 @@ def test_a_rule_on_a_condition_not_known_here_is_kept_named_once_and_is_not_dama
     assert len(pricing.multipliers) == 1
 
 
+def test_a_rule_on_batch_is_a_condition_known_here() -> None:
+    """models.dev prices a batch request with a rule on `batch`, so reading one is not an issue."""
+    discount = {"when": {"batch": {"equals": True}}, "factor": {"text": 0.5}}
+    cost = {"text": {"input": {"price": 1}}, "multipliers": [discount]}
+    catalog = parse_catalog_v2({"p": {"models": {"m": {"cost": cost}}}})
+
+    assert catalog.issues == ModelsDevIssues(models=1)
+    pricing = catalog.providers["p"].models["m"].pricing
+    assert pricing is not None
+    assert len(pricing.multipliers) == 1
+
+
 def _reasoning(reasoning: dict[str, Any]) -> ModelsDevModel:
     document = {"p": {"models": {"m": {"capabilities": {"reasoning": reasoning}}}}}
     return parse_catalog_v2(document).providers["p"].models["m"]
