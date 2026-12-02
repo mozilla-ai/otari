@@ -196,7 +196,13 @@ function placeholderRows(isLoading: boolean, rows: unknown[], count = 0) {
 
 // A loading card's checkbox: the loaded one's box, inert.
 const PLACEHOLDER_CHECKBOX = (
-  <Checkbox hasTouchTarget ariaLabel="Select row" isDisabled isSelected={false}>
+  <Checkbox
+    hasTouchTarget
+    ariaLabel="Select row"
+    isDisabled
+    isSelected={false}
+    onChange={() => {}}
+  >
     <span className="sr-only">Select row</span>
   </Checkbox>
 )
