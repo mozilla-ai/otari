@@ -7531,7 +7531,8 @@ export interface paths {
          *
          *     Each provided field is stored as an override (winning over config/env) and
          *     applied to the running gateway immediately. Operator-gated: these change
-         *     how the gateway meters and lists models.
+         *     how the gateway meters and lists models. Turning default pricing on also
+         *     serves the hosted models that were held off for want of a rate it now gives.
          */
         patch: operations["settings-update_settings"];
         trace?: never;

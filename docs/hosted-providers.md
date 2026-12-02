@@ -317,8 +317,10 @@ Adding a provider offers every model its key lists:
   priced whatever `default_pricing` says, at the price its own listing names
   where it names one; see [Connecting otari.ai](#connecting-otariai).
 - Where `default_pricing` is off, or models.dev does not price the model, it is
-  offered switched off until it is priced, by the operator or by a later
-  refresh once models.dev prices it.
+  offered switched off until it is priced: by the operator, by a later refresh
+  once models.dev prices it, or by turning `default_pricing` on, which seeds
+  and switches on every model held this way that models.dev prices. A model
+  switched off for any other reason stays off.
 
 Refreshing a provider's models:
 

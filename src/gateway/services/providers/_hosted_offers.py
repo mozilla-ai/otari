@@ -229,6 +229,31 @@ class HostedOffers:
         """Switch back on a row that was off only for want of a rate, as a rate just given for it allows."""
         _release_price_hold(row)
 
+    async def held_for_a_price(self, provider: str) -> list[str]:
+        """The models offered under ``provider`` that are off only for want of a rate."""
+        rows = await self.models.list_all_for_provider(provider)
+        return [row.model for row in rows if row.disabled_reason == DISABLED_UNPRICED]
+
+    async def serve_now_priced(self, provider: str, defaults: Mapping[str, ModelPricing]) -> list[str]:
+        """Store the default rate of each model held for want of one that ``defaults`` prices, and serve it.
+
+        Only that hold is lifted: a row an operator switched off, or one the
+        provider delisted or refused, stays off. A rate stored since the hold is
+        kept. Returns the models switched on.
+        """
+        rows = await self.models.list_all_for_provider(provider, lock=True)
+        held = [row for row in rows if row.disabled_reason == DISABLED_UNPRICED and row.model in defaults]
+        if not held:
+            return []
+        keys = {row.model: _key(provider, row.model) for row in held}
+        stored = await self.pricing.keys_with_a_price(keys.values())
+        seeded = {keys[row.model]: defaults[row.model] for row in held if keys[row.model] not in stored}
+        await self.pricing.store_defaults(seeded, normalize_effective_at(None))
+        for row in held:
+            _release_price_hold(row)
+        await self.models.flush()
+        return sorted(row.model for row in held)
+
     async def switch_by_operator(self, provider: str, row: HostedProviderModel, enabled: bool) -> None:
         """Set the switch as an operator chose it: off stays off until an operator switches it on.
 

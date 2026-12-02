@@ -18,10 +18,12 @@ import {
   CATALOG,
   COUNTRY_DATABASE,
   DISCOVERABLE,
+  HOSTED_PROVIDERS,
   MAIL_SETTINGS,
   MAINTENANCE_MODE,
   MAINTENANCE_MODE_POLL_MS,
   MODELS,
+  PRICING,
   SETTINGS,
 } from "@/shared/api/queryKeys"
 
@@ -42,12 +44,17 @@ export function useUpdateSettings() {
         method: "PATCH",
         body: JSON.stringify(body),
       }),
-    onSuccess: (data) => {
+    onSuccess: (data, body) => {
       queryClient.setQueryData([SETTINGS], data)
       // Toggling discovery changes which models the catalog and picker report.
       void queryClient.invalidateQueries({ queryKey: [MODELS] })
       void queryClient.invalidateQueries({ queryKey: [CATALOG] })
       void queryClient.invalidateQueries({ queryKey: [DISCOVERABLE] })
+      // Turning default pricing on serves the hosted models held for a rate.
+      if (body.default_pricing === true) {
+        void queryClient.invalidateQueries({ queryKey: [HOSTED_PROVIDERS] })
+        void queryClient.invalidateQueries({ queryKey: [PRICING] })
+      }
     },
   })
 }

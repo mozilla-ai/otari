@@ -1068,7 +1068,10 @@ prices stays unpriced rather than guessing, so set a price for it or name the
 provider.
 
 Default pricing is off by default because provider catalogs and reseller rates
-change.
+change. Turning it on, from Settings or the dashboard's **Enable default
+pricing**, or in YAML or the environment followed by a restart, switches on the
+hosted providers' models that were offered switched off for want of a price and
+that it prices ([Hosted providers](hosted-providers.md)).
 
 With `require_pricing: true`, a budgeted request with no effective price is
 refused with a 402 instead of bypassing the budget. With `default_pricing` on,
