@@ -82,6 +82,8 @@ const BASE_NAV_SECTIONS = [
         label: "Routing",
         surface: "routing",
         icon: FiRepeat,
+        // Gated inside the page on `subagent_savings`, which every deployment
+        // that serves `routing` also publishes.
         views: ["/router-savings"],
       },
       // No `operatorOnly` on Models, per the rule the axis carries: a row

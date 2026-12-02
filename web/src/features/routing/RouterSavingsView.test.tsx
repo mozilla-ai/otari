@@ -38,12 +38,12 @@ function mockApi() {
   })
 }
 
-function renderView(surfaces: string[]) {
+function renderView(surfaces: string[], url = "/router-savings") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   return renderWithRouter(<RouterSavingsView />, {
-    url: "/router-savings",
+    url,
     shell: (
       <DeploymentProvider value={bootstrap({ surfaces })}>
         <QueryClientProvider client={client}>
@@ -81,6 +81,21 @@ describe("RouterSavingsView", () => {
       "href",
       "/routing",
     )
+  })
+
+  it("keeps the workspace a link named on both tabs", async () => {
+    mockApi()
+    await renderView(SURFACES, "/router-savings?workspace=ws-2")
+
+    const tabs = within(
+      await screen.findByRole("navigation", { name: "Routing views" }),
+    )
+    for (const name of ["Policies", "Savings"]) {
+      const href = tabs.getByRole("link", { name }).getAttribute("href") ?? ""
+      expect(
+        new URL(href, "http://localhost").searchParams.get("workspace"),
+      ).toBe("ws-2")
+    }
   })
 
   it("sends a deployment that does not serve the savings to Routing", async () => {
