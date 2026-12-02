@@ -137,10 +137,11 @@ line under the password field after a refused sign-in), `features/auth/overlaySi
 (the reason the sign-in card gives in place of its default description, such as
 an invitation's organization), `app/nav/overlayAccountMenuRows.tsx` (extra
 rows in the account menu), and `app/nav/overlayAccountBadge.tsx` (the mark on
-the account control, the person's avatar here). Three more carry account state
+the account control, the person's avatar here). Four more carry account state
 into the chrome: `app/overlayShellBanner.tsx` (a band above the header on every
 signed-in page), `app/nav/overlayMobileWalletSlot.tsx` (a balance in the mobile
-header, where the top bar's wallet slot is hidden), and
+header, where the top bar's wallet slot is hidden), `app/nav/overlaySidebarFooterSlot.tsx`
+(a control at the foot of the sidebar, above the account band), and
 `features/playground/overlayErrorAction.tsx` (an action under a failed
 Playground turn, given the refusal's status and error code). One more adds to
 an owner's Home: `features/home/overlayHomeAccount.tsx` (a figure in place of
