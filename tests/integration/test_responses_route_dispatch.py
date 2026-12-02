@@ -43,7 +43,7 @@ from gateway.core.config import (
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
 
-from .conftest import ALL_KEY_SCOPES
+from .conftest import ALL_KEY_SCOPES, serve_search_tools
 
 _MODEL = "openai:gpt-4o-mini"
 
@@ -579,9 +579,12 @@ def test_invalid_web_search_max_uses_is_rejected_by_this_format(
     client: TestClient,
     api_key_header: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
+    test_config: GatewayConfig,
 ) -> None:
     """A malformed cap is a 400 in this format's own envelope, not an uncapped request."""
-    monkeypatch.setenv("OTARI_WEB_SEARCH_URL", "http://127.0.0.1:9999/search")
+    serve_search_tools(
+        monkeypatch, test_config, {"searxng": {"provider": "searxng", "api_base": "http://127.0.0.1:9999/search"}}
+    )
 
     resp = client.post(
         f"{API_ROOT}/responses",
@@ -638,11 +641,9 @@ def test_provider_code_execution_passes_through_to_upstream(
 def test_provider_web_tool_passes_through_to_upstream(
     client: TestClient,
     api_key_header: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
     tool_type: str,
 ) -> None:
     """Provider-native web declarations pass through to the provider."""
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
     captured: dict[str, Any] = {}
 
     async def fake_aresponses(**kwargs: Any) -> Response:

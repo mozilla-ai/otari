@@ -75,13 +75,6 @@ def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
 
 
-@pytest.fixture(autouse=True)
-def _no_legacy_search_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The legacy in-loop settings decide the in-loop default before a single
-    # instance does, so one left in the shell would stop every pin below.
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
-
-
 def _create(client: TestClient, headers: dict[str, str], **body: Any) -> Any:
     payload = {"name": "local", "provider": "searxng", "api_base": "http://searxng:8080", **body}
     return client.post(f"{API_ROOT}/search-tools", json=payload, headers=headers)
