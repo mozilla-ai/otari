@@ -77,19 +77,30 @@ class UnknownHostedUpstreamError(ValueError):
     """The port named an upstream any-llm does not implement, so nothing can be dispatched."""
 
 
+class TinfoilOutsideRelayError(UnknownHostedUpstreamError):
+    """The credential serves Tinfoil, which only the relay may dispatch to.
+
+    Anywhere else the gateway would attest and encrypt on the caller's behalf,
+    and so read the plaintext Tinfoil exists to keep from it.
+    """
+
+
 def dispatch_on_hosted_credential(
-    credential: HostedCredential, *, model: str, alias: str | None = None
+    credential: HostedCredential, *, model: str, alias: str | None = None, tinfoil_relay: bool = False
 ) -> ResolvedProvider:
     """The dispatch a hosted credential serves: re-keyed onto its ``response_provider`` and deployment-paid.
 
     Raises:
         UnknownHostedUpstreamError: the credential names an upstream any-llm does not implement.
+        TinfoilOutsideRelayError: the credential serves Tinfoil and the caller is not the relay.
     """
-    remember_served_location(credential.response_provider, credential.data_location)
     try:
         upstream = LLMProvider(credential.upstream)
     except ValueError as exc:
         raise UnknownHostedUpstreamError(credential.upstream) from exc
+    if upstream == LLMProvider.TINFOIL and not tinfoil_relay:
+        raise TinfoilOutsideRelayError(credential.response_provider)
+    remember_served_location(credential.response_provider, credential.data_location)
     # A keyless backend's credential carries no key, so it takes the placeholder
     # a keyless ``config.yml`` instance takes.
     api_key = credential.api_key or keyless_placeholder_api_key(credential.api_base, None)
@@ -119,6 +130,7 @@ async def serve_on_hosted_provider(
     workspace_id: uuid.UUID | None,
     any_model: bool = False,
     country_gate: CountryGate | None = None,
+    tinfoil_relay: bool = False,
 ) -> ResolvedProvider | None:
     """``resolved`` served on the deployment's own credential where nothing declared serves it, else ``None``.
 
@@ -134,6 +146,7 @@ async def serve_on_hosted_provider(
         HostedAccessDeniedError: the organization may not use the upstream.
         CountryNotServedError: the provider does not serve the request's country.
         UnknownHostedUpstreamError: the port named an upstream any-llm does not implement.
+        TinfoilOutsideRelayError: the upstream is Tinfoil and ``tinfoil_relay`` is not set.
     """
     if missing_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs) is None:
         return None
@@ -149,7 +162,9 @@ async def serve_on_hosted_provider(
     ):
         return None
     credential = await ensure_hosted_country(country_gate, credential)
-    return dispatch_on_hosted_credential(credential, model=resolved.model, alias=resolved.alias)
+    return dispatch_on_hosted_credential(
+        credential, model=resolved.model, alias=resolved.alias, tinfoil_relay=tinfoil_relay
+    )
 
 
 class HostedServingBuilder(Protocol):
