@@ -15,10 +15,6 @@ const CLAUDE_CODE_STEPS = [
   "/plugin install otari-router@otari",
 ]
 
-/**
- * No router is switched on, so nothing answers a recommendation. The operator
- * is sent to the page that switches one on; anyone else is told who can.
- */
 export function NoRouterSetup() {
   const navigate = useNavigate()
   const { isOperator, isSettled } = useDeploymentOperator()
@@ -48,10 +44,7 @@ export function NoRouterSetup() {
   )
 }
 
-/**
- * A router is on but no subagent asked it anything in the window: the plugin
- * is what asks, so this is how to install it.
- */
+// Only the plugin asks the router, so no recommendations means it is not installed.
 export function InstallPluginSetup({ window }: { window: string }) {
   return (
     <EmptyState
