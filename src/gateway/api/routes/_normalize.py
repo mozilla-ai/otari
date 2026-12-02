@@ -28,14 +28,17 @@ from gateway.core.config import GatewayConfig
 from gateway.exceptions import TenancyError
 from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
 from gateway.exceptions.files_exceptions import (
+    AttachedFileUnavailableError,
     InlineAttachmentsTooLargeError,
     NoCandidateHoldsCopiesError,
     ProviderAttachmentError,
     ProviderAttachmentRefusedError,
+    ProviderUploadDisabledError,
     ProviderUploadFailedError,
 )
 from gateway.log_config import logger
 from gateway.models.tools import CodeExecutor
+from gateway.ports.file_storage_port import FILE_STORE_ERRORS
 from gateway.services.content_normalizer import (
     NormalizationStats,
     WireFormat,
@@ -44,7 +47,7 @@ from gateway.services.content_normalizer import (
     name_container_copies,
     normalize_messages,
 )
-from gateway.services.files import FileService, StagedFile
+from gateway.services.files import FileScope, FileService, StagedFile
 from gateway.services.model_capabilities import resolve_capabilities
 from gateway.services.provider_kwargs import ProviderAccounts, effective_credential
 from gateway.services.tools import (
@@ -59,6 +62,8 @@ from gateway.services.tools import (
     resolve_code_executor_preference,
 )
 from gateway.types.country_gate import CountryGate
+from gateway.types.key_scope import KeyScope
+from gateway.types.normalization_target import NormalizationTarget
 from gateway.types.provider_account import ResolvedCredential
 
 
@@ -297,7 +302,7 @@ def container_copies_step(
         if not has_container_blocks(kwargs["messages"], "anthropic"):
             return kwargs
         provider, _ = AnyLLM.split_model_provider(kwargs["model"])
-        if not isinstance(provider, LLMProvider) or not files.provider_holds_copies(provider):
+        if provider is not LLMProvider.ANTHROPIC:
             raise CandidateCannotServe(render(NoCandidateHoldsCopiesError()))
         try:
             credential = effective_credential(provider, kwargs)
@@ -311,5 +316,89 @@ def container_copies_step(
         except ProviderAttachmentRefusedError as exc:
             raise render(exc) from exc
         return {**kwargs, "messages": name_container_copies(kwargs["messages"], copies)}
+
+    return _prepare
+
+
+def interpreter_file_ids(tools: list[dict[str, Any]] | None) -> list[str]:
+    """Original file references in OpenAI automatic Code Interpreter containers."""
+    return [
+        file_id
+        for tool in tools or []
+        if tool.get("type") == "code_interpreter"
+        and isinstance(container := tool.get("container"), dict)
+        and container.get("type") == "auto"
+        for file_id in container.get("file_ids", [])
+    ]
+
+
+async def resolve_interpreter_files(
+    ids: Sequence[str], *, files: FileService | None, target: NormalizationTarget, config: GatewayConfig
+) -> list[StagedFile]:
+    """Authorize all originals before dispatch can upload any provider copy."""
+    if not ids:
+        return []
+    if not target.may_read_files:
+        raise KeyScopeMissingError(KeyScope.FILES_READ, "attaching a stored file")
+    staged_files = []
+    for file_id in dict.fromkeys(ids):
+        staged = (
+            await files.staged_upload(file_id, FileScope(target.file_user_id, target.file_workspace_id))
+            if files is not None and target.file_user_id is not None
+            else None
+        )
+        if staged is None:
+            raise AttachedFileUnavailableError(file_id)
+        assert files is not None
+        try:
+            await files.read_bytes(staged)
+        except FILE_STORE_ERRORS as exc:
+            raise AttachedFileUnavailableError(file_id) from exc
+        staged_files.append(staged)
+    if not config.files_provider_upload_enabled or config.provider_account_pepper is None:
+        raise ProviderUploadDisabledError
+    return staged_files
+
+
+def interpreter_copies_step(
+    *,
+    files: FileService,
+    inputs: Sequence[StagedFile],
+    accounts: ProviderAccounts,
+    render: Callable[[TenancyError], HTTPException],
+) -> PrepareKwargs:
+    """Rewrite each attempt from original references using its resolved credential."""
+
+    async def _prepare(instance: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        tools = kwargs.get("tools")
+        if kwargs.get("provider") != LLMProvider.OPENAI or not interpreter_file_ids(tools):
+            raise render(
+                ProviderAttachmentRefusedError(
+                    "code_interpreter.container.file_ids requires OpenAI's native Code Interpreter. "
+                    "For Otari sandbox execution, remove container.file_ids, attach the file as input_file, "
+                    "and select the Otari executor."
+                )
+            )
+        try:
+            credential = effective_credential(LLMProvider.OPENAI, kwargs)
+        except LookupError as exc:
+            raise ProviderUploadFailedError from exc
+        account = accounts.name(LLMProvider.OPENAI, instance, credential)
+        try:
+            copies = await files.provider_file_ids(inputs, account, credential)
+        except ProviderAttachmentRefusedError as exc:
+            raise render(exc) from exc
+        rewritten = [
+            {
+                **tool,
+                "container": {**tool["container"], "file_ids": [copies[id_] for id_ in tool["container"]["file_ids"]]},
+            }
+            if tool.get("type") == "code_interpreter"
+            and isinstance(tool.get("container"), dict)
+            and tool["container"].get("file_ids")
+            else tool
+            for tool in tools or []
+        ]
+        return {**kwargs, "tools": rewritten}
 
     return _prepare
