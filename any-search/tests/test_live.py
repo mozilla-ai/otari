@@ -66,10 +66,10 @@ EXPECTED: dict[str, Expected] = {
     "perplexity": Expected(dated={}),
     # SearchApi returns Google's snippet and no page text, and dates no hit: a result's date is display text.
     "searchapi": Expected(snippets=True),
+    # Searched where SEARXNG_BASE_URL names an instance, on four unrelated engines: any of them can refuse a call,
+    # a scraping engine by a CAPTCHA, and a search fails only when none returns a hit. Wikinews dates its hits.
+    "searxng": Expected(dated={}, snippets=True, options={"engines": "google cse,brave,duckduckgo,wikinews"}),
     # Serply returns Google's snippet and no page text, and dates no hit.
-    # Searched where SEARXNG_BASE_URL names an instance, on two engines with public APIs, which answer CI where
-    # scraping engines meet CAPTCHAs. Neither has a time filter, so a search with one comes back empty.
-    "searxng": Expected(dated={}, snippets=True, options={"engines": "wikinews,arxiv"}),
     "serply": Expected(snippets=True),
     # SpecStream returns snippets, page text only with passages, and dates every news item.
     "specstream": Expected(dated={"news": True}, snippets=True),

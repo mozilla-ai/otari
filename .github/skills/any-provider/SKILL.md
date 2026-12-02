@@ -340,9 +340,11 @@ already had for it.
   SearXNG does not know is not an error: with no name it knows, it searches its default engines
   (`mojeek` is not among its engines). `wikipedia` answers an infobox and no results. The engines that scrape search
   sites (`duckduckgo`, `qwant`) answer a laptop and a CI runner with CAPTCHAs, on some calls and
-  not others. The live tests therefore pin two engines that call public APIs, `wikinews` and
-  `arxiv`, which date their hits; neither has a time filter, and SearXNG leaves an engine
-  without one out of a search that sets it, so that search comes back empty without an error.
+  not others, and an engine on a public API can refuse every caller: arXiv's answered 403 from
+  2026-12-02. The live tests therefore ask four unrelated engines in one search, `google cse`,
+  `brave`, `duckduckgo` and `wikinews`, which dates its hits, since a search fails only when
+  none returns a hit. SearXNG leaves an engine without a time filter, as `wikinews`, out of a
+  search that sets one, and names an engine it suspended in each later search that asks for it.
 - An error inside a 200 can be partial: `unresponsive_engines` names each engine that failed,
   beside the results of those that did not. Only a search that leaves no usable hit while an
   engine failed is the search's error; with hits, the failures stay in `raw`.
