@@ -46,6 +46,7 @@ def _rank(router: AutomaticRouter, **changes: Any) -> CompiledPlan:
         "settings": AutomaticRouting.model_validate({"offerings": {"us": {"region": "us"}, "eu": {"region": "eu"}}}),
         "costs": {"us:model": Decimal("0.01"), "eu:model": Decimal("0.01")},
         "scope": "workspace:user:key:chat",
+        "organization": "organization",
         "anchor": "private conversation",
         "region": None,
         "mode": "chat:completion",
@@ -106,6 +107,64 @@ def test_latency_expires_and_does_not_mix_streaming(router: AutomaticRouter, now
     assert _rank(router).head.instance == "us"
 
 
+def _stream(router: AutomaticRouter, now: list[float], first_after: float | None, **changes: Any) -> CompiledPlan:
+    """Serve one streamed request on the head offering, its first output ``first_after`` seconds in."""
+    plan = _rank(router, **{"mode": "chat:stream", **changes})
+    assert plan.automatic is not None
+    observation = plan.automatic.start(plan.head)
+    if first_after is not None:
+        now[0] += first_after
+        observation.first_response()
+    now[0] += 1
+    observation.finish(success=True)
+    return plan
+
+
+def test_a_stream_slow_to_start_cools_its_offering_without_failing(router: AutomaticRouter, now: list[float]) -> None:
+    """A first output past the threshold sends the next request elsewhere, for a cooldown that lapses."""
+    assert _stream(router, now, 16, anchor="").head.instance == "us"
+    assert _rank(router, mode="chat:stream", anchor="").head.instance == "eu"
+    now[0] += 16
+    assert _rank(router, mode="chat:stream", anchor="").head.instance == "us"
+
+
+def test_a_stream_that_starts_in_time_is_not_a_strike(router: AutomaticRouter, now: list[float]) -> None:
+    """Under the threshold, or with no first output to time, a success clears the offering as before."""
+    _stream(router, now, 14, anchor="")
+    _stream(router, now, None, anchor="", mode="chat:completion")
+    assert all(health.cooldown == 0 and health.failures == 0 for health in router.health.values())
+
+
+def test_a_slow_start_spent_on_the_gateways_own_work_is_not_a_strike(router: AutomaticRouter, now: list[float]) -> None:
+    """A stream whose first output waited on gateway-run tools does not cool the provider."""
+    plan = _rank(router, mode="chat:stream", anchor="")
+    assert plan.automatic is not None
+    observation = plan.automatic.start(plan.head)
+    now[0] += 30
+    observation.first_response(waited_on_gateway=True)
+    observation.finish(success=True)
+    assert all(health.cooldown == 0 and health.failures == 0 for health in router.health.values())
+
+
+def test_streams_that_keep_starting_slowly_cool_for_longer(router: AutomaticRouter, now: list[float]) -> None:
+    """Each slow start in a row backs off further, like consecutive failures."""
+    us = _plan().attempts[0]
+    key = router.candidate_key(us)
+    _stream(router, now, 20, anchor="", plan=CompiledPlan("acme/model", [us]))
+    first = router.health[key].cooldown - now[0]
+    now[0] += first + 1
+    _stream(router, now, 20, anchor="", plan=CompiledPlan("acme/model", [us]))
+    assert router.health[key].cooldown - now[0] == 2 * first
+
+
+def test_a_slow_start_does_not_bind_the_session(router: AutomaticRouter, now: list[float]) -> None:
+    """A session is not kept on an offering that started slowly, nor left bound to one it was on."""
+    _stream(router, now, 1)
+    assert router.affinities
+    _stream(router, now, 20)
+    assert not router.affinities
+
+
 def test_outage_overrides_locality_then_recovers(router: AutomaticRouter, now: list[float]) -> None:
     """Cooldown temporarily outweighs regional preference and expires without a successful probe."""
     first = _rank(router, region="us")
@@ -155,6 +214,18 @@ def test_rank_before_capping_and_renumber_attempts(router: AutomaticRouter) -> N
     assert ranked.head.instance == "p8"
     assert [a.position for a in ranked.attempts] == [1, 2, 3, 4, 5]
     assert [a.selection_reason for a in ranked.attempts] == ["catalog", *(["on_failure"] * 4)]
+
+
+def test_a_cooling_offering_left_out_says_it_is_cooling(router: AutomaticRouter, now: list[float]) -> None:
+    """An offering past the cap because it is cooling down is not described as merely outranked."""
+    plan = replace(_plan(), attempts=[Attempt(i, f"p{i}", LLMProvider.OPENAI, "model") for i in range(1, 8)])
+    costs = {f"p{i}:model": Decimal(i) for i in range(1, 8)}
+    _stream(router, now, 16, plan=plan, costs=costs, anchor="")
+
+    dropped = {d.selector: (d.reason, d.detail) for d in _rank(router, plan=plan, costs=costs, anchor="").dropped}
+
+    assert dropped["p1:model"] == ("cooling", "cooling down after a slow or failed response")
+    assert dropped["p7:model"] == ("over_cap", "below the best 5 offerings")
 
 
 @pytest.mark.parametrize("country,region", [("US", "us"), ("PT", "eu"), ("DE", "eu"), ("GB", None), ("XX", None)])
@@ -502,6 +573,50 @@ def test_close_releases_outstanding_calls_without_binding(router: AutomaticRoute
     assert not router.affinities
 
 
+def test_one_organization_cannot_evict_another_organizations_sessions(
+    router: AutomaticRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past its own share, an organization's new session evicts its own oldest, never another's."""
+    monkeypatch.setattr("gateway.services.routing._automatic._TENANT_AFFINITY_LIMIT", 2)
+    monkeypatch.setattr("gateway.services.routing._automatic._LIMIT", 3)
+    victim = _rank(router, organization="victim", scope="victim:user:key:chat")
+    assert victim.automatic is not None
+    victim.automatic.start(victim.attempts[1]).finish(success=True)
+    for anchor in ("a", "b", "c", "d"):
+        plan = _rank(router, organization="attacker", anchor=anchor)
+        assert plan.automatic is not None
+        plan.automatic.start(plan.attempts[1]).finish(success=True)
+    assert len(router.affinities) == 3
+    assert _rank(router, organization="victim", scope="victim:user:key:chat").head.instance == "eu"
+    assert _rank(router, organization="attacker", anchor="a").head.instance == "us"
+    assert _rank(router, organization="attacker", anchor="d").head.instance == "eu"
+
+
+def test_a_full_table_never_evicts_another_organizations_live_session(
+    router: AutomaticRouter, now: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A newcomer to a full table reclaims an expired binding, or else goes unbound; a live one stays."""
+    monkeypatch.setattr("gateway.services.routing._automatic._TENANT_AFFINITY_LIMIT", 2)
+    monkeypatch.setattr("gateway.services.routing._automatic._LIMIT", 2)
+    for tenant in ("first", "second"):
+        plan = _rank(router, organization=tenant, scope=f"{tenant}:user:key:chat")
+        assert plan.automatic is not None
+        plan.automatic.start(plan.attempts[1]).finish(success=True)
+    newcomer = _rank(router, organization="newcomer", scope="newcomer:user:key:chat")
+    assert newcomer.automatic is not None
+    newcomer.automatic.start(newcomer.attempts[1]).finish(success=True)
+    assert _rank(router, organization="first", scope="first:user:key:chat").head.instance == "eu"
+    assert _rank(router, organization="second", scope="second:user:key:chat").head.instance == "eu"
+    assert _rank(router, organization="newcomer", scope="newcomer:user:key:chat").head.instance == "us"
+
+    now[0] += 3601
+    newcomer = _rank(router, organization="newcomer", scope="newcomer:user:key:chat")
+    assert newcomer.automatic is not None
+    newcomer.automatic.start(newcomer.attempts[1]).finish(success=True)
+    assert _rank(router, organization="newcomer", scope="newcomer:user:key:chat").head.instance == "eu"
+    assert len(router.affinities) == 2
+
+
 def _same_account_plan() -> CompiledPlan:
     """Build two models on one credential, then a second credential, so account-wide cooldown can be told apart."""
     return CompiledPlan(
@@ -704,3 +819,133 @@ def test_a_credential_failure_with_transport_settings_stays_with_its_tenant(rout
     assert serving.automatic is not None and serving.head.instance == "us"
     serving.automatic.start(serving.head).finish(success=True)
     assert _rank(router, plan=plan, costs=costs, tenant="workspace-a").head.instance == "eu"
+
+
+def test_a_model_the_credential_does_not_serve_ranks_last_for_its_tenant_for_an_hour(
+    router: AutomaticRouter, now: list[float]
+) -> None:
+    """A missing model is tried last by the workspace that met it, without cooling the credential's other models."""
+    costs = {"us:model": Decimal("0.01"), "us:model-b": Decimal("0.02"), "eu:model": Decimal("0.05")}
+    plan = _rank(router, plan=_same_account_plan(), costs=costs, tenant="workspace-a")
+    assert plan.automatic is not None
+    plan.automatic.start(plan.head).finish(unhealthy=True, account=True, missing=True)
+    assert not router.accounts
+    assert router.health[router.candidate_key(plan.head)].cooldown == 0
+    ranked = _rank(router, plan=_same_account_plan(), costs=costs, tenant="workspace-a")
+    assert [(a.instance, a.model) for a in ranked.attempts] == [("us", "model-b"), ("eu", "model"), ("us", "model")]
+    assert _rank(router, plan=_same_account_plan(), costs=costs, tenant="workspace-b").head.model == "model"
+    now[0] += 3599
+    assert _rank(router, plan=_same_account_plan(), costs=costs, tenant="workspace-a").head.model == "model-b"
+    now[0] += 2
+    assert _rank(router, plan=_same_account_plan(), costs=costs, tenant="workspace-a").head.model == "model"
+
+
+@pytest.mark.parametrize(
+    ("status", "message", "missing"),
+    [
+        (404, "Error code: 404", True),
+        (400, "The model or service ID deepseek-v4-flash-0731 does not exist. Please check it.", True),
+        (403, "You do not have access to model `deepseek-ai/DeepSeek-V4-Flash-0731`.", True),
+        (404, "Model not found, inaccessible, and/or not deployed", True),
+        (403, "Model example is not accessible on this account", True),
+        (404, "model: claude-example", True),
+        (404, "Previous response with id 'resp_123' not found.", False),
+        (404, "No such File object: file-abc123", False),
+        (400, "max_tokens is too large for this model", False),
+        (403, "Invalid API key", False),
+        (503, "The model is overloaded", False),
+    ],
+)
+def test_a_missing_model_is_recognized(status: int, message: str, missing: bool) -> None:
+    """A 404, or a 400 or 403 saying the model is not served, is a missing model; other refusals are not."""
+    from gateway.api.routes._pipeline import _finish_failed
+
+    response = httpx2.Response(status, request=httpx2.Request("POST", "https://provider.test/v1/chat/completions"))
+    exc = openai.APIStatusError(message, response=response, body=None)
+    assert AutomaticRouter.is_missing_model(exc) is missing
+
+    router = AutomaticRouter()
+    plan = _rank(router, tenant="workspace-a")
+    assert plan.automatic is not None
+    _finish_failed(plan.automatic.start(plan.head), exc)
+    assert bool(router.missing) is missing
+
+
+def test_a_gateway_404_is_not_a_missing_model(router: AutomaticRouter) -> None:
+    """A 404 the gateway raised itself leaves the offering's ranking alone."""
+    from fastapi import HTTPException
+
+    from gateway.api.routes._pipeline import _finish_failed
+
+    plan = _rank(router, tenant="workspace-a")
+    assert plan.automatic is not None
+    _finish_failed(plan.automatic.start(plan.head), HTTPException(404, "Model not found"))
+    assert _rank(router, tenant="workspace-a").head.instance == "us"
+
+
+def test_a_rotated_key_does_not_inherit_a_missing_model(router: AutomaticRouter) -> None:
+    """A missing model is remembered for the credential that reported it, not for the next key."""
+    plan = _rank(router, tenant="workspace-a")
+    assert plan.automatic is not None
+    plan.automatic.start(plan.head).finish(missing=True)
+    assert _rank(router, tenant="workspace-a").head.instance == "eu"
+    rotated = CompiledPlan(
+        policy_name="acme/model",
+        attempts=[replace(a, kwargs={"api_key": "rotated"}) if a.instance == "us" else a for a in _plan().attempts],
+    )
+    assert _rank(router, plan=rotated, tenant="workspace-a").head.instance == "us"
+
+
+def test_a_model_still_missing_is_refused_for_longer(router: AutomaticRouter, now: list[float]) -> None:
+    """A model still missing when its refusal lapses is refused for three hours, then twelve; a success clears it."""
+
+    def fail() -> None:
+        plan = _rank(router, tenant="workspace-a")
+        assert plan.automatic is not None
+        attempt = next(a for a in plan.attempts if a.instance == "us")
+        plan.automatic.start(attempt).finish(missing=True)
+
+    def refused_for() -> float:
+        return next(iter(router.missing.values()))[0] - now[0]
+
+    fail()
+    assert refused_for() == pytest.approx(3600)
+    now[0] += 600
+    fail()
+    assert refused_for() == pytest.approx(3600)
+    now[0] += 3601
+    fail()
+    assert refused_for() == pytest.approx(3 * 3600)
+    now[0] += 3 * 3600 + 1
+    fail()
+    assert refused_for() == pytest.approx(12 * 3600)
+    now[0] += 12 * 3600 + 1
+    fail()
+    assert refused_for() == pytest.approx(12 * 3600)
+
+    plan = _rank(router, tenant="workspace-a")
+    assert plan.automatic is not None
+    plan.automatic.start(plan.attempts[-1]).finish(success=True)
+    assert not router.missing
+    assert _rank(router, tenant="workspace-a").head.instance == "us"
+
+
+def test_a_model_missing_again_long_after_starts_over(router: AutomaticRouter, now: list[float]) -> None:
+    """A failure more than twelve hours after a refusal lapsed is refused for an hour again."""
+    plan = _rank(router, tenant="workspace-a")
+    assert plan.automatic is not None
+    plan.automatic.start(plan.head).finish(missing=True)
+    now[0] += 3600 + 12 * 3600 + 1
+    plan = _rank(router, tenant="workspace-a")
+    assert plan.automatic is not None
+    plan.automatic.start(plan.head).finish(missing=True)
+    assert next(iter(router.missing.values()))[0] - now[0] == pytest.approx(3600)
+
+
+def test_a_missing_model_is_remembered_per_endpoint(router: AutomaticRouter) -> None:
+    """A model one API lacks is not ranked last for another API the offering still serves."""
+    plan = _rank(router, tenant="workspace-a")
+    assert plan.automatic is not None
+    plan.automatic.start(plan.head).finish(missing=True)
+    assert _rank(router, tenant="workspace-a").head.instance == "eu"
+    assert _rank(router, tenant="workspace-a", mode="responses:completion").head.instance == "us"

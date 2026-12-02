@@ -3685,6 +3685,17 @@
       "BulkInvitationFailurePublic": {
         "description": "An address the bulk invite could not invite, and why.",
         "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
           "detail": {
             "title": "Detail",
             "type": "string"
@@ -8880,6 +8891,30 @@
         "title": "DiscoverableProvider",
         "type": "object"
       },
+      "DroppedCandidateRecord": {
+        "description": "One candidate a request's plan left out before dispatch, and why.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "selector": {
+            "title": "Selector",
+            "type": "string"
+          }
+        },
+        "required": [
+          "selector",
+          "reason",
+          "detail"
+        ],
+        "title": "DroppedCandidateRecord",
+        "type": "object"
+      },
       "DroppedResponse": {
         "description": "A candidate that was filtered out, and why.",
         "properties": {
@@ -9146,6 +9181,80 @@
           "total_tokens"
         ],
         "title": "EmbeddingUsage",
+        "type": "object"
+      },
+      "EnclaveAttestationRecord": {
+        "description": "The attestation of the Tinfoil enclave a private request was relayed to, as its row recorded it.\n\nOtari verified it with Tinfoil's SDK, and checked that the TLS key the\nenclave presented is the one it names, before sending the request.",
+        "properties": {
+          "config_repo": {
+            "description": "The repository whose code the measurement was checked against.",
+            "title": "Config Repo",
+            "type": "string"
+          },
+          "host": {
+            "description": "The enclave's host.",
+            "title": "Host",
+            "type": "string"
+          },
+          "hpke_public_key": {
+            "description": "The key the enclave holds for clients to encrypt requests to.",
+            "title": "Hpke Public Key",
+            "type": "string"
+          },
+          "measurement": {
+            "description": "The enclave's measurement, which matched the code's.",
+            "title": "Measurement",
+            "type": "string"
+          },
+          "measurement_type": {
+            "description": "Tinfoil's predicate type for the hardware report, naming the platform (AMD SEV-SNP or Intel TDX).",
+            "title": "Measurement Type",
+            "type": "string"
+          },
+          "release_digest": {
+            "description": "The digest of the release Sigstore attests the code repository built, searchable on Sigstore.",
+            "title": "Release Digest",
+            "type": "string"
+          },
+          "release_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Tag"
+          },
+          "tls_public_key": {
+            "description": "SHA-256 of the enclave's TLS public key, which the attestation binds and the connection presented.",
+            "title": "Tls Public Key",
+            "type": "string"
+          },
+          "verified_at": {
+            "description": "When Otari verified the attestation (ISO 8601, UTC).",
+            "title": "Verified At",
+            "type": "string"
+          },
+          "verifier": {
+            "description": "The software that verified it, and its version.",
+            "title": "Verifier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "tls_public_key",
+          "hpke_public_key",
+          "measurement_type",
+          "measurement",
+          "release_digest",
+          "config_repo",
+          "verified_at",
+          "verifier"
+        ],
+        "title": "EnclaveAttestationRecord",
         "type": "object"
       },
       "EndUserBudgetPublic": {
@@ -11560,6 +11669,13 @@
             "title": "Credential Unreadable",
             "type": "boolean"
           },
+          "delisted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Delisted",
+            "type": "array"
+          },
           "discovery_unsupported": {
             "default": false,
             "title": "Discovery Unsupported",
@@ -11595,6 +11711,13 @@
             ],
             "title": "Source",
             "type": "string"
+          },
+          "switched_off": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Switched Off",
+            "type": "array"
           }
         },
         "required": [
@@ -11750,6 +11873,45 @@
         "title": "HostedCatalogUpdateRequest",
         "type": "object"
       },
+      "HostedDelistedRemovePublic": {
+        "description": "The models a removal of delisted models stopped offering, by name.",
+        "properties": {
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "HostedDelistedRemovePublic",
+        "type": "object"
+      },
+      "HostedDelistedRemoveRequest": {
+        "description": "Stop offering every model the provider no longer lists, narrowed to ``vendor`` when one is given.",
+        "example": {
+          "vendor": "Mistral"
+        },
+        "properties": {
+          "vendor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vendor"
+          }
+        },
+        "title": "HostedDelistedRemoveRequest",
+        "type": "object"
+      },
       "HostedModelCreateRequest": {
         "description": "Offer a model on a hosted provider, optionally at a custom price.\n\nOmitting the rates means the deployment serves the model at whatever the\nprice ladder already answers: a stored deployment price, else the community\ndefault, which the offer stores as the deployment's own rate. ``unit`` is\nwhat the rates are per, as on ``POST /pricing``: a request or image rate is\nstill stored per million.",
         "example": {
@@ -11841,7 +12003,7 @@
         "type": "object"
       },
       "HostedModelPublic": {
-        "description": "One offered model, with the price the deployment currently serves it at.\n\n``price_source`` says which rung of the deployment's ladder answered:\n``deployment`` for a rate an operator set, ``provider`` for the rate the\nprovider's own listing named, ``defaults`` for the community-maintained\nrate, whether this surface stored it or the fallback supplies it, and None\nwhen nothing prices the model yet. ``unit`` says what\nthe rates are per, so a per-request rate is not read as a per-token one.\n``enabled`` is the serving switch; a model offered without a discoverable\nprice starts off. ``disabled_reason`` says why a model is off: ``unpriced``\nwhile it waits for a rate, ``operator`` when an operator switched it off,\n``unavailable`` when its provider refused to serve it. ``type`` is the\nkind of model, from models.dev, and None when it does not know.\n``vendor`` is who makes the model, ``Other`` when nothing names one.\n``default_rates`` is what the default rung (models.dev, or the provider's\nown listing) would price a model an operator priced, where it prices it\nand the two differ; None otherwise. ``region_rates`` holds, by region slug,\nthe rates a region of the provider sets of its own (stored under\n``<provider>@<slug>:<model>`` through the pricing endpoint); a region\nabsent from it settles at the provider's rate.",
+        "description": "One offered model, with the price the deployment currently serves it at.\n\n``price_source`` says which rung of the deployment's ladder answered:\n``deployment`` for a rate an operator set, ``provider`` for the rate the\nprovider's own listing named, ``defaults`` for the community-maintained\nrate, whether this surface stored it or the fallback supplies it, and None\nwhen nothing prices the model yet. ``unit`` says what\nthe rates are per, so a per-request rate is not read as a per-token one.\n``enabled`` is the serving switch; a model offered without a discoverable\nprice starts off. ``disabled_reason`` says why a model is off: ``unpriced``\nwhile it waits for a rate, ``operator`` when an operator switched it off,\n``unavailable`` when its provider refused to serve it, ``delisted`` when\nits provider's listing went without it for three refreshes in a row. ``delisted_since``\nis when a refresh first found the provider's listing without the model,\nand None while the provider lists it. ``type`` is the\nkind of model, from models.dev, and None when it does not know.\n``vendor`` is who makes the model, ``Other`` when nothing names one.\n``default_rates`` is what the default rung (models.dev, or the provider's\nown listing) would price a model an operator priced, where it prices it\nand the two differ; None otherwise. ``region_rates`` holds, by region slug,\nthe rates a region of the provider sets of its own (stored under\n``<provider>@<slug>:<model>`` through the pricing endpoint); a region\nabsent from it settles at the provider's rate.",
         "properties": {
           "cache_read_price_per_million": {
             "anyOf": [
@@ -11880,13 +12042,26 @@
               }
             ]
           },
+          "delisted_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delisted Since"
+          },
           "disabled_reason": {
             "anyOf": [
               {
                 "enum": [
                   "unpriced",
                   "operator",
-                  "unavailable"
+                  "unavailable",
+                  "delisted"
                 ],
                 "type": "string"
               },
@@ -12212,7 +12387,7 @@
         "type": "object"
       },
       "HostedModelsRefreshPublic": {
-        "description": "What a refresh did: the models newly offered, the seeded rates it moved, and the list's new size.\n\nFailure is a field rather than a status, for the reason\n``HostedAvailableModelsPublic`` gives: the list is still standing, and the\npanel renders the reason beside it.",
+        "description": "What a refresh did: the models newly offered, the seeded rates it moved, and the list's new size.\n\n``delisted`` names the offered models the provider's listing did not\nname, and ``switched_off`` those among them this refresh stopped serving,\nas the third listing in a row without them. Both are empty where a missing model says nothing: a provider that\nserves unlisted models, one that cannot list, and a failed or empty listing.\n\nFailure is a field rather than a status, for the reason\n``HostedAvailableModelsPublic`` gives: the list is still standing, and the\npanel renders the reason beside it.",
         "properties": {
           "added": {
             "items": {
@@ -12224,6 +12399,13 @@
           "count": {
             "title": "Count",
             "type": "integer"
+          },
+          "delisted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Delisted",
+            "type": "array"
           },
           "discovery_unsupported": {
             "default": false,
@@ -12246,6 +12428,13 @@
               "type": "string"
             },
             "title": "Repriced",
+            "type": "array"
+          },
+          "switched_off": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Switched Off",
             "type": "array"
           }
         },
@@ -13401,10 +13590,15 @@
         "type": "object"
       },
       "HostedVendorModelsSwitchPublic": {
-        "description": "What a vendor-wide switch did: how many models it changed, and how many it left off.\n\n``skipped_unpriced`` counts those left off for want of a rate, ``skipped_unavailable``\nthose the provider refused to serve, which an operator switches on one at a time.",
+        "description": "What a vendor-wide switch did: how many models it changed, and how many it left off.\n\n``skipped_unpriced`` counts those left off for want of a rate, ``skipped_unavailable``\nthose the provider refused to serve and ``skipped_delisted`` those it no longer lists,\nwhich an operator switches on one at a time.",
         "properties": {
           "changed": {
             "title": "Changed",
+            "type": "integer"
+          },
+          "skipped_delisted": {
+            "default": 0,
+            "title": "Skipped Delisted",
             "type": "integer"
           },
           "skipped_unavailable": {
@@ -13455,10 +13649,14 @@
         "type": "object"
       },
       "HostedVendorPublic": {
-        "description": "One vendor whose models a hosted provider offers, and what it serves of them.\n\n``enabled`` is the vendor's switch: off withholds every model of the\nvendor, including ones offered later, and keeps each model's own switch.\nThe counts cover the whole provider, whatever the list was narrowed to:\n``serving`` the models served, ``unpriced`` those held off for want of a\nrate, ``unavailable`` those the provider refused to serve, and\n``custom_differs`` those an operator priced where the default rate now\nsays something else.",
+        "description": "One vendor whose models a hosted provider offers, and what it serves of them.\n\n``enabled`` is the vendor's switch: off withholds every model of the\nvendor, including ones offered later, and keeps each model's own switch.\nThe counts cover the whole provider, whatever the list was narrowed to:\n``serving`` the models served, ``unpriced`` those held off for want of a\nrate, ``unavailable`` those the provider refused to serve, ``delisted``\nthose the provider no longer lists, and ``custom_differs`` those an\noperator priced where the default rate now says something else.",
         "properties": {
           "custom_differs": {
             "title": "Custom Differs",
+            "type": "integer"
+          },
+          "delisted": {
+            "title": "Delisted",
             "type": "integer"
           },
           "enabled": {
@@ -13493,6 +13691,7 @@
           "serving",
           "unpriced",
           "unavailable",
+          "delisted",
           "custom_differs"
         ],
         "title": "HostedVendorPublic",
@@ -14727,10 +14926,9 @@
         "type": "object"
       },
       "MailReadiness": {
-        "description": "How far an email carrying a link back to this deployment gets.\n\nThe members are exclusive and cover every deployment.\n``none`` means no message is sent at all.\n``sends_only`` means a message is sent and no link the recipient can open reaches them.\n``delivers`` means the recipient's mailbox receives it.",
+        "description": "Whether this deployment is configured to put a link into somebody's inbox.\n\nThe members are exclusive and cover every deployment.\n``none`` means no message is sent at all.\n``delivers`` means a message is sent to the address it names, which is what the\nconfiguration permits rather than what a mail server went on to do with it.\nWhether a send succeeds is :meth:`Mailer.send`'s answer, once.\n\nNOTE: An operator confirms a real end-to-end delivery through the mail test\nsurface. This value never stands for a send that has been tried.",
         "enum": [
           "none",
-          "sends_only",
           "delivers"
         ],
         "title": "MailReadiness",
@@ -14782,12 +14980,12 @@
             "title": "Public Base Url"
           },
           "ready": {
-            "description": "Whether a message carrying a link back to this deployment can be sent, which is what every message the control plane sends needs. True for a transport that delivers to nobody. The 'mail' field on /api/v1/bootstrap tells those apart.",
+            "description": "Whether an email carrying a link back to this deployment reaches its recipient, which is what every message the control plane sends needs.",
             "title": "Ready",
             "type": "boolean"
           },
           "transport": {
-            "description": "The transport a send would use: 'smtp', 'console' (logged, not delivered), or 'none'.",
+            "description": "The transport a send would use: 'smtp' or 'none'.",
             "title": "Transport",
             "type": "string"
           }
@@ -15354,6 +15552,16 @@
             "title": "Server Name",
             "type": "string"
           },
+          "server_scope": {
+            "default": "workspace",
+            "description": "Whose the server is: one workspace's own, or its organization's, which a member signs in to from a workspace that reaches it",
+            "enum": [
+              "workspace",
+              "organization"
+            ],
+            "title": "Server Scope",
+            "type": "string"
+          },
           "shared": {
             "default": false,
             "description": "The sign-in was a manager's for everyone: it is now the shared server's account",
@@ -15361,9 +15569,17 @@
             "type": "boolean"
           },
           "workspace_id": {
-            "format": "uuid",
-            "title": "Workspace Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace the sign-in started from; null for an owner's sign-in to an organization's server",
+            "title": "Workspace Id"
           }
         },
         "required": [
@@ -15435,7 +15651,7 @@
                 "type": "null"
               }
             ],
-            "description": "A dashboard path to land on once signed in, such as /tools/mcp-servers. Anything that is not a path inside the dashboard is refused",
+            "description": "A dashboard path to land on once signed in, such as /mcp-servers. Anything that is not a path inside the dashboard is refused",
             "title": "Return To"
           }
         },
@@ -15706,6 +15922,145 @@
         "title": "McpServerConnectionsPublic",
         "type": "object"
       },
+      "McpServerFoldCandidate": {
+        "description": "A workspace's own copy of a server, and what folding it into the organization's would do.",
+        "properties": {
+          "credential_mode": {
+            "$ref": "#/components/schemas/McpCredentialMode"
+          },
+          "enabled": {
+            "default": true,
+            "description": "Whether it is on. An organization server that is off cannot take the place of one that is on",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "keep_sign_in": {
+            "description": "Of those, how many keep their sign-in on the organization's server",
+            "title": "Keep Sign In",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "replaces_shared_credential": {
+            "description": "It holds a token or a shared account, which the organization server's credential replaces",
+            "title": "Replaces Shared Credential",
+            "type": "boolean"
+          },
+          "same_credential": {
+            "description": "It signs in the way the organization's server does and holds no token or shared account of its own, so folding it changes no account its calls use. A fold step ticks these by default, unless someone would have to sign in again or go on through another sign-in",
+            "title": "Same Credential",
+            "type": "boolean"
+          },
+          "server_id": {
+            "format": "uuid",
+            "title": "Server Id",
+            "type": "string"
+          },
+          "sign_in_again": {
+            "description": "Of those, how many must sign in again",
+            "title": "Sign In Again",
+            "type": "integer"
+          },
+          "signed_in": {
+            "description": "People signed in to it with their own account",
+            "title": "Signed In",
+            "type": "integer"
+          },
+          "switch_account": {
+            "default": 0,
+            "description": "Of those, how many already hold a sign-in on the organization's server and go on through it, which may be another account upstream than the one they used here",
+            "title": "Switch Account",
+            "type": "integer"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "workspace_name": {
+            "title": "Workspace Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id",
+          "workspace_id",
+          "workspace_name",
+          "name",
+          "credential_mode",
+          "same_credential",
+          "signed_in",
+          "keep_sign_in",
+          "sign_in_again",
+          "replaces_shared_credential"
+        ],
+        "title": "McpServerFoldCandidate",
+        "type": "object"
+      },
+      "McpServerFoldCandidates": {
+        "description": "The workspaces' own servers an organization's server could take the place of, and what that would do.",
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/McpServerFoldCandidate"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "McpServerFoldCandidates",
+        "type": "object"
+      },
+      "McpServerFoldLookup": {
+        "description": "Which workspaces' copies to list: those of a new server at ``url``, or of the server ``server_id`` names.",
+        "properties": {
+          "credential_mode": {
+            "$ref": "#/components/schemas/McpCredentialMode",
+            "default": "shared",
+            "description": "How the new server signs in, when no server_id is given"
+          },
+          "server_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The server about to be made the organization's, whose own URL is matched, if any",
+            "title": "Server Id"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The URL of the server to add; not sent with server_id",
+            "title": "Url"
+          },
+          "with_token": {
+            "default": false,
+            "description": "The new server is added with a token of its own, when no server_id is given",
+            "title": "With Token",
+            "type": "boolean"
+          }
+        },
+        "title": "McpServerFoldLookup",
+        "type": "object"
+      },
       "McpServerLeftOut": {
         "description": "A server the key's access list grants and that is still not listed, and why.",
         "properties": {
@@ -15737,6 +16092,23 @@
           "detail"
         ],
         "title": "McpServerLeftOut",
+        "type": "object"
+      },
+      "McpServerPromote": {
+        "description": "Making a workspace's own server its organization's.",
+        "properties": {
+          "fold_server_ids": {
+            "description": "Other workspaces' own servers at the same URL to fold into it, as for a new organization server",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Fold Server Ids",
+            "type": "array"
+          }
+        },
+        "title": "McpServerPromote",
         "type": "object"
       },
       "McpServerRequestCreate": {
@@ -16169,6 +16541,72 @@
           "purpose_hint"
         ],
         "title": "McpServerSummary",
+        "type": "object"
+      },
+      "McpServerWorkspaceSettings": {
+        "description": "One workspace's settings on its organization's server, and whether the workspace reaches it.",
+        "properties": {
+          "attach_by_default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the workspace attaches it; null takes the server's own",
+            "title": "Attach By Default"
+          },
+          "enabled": {
+            "description": "The workspace's own switch",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "everyone_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What every key of the workspace may call; null takes the server's own",
+            "title": "Everyone Tools"
+          },
+          "organization_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The organization's limit for the workspace, which caps every rule set here; null sets none",
+            "title": "Organization Tools"
+          },
+          "reached": {
+            "description": "The workspace's requests reach the server: neither the organization nor the workspace turned it off here, and the server itself is on",
+            "title": "Reached",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reached",
+          "enabled",
+          "everyone_tools",
+          "attach_by_default",
+          "organization_tools"
+        ],
+        "title": "McpServerWorkspaceSettings",
         "type": "object"
       },
       "McpServersResponse": {
@@ -17408,6 +17846,16 @@
             "title": "Pricing Source",
             "type": "string"
           },
+          "reasoning": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelReasoning"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "release_date": {
             "anyOf": [
               {
@@ -17555,6 +18003,49 @@
           "output_price_per_million"
         ],
         "title": "ModelPricingInfo",
+        "type": "object"
+      },
+      "ModelReasoning": {
+        "description": "How a model's reasoning can be set, in OpenRouter's ``reasoning`` shape; a field models.dev omits is unset.",
+        "properties": {
+          "default_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Effort"
+          },
+          "default_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Enabled"
+          },
+          "supported_efforts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported Efforts"
+          }
+        },
+        "title": "ModelReasoning",
         "type": "object"
       },
       "ModerationRequest": {
@@ -20067,7 +20558,7 @@
         "type": "object"
       },
       "OrganizationGuardrailDefinitionUpdate": {
-        "description": "Partial update. Only the fields the caller sets are applied.\n\n``create_kwargs`` replaces the arguments whole when sent, and an argument the\ncatalog marks secret keeps its stored value where the caller echoes back the\n``***`` a read gave them. Omitting it leaves both columns untouched *and\nreads neither*, which is what lets an admin on a deployment whose\n``OTARI_SECRET_KEY`` has moved still flip ``enabled`` and repair the row by\ntyping the credential again.\n\nChanging ``guardrail_name`` without sending ``create_kwargs`` re-splits the\nstored arguments under the new class, because the plain/secret split is the\nold class's answer and would otherwise go stale.",
+        "description": "Partial update. Only the fields the caller sets are applied.\n\n``create_kwargs`` replaces the arguments whole when sent, and an argument the\ncatalog marks secret keeps its stored value where the caller echoes back the\n``***`` a read gave them. Omitting it leaves both columns untouched *and\nreads neither*, which is what lets an admin on a deployment whose\n``OTARI_SECRET_KEY`` has moved still flip ``enabled`` and repair the row by\ntyping the credential again.\n\nChanging ``guardrail_name`` without sending ``create_kwargs`` re-splits the\nstored arguments under the new class, because the plain/secret split is the\nold class's answer and would otherwise go stale.\n\nA stored credential is kept through ``***`` only while ``guardrail_name``\nand every argument that is not a credential, but a top-level number or\nswitch, stay as they were: an edit that changes any of them and sends\n``***`` is refused, so the credentials are typed again.",
         "example": {
           "create_kwargs": {
             "api_key": "***",
@@ -20326,7 +20817,7 @@
         "type": "object"
       },
       "OrganizationGuardrailUpdate": {
-        "description": "Partial update. Only the fields the caller sets are applied.\n\n``credential`` and ``url`` have three states rather than two, which is what\na write-only field and its nullable partner need: omit to leave the stored\nvalue alone, send ``\"\"`` to clear it, send a value to replace it. An\nexplicit ``null`` also leaves them alone, matching\n`WorkspaceMcpServerUpdate`: a client that serializes its whole form back,\nwith an empty credential box it never filled in, must not destroy a\ncredential it was never shown.\n\n``workspace_ids`` replaces the scope whole when sent; ``[]`` clears it.\n\n``definition_id`` diverges: an explicit ``null`` **clears** it. The rule\nabove protects a field the client was never shown, and this one is returned\non every read, so a form sending ``null`` is sending back a field it was\ngiven rather than an empty box it never filled in. Omitting it still leaves\nthe link alone.",
+        "description": "Partial update. Only the fields the caller sets are applied.\n\n``credential`` and ``url`` have three states rather than two, which is what\na write-only field and its nullable partner need: omit to leave the stored\nvalue alone, send ``\"\"`` to clear it, send a value to replace it. An\nexplicit ``null`` also leaves them alone, matching\n`WorkspaceMcpServerUpdate`: a client that serializes its whole form back,\nwith an empty credential box it never filled in, must not destroy a\ncredential it was never shown. An edit that sends the checks somewhere else\nis the exception: the credential and any secret ``validate_kwargs`` were\nentered for where they went, so the edit must send them again or clear them.\n\n``workspace_ids`` replaces the scope whole when sent; ``[]`` clears it.\n\n``definition_id`` diverges: an explicit ``null`` **clears** it. The rule\nabove protects a field the client was never shown, and this one is returned\non every read, so a form sending ``null`` is sending back a field it was\ngiven rather than an empty box it never filled in. Omitting it still leaves\nthe link alone.",
         "example": {
           "credential": "sk-guardrails-...",
           "mode": "monitor",
@@ -20466,6 +20957,100 @@
           "count"
         ],
         "title": "OrganizationGuardrailsPublic",
+        "type": "object"
+      },
+      "OrganizationMcpServerLimit": {
+        "description": "The organization's limit on one workspace's callers of one of its servers.",
+        "properties": {
+          "tools": {
+            "description": "Tool patterns ('*', a name, 'prefix*', '@read') the workspace's callers may reach at most; [] turns the server off for the workspace, and its admins cannot turn it back on",
+            "items": {
+              "type": "string"
+            },
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tools"
+        ],
+        "title": "OrganizationMcpServerLimit",
+        "type": "object"
+      },
+      "OrganizationMcpServerWorkspace": {
+        "description": "One workspace of the organization, as one of its servers reaches it.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "narrowed": {
+            "description": "The workspace's admins changed something of their own: turned the server off, or set its default access or whether it is attached",
+            "title": "Narrowed",
+            "type": "boolean"
+          },
+          "organization_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The organization's limit for the workspace; null sets none, [] turns the server off there",
+            "title": "Organization Tools"
+          },
+          "reached": {
+            "description": "The workspace's requests reach the server: neither the organization nor the workspace turned it off there, and the server itself is on",
+            "title": "Reached",
+            "type": "boolean"
+          },
+          "workspace_enabled": {
+            "description": "The workspace's own switch, which its admins set",
+            "title": "Workspace Enabled",
+            "type": "boolean"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "name",
+          "reached",
+          "organization_tools",
+          "workspace_enabled",
+          "narrowed"
+        ],
+        "title": "OrganizationMcpServerWorkspace",
+        "type": "object"
+      },
+      "OrganizationMcpServerWorkspaces": {
+        "description": "Every workspace of the organization, as one of its servers reaches each, by name.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/OrganizationMcpServerWorkspace"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "OrganizationMcpServerWorkspaces",
         "type": "object"
       },
       "OrganizationMembershipContextPublic": {
@@ -20938,6 +21523,17 @@
             "maxLength": 255,
             "title": "Name",
             "type": "string"
+          },
+          "private_inference_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Private Inference Enabled"
           },
           "slug": {
             "maxLength": 255,
@@ -23040,6 +23636,27 @@
           "min_input_tokens"
         ],
         "title": "PricingTier",
+        "type": "object"
+      },
+      "PrivateInferenceUpdateRequest": {
+        "description": "Whether the organization's members may use private inference.\n\n``null`` returns to the default, which allows it unless the organization\nmandates guardrails: those cannot run on a request Otari cannot read.",
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "PrivateInferenceUpdateRequest",
         "type": "object"
       },
       "ProviderCapabilitiesSchema": {
@@ -25324,6 +25941,33 @@
         "title": "RotateMasterKeyResponse",
         "type": "object"
       },
+      "RoutingPlanRecord": {
+        "description": "Why a request's plan looked the way it did, as its row recorded it.\n\nWritten only when there is something to say, so a routed request whose plan\ndropped nothing and whose router did not decline carries null instead.",
+        "properties": {
+          "declined": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The router's own reason for not choosing, when it was asked and declined.",
+            "title": "Declined"
+          },
+          "dropped": {
+            "description": "The candidates that never became attempts, each with the reason it was left out.",
+            "items": {
+              "$ref": "#/components/schemas/DroppedCandidateRecord"
+            },
+            "title": "Dropped",
+            "type": "array"
+          }
+        },
+        "title": "RoutingPlanRecord",
+        "type": "object"
+      },
       "SandboxCredentialPublic": {
         "description": "Where the key a hosted sandbox provider leases with comes from. Never the key itself.",
         "properties": {
@@ -25390,7 +26034,8 @@
         "description": "What runs the code a code-execution tool call asks for, chosen per deployment.\n\nValues are read without regard to case or surrounding whitespace.",
         "enum": [
           "protocol",
-          "e2b"
+          "e2b",
+          "boxd"
         ],
         "title": "SandboxProvider",
         "type": "string"
@@ -26123,7 +26768,7 @@
                 "type": "null"
               }
             ],
-            "description": "Maximum number of results to return; 10 when unset. Lowered to the workspace's ceiling when it sets one, and to the provider's own maximum.",
+            "description": "Maximum number of results to return; when unset, the max_results of the tool or of the organization key serving the call, else an Exa tool's numResults, else 10. Lowered to that max_results and to the workspace's ceiling when either is set, and to the provider's own maximum.",
             "title": "Max Results"
           },
           "max_tokens_per_page": {
@@ -28361,7 +29006,7 @@
                 "type": "null"
               }
             ],
-            "description": "What runs generated code: 'protocol' (a sandbox at sandbox_url) or 'e2b'. Set at startup, not editable here. Null for a reader who does not operate the deployment."
+            "description": "What runs generated code: 'protocol' (a sandbox at sandbox_url), 'e2b' or 'boxd'. Set at startup, not editable here. Null for a reader who does not operate the deployment."
           }
         },
         "required": [
@@ -30759,6 +31404,16 @@
             "title": "Deployment Paid",
             "type": "boolean"
           },
+          "enclave_attestation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnclaveAttestationRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "endpoint": {
             "title": "Endpoint",
             "type": "string"
@@ -30908,6 +31563,16 @@
               }
             ],
             "title": "Requested Model"
+          },
+          "routing_plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoutingPlanRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "selection_reason": {
             "anyOf": [
@@ -33270,12 +33935,13 @@
             "type": "boolean"
           },
           "decided_by": {
-            "description": "The key's own grant, its owner's, the server's everyone_tools, or the server itself (disabled, or its allowed_tools leaves the tool out)",
+            "description": "The key's own grant, its owner's, the server's everyone_tools, the server itself (disabled, or its allowed_tools leaves the tool out), or on an organization's server the organization's limit for the workspace",
             "enum": [
               "key",
               "user",
               "everyone",
-              "server"
+              "server",
+              "organization"
             ],
             "title": "Decided By",
             "type": "string"
@@ -33312,7 +33978,7 @@
         "type": "object"
       },
       "WorkspaceMcpServerCheckRequest": {
-        "description": "Connection details to check without storing them, for a form to test before it saves.\n\n``server_id`` names a stored server whose credential stands in when\n``authorization_token`` is omitted, so an edit form can test a new path with\na token it was never shown. The credential is only sent to that server's own\norigin. ``\"\"`` checks with no token at all.",
+        "description": "Connection details to check without storing them, for a form to test before it saves.\n\n``server_id`` names a stored server whose credential stands in when\n``authorization_token`` is omitted, so an edit form can test the server's\nown URL with a token it was never shown. The credential is only sent to\nthat URL, not to a new path on the same host. ``\"\"`` checks with no token at all.",
         "properties": {
           "allowed_tools": {
             "anyOf": [
@@ -33354,7 +34020,7 @@
                 "type": "null"
               }
             ],
-            "description": "A stored server whose credential to use, when `url` is on that server's origin",
+            "description": "A stored server whose credential to use, when `url` is that server's own URL",
             "title": "Server Id"
           },
           "url": {
@@ -33427,6 +34093,16 @@
               "type": "string"
             },
             "title": "Everyone Tools",
+            "type": "array"
+          },
+          "fold_server_ids": {
+            "description": "On an organization's server: workspaces' own servers at the same URL to fold into it. Each one's rules become its workspace's settings on the new server, its id keeps working there, and it is deleted. A personal sign-in is kept where the new server is personal at its very URL and can renew it: the sign-in holds a refresh token and was made through the new server's client. The rest end",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Fold Server Ids",
             "type": "array"
           },
           "name": {
@@ -33685,6 +34361,17 @@
             "description": "The HTTP status the server refused with, if any",
             "title": "Http Status"
           },
+          "last_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceMcpServerLastFailure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The most recent contact that got no answer, however long ago; null if none is known"
+          },
           "missing_allowed_tools": {
             "description": "Allow-listed names the server did not offer",
             "items": {
@@ -33702,8 +34389,10 @@
             "type": "array"
           },
           "status": {
+            "description": "failing: the last contact got no answer. degraded: the last contact got one, but another failed within the last 60 minutes. healthy: neither",
             "enum": [
               "healthy",
+              "degraded",
               "failing"
             ],
             "title": "Status",
@@ -33792,6 +34481,21 @@
             "title": "Name",
             "type": "string"
           },
+          "organization_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an organization's server, its limit for this workspace, which caps every rule; null sets none",
+            "title": "Organization Tools"
+          },
           "read_tools": {
             "description": "The server's tools labeled read, which '@read' in tools stands for",
             "items": {
@@ -33824,6 +34528,36 @@
           "allowed_tools"
         ],
         "title": "WorkspaceMcpServerKeyAccess",
+        "type": "object"
+      },
+      "WorkspaceMcpServerLastFailure": {
+        "description": "The most recent time the gateway could not get an answer from the server, and why.",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/CheckFailure"
+          },
+          "failed_at": {
+            "title": "Failed At",
+            "type": "string"
+          },
+          "http_status": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The HTTP status the server refused with, if any",
+            "title": "Http Status"
+          }
+        },
+        "required": [
+          "failed_at",
+          "error"
+        ],
+        "title": "WorkspaceMcpServerLastFailure",
         "type": "object"
       },
       "WorkspaceMcpServerLogoPublic": {
@@ -34067,6 +34801,17 @@
             "title": "Id",
             "type": "string"
           },
+          "in_workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpServerWorkspaceSettings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an organization's server read through a workspace: that workspace's own settings on it, and the organization's limit there. The fields above are the organization's definition"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -34113,6 +34858,15 @@
             "title": "Read Tools From Server",
             "type": "boolean"
           },
+          "scope": {
+            "description": "Who owns the server: one workspace, or its organization",
+            "enum": [
+              "workspace",
+              "organization"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
           "shared_account": {
             "anyOf": [
               {
@@ -34133,14 +34887,23 @@
             "type": "string"
           },
           "workspace_id": {
-            "format": "uuid",
-            "title": "Workspace Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace that owns the server; null for an organization's",
+            "title": "Workspace Id"
           }
         },
         "required": [
           "id",
           "workspace_id",
+          "scope",
           "name",
           "url",
           "purpose_hint",
@@ -34161,8 +34924,47 @@
         "title": "WorkspaceMcpServerPublic",
         "type": "object"
       },
+      "WorkspaceMcpServerSettingsUpdate": {
+        "description": "A change to a workspace's own settings on its organization's server. A field left out keeps what is stored.",
+        "properties": {
+          "attach_by_default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether every request of the workspace gets the server; null takes the server's",
+            "title": "Attach By Default"
+          },
+          "enabled": {
+            "description": "The workspace's own switch: false turns the server off for this workspace",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "everyone_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tool patterns every key of the workspace may call; [] denies everyone; null takes the server's",
+            "title": "Everyone Tools"
+          }
+        },
+        "title": "WorkspaceMcpServerSettingsUpdate",
+        "type": "object"
+      },
       "WorkspaceMcpServerUpdate": {
-        "description": "Partial update. Only the fields the caller sets are applied.\n\n``authorization_token`` has three states rather than two, which is what a\nwrite-only field needs: omit it to leave the stored token alone, send\n``\"\"`` to clear it, send a value to rotate it. An explicit ``null`` also\nleaves it alone, matching the platform: a client that serializes its whole\nform back, with an empty token box it never filled in, must not destroy a\ntoken it was never shown. ``oauth_client_secret`` follows the same three\nstates, and so does ``oauth_client_id``, where ``\"\"`` goes back to letting\nOtari register itself.\n\nChanging ``credential_mode``, the URL, or the OAuth client ends every\nsign-in to the server, each user's own and the shared account: the tokens\nwere issued for the server and the client as they were. Setting a token on\na shared server ends its shared account too, since a server sends one\ncredential.",
+        "description": "Partial update. Only the fields the caller sets are applied.\n\n``authorization_token`` has three states rather than two, which is what a\nwrite-only field needs: omit it to leave the stored token alone, send\n``\"\"`` to clear it, send a value to rotate it. An explicit ``null`` also\nleaves it alone, matching the platform: a client that serializes its whole\nform back, with an empty token box it never filled in, must not destroy a\ntoken it was never shown. A new ``url`` is the exception: the stored token\nwas entered for the old one, so the edit must send a token or ``\"\"`` while\none is stored. ``oauth_client_secret`` follows the same three\nstates, and so does ``oauth_client_id``, where ``\"\"`` goes back to letting\nOtari register itself.\n\nChanging ``credential_mode``, the URL, or the OAuth client ends every\nsign-in to the server, each user's own and the shared account: the tokens\nwere issued for the server and the client as they were. Setting a token on\na shared server ends its shared account too, since a server sends one\ncredential.",
         "properties": {
           "allowed_tools": {
             "anyOf": [
@@ -35132,7 +35934,7 @@
                 "type": "null"
               }
             ],
-            "description": "Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the provider's own maximum is the only limit.",
+            "description": "Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the max_results of the tool or the organization key is the limit, or else the provider's own maximum.",
             "title": "Max Results"
           },
           "provider_options": {
@@ -40986,7 +41788,7 @@
             "description": "Successful Response"
           },
           "413": {
-            "description": "The upload exceeds the configured maximum size."
+            "description": "The upload exceeds the configured maximum size, or would take its workspace past the number of files or bytes the deployment allows."
           },
           "422": {
             "content": {
@@ -42308,6 +43110,24 @@
               "description": "Only models made by this vendor, `Other` for those nothing names one for",
               "title": "Vendor"
             }
+          },
+          {
+            "description": "Only models the provider no longer lists (`true`) or only models it still lists (`false`)",
+            "in": "query",
+            "name": "delisted",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only models the provider no longer lists (`true`) or only models it still lists (`false`)",
+              "title": "Delisted"
+            }
           }
         ],
         "responses": {
@@ -42407,7 +43227,7 @@
     },
     "/api/v1/hosted-providers/{provider}/models/refresh": {
       "post": {
-        "description": "Ask the provider again and offer whatever is newly listed.\n\nNothing already offered is removed, even when the provider no longer lists\nit. New models follow the offer rule, seeded with the community default\nprice and off when nothing prices them. A seeded price nobody changed moves\nwith the default. An offered model whose stored price has since been\ndeleted is seeded again, or switched off where the default does not price\nit, even one an operator switched on: a refresh never switches a model on.",
+        "description": "Ask the provider again and offer whatever is newly listed.\n\nNothing already offered is removed. A model the provider no longer lists\nis flagged as delisted, and switched off when three listings in a row lack\nit. When the provider lists it again the flag clears, and a model switched\noff for that reason is served again. New models follow the offer rule, seeded with the community default\nprice and off when nothing prices them. A seeded price nobody changed moves\nwith the default. An offered model whose stored price has since been\ndeleted is seeded again, or switched off where the default does not price\nit, even one an operator switched on: a refresh never switches a model on.",
         "operationId": "hosted-providers-refresh_hosted_models",
         "parameters": [
           {
@@ -42451,6 +43271,67 @@
           }
         ],
         "summary": "Refresh Hosted Models",
+        "tags": [
+          "hosted-providers"
+        ]
+      }
+    },
+    "/api/v1/hosted-providers/{provider}/models/remove-delisted": {
+      "post": {
+        "description": "Stop offering every model the provider no longer lists, of one vendor or of all.\n\nA model counts once a refresh found the provider's listing without it. Pricing history stays,\nso a model offered again later is priced as it was.",
+        "operationId": "hosted-providers-remove_delisted_hosted_models",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "title": "Provider",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedDelistedRemoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedDelistedRemovePublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Remove Delisted Hosted Models",
         "tags": [
           "hosted-providers"
         ]
@@ -42519,7 +43400,7 @@
     },
     "/api/v1/hosted-providers/{provider}/models/switch": {
       "post": {
-        "description": "Switch every model of one vendor on or off at once.\n\nSwitching on serves only the models that have a price; the rest stay off and are counted\nas skipped. ``only_unpriced`` with switching off withholds only the models served without a price.",
+        "description": "Switch every model of one vendor on or off at once.\n\nSwitching on serves only the models that have a price and that the provider neither refused\nnor delisted; the rest stay off and are counted as skipped. ``only_unpriced`` with switching off\nwithholds only the models served without a price.",
         "operationId": "hosted-providers-switch_hosted_vendor_models",
         "parameters": [
           {
@@ -46083,7 +46964,7 @@
     },
     "/api/v1/models": {
       "get": {
-        "description": "List all available models, one entry per model however many providers serve it.\n\nEach `id` is the model's catalog id (`deepseek/deepseek-v4.1-flash`), which a\nrequest sends as `model` to let the gateway choose the provider: it tries the\nmodel's offerings best first and falls back down the list. An entry's price,\ntoken limits and capabilities are those of the offering tried first, at the\ncaller's own rate; a token limit that offering does not know is the smallest\nthe model's other offerings report, and an output limit filled that way is\ncapped at the entry's context window. A value nobody knows is omitted rather\nthan sent as null.\n\nAliases and routing policies are listed beside the models. An\n`instance:model` selector still pins a request to one provider, and\nGET /api/v1/catalog/models/{model_id} lists the offerings of a model.",
+        "description": "List all available models, one entry per model however many providers serve it.\n\nEach `id` is the model's catalog id (`deepseek/deepseek-v4.1-flash`), which a\nrequest sends as `model` to let the gateway choose the provider: it tries the\nmodel's offerings best first and falls back down the list. An entry's price,\ntoken limits and capabilities are those of the offering tried first, at the\ncaller's own rate; a token limit or capability that offering does not know\ncomes from the model's other offerings, the smallest limit or the parameters\nthe first of them reports, and an output limit filled that way is capped at\nthe entry's context window. A field no offering reports is read\nfrom models.dev's entry for the model, preferring the vendor's own, so a\nmodel reached on an organization's key to an OpenAI-compatible endpoint is\ndescribed too. A value nobody knows is omitted rather than sent as null.\n\nAliases and routing policies are listed beside the models. An\n`instance:model` selector still pins a request to one provider, and\nGET /api/v1/catalog/models/{model_id} lists the offerings of a model.",
         "operationId": "models-list_models",
         "parameters": [
           {
@@ -48069,7 +48950,7 @@
         ]
       },
       "patch": {
-        "description": "Change a definition's name, guardrail, build arguments, or enabled flag.\n\nOrganization owners and admins only. Omitted fields are left as they are.\n``create_kwargs`` replaces the arguments whole when sent, an argument sent as\n``***`` keeps the value stored under that name, and omitting the field\nentirely leaves the stored credentials untouched and unread.\n\nThe guardrail is rebuilt afterwards and the response reports the outcome in\n``build_state``, so repairing a credential shows the definition running\nagain in the same response, and ``enabled: false`` stops it here rather than\non the next refresh.",
+        "description": "Change a definition's name, guardrail, build arguments, or enabled flag.\n\nOrganization owners and admins only. Omitted fields are left as they are.\n``create_kwargs`` replaces the arguments whole when sent, an argument sent as\n``***`` keeps the value stored under that name, and omitting the field\nentirely leaves the stored credentials untouched and unread. A ``***``\nkeeps a credential only while ``guardrail_name`` and every argument that is\nnot a credential, but a top-level number or switch, stay as they were: an\nedit that changes any of them must type the credentials again, or it is a 400.\n\nThe guardrail is rebuilt afterwards and the response reports the outcome in\n``build_state``, so repairing a credential shows the definition running\nagain in the same response, and ``enabled: false`` stops it here rather than\non the next refresh.",
         "operationId": "organization-guardrail-definitions-update_organization_guardrail_definition",
         "parameters": [
           {
@@ -48260,7 +49141,7 @@
         ]
       },
       "post": {
-        "description": "Mandate a guardrail across the organization. Organization owners and admins only.\n\nThe guardrail runs on every request from the workspaces it is scoped to, in\naddition to whatever the caller asked for, with the stricter of the two\nsettings applying to a profile both name. Set\n``applies_to_all_workspaces`` for it to cover workspaces created later;\notherwise a new workspace inherits nothing and the entry runs only in the\nworkspaces ``workspace_ids`` lists.",
+        "description": "Mandate a guardrail across the organization. Organization owners and admins only.\n\nThe guardrail runs on every request from the workspaces it is scoped to, in\naddition to whatever the caller asked for, with the stricter of the two\nsettings applying to a profile both name. Set\n``applies_to_all_workspaces`` for it to cover workspaces created later;\notherwise a new workspace inherits nothing and the entry runs only in the\nworkspaces ``workspace_ids`` lists.\n\nAn entry with no ``url`` of its own goes to the deployment's guardrails\nservice, and may send it only the ``validate_kwargs`` its catalog declares\nfor the profile, never ``model_id`` or ``system_prompt``: anything else is\na 400.",
         "operationId": "organization-guardrails-create_organization_guardrail",
         "requestBody": {
           "content": {
@@ -48360,7 +49241,7 @@
         ]
       },
       "patch": {
-        "description": "Change a guardrail's profile, endpoint, credential, modes, or scope.\n\nOrganization owners and admins only. Omitted fields are left as they are;\n``workspace_ids`` replaces the scope whole when sent, and ``url`` and\n``credential`` are cleared by sending an empty string rather than null.",
+        "description": "Change a guardrail's profile, endpoint, credential, modes, or scope.\n\nOrganization owners and admins only. Omitted fields are left as they are;\n``workspace_ids`` replaces the scope whole when sent, and ``url`` and\n``credential`` are cleared by sending an empty string rather than null.\nAn entry left with no ``url`` of its own is held to the deployment\nguardrails service's catalog, as on a create.\nA change that sends the checks somewhere else (another ``url``, a new path\nincluded, a definition, or the deployment's guardrails URL) must send ``credential``\nand any secret ``validate_kwargs`` again, or clear them, while any are\nstored: otherwise it is a 400. A change of ``profile``, or of anything in\n``validate_kwargs`` beside a ``***`` but a top-level number or switch,\nmust send the secret ``validate_kwargs`` again; the credential may stay.\nWhile the stored arguments cannot be decrypted, a move or a ``profile``\nchange is a 400: they would go with it, and nothing overwrites them.",
         "operationId": "organization-guardrails-update_organization_guardrail",
         "parameters": [
           {
@@ -49147,6 +50028,937 @@
         "summary": "Rotate Own Key",
         "tags": [
           "organization-keys"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/mcp-servers": {
+      "get": {
+        "description": "List the organization's own MCP servers, oldest first. Organization owners and admins only.",
+        "operationId": "mcp-servers-list_organization_mcp_servers",
+        "parameters": [
+          {
+            "description": "Number of records to skip",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Number of records to skip",
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Maximum number of records to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "description": "Maximum number of records to return",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMcpServersPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Organization Mcp Servers",
+        "tags": [
+          "mcp-servers"
+        ]
+      },
+      "post": {
+        "description": "Add an MCP server every workspace of the organization reaches. Organization owners and admins only.\n\nIts access rules, attach setting and tool list are the defaults each workspace starts from, and its tool\nlist is the most any workspace's callers reach. A name another server of the organization has, its own or a\nworkspace's, is refused with a 409.",
+        "operationId": "mcp-servers-create_organization_mcp_server",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceMcpServerCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMcpServerPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationRefusal"
+                }
+              }
+            },
+            "description": "Another server of the organization, its own or a workspace's, already has this name."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Create Organization Mcp Server",
+        "tags": [
+          "mcp-servers"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/mcp-servers/check": {
+      "post": {
+        "description": "Check connection details without storing anything. Organization owners and admins only.",
+        "operationId": "mcp-servers-check_organization_mcp_server_connection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceMcpServerCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMcpServerHealth"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The URL failed the SSRF or TLS check"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Check Organization Mcp Server Connection",
+        "tags": [
+          "mcp-servers"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/mcp-servers/same-url": {
+      "post": {
+        "description": "The workspaces' own servers at a URL, which a new organization server can take the place of.\n\nOrganization owners and admins only. A lookup that changes nothing, sent as a body so the URL, which can carry\ncredentials, stays out of the request line. For each one: how many people signed in to it keep their sign-in,\nhow many must sign in again, how many keep working through the sign-in they already hold on the organization's\nserver, and whether a token or shared account of its own would be replaced. Fold them by naming them in\n`fold_server_ids` when adding the server, or when promoting one.",
+        "operationId": "mcp-servers-list_organization_mcp_server_copies",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerFoldLookup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerFoldCandidates"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Organization Mcp Server Copies",
+        "tags": [
+          "mcp-servers"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/mcp-servers/{server_id}": {
+      "delete": {
+        "description": "Delete one of the organization's own MCP servers, from every workspace. Organization owners and admins only.\n\nEvery sign-in to it ends, and its authorization server is asked to end their tokens once the deletion commits.",
+        "operationId": "mcp-servers-delete_organization_mcp_server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Delete Organization Mcp Server",
+        "tags": [
+          "mcp-servers"
+        ]
+      },
+      "get": {
+        "description": "One of the organization's own MCP servers. Organization owners and admins only.",
+        "operationId": "mcp-servers-get_organization_mcp_server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMcpServerPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Get Organization Mcp Server",
+        "tags": [
+          "mcp-servers"
+        ]
+      },
+      "patch": {
+        "description": "Change one of the organization's own MCP servers. Organization owners and admins only.",
+        "operationId": "mcp-servers-update_organization_mcp_server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceMcpServerUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMcpServerPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Update Organization Mcp Server",
+        "tags": [
+          "mcp-servers"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/mcp-servers/{server_id}/check": {
+      "post": {
+        "description": "Check the server's connection now and store the outcome as `health`. Organization owners and admins only.",
+        "operationId": "mcp-servers-check_organization_mcp_server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMcpServerPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "Every check slot on this gateway was busy; nothing was recorded. Try again shortly."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Check Organization Mcp Server",
+        "tags": [
+          "mcp-servers"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/mcp-servers/{server_id}/check/sign-in": {
+      "post": {
+        "description": "Start a sign-in made only to check a per-user server. Organization owners and admins only.",
+        "operationId": "mcp-servers-start_organization_mcp_server_check_sign_in",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpConnectionStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpConnectionStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Start Organization Mcp Server Check Sign In",
+        "tags": [
+          "mcp-servers"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/mcp-servers/{server_id}/connections": {
+      "get": {
+        "description": "Everyone signed in to the server, from any workspace. Organization owners and admins only.",
+        "operationId": "mcp-servers-list_organization_mcp_server_connections",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Number of records to skip",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Number of records to skip",
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Maximum number of records to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "description": "Maximum number of records to return",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerConnectionsPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Organization Mcp Server Connections",
+        "tags": [
+          "mcp-servers"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/mcp-servers/{server_id}/connections/{user_id}": {
+      "delete": {
+        "description": "End one person's sign-in to the server. Organization owners and admins only.",
+        "operationId": "mcp-servers-remove_organization_mcp_server_connection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Remove Organization Mcp Server Connection",
+        "tags": [
+          "mcp-servers"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/mcp-servers/{server_id}/shared-account": {
+      "delete": {
+        "description": "End the server's shared account, and check it again without one. Organization owners and admins only.",
+        "operationId": "mcp-servers-end_organization_mcp_server_shared_account",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMcpServerPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "End Organization Mcp Server Shared Account",
+        "tags": [
+          "mcp-servers"
+        ]
+      },
+      "post": {
+        "description": "Start a sign-in for everyone, which every workspace's calls then carry. Organization owners and admins only.",
+        "operationId": "mcp-servers-start_organization_mcp_server_shared_sign_in",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpConnectionStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpConnectionStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Start Organization Mcp Server Shared Sign In",
+        "tags": [
+          "mcp-servers"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/mcp-servers/{server_id}/workspaces": {
+      "get": {
+        "description": "Each workspace of the organization, whether it reaches the server, and the limit set for it.\n\nOrganization owners and admins only.",
+        "operationId": "mcp-servers-list_organization_mcp_server_workspaces",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationMcpServerWorkspaces"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Organization Mcp Server Workspaces",
+        "tags": [
+          "mcp-servers"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/mcp-servers/{server_id}/workspaces/{workspace_id}": {
+      "delete": {
+        "description": "Lift the organization's limit in a workspace. Organization owners and admins only. Idempotent.",
+        "operationId": "mcp-servers-clear_organization_mcp_server_workspace_limit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationMcpServerWorkspace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Clear Organization Mcp Server Workspace Limit",
+        "tags": [
+          "mcp-servers"
+        ]
+      },
+      "put": {
+        "description": "Limit the tools a workspace's callers reach on the server. Organization owners and admins only.\n\nThe workspace's own rules still apply under the limit, and its admins can narrow it but never raise it.\n`[]` turns the server off for the workspace.",
+        "operationId": "mcp-servers-set_organization_mcp_server_workspace_limit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrganizationMcpServerLimit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationMcpServerWorkspace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Organization Mcp Server Workspace Limit",
+        "tags": [
+          "mcp-servers"
         ]
       }
     },
@@ -50225,6 +52037,56 @@
         "summary": "Replace Organization Pricing",
         "tags": [
           "organization-pricing"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/private-inference": {
+      "put": {
+        "description": "Choose whether the caller's organization lets its members use private inference.\n\nOwners and admins only. Private inference relays requests Otari cannot read,\nso the organization's mandated guardrails cannot run on them: it is allowed\nby default unless the organization mandates guardrails, and ``enabled``\noverrides that either way. ``null`` returns to the default.",
+        "operationId": "organizations-set_private_inference",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivateInferenceUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationMembershipContextPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Private Inference",
+        "tags": [
+          "organizations"
         ]
       }
     },
@@ -56556,7 +58418,7 @@
             "description": "Successful Response"
           },
           "413": {
-            "description": "The upload exceeds the configured maximum size."
+            "description": "The upload exceeds the configured maximum size, or would take its workspace past the number of files or bytes the deployment allows."
           },
           "422": {
             "content": {
@@ -59670,7 +61532,7 @@
         ]
       },
       "patch": {
-        "description": "Persist and apply runtime setting changes.\n\nEach provided field is stored as an override (winning over config/env) and\napplied to the running gateway immediately. Operator-gated: these change\nhow the gateway meters and lists models.",
+        "description": "Persist and apply runtime setting changes.\n\nEach provided field is stored as an override (winning over config/env) and\napplied to the running gateway immediately. Operator-gated: these change\nhow the gateway meters and lists models. Turning default pricing on also\nserves the hosted models that were held off for want of a rate it now gives.",
         "operationId": "settings-update_settings",
         "requestBody": {
           "content": {
@@ -60091,6 +61953,112 @@
         ]
       }
     },
+    "/api/v1/tinfoil/attestation": {
+      "get": {
+        "description": "Relay Tinfoil's attestation bundle to a client, which verifies it against AMD's root and Sigstore.\n\nUnauthenticated, as Tinfoil's SDKs fetch it without a credential, and it is\npublic: the only upstream it reaches is Tinfoil's bundle service.",
+        "operationId": "tinfoil-tinfoil_attestation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Tinfoil Attestation",
+        "tags": [
+          "tinfoil"
+        ]
+      },
+      "post": {
+        "description": "Relay the attestation bundle of the enclave or repository a client names, as the GET does for the default.",
+        "operationId": "tinfoil-tinfoil_enclave_attestation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Tinfoil Enclave Attestation",
+        "tags": [
+          "tinfoil"
+        ]
+      }
+    },
+    "/api/v1/tinfoil/{path}": {
+      "post": {
+        "description": "Relay one encrypted request to a Tinfoil enclave and stream its encrypted answer back.",
+        "operationId": "tinfoil-tinfoil_relay",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "title": "Path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Tinfoil Relay",
+        "tags": [
+          "tinfoil"
+        ],
+        "x-otari-key-scopes": [
+          "inference:run"
+        ]
+      }
+    },
     "/api/v1/tool-settings": {
       "get": {
         "description": "Return the effective tool/guardrail settings for the dashboard.\n\nAuthentication only on the router: the role decides *how much* rather than\nwhether, so this is not the deployment-wide gate ``require_deployment_operator``\nnames. A header master key is the deployment credential and reads everything;\na session reads everything only while it operates the deployment, and\notherwise gets the fields without the service endpoints in them.",
@@ -60261,7 +62229,7 @@
         ]
       },
       "put": {
-        "description": "Store the key this deployment's hosted sandbox provider leases sandboxes with.\n\nWins over the provider's environment variable (``E2B_API_KEY``), on this\nworker at once and on every other within 30 seconds, so a rotated key needs\nno redeploy. Refused for the ``protocol`` provider, which takes no key of\nits own. Operator-gated.",
+        "description": "Store the key this deployment's hosted sandbox provider leases sandboxes with.\n\nWins over the provider's environment variable (``E2B_API_KEY`` or\n``BOXD_API_KEY``), on this worker at once and on every other within 30\nseconds, so a rotated key needs no redeploy. Refused for the ``protocol`` provider, which takes no key of\nits own. Operator-gated.",
         "operationId": "tool-settings-set_sandbox_credential",
         "requestBody": {
           "content": {
@@ -64519,7 +66487,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/activation/key": {
       "post": {
-        "description": "Issue the setup API key, rotating the one the guide already issued.\n\nThe workspace's for its owners and admins, the caller's own for a member who\ndoes not manage it; a viewer is refused. The plaintext is returned once and\nnever stored, so a reopened guide rotates the same key row rather than\ncollecting a second one, and answers 409 once the guide is finished or was\ndismissed.",
+        "description": "Issue the setup API key, rotating the one the guide already issued.\n\nThe workspace's for its owners and admins, the caller's own for a member who\ndoes not manage it; a viewer of the workspace or of its organization is\nrefused. The plaintext is returned once and never stored, so a second press\nrotates the caller's own working key rather than collecting a second one;\nanother manager's key, or one switched off or expired, is left as it is and\na new one issued. Answers 409 once the guide is finished or was dismissed,\nand to a caller whose user an operator deleted. The key is the caller's own,\nso a demotion to viewer or a deactivation switches it off.",
         "operationId": "workspace-activation-create_workspace_activation_key",
         "parameters": [
           {
@@ -65758,7 +67726,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/mcp-servers/check": {
       "post": {
-        "description": "Check connection details without storing them. Organization owners/admins or this workspace's owners/admins.\n\nWhat a form's Test button calls before it saves. Answers with what a stored\nserver's `health` would say, and records nothing. Pass `server_id` and omit\n`authorization_token` to test with that server's stored credential, which is\nonly sent to a URL on that server's own origin (scheme, host and port): any\nother is a 400. The URL is checked for SSRF safety first, with the same 400\na create gets.",
+        "description": "Check connection details without storing them. Organization owners/admins or this workspace's owners/admins.\n\nWhat a form's Test button calls before it saves. Answers with what a stored\nserver's `health` would say, and records nothing. Pass `server_id` and omit\n`authorization_token` to test with that server's stored credential, which is\nonly sent to that server's own URL: any other, a new path on the same host\nincluded, is a 400. The URL is checked for SSRF safety first, with the same 400\na create gets.",
         "operationId": "mcp-servers-check_workspace_mcp_server_connection",
         "parameters": [
           {
@@ -65794,7 +67762,7 @@
             "description": "Successful Response"
           },
           "400": {
-            "description": "The URL failed the SSRF or TLS check, or is on another origin than the stored server whose credential was asked for; nothing was sent to it."
+            "description": "The URL failed the SSRF or TLS check, or is not the URL of the stored server whose credential was asked for; nothing was sent to it."
           },
           "422": {
             "content": {
@@ -66090,7 +68058,7 @@
         ]
       },
       "patch": {
-        "description": "Update a server. Organization owners/admins or this workspace's owners/admins.\n\nOnly the fields sent are applied. Omit `authorization_token` to leave the\nstored token alone, send an empty string to clear it, or send a value to\nrotate it. A change to the URL, the token or the allow-list checks the\nserver again, as creating it does. `everyone_tools` is what every key of\nthe workspace may call; the server's grants override it per key or user.",
+        "description": "Update a server. Organization owners/admins or this workspace's owners/admins.\n\nOnly the fields sent are applied. Omit `authorization_token` to leave the\nstored token alone, send an empty string to clear it, or send a value to\nrotate it. A new `url`, even a new path on the same host, must send\n`authorization_token` too while a token is stored, or switch the server to\n`per_user`, which clears it: otherwise it is a 400.\nA change to the URL, the token or the allow-list checks the server again,\nas creating it does. `everyone_tools` is what every key of the workspace\nmay call; the server's grants override it per key or user.",
         "operationId": "mcp-servers-update_workspace_mcp_server",
         "parameters": [
           {
@@ -67028,6 +68996,216 @@
           }
         ],
         "summary": "Get My Workspace Mcp Server Tools",
+        "tags": [
+          "mcp-servers"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/override": {
+      "delete": {
+        "description": "Take this workspace's own settings off its organization's server, so it inherits the server's. Idempotent.\n\nOrganization owners/admins or this workspace's owners/admins. The organization's limit for the workspace stays.",
+        "operationId": "mcp-servers-clear_workspace_mcp_server_override",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMcpServerPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No organization server by that id reaches the workspace. A workspace's own server is a 404 here too: it is changed with `PATCH /{server_id}`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Clear Workspace Mcp Server Override",
+        "tags": [
+          "mcp-servers"
+        ]
+      },
+      "patch": {
+        "description": "Change this workspace's own settings on its organization's server.\n\nOrganization owners/admins or this workspace's owners/admins. Sets only the fields sent; one left out\nkeeps what is stored, so two admins changing different settings do not undo each other. `enabled` is\nthe workspace's switch and is never null. `everyone_tools` and `attach_by_default` take null to follow\nthe server's own again. The organization's limit for the workspace stays, and caps what is set here.",
+        "operationId": "mcp-servers-set_workspace_mcp_server_override",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceMcpServerSettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMcpServerPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No organization server by that id reaches the workspace. A workspace's own server is a 404 here too: it is changed with `PATCH /{server_id}`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Workspace Mcp Server Override",
+        "tags": [
+          "mcp-servers"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/promote": {
+      "post": {
+        "description": "Make this workspace's server its organization's, for every workspace. Organization owners and admins only.\n\nIt keeps its id, its settings and every sign-in to it, and its grants stay this workspace's. Other workspaces'\nservers at the same URL named in `fold_server_ids` are folded into it.",
+        "operationId": "mcp-servers-promote_workspace_mcp_server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerPromote"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMcpServerPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Promote Workspace Mcp Server",
         "tags": [
           "mcp-servers"
         ]

@@ -472,10 +472,11 @@ Request it with:
 
 The model calls the tool with a `language` and the `code`. `language` takes only
 the languages the deployment's sandbox runs, which the tool's definition lists,
-and so does `GET /api/v1/tools`. Both providers run `python`, in every
+and so does `GET /api/v1/tools`. Every provider runs `python`, in every
 [sandbox environment](#sandbox-environments): Otari takes a protocol backend's
-`code_execution` kind to run Python, as the bundled sandbox does, and on E2B it
-runs the sandbox's default Python context. A call naming another language, or
+`code_execution` kind to run Python, as the bundled sandbox does, on E2B it
+runs the sandbox's default Python context, and on boxd the machine's own
+`python3`. A call naming another language, or
 none, is refused before anything runs, with an error that names the languages
 to call the tool again with. Like a call with no code, it counts as a failed
 call and is not billed. The tool's description also asks the model, when asked
@@ -488,8 +489,9 @@ The sandbox speaks the [code-execution protocol](code-execution-protocol.md),
 which is what `sandbox_url` points at. A deployment that would rather not run
 one sets `sandbox_provider: e2b` instead and Otari runs the code on
 [E2B](https://e2b.dev) itself, with no backend of its own and no `sandbox_url`;
-everything below is the same either way. A runnable example lives under
-`demo/code-exec/`.
+or sets `sandbox_provider: boxd` to run each sandbox on an isolated
+[boxd](https://boxd.sh/?ref=otari) cloud machine. Everything below is the same whichever it
+is. A runnable example lives under `demo/code-exec/`.
 
 E2B needs an API key. Store it on the Tools page under Code execution, or with
 `PUT /api/v1/tool-settings/sandbox/credential`, and it is used for the next
@@ -499,6 +501,22 @@ none is stored; clearing the stored key falls back to it. The key is held
 encrypted with `OTARI_SECRET_KEY` and never shown again, only its last four
 characters. With no key in either place the gateway still starts, logs an
 error, and refuses each code-execution call until one is set.
+
+boxd works the same way with its own key: store it on the Tools page, or set
+`BOXD_API_KEY`, and `BOXD_REGION` (`fra` or `nyc`) to choose where machines run.
+Install the SDK with `uv sync --extra boxd`. Each sandbox is a new machine
+created isolated, so it reaches the internet but not your organization's private
+network, and gets no boxd credentials inside. Machines are the size your boxd
+organization makes by default. A machine runs Ubuntu's Python 3 with the
+standard library. The code can install what it needs (`pip install` works, and
+what it prints comes back with the result), or a
+[snapshot](#sandbox-environments) can carry it. Variables and imports persist
+from one call to the next, and files live in
+`/home/boxd/workspace`, the directory the code runs in. A call returns at most
+the first 1 MiB of its stdout and of its stderr, and says on stderr when it cut
+one. A machine is deleted
+when its request ends, or held on a deletion timer when the request asked to
+keep its container, so one nothing resumes is deleted rather than left running.
 
 ### Running code without a model
 
@@ -531,7 +549,11 @@ it contains and how big it is. The deployment's `sandbox_session_image` is the
 default, and `sandbox_allowed_session_images` lists the others
 ([Sandbox environments](configuration.md#sandbox-environments)). On `e2b`, each
 is the name or id of a template in the provider's account, and the sandbox is
-created from it.
+created from it. On `boxd`, each is the name of a snapshot in your boxd
+organization, for example a machine with your packages installed, and each
+sandbox is a new machine restored from it. A snapshot carries its machine's
+disk and memory, so take it from an isolated machine that holds nothing you
+would not hand to the code a model writes.
 
 `GET /api/v1/code/environments` lists the environments the caller's workspace
 may run code in, for any API key, as `GET /api/v1/models` lists models: each
@@ -881,6 +903,28 @@ Each provider's limits are in the
   fails the fetch.
 - **Exa** (`exa`) needs an API key, read from the instance's `api_key`, and
   reports what each fetch costs (`costDollars.total`).
+- **Firecrawl** (`firecrawl`) needs an API key, read from the instance's
+  `api_key`, such as `${FIRECRAWL_API_KEY}`, the key a Firecrawl search tool takes
+  too. Name the instance apart from a Firecrawl search tool, such as
+  `firecrawl-fetch`, since names are unique across `search_tools` and
+  `fetch_tools`. It reports Firecrawl credits, not dollars, so a fetch is billed at
+  the instance's own rate (its `price_per_call`, or a `fetch` price set on the
+  dashboard's Web search page or through the API). Firecrawl's
+  [pricing](https://www.firecrawl.dev/pricing) and
+  [billing](https://docs.firecrawl.dev/billing) pages, read 2026-11-25, put
+  a page at 1 Firecrawl credit, and a Firecrawl credit on the published plans costs
+  from $0.0006 (Scale, billed yearly) to $0.005 (the Hobby plan's extra credits). A PDF adds 1 Firecrawl credit per page
+  parsed, so Otari sends `parsers: [{type: pdf, maxPages: 100}, image]` unless the
+  instance's or an organization key's `options` set `parsers`: a fetch then parses at most the
+  first 100 pages of a PDF, the page limit Otari's own fetch applies, and costs at
+  most 101 Firecrawl credits. `parsers` is operator-only, so a workspace or a
+  request cannot replace it. Price an instance whose options raise the cap with
+  that in mind. Firecrawl answers with the URL it
+  found the page at after redirects, so the domain policy holds on the page a
+  redirect led to. A page Firecrawl cannot read, such as a zero-byte file or a
+  private address, fails the fetch, and a site's error page comes back as its text.
+  Firecrawl may spend up to 60 seconds on a page unless the instance's `options`
+  set its `timeout` (milliseconds), so give the instance a `timeout` to match.
 - **Tabstack** (`tabstack`) needs an API key, read from the instance's
   `api_key`, such as `${TABSTACK_API_KEY}`. It reports no cost, so a fetch is
   billed at the instance's own rate (its `price_per_call`, or a `fetch` price set
@@ -919,8 +963,9 @@ exactly one (see [Search tools](configuration.md#search-tools)).
 
 On a search instance, the search runs on the instance's
 [provider](#search-providers), key, options and `timeout`, and asks for the
-request's result count, which the workspace's `max_results` may lower and nothing
-else caps: Exa returns up to 100. The declaration's `provider_options` are checked
+request's result count, which the instance's own `max_results` and the
+workspace's `max_results` may lower. With neither, only the provider's own
+maximum caps it: Exa returns up to 100. The declaration's `provider_options` are checked
 against the provider, as on [direct search](#direct-search): a key it does not
 take, or takes only from the deployment, is refused with a 400 before the model is
 called, while a workspace's such key is left out with a warning. A provider's
@@ -1005,7 +1050,7 @@ A workspace web-access policy can:
 
 - disable `otari_web_search`, `otari_web_fetch`, and `POST /api/v1/search`
 - lower `max_results`, for `otari_web_search` and `POST /api/v1/search`; unset,
-  only the provider's own maximum bounds it
+  the tool's own `max_results` bounds it, or else the provider's own maximum
 - narrow allowed domains or add blocked domains for Search results and Fetch
   destinations, including redirects
 - provide a default purpose hint
@@ -1198,6 +1243,33 @@ price. `GET /api/v1/search-tools/providers` marks such an option `cost_tier`, an
 `operator_only` while it is set only this way; `?kind=fetch` lists the fetch
 providers'.
 
+A deployment-paid tool on a provider that reports no cost also allowlists the
+native options a tenant may set. A request's unlisted option is refused with a
+400, and a workspace's is left out with a warning. A provider or option not yet
+reviewed for its cost is therefore refused rather than forwarded. Shared
+parameters keep their own rules. Calls on an organization key do not use this
+allowlist, since the organization pays for them; their `operator_only` and cost
+tier rules still apply.
+
+A request chooses how many results a search returns, and on a tool that reads a
+page for each result, as under Firecrawl's `scrapeOptions`, that count is what
+the call costs. The `max_results` in a tool's own `options` is the most a
+search on it returns, on a direct call and in the loop: a request or a workspace
+can lower the count, never raise it, and a direct call that names no count gets
+that many. Set it on a tool whose options read pages, and set the tool's rate
+for that many; the startup log names a tool that sets Firecrawl's
+`scrapeOptions` or You.com's `extraction` and no `max_results`. To offer a
+search with page text beside one without, configure
+one tool for each, at its own price. The `max_results` in an organization key's
+options caps the searches on that key the same way. A provider's own count
+option, such as Exa's `numResults`, sets the count of a direct call that names
+none and no ceiling.
+
+A tool whose own `max_results` is not a whole number of at least 1 does not
+run, in the way the next paragraph says of a cost tier, and the startup log
+says so. A value `config.yml` reads from `${VAR}` is text, so write the number
+itself.
+
 A tool whose cost tier has a value the provider does not take, such as
 Perplexity's `search_type: Fast`, does not run, and the startup log says so: a
 search on it answers 400 `Search tool '<name>' is not configured correctly.`, the in-loop
@@ -1240,6 +1312,39 @@ refuse such a value when a tool is saved.
   10 adds to it, so a workspace's `max_results` ceiling also bounds what one search
   can cost. A search with no results reported a cost of 0 when the adapter was
   written.
+- **Firecrawl** (`firecrawl`) needs an API key, read from the tool's `api_key`,
+  such as `${FIRECRAWL_API_KEY}`. It reports Firecrawl credits, not dollars, so a
+  search is billed at the tool's own rate (its `price_per_call`, or a `search`
+  price set on the dashboard's Web search page or through the API). Firecrawl's
+  [pricing](https://www.firecrawl.dev/pricing) and
+  [billing](https://docs.firecrawl.dev/billing) pages, read 2026-11-25, put
+  a search at 2 Firecrawl credits per 10 results, rounded up per 10, and a
+  Firecrawl credit on the published plans costs from $0.0006 (Scale, billed
+  yearly) to $0.005 (the Hobby plan's extra credits), so a search for 10 results
+  costs $0.0012 to $0.01. Every 10 results past the first 10 add 2 Firecrawl
+  credits, so the tool's own `max_results`, or a workspace's lower ceiling,
+  bounds the base charge of one search. `scrapeOptions`, which returns
+  each result's page as text, adds 1 Firecrawl credit per page scraped, plus the
+  scrape options' own, so a scraped search for 10 web pages costs 12 Firecrawl
+  credits. A PDF adds 1 Firecrawl credit per page parsed, so Otari adds
+  `parsers: [{type: pdf, maxPages: 100}, image]` to a `scrapeOptions` that sets
+  no `parsers`. Each of the JSON, question, highlights, audio and video formats,
+  `redactPII` and `checkPromptInjection` adds 4 more per page, and these add up
+  (the billing page, read 2026-11-30). `scrapeOptions` is operator-only, so only
+  a tool's or an organization key's options set it; a workspace or a request
+  cannot override it. Price a tool that sets it for the most a request can ask
+  of it: each result that is a PDF is parsed for as many pages as the tool's
+  `parsers` allow, so a search for 100 results under the 100-page ceiling can
+  cost about 10,000 Firecrawl credits, and one on a tool whose `max_results` is
+  10 about 1,000. A lower `maxPages` in the tool's `scrapeOptions` lowers that
+  further. A search returns 10 results
+  unless asked for more, and at most 100,
+  and its hits carry query-relevant highlights as the snippet, which Otari cuts
+  before a model or a direct search sees them; `highlights: false` returns each
+  site's shorter description. Its hits carry no date, and page text only under
+  `scrapeOptions`. Firecrawl may spend up to 60 seconds on a search unless the
+  tool's `options` set its `timeout` (milliseconds), so give the tool a `timeout`
+  to match.
 - **Keenable** (`keenable`) takes an API key but needs none. Without one, a tool
   searches Keenable's free endpoint, which allows 1,000 searches an hour and 10 a
   second per IP address, shared with everything else calling from the gateway's
@@ -1308,6 +1413,21 @@ refuse such a value when a tool is saved.
   request's top-level `search_domain_filter` and `country` are applied by Otari as
   for every provider but Exa. Perplexity refuses a `time_range` or a
   `search_recency_filter` together with a publication date filter.
+- **SearchApi** (`searchapi`) needs an API key, read from the tool's `api_key`, such as
+  `${SEARCHAPI_API_KEY}`. SearchApi returns Google's results; it takes the key in a
+  header and the query in the request URL, which Otari keeps out of its logs. It
+  reports no cost, so a search is billed at the tool's own rate (its
+  `price_per_call`, or a `search` price set on the dashboard's Web search page or
+  through the API). SearchApi's [pricing](https://www.searchapi.io/pricing), read
+  2026-11-23, is a monthly plan with a number of searches: from $40 for 10,000 ($4
+  per 1,000) down to $1 per 1,000 on the largest; only answers with a 200 are
+  billed, and a plan's searches are rate limited to 20% of the plan an hour. A
+  search returns at most 10 results, one page of Google's, and its hits carry a
+  snippet but no page text. Set `gl` and `hl` in the tool's `options`, such as
+  `gl: us` and `hl: en`, to pin the country and the interface language, the one
+  Google renders the page and the result dates in; SearchApi's defaults are those
+  two. `hl` does not limit which pages come back: for pages in a language, set
+  `lr`, such as `lr: lang_de`.
 - **Serply** (`serply`) needs an API key, read from the tool's `api_key`, such as
   `${SERPLY_API_KEY}`. Serply returns Google's results; it takes the key in a
   header and the query in the request URL, which Otari keeps out of its logs. Set
@@ -1320,6 +1440,18 @@ refuse such a value when a tool is saved.
   $2.00 per 1,000 (2,500 for $5) down to $0.75 per 1,000 in the largest packs; a
   new account gets 2,500 credits for its first 30 days. A search returns at most
   10 results, and its hits carry a snippet but no page text.
+- **SpecStream** (`specstream`) needs an API key, read from the tool's `api_key`,
+  such as `${SPECSTREAM_API_KEY}`, and reports what each search costs
+  (`price_usd`), which is what the search is billed at. SpecStream's
+  [pricing](https://specstream.ai/pricing), read 2026-11-12, is per search at one
+  of two cost tiers chosen by `speed`: with `default`, $5 per 1,000 searches of up
+  to 10 results, and with `fast`, $1 per 1,000; each started block of 10 results
+  more adds to it, so a workspace's `max_results` ceiling also bounds what one
+  search can cost, and a search with no results costs nothing. Since it reports
+  its cost, a call may set `speed` in `provider_options`. Otari asks for 10
+  results unless the call sets `max_results`, at most 100. Hits carry a snippet,
+  and page text only with the `passages` option; a `time_range` becomes
+  SpecStream's `after:` operator in the query.
 - **Synthetic** (`synthetic`) needs an API key, read from the tool's `api_key`,
   such as `${SYNTHETIC_API_KEY}`. It reports no cost, so a search is billed at the
   tool's own rate (its `price_per_call`, or a `search` price set on the dashboard's
@@ -1351,8 +1483,13 @@ refuse such a value when a tool is saved.
   `extraction: {extraction_mode: full_page}`, which returns each page as text,
   adds $1 per 1,000 pages You.com crawls live rather than serves from its
   cache, so a full-page search for 10 results costs from $0.005 to $0.015.
-  `extraction` is not a cost tier, so a workspace or a request can set it; set
-  the tool's rate with that in mind. A search returns at most 100 results, 50
+  `extraction` changes the per-page cost, so a deployment-paid tool takes it
+  only from the tool's own options, not from a workspace or a request. On an
+  organization key they may set it, since the organization pays. Set a
+  deployment-paid tool's rate for the extraction its options choose and the most
+  results a request can ask of it: under `full_page` a search for 100 results
+  can cost $0.105, and one on a tool whose `max_results` is 10 at most $0.015.
+  A search returns at most 100 results, 50
   under highlights, the default, and its hits carry the highlights as a snippet
   and page text only under `full_page`. Highlights share 8,192 tokens across a
   search's results, so a search for few results returns long snippets, which

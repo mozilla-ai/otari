@@ -231,6 +231,12 @@ check.
 Organization-mandated and request-provided guardrails compose with policy
 guardrails. See [How the layers compose](guardrails-reference.md#how-the-layers-compose).
 
+A policy guardrail with no `url` of its own goes to the deployment's guardrails
+service, and, because an organization can write policies too, its
+`validate_kwargs` are held to that service's catalog like a mandate's: only the
+parameters it declares for the profile are sent, never `model_id` or
+`system_prompt`. Set those on the profile in the guardrails service itself.
+
 ## Explain a policy
 
 Inspect a policy without calling a provider:
@@ -284,11 +290,11 @@ parent's), and keeps both amounts with the record. They are an estimate: the
 counts are the harness's own, a long-context price tier is not applied, and a
 different model would not have used exactly the same tokens.
 
-The **Router savings** tab of the dashboard's Sessions page adds these up for a
+The **Savings** tab of the dashboard's Routing page adds these up for a
 window: what the routed subagents would have cost, what they did cost, and the
 difference less what the recommendations themselves cost. It reads the
-workspace selected in the dashboard, or the one Home showed when opened from
-Home's **See router savings**, which for an owner or admin is any
+workspace selected in the dashboard, or the one Activity showed when opened from
+Activity's **See router savings**, which for an owner or admin is any
 workspace of the organization and for anyone else one they belong to, and
 **Just me** narrows it to the reader's own subagents. Three things keep the figure
 honest. Every recommendation's cost comes off, also one whose subagent never
@@ -394,6 +400,16 @@ All attempts share a `request_group_id`, which is the request's `Otari-Request-I
 Absorbed rows have no settled model cost and do not increase request or error
 totals; the final row represents the caller-visible request.
 
+Each row also records why the plan looked the way it did, in `routing_plan`: the
+candidates left out before dispatch, each with a reason (`not_allowed`,
+`unresolvable`, `country_not_supported`, `duplicate`, `over_cap`, `cooling`) and a sentence
+for an operator, and the router's own words when it was asked and declined. A
+candidate left out never became an attempt, so no row exists for it, which makes
+this the only record that a policy compiled down for that caller. The reasons
+depend on the caller's allow-list, its country and what its providers resolve
+to, so they cannot be recomputed from the policy afterwards. The field is null
+when nothing was left out and no router declined.
+
 Every successful Chat Completions, Messages, and Responses response, routed or
 not, carries these headers:
 
@@ -498,3 +514,7 @@ The Routing page manages stored policies.
   of the policy back unchanged.
 - A policy from `config.yml`, or one using options the page cannot show, opens
   read-only with its spec in full.
+- **Activity** shows the plan behind a routed request in its detail panel: every
+  attempt in order, what selected it and how it went, then the candidates left
+  out before dispatch and, when a router declined, why. That is the answer to
+  "a fallback served, so what happened to my primary".

@@ -13,6 +13,9 @@ the last into ``AdmittedWebTools``,
 ``McpGrantMembershipListener`` removes a member's MCP grants and connections as they leave a workspace,
 ``WorkspaceMcpServerUrls`` says where a workspace's stored MCP servers are, ``McpWorkspaceServers`` reads the
 ones a workspace reaches, its organization's included, as ``McpServerInWorkspace``,
+``McpServerFold`` weighs and folds workspaces' copies of a server into their organization's,
+``OrganizationMcpServerWorkspaceService`` shows an organization's server across its workspaces and sets the
+organization's limit in one,
 ``McpConnectionService`` runs a user's own sign-in to a per-user MCP server and ends a connection,
 ``McpServerLogoService`` reads each stored server's logo and sets or removes an admin's own,
 ``McpServerRequestService`` takes a member's request for a catalog server and records a manager's answer, within
@@ -147,6 +150,7 @@ from gateway.services.tools._mcp_connections import (
     StoredMcpOAuthClient,
 )
 from gateway.services.tools._mcp_grant_membership import McpGrantMembershipListener, McpOrganizationReach
+from gateway.services.tools._mcp_server_fold import McpServerFold, McpServerFoldCandidate, McpServerFoldOutcome
 from gateway.services.tools._mcp_server_health import (
     McpServerContact,
     McpServerContacts,
@@ -167,6 +171,12 @@ from gateway.services.tools._native import (
     NativeCall,
     NativeRendering,
     Refusal,
+)
+from gateway.services.tools._organization_mcp_servers import (
+    OrganizationMcpServerLimit,
+    OrganizationMcpServerWorkspace,
+    OrganizationMcpServerWorkspaces,
+    OrganizationMcpServerWorkspaceService,
 )
 from gateway.services.tools._provider_tools import provider_tools
 from gateway.services.tools._registry import BUILTIN_TOOLS, native_rendering
@@ -361,7 +371,14 @@ __all__ = [
     "McpSignedInServers",
     "McpToolListings",
     "McpServerInWorkspace",
+    "McpServerFold",
+    "McpServerFoldCandidate",
+    "McpServerFoldOutcome",
     "McpWorkspaceServers",
+    "OrganizationMcpServerLimit",
+    "OrganizationMcpServerWorkspace",
+    "OrganizationMcpServerWorkspaceService",
+    "OrganizationMcpServerWorkspaces",
     "McpServerContact",
     "McpServerContacts",
     "McpServerLogoService",

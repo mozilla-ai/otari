@@ -20,7 +20,9 @@
 * [Playground](playground.md)
 * [Web search](web-search.md)
 * [Code execution](code-execution.md)
+* [Private inference with Tinfoil](private-inference-with-tinfoil.md)
 * [MCP servers](mcp-servers.md)
+* [Share an MCP server with every workspace](share-an-mcp-server-with-every-workspace.md)
 * [Connect your account to an MCP server](connect-your-account-to-an-mcp-server.md)
 * [Connect an MCP server on a private network](connect-a-private-mcp-server.md)
 
@@ -108,6 +110,7 @@
 * [Sessions reference](sessions-reference.md)
 * [External usage reference](external-usage-reference.md)
 * [Budget enforcement](budget-enforcement.md)
+* [Private inference reference](private-inference-reference.md)
 * [Built-in tools](tools.md)
 * [MCP](mcp.md)
 * [Files](files.md)
@@ -123,3 +126,4 @@
 * [Data Collection](privacy/data-collection.md)
 * [Agent Session Content](privacy/agent-session-content.md)
 * [Data Retention](privacy/zdr.md)
+* [Private Inference](privacy/private-inference.md)

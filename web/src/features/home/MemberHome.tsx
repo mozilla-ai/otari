@@ -58,7 +58,11 @@ import { useKeys } from "@/shared/api/apiKeys"
 import { useModels } from "@/shared/api/models"
 import { useOrganizationMembers } from "@/shared/api/organizations"
 import { useTraceCount } from "@/shared/api/traces"
-import { useRefusedUsage, useUsageSummary } from "@/shared/api/usage"
+import {
+  useOrganizationHasRequests,
+  useRefusedUsage,
+  useUsageSummary,
+} from "@/shared/api/usage"
 import { useWorkspaceBudgetDefaults } from "@/shared/api/workspaces"
 import {
   deltaFraction,
@@ -218,20 +222,23 @@ export function MemberHome({
     graphic ?? (hasGraphicRow ? <span aria-hidden /> : undefined)
   const isFirstRun =
     !keys.isLoading && !hasActiveKey(keys.data ?? [], now) && sessionCount === 0
-  // While the setup guide is offered to this member it is their first run, so
-  // the band below stays away: the same reads the guide opens on (the layout
-  // mounts it over Home), a model to call and the server's offer.
+  // While the first-request page is offered to this member it is their first
+  // run, so the band below stays away: the same reads the page opens on, a
+  // model to call, the server's offer and no request in their workspaces.
   const asksGuide = isFirstRun && canCreateKey
   const activation = useWorkspaceActivation(workspaceId, asksGuide, {
     poll: false,
   })
   const models = useModels(asksGuide, workspaceId)
+  const { hasRequests } = useOrganizationHasRequests(workspaceId, asksGuide)
   const isGuideOffered =
     activation.data?.experience_eligible === true &&
-    (models.data?.data.length ?? 0) > 0
-  // Until both answer, the band could flash in and out under the guide.
+    (models.data?.data.length ?? 0) > 0 &&
+    hasRequests === false
+  // Until all three answer, the band could flash in and out under the guide.
   const isGuideSettled =
-    !asksGuide || (!activation.isPending && !models.isPending)
+    !asksGuide ||
+    (!activation.isPending && !models.isPending && hasRequests !== undefined)
   const mySessions = {
     ...sessionsSearchFor(window),
     ...(me ? { user_id: me } : {}),
@@ -322,7 +329,7 @@ export function MemberHome({
   const open = (row: SpendRow) => {
     if (!row.filterKey) return
     void navigate({
-      to: cut.value === "providers" ? "/requests" : "/sessions",
+      to: cut.value === "providers" ? "/requests" : "/traces",
       search: {
         ...mySessions,
         [cut.value === "keys"
@@ -455,7 +462,7 @@ export function MemberHome({
   return (
     <div className="flex flex-col gap-6">
       <PageIntro
-        title="Home"
+        title="Activity"
         action={
           <SpendPeriodPicker
             value={period}
@@ -584,7 +591,7 @@ export function MemberHome({
             graphic={slot(
               sessionCount ? (
                 <Link
-                  to="/sessions"
+                  to="/traces"
                   search={mySessions}
                   className="self-start text-xs text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
                 >

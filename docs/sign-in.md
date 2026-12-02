@@ -69,7 +69,8 @@ Invitations to your address are withdrawn in every organization.
 
 Deletion is refused while you are the last active owner of an organization
 other people are active in; make one of them an owner first. The bootstrap
-operator cannot delete its own account.
+operator cannot delete its own account. If concurrent membership changes
+prevent deletion from finishing, try again.
 
 The `erased_account` table keeps each deleted account's old id and when it was
 deleted, and nothing else, so an operator restoring a backup taken before a
@@ -198,10 +199,9 @@ like the other signup paths.
 ### Signup
 
 Signup sets a password for an address and sends a verification link. Signup
-needs [mail](configuration.md#mail), because an account that cannot verify its
-address cannot sign in. Where that mail reaches nobody, as with
-`mail_transport: console`, signup still completes and the page that follows says
-to ask whoever runs the deployment for the link.
+needs [mail](configuration.md#mail) that reaches a mailbox, because an account
+that cannot verify its address cannot sign in, so a deployment that cannot
+deliver a link refuses signup rather than stranding the caller.
 
 The link verifies the address only together with that password, because anyone
 can sign up with an address they do not hold:

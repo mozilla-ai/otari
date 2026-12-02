@@ -8,7 +8,7 @@ Add MCP as a top-level request field, not a `tools` entry.
 Use either or both of:
 
 - `mcp_servers`: inline MCP server configs the gateway should connect to directly
-- `mcp_server_ids`: ids of MCP servers your workspace has configured
+- `mcp_server_ids`: ids of MCP servers your workspace has configured, or your organization added for every workspace
 
 Otari resolves `mcp_server_ids` first and appends the resulting server configs
 to any inline `mcp_servers`, reading the servers the workspace configured on
@@ -95,7 +95,7 @@ servers by id. It treats a disabled server differently: its endpoints answer
 
 ### Configuring them
 
-The dashboard manages them under **Tools → MCP servers**, which acts on the
+The dashboard manages them under **MCP servers**, which acts on the
 workspace the switcher has selected. Everything below is the same thing over the
 API.
 
@@ -123,7 +123,12 @@ an owner/admin of that workspace.
 - The `authorization_token` is encrypted at rest with `OTARI_SECRET_KEY` and is
   never returned. Responses carry `has_token` instead. On a `PATCH`, omit the
   field to leave the stored token alone, send `""` to clear it, or send a value
-  to rotate it.
+  to rotate it. A stored token stays with its URL: a `PATCH` that changes
+  `url` must send `authorization_token` too, a value or `""`, or switch the
+  server to `per_user`, which clears it; otherwise it is refused with `400`
+  and nothing is sent to the new address. A new path on the same
+  host counts, since a host that routes paths to different tenants would
+  otherwise hand the token to another tenant.
 - `name` is unique within a workspace; a duplicate is refused with `409`.
 - `enabled: false` keeps the row and its token but takes the server out of
   every request that names it.
@@ -181,7 +186,7 @@ curl -X PATCH http://localhost:8000/api/v1/workspaces/$WORKSPACE_ID/mcp-servers/
 
 In the dashboard it is the **Every request** choice of **Availability**, on the
 server's page and in the form that adds one; the server's row under
-**Tools → MCP servers** shows it.
+**MCP servers** shows it.
 
 - **Other replicas pick it up on their next refresh.** Attaching a server
   applies at once on the replica that served the change; the others refresh
@@ -325,11 +330,13 @@ curl -X POST http://localhost:8000/api/v1/workspaces/$WORKSPACE_ID/mcp-servers \
   tokens ended at the provider. The request goes only to the revocation
   endpoint recorded at sign-in: where that is no longer the approved one,
   nothing is sent and the connection is still removed.
-- **Moving the server to another origin drops its OAuth client.** A client ID
-  and secret a manager entered were issued for the old origin, so a URL change
-  of scheme, host or port (`https://example.com` to `https://example.com:8443`
-  counts) clears them, unless the same change names a new client. A change of
-  path on the same origin keeps them.
+- **A new URL drops the server's OAuth client.** A client ID and secret a
+  manager entered were entered for the old URL, so any change of `url`, a new
+  path on the same host included, clears them, unless the same change enters
+  the client again, by its ID or by its secret. Sending the same client ID
+  again without the secret keeps the ID but not the secret: the next sign-in
+  follows the new URL's metadata, which on a shared host can name another
+  tenant's authorization server.
 - **A saved OAuth client stays with its sign-in server.** The first sign-in
   through a client a manager saved records the authorization server the MCP
   server named: its issuer, and its token and revocation endpoints, where the
@@ -477,8 +484,25 @@ server's answers are written at most once every 15 minutes, and the same failure
 at most once a minute, unless its status changes; each gateway process runs at most 64 such writes at once: a contact past that
 is not recorded. A
 user who has not signed in to a per-user server, or whose own token the server
-refuses, is not a server failure and records nothing. So `health.checked_at` is
+refuses, is not a server failure and records nothing, and neither does a
+request turned away because the gateway had no free slot to reach the server
+with. A request whose own deadline ends before the server answers records
+`timeout`. So `health.checked_at` is
 the last contact, and the manual check is for a server no request uses yet.
+
+An organization's per-user server is the exception, because every workspace of
+the organization reads its `health`. A member's own sign-in to it lists nothing
+and records nothing, so `health` can stay unset after a sign-in that worked. A
+later request through that member's connection records whether the server
+answered, never the tools it listed: the tool list comes from the organization's
+own check. A contact made before the server switched between personal and shared
+accounts is not recorded at all.
+
+`health.last_failure` is the most recent contact that got no answer, with
+`failed_at`, `error` and `http_status`, and stays on record after the server
+answers again. A server that answers within an hour of its last failure reports
+`health.status` `degraded` rather than `healthy`, so one that fails on and off
+does not read healthy because the latest request happened to get through.
 
 A server that fails its check is still stored. `health.status` is `failing` and
 `health.error` names the cause: `unreachable`, `tls_failed`, `timeout`,
@@ -500,9 +524,9 @@ button calls before a save. It takes `url`, `authorization_token` and
 `allowed_tools`, and answers with what `health` would say. Pass `server_id` and
 omit `authorization_token` to test with that server's stored token or shared
 account; `""` tests with none. A per-user server's `server_id` is refused
-with a `400`, since it holds no token to test with. A stored credential is only sent to a `url` on
-that server's own origin (scheme, host and port): any other is refused with a
-`400`, so a test cannot carry the credential to another address. An unsafe URL
+with a `400`, since it holds no token to test with. A stored credential is only sent to that
+server's own `url`: any other, a new path on the same host included, is refused
+with a `400`, so a test cannot carry the credential to another address. An unsafe URL
 is refused with the same `400` a create gets.
 
 `health` is `null` until a check has run or a request has reached the server.
@@ -649,7 +673,7 @@ and need an owner or admin of the organization or the workspace:
 | `POST /access/grants` | Give one rule to several `api_key_ids` and `user_ids`. A key or user that has a rule gets this one instead. |
 | `PATCH /access/grants/{grant_id}` | Change one rule's `tools`. |
 | `DELETE /access/grants/{grant_id}` | Delete one rule; its key or user falls back to the next match. |
-| `GET /access/check?api_key_id=&tool=` | Say whether a key may call a tool, and what decided: `key`, `user`, `everyone` (the default policy) or `server` (disabled, or the tool is not exposed). |
+| `GET /access/check?api_key_id=&tool=` | Say whether a key may call a tool, and what decided: `key`, `user`, `everyone` (the default policy), `server` (disabled, or the tool is not exposed) or `organization` (the organization's limit for the workspace). |
 
 `GET /api/v1/workspaces/{workspace_id}/mcp-servers/keys/{api_key_id}/access`
 answers the other way round: what one key reaches on each of the workspace's
@@ -663,6 +687,24 @@ deleted user is refused. A user's rules on a workspace's servers are deleted whe
 they leave the workspace or its organization, so inviting them again restores
 none. A server holds at most 1000 rules, so write a rule for a user rather than
 one per key.
+
+#### A workspace's settings on an organization's server
+
+An organization's server is read-only from a workspace, apart from the
+workspace's own settings on it. These routes live under the same path and need
+an owner or admin of the organization or the workspace:
+
+| Route | Does |
+|---|---|
+| `PATCH /override` | Change only the fields sent; one left out keeps what is stored. `enabled` is the workspace's switch, `true` or `false`, never `null`. `everyone_tools` and `attach_by_default` take `null` to follow the server's own again. |
+| `DELETE /override` | Take all of the workspace's own settings away, so it follows the server's again. |
+
+Both answer the server as the workspace reads it, with its settings under
+`in_workspace`, and keep the organization's limit for the workspace. Both are a
+`404` for the workspace's own server, which is changed with `PATCH /` instead.
+Sending only what changed is what keeps two admins from undoing each other: an
+admin who turns the server off and another who changes the default policy both
+keep their change.
 
 ## Limits and safety
 

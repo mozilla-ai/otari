@@ -16,9 +16,14 @@ from statistics import median
 from typing import TYPE_CHECKING
 
 from google.oauth2.service_account import Credentials
+from starlette.exceptions import HTTPException
 
 from gateway.core.settings.routing import AutomaticOffering, AutomaticRouting, Region
-from gateway.services.inference import is_provider_credential_rejection, upstream_exception_shape
+from gateway.services.inference import (
+    is_provider_credential_rejection,
+    upstream_error_message,
+    upstream_exception_shape,
+)
 
 if TYPE_CHECKING:
     from gateway.services.routing.compiler import CompiledPlan
@@ -31,6 +36,23 @@ _LIMIT = 10000
 _COOLDOWN = 15.0
 _MAX_COOLDOWN = 600.0
 _REFUSAL_TTL = 300.0
+# A stream whose first output took longer than this served its caller, but cools its offering like a failure.
+_SLOW_FIRST_OUTPUT = 15.0
+# A model still missing once its refusal lapses is refused for longer, up to the last step.
+_MISSING_MODEL_STEPS = (3600.0, 3 * 3600.0, 12 * 3600.0)
+# How a provider's message says the model is not served on this credential. Request text a provider
+# echoes back could match too; the cost is one offering ranked last for a while, never one switched off.
+_MISSING_MODEL = re.compile(
+    r"model\b.{0,120}\b(does not exist|not found|not accessible)"
+    r"|(do not|don't) have access to (the )?model|model not found",
+    re.IGNORECASE | re.DOTALL,
+)
+# A 404 naming something the request referenced, such as a previous response or an uploaded file, is not the model's.
+_REQUEST_RESOURCE = re.compile(
+    r"\b(file|batch|response|conversation|thread|vector[ _]store|container)s?\b", re.IGNORECASE
+)
+# Session bindings one organization may hold, so it cannot evict another's.
+_TENANT_AFFINITY_LIMIT = 1000
 _CREDENTIAL_FIELD = re.compile(r"key|token|secret|credential|password|auth", re.IGNORECASE)
 _ACCOUNT_FIELDS = frozenset(
     {
@@ -119,6 +141,8 @@ class AutomaticSelection:
     mode: str
     scope: str = ""
     tenant: str = ""
+    organization: str = ""
+    ttl: float = _TTL
     observations: list[AutomaticObservation] = field(default_factory=list)
     origins: dict[str, Attempt] = field(default_factory=dict)
 
@@ -147,7 +171,7 @@ class AutomaticSelection:
         """Remove the session binding only if it still points to this credential fingerprint."""
         previous = self.router.affinities.get(self.affinity) if self.affinity else None
         if self.affinity and previous and previous[0] == key:
-            del self.router.affinities[self.affinity]
+            self.router.unbind(self.affinity)
 
     def close(self) -> None:
         """Release every outstanding observation without recording success or failure."""
@@ -179,30 +203,53 @@ class AutomaticObservation:
     health: _Health | None
     started: float
     first_at: float | None = None
+    # Whether the gateway's own work, such as running tools, came before the first output.
+    first_waited_on_gateway: bool = False
     finished: bool = False
 
-    def first_response(self) -> None:
-        """Record the first output time once for streaming latency feedback."""
+    def first_response(self, *, waited_on_gateway: bool = False) -> None:
+        """Record the first output time once for streaming latency feedback.
+
+        ``waited_on_gateway`` marks a first output that also waited on the gateway's own work, which
+        a slow start must not be blamed on the provider for.
+        """
         if self.first_at is None:
             self.first_at = self.selection.router.clock()
+            self.first_waited_on_gateway = waited_on_gateway
 
-    def finish(self, *, success: bool = False, unhealthy: bool = False, account: bool = False) -> None:
+    def finish(
+        self, *, success: bool = False, unhealthy: bool = False, account: bool = False, missing: bool = False
+    ) -> None:
         """Release load once, then update health and session affinity for the reported outcome.
 
         ``account`` marks a failure of the credential itself (exhausted quota or funds, a rejected key),
         which cools every model served on it rather than this one alone. It applies only with ``unhealthy``,
         so a gateway-side refusal that carries the same status never cools a shared credential.
+        A stream whose first output took longer than ``_SLOW_FIRST_OUTPUT`` succeeds for the caller but counts as a
+        failure of the offering, so the next request starts elsewhere instead of waiting as long.
+        ``missing`` marks a model the credential does not serve, which ranks last for the workspace for a while
+        (:meth:`AutomaticRouter.remember_missing`) instead of counting against the offering's health or credential.
         """
         if self.finished:
             return
         self.finished = True
         router = self.selection.router
         now = router.clock()
+        if missing:
+            unhealthy = account = False
+            router.remember_missing(self.selection.tenant, self.selection.mode, self.key)
+            self.selection.forget_key(self.key)
+        slow = (
+            success
+            and self.first_at is not None
+            and not self.first_waited_on_gateway
+            and self.first_at - self.started > _SLOW_FIRST_OUTPUT
+        )
         # A failed credential is the account's, not the offering's: it cools the account alone.
         credential = account and unhealthy
         if self.health is not None:
             self.health.active = max(0, self.health.active - 1)
-            if unhealthy and not credential:
+            if (unhealthy and not credential) or slow:
                 self.health.failures = _consecutive(self.health.failures, self.health.cooldown, now)
                 self.health.cooldown = now + _backoff(self.health.failures)
             if success:
@@ -211,19 +258,18 @@ class AutomaticObservation:
                 old = self.health.latency.get(self.selection.mode)
                 value = 0.8 * old[0] + 0.2 * elapsed if old and now - old[1] < _TTL else elapsed
                 self.health.latency[self.selection.mode] = (value, now)
+            if success and not slow:
                 self.health.cooldown = 0
                 self.health.failures = 0
         if credential:
             router.cool_account(self.account, now)
         elif success:
             router.accounts.pop(self.account, None)
-        if unhealthy:
+            router.missing.pop(router._digest(("missing", self.selection.tenant, self.selection.mode, self.key)), None)
+        if unhealthy or slow:
             self.selection.forget_key(self.key)
-        if success and self.selection.affinity:
-            router.affinities[self.selection.affinity] = (self.key, now)
-            router.affinities.move_to_end(self.selection.affinity)
-            while len(router.affinities) > _LIMIT:
-                router.affinities.popitem(last=False)
+        if success and not slow and self.selection.affinity:
+            router.bind(self.selection.affinity, self.selection.organization, self.key, now, self.selection.ttl)
 
 
 class AutomaticRouter:
@@ -238,10 +284,13 @@ class AutomaticRouter:
         self.clock = clock
         self._salt = secrets.token_bytes(32)
         self.health: OrderedDict[str, _Health] = OrderedDict()
-        self.affinities: OrderedDict[str, tuple[str, float]] = OrderedDict()
+        self.affinities: OrderedDict[str, tuple[str, float, str]] = OrderedDict()
+        self._tenant_affinities: dict[str, OrderedDict[str, None]] = {}
         # Credential-wide cooldowns as (until, consecutive failures), and per-caller refusals as expiry times.
         self.accounts: OrderedDict[str, tuple[float, int]] = OrderedDict()
         self.refusals: OrderedDict[str, float] = OrderedDict()
+        # Models a credential does not serve, as (until, step reached).
+        self.missing: OrderedDict[str, tuple[float, int]] = OrderedDict()
 
     def _digest(self, value: object) -> str:
         """Create a private process-local fingerprint without retaining its input."""
@@ -249,6 +298,39 @@ class AutomaticRouter:
         # Keyed, process-local fingerprints are never persisted as password verifiers.
         # codeql[py/weak-sensitive-data-hashing]
         return hmac.new(self._salt, payload, hashlib.sha256).hexdigest()
+
+    def bind(self, affinity: str, tenant: str, key: str, now: float, ttl: float) -> None:
+        """Bind a session to a credential, never evicting another tenant's live binding.
+
+        A full table gives up an expired binding first, then the tenant's own oldest; with
+        neither, the session goes unbound.
+        """
+        self.unbind(affinity)
+        own = self._tenant_affinities.setdefault(tenant, OrderedDict())
+        if len(own) >= _TENANT_AFFINITY_LIMIT:
+            self.unbind(next(iter(own)))
+        elif len(self.affinities) >= _LIMIT:
+            oldest = next(iter(self.affinities))
+            if now - self.affinities[oldest][1] >= ttl:
+                self.unbind(oldest)
+            elif own:
+                self.unbind(next(iter(own)))
+            else:
+                del self._tenant_affinities[tenant]
+                return
+        self.affinities[affinity] = (key, now, tenant)
+        self._tenant_affinities.setdefault(tenant, OrderedDict())[affinity] = None
+
+    def unbind(self, affinity: str) -> None:
+        """Drop a session binding, if any."""
+        previous = self.affinities.pop(affinity, None)
+        if previous is None:
+            return
+        own = self._tenant_affinities.get(previous[2])
+        if own is not None:
+            own.pop(affinity, None)
+            if not own:
+                del self._tenant_affinities[previous[2]]
 
     def candidate_key(self, attempt: Attempt) -> str:
         """Identify the actual credential, including one resolved at dispatch."""
@@ -260,6 +342,25 @@ class AutomaticRouter:
     def is_account_failure(exc: BaseException) -> bool:
         """Whether the credential itself failed, not one model: exhausted quota or funds (402), or a refused key."""
         return upstream_exception_shape(exc)[1] == 402 or is_provider_credential_rejection(exc)
+
+    @staticmethod
+    def is_missing_model(exc: BaseException) -> bool:
+        """Whether the provider does not serve the model on this credential: a 404, or a 400 or 403 saying so.
+
+        A 404 counts unless it names something the request referenced and not the model.
+        A status the gateway raised itself is never the provider's.
+        """
+        if isinstance(exc, HTTPException):
+            return False
+        status_code = upstream_exception_shape(exc)[1]
+        if status_code not in (400, 403, 404):
+            return False
+        message = upstream_error_message(exc)
+        if _MISSING_MODEL.search(message):
+            return True
+        if status_code != 404:
+            return False
+        return re.search(r"\bmodel", message, re.IGNORECASE) is not None or not _REQUEST_RESOURCE.search(message)
 
     def account_key(self, attempt: Attempt, tenant: str = "") -> str:
         """Identify the credential an attempt is sent on, whatever model it names, for one ``tenant``.
@@ -284,6 +385,22 @@ class AutomaticRouter:
         self.refusals[key] = self.clock() + _REFUSAL_TTL
         while len(self.refusals) > _LIMIT:
             self.refusals.popitem(last=False)
+
+    def remember_missing(self, tenant: str, mode: str, candidate: str) -> None:
+        """Record that the offering ``candidate`` identifies, on its credential, does not serve ``tenant`` in ``mode``.
+
+        Refused for an hour, then three, then twelve while it is still missing each time a refusal lapses.
+        A failure during a refusal restarts it at the same length; one long after it lapsed starts over.
+        """
+        key = self._digest(("missing", tenant, mode, candidate))
+        now = self.clock()
+        previous = self.missing.pop(key, None)
+        step = 0
+        if previous is not None and now - previous[0] <= _MISSING_MODEL_STEPS[-1]:
+            step = previous[1] if now < previous[0] else min(previous[1] + 1, len(_MISSING_MODEL_STEPS) - 1)
+        self.missing[key] = (now + _MISSING_MODEL_STEPS[step], step)
+        while len(self.missing) > _LIMIT:
+            self.missing.popitem(last=False)
 
     def _health(self, key: str) -> _Health | None:
         """Get tracked health, evicting an idle entry when full; never evict active calls."""
@@ -315,6 +432,7 @@ class AutomaticRouter:
         settings: AutomaticRouting,
         costs: Mapping[str, Decimal | None],
         scope: str,
+        organization: str = "",
         anchor: str,
         region: Region | None,
         mode: str,
@@ -327,6 +445,7 @@ class AutomaticRouter:
         ``own`` holds the selectors the caller's organization serves on its own provider keys. A priced,
         healthy own key leads every other offering, so the organization's key is used before one the
         deployment pays for; the other signals order the offerings within each tier.
+        ``organization`` owns the session binding for its share of the table.
         """
         from gateway.services.routing.compiler import DroppedCandidate
 
@@ -340,7 +459,8 @@ class AutomaticRouter:
             account = self.accounts.get(self.account_key(attempt, tenant))
             if (health and health.cooldown > now) or (account and account[0] > now):
                 cooling.add(selector)
-            if self.refusals.get(self._digest((scope, selector)), 0) > now:
+            missing = self.missing.get(self._digest(("missing", tenant, mode, keys[selector])))
+            if self.refusals.get(self._digest((scope, selector)), 0) > now or (missing and missing[0] > now):
                 refused.add(selector)
         affinity = self._digest((scope, plan.policy_name, anchor)) if anchor else None
         previous = self.affinities.get(affinity) if affinity else None
@@ -403,8 +523,16 @@ class AutomaticRouter:
             else:
                 bound = None
         if affinity and previous and bound is None:
-            self.affinities.pop(affinity, None)
+            self.unbind(affinity)
         ordered = ranked[:limit]
+
+        def left_out(attempt: Attempt) -> DroppedCandidate:
+            """Why ``attempt`` did not make the cap; a cooling one says so rather than reading as outranked."""
+            selector = f"{attempt.instance}:{attempt.model}"
+            if selector in cooling:
+                return DroppedCandidate(selector, "cooling", "cooling down after a slow or failed response")
+            return DroppedCandidate(selector, "over_cap", f"below the best {limit} offerings")
+
         attempts = [
             replace(a, position=i, selection_reason="catalog" if i == 1 else "on_failure")
             for i, a in enumerate(ordered, 1)
@@ -412,12 +540,8 @@ class AutomaticRouter:
         return replace(
             plan,
             attempts=attempts,
-            automatic=AutomaticSelection(self, affinity, mode, scope, tenant),
-            dropped=[
-                *plan.dropped,
-                *(
-                    DroppedCandidate(f"{a.instance}:{a.model}", "over_cap", f"below the best {limit} offerings")
-                    for a in ranked[limit:]
-                ),
-            ],
+            automatic=AutomaticSelection(
+                self, affinity, mode, scope, tenant, self._digest(organization), settings.session_ttl_seconds
+            ),
+            dropped=[*plan.dropped, *(left_out(a) for a in ranked[limit:])],
         )

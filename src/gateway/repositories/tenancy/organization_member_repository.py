@@ -147,18 +147,21 @@ class OrganizationMemberRepository(
         self,
         organization_member_id: uuid.UUID,
         organization_id: uuid.UUID,
+        *,
+        refresh: bool = False,
     ) -> OrganizationMember | None:
         """Return a membership by id, scoped to one organization.
 
-        The scoping is the cross-tenant boundary: a caller passing another
-        organization's member id resolves to nothing rather than reading or
-        mutating that organization's row.
+        A foreign organization's member id resolves to nothing. ``refresh`` overwrites
+        an already-loaded membership with the row read now, for a read taken under a lock.
         """
         result = await self.db.execute(
-            select(OrganizationMember).where(
+            select(OrganizationMember)
+            .where(
                 col(OrganizationMember.id) == organization_member_id,
                 col(OrganizationMember.organization_id) == organization_id,
             )
+            .execution_options(populate_existing=refresh)
         )
         return result.scalars().first()
 

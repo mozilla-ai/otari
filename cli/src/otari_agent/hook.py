@@ -19,7 +19,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from enum import Enum
@@ -30,9 +30,17 @@ import click
 import yaml
 
 from otari_agent.claude_code_paths import claude_user_settings_path
-from otari_agent.domain.check import PolicyCheckError, check_policy
+from otari_agent.domain.check import _MAX_COMMAND_COMPARISONS, _MAX_COMMAND_WORK, PolicyCheckError, check_policy
 from otari_agent.domain.definitions import GateDefinition, bounded, definition_digest
-from otari_agent.domain.evaluators import matched_changed_paths
+from otari_agent.domain.evaluators import (
+    _basename,
+    _command_segments,
+    _without_git_global_options,
+    matched_changed_paths,
+    tokenize_commands,
+    tokenize_phrase,
+    tokenize_phrases,
+)
 from otari_agent.domain.policy import (
     MAX_POLICY_FILES,
     PolicyError,
@@ -219,67 +227,233 @@ def _hook_extract_patch_paths(patch_text: str) -> list[str]:
 
 # Mirrors the evaluator's own per-command bound
 # (otari_agent.domain.check's _MAX_COMMAND_LENGTH), which raises
-# `PolicyCheckError` on anything over it. Truncating here means an oversize
-# command still gets checked, just with its tail cut, rather than failing the
-# whole check open.
+# `PolicyCheckError` on anything over it. A longer command is submitted as
+# pieces within this cap (`_prepare_hook_commands`), so the tail is still
+# checked and the whole check does not fail open.
 _HOOK_MAX_COMMAND_LENGTH = 4096
 
 # Mirror otari_agent.domain.check's own _MAX_COMMANDS/_MAX_TOTAL_COMMAND_CHARS,
-# for the same reason _HOOK_MAX_COMMAND_LENGTH does: per-command truncation
-# alone does not bound the total. A Stop event now submits every Bash
+# for the same reason _HOOK_MAX_COMMAND_LENGTH does: splitting one command
+# into pieces does not bound the total. A Stop event submits every Bash
 # command the whole session ran, not the single command a PreToolUse call
 # would carry, so reaching this aggregate is a real, not pathological,
-# outcome of a long session with several long commands (501 commands
-# truncated to _HOOK_MAX_COMMAND_LENGTH each already clears 2,000,000
-# characters). Left unbounded, the evaluator raises on the whole check, and
-# that failure is total: it takes every gate in the policy with it, path
-# included, not just the command-evidence ones.
+# outcome of a long session with several long commands (501 commands of
+# `_HOOK_MAX_COMMAND_LENGTH` each already clears 2,000,000 characters). Left
+# unbounded, the evaluator raises on the whole check, and that failure is
+# total: it takes every gate in the policy with it, path included, not just
+# the command-evidence ones.
 _HOOK_MAX_COMMANDS = 10_000
 _HOOK_MAX_TOTAL_COMMAND_CHARS = 2_000_000
+_HOOK_MAX_RAW_COMMAND_CHARS = 8_000_000
 
 
-def _bound_commands_for_submission(commands: list[str]) -> list[str] | None:
-    """Keep a Stop event's collected commands within the evaluator's own bounds,
+_HOOK_COMMAND_PIECE_PREFIX = "'' "
+
+
+class _UnrepresentableCommandToken(Exception):
+    """A token cannot be represented in its original command position."""
+
+
+def _bound_commands_for_submission(
+    commands: Iterable[str], phrases: tuple[str, ...], report_notice: Callable[[str], None]
+) -> list[str] | None:
+    """Keep submitted command evidence within the evaluator's bounds,
     or submit no command evidence at all rather than an arbitrary subset of it.
 
-    Dropping whole commands, unlike truncating one to its head
-    (`_HOOK_MAX_COMMAND_LENGTH`, applied before this is called), loses each
-    one entirely: which commands survive is an accident of chronological
-    order with no relationship to which one a gate actually cared about. A
-    dropped forbidden command would read as a false pass; a dropped required
-    one would read as a false fail. Evidence the caller could not submit in
-    full is None, the same principle `evaluators.py`'s own module docstring
-    already states for a missing evidence list altogether: a required
-    `command`/`command_if_changed` gate then resolves `unknown` and
-    blocks, rather than risking either outcome on data known to be
-    incomplete.
+    Dropping whole commands loses each one entirely: which commands survive is
+    an accident of chronological order with no relationship to which one a gate
+    actually cared about. A dropped forbidden command would read as a false
+    pass; a dropped required one would read as a false fail. Evidence the
+    caller could not submit in full is None, the same principle
+    `evaluators.py`'s own module docstring already states for a missing
+    evidence list altogether: a required `command`/`command_if_changed` gate
+    then resolves `unknown` and blocks, rather than risking either outcome on
+    data known to be incomplete.
 
-    This does not revisit `_HOOK_MAX_COMMAND_LENGTH`'s own, separately
-    reasoned trade-off: keeping the head of one oversize command (rather
-    than dropping it, or the whole submission, outright) is deliberate,
-    since a Bash call carrying a heredoc clears that limit routinely and a
-    forbidden/required phrase is usually near a command's own head, its own
-    invocation.
+    Consume pieces lazily so the aggregate limits also bound piece generation.
     """
-    if len(commands) > _HOOK_MAX_COMMANDS:
-        click.echo(
-            f"otari hook: session ran {len(commands):,} commands, over the {_HOOK_MAX_COMMANDS:,} "
-            "limit; submitting no command evidence rather than an arbitrary subset of it.",
-            err=True,
+    bounded_commands: list[str] = []
+    total_chars = 0
+    for command in commands:
+        if len(bounded_commands) == _HOOK_MAX_COMMANDS:
+            report_notice(
+                f"session command evidence exceeds the {_HOOK_MAX_COMMANDS:,} command limit; "
+                "submitting no command evidence rather than an arbitrary subset of it."
+            )
+            return None
+        total_chars += len(command)
+        if total_chars > _HOOK_MAX_TOTAL_COMMAND_CHARS:
+            report_notice(
+                f"session command evidence exceeds the {_HOOK_MAX_TOTAL_COMMAND_CHARS:,} character limit; "
+                "submitting no command evidence rather than an arbitrary subset of it."
+            )
+            return None
+        bounded_commands.append(command)
+
+    if phrases:
+        distinct_commands = tuple(dict.fromkeys(bounded_commands))
+        comparisons = len(phrases) * len(distinct_commands)
+        if comparisons > _MAX_COMMAND_COMPARISONS:
+            report_notice(
+                f"session command evidence requires {comparisons:,} phrase/command comparisons, over the "
+                f"{_MAX_COMMAND_COMPARISONS:,} limit; submitting no command evidence."
+            )
+            return None
+
+        phrase_cache = tokenize_phrases(tuple(dict.fromkeys(phrases)))
+        total_phrase_tokens = sum(len(phrase_cache[phrase]) for phrase in phrases)
+        segment_cache = tokenize_commands(distinct_commands)
+        total_command_tokens = sum(len(segment) for segments in segment_cache.values() for segment in segments)
+        work = total_phrase_tokens * total_command_tokens
+        if work > _MAX_COMMAND_WORK:
+            report_notice(
+                f"session command evidence requires an estimated {work:,} command match operations, over the "
+                f"{_MAX_COMMAND_WORK:,} limit; submitting no command evidence."
+            )
+            return None
+
+    return bounded_commands
+
+
+def _hook_command_phrases(spec: PolicySpec) -> tuple[str, ...]:
+    """Every command phrase, counted once per gate that matches it."""
+    phrases: list[str] = []
+    for gate in spec.gates:
+        if isinstance(gate, CommandGate):
+            phrases.extend(gate.forbidden)
+        elif isinstance(gate, CommandIfChangedGate):
+            phrases.extend(gate.require)
+    return tuple(phrases)
+
+
+def _phrase_fits_in_command_limit(phrase: str) -> bool:
+    """Whether `phrase` can match inside one command the evaluator will accept.
+
+    Reserve space for the empty head when a phrase begins in the arguments.
+    """
+    if len(phrase) > _HOOK_MAX_COMMAND_LENGTH:
+        return False
+    try:
+        tokens = tokenize_phrase(phrase)
+    except ValueError:
+        return False
+    return len(_HOOK_COMMAND_PIECE_PREFIX) + len(shlex.join(tokens)) <= _HOOK_MAX_COMMAND_LENGTH
+
+
+def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
+    """Token runs of `tokens` that each fit the evaluator, covering every phrase that can.
+
+    Use the executable's basename and give later pieces an empty head to
+    preserve literal argument matching. Overlong arguments break the runs.
+    """
+    runs: list[list[str]] = []
+    current: list[str] = []
+    for index, token in enumerate(tokens):
+        if index == 0:
+            token = _basename(token)
+            quoted = shlex.quote(token)
+            if len(quoted) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted) != [[token]]:
+                raise _UnrepresentableCommandToken("an executable basename cannot fit as a command token")
+        elif len(_HOOK_COMMAND_PIECE_PREFIX) + len(shlex.quote(token)) > _HOOK_MAX_COMMAND_LENGTH:
+            if current:
+                runs.append(current)
+                current = []
+            continue
+        current.append(token)
+    if current:
+        runs.append(current)
+
+    for run_index, run in enumerate(runs):
+        quoted_run = [shlex.quote(token) for token in run]
+        start = 0
+        count = len(quoted_run)
+        while start < count:
+            prefix = _HOOK_COMMAND_PIECE_PREFIX if run_index or start else ""
+            total = len(prefix) + len(quoted_run[start])
+            if total > _HOOK_MAX_COMMAND_LENGTH:
+                raise _UnrepresentableCommandToken("an argument cannot fit with its command piece prefix")
+            end = start + 1
+            while end < count and total + 1 + len(quoted_run[end]) <= _HOOK_MAX_COMMAND_LENGTH:
+                total += 1 + len(quoted_run[end])
+                end += 1
+            yield prefix + " ".join(quoted_run[start:end])
+            if end == count:
+                break
+            next_start = end - overlap
+            if next_start <= start:
+                next_start = start + 1
+            start = next_start
+
+
+def _pieces_of_command(command: str, *, phrase_token_count: int) -> Iterator[str]:
+    """The command as pieces the evaluator will accept, covering what a gate matches.
+
+    A command within the cap is returned unchanged. A longer one is split into
+    the simple commands `_command_segments` already compares separately (so a
+    heredoc body, which that split drops, is not matched, and a command after
+    the heredoc is). Git segments also contribute the spelling the evaluator
+    matches after removing global options.
+    """
+    if len(command) <= _HOOK_MAX_COMMAND_LENGTH:
+        yield command
+        return
+    overlap = max(phrase_token_count - 1, 0)
+    for segment in _command_segments(command):
+        yield from _pieces_of_segment(segment, overlap=overlap)
+        normalized = _without_git_global_options(segment)
+        if normalized is not None:
+            yield from _pieces_of_segment(normalized, overlap=overlap)
+
+
+def _prepare_hook_commands(
+    commands: list[str], spec: PolicySpec, *, report_notice: Callable[[str], None] | None = None
+) -> list[str] | None:
+    """Command evidence to submit, or None when it cannot be submitted in full.
+
+    The evaluator rejects one command over `_HOOK_MAX_COMMAND_LENGTH`, and that
+    rejection fails the whole check open. Keeping only the head of a longer
+    command fails a required gate open instead: a heredoc clears the cap
+    routinely, and the forbidden or required text is then past the cut. Pieces
+    cover the whole command. What still cannot be covered submits nothing, so
+    a required command gate resolves `unknown` and blocks, and the miss is
+    reported where a person can see it.
+    """
+    if report_notice is None:
+        report_notice = _hook_not_enforcing
+    if sum(len(command) for command in commands) > _HOOK_MAX_RAW_COMMAND_CHARS:
+        report_notice(
+            f"session command evidence exceeds the {_HOOK_MAX_RAW_COMMAND_CHARS:,} raw character limit; "
+            "submitting no command evidence rather than an arbitrary subset of it."
         )
         return None
-
-    total_chars = sum(len(command) for command in commands)
-    if total_chars > _HOOK_MAX_TOTAL_COMMAND_CHARS:
-        click.echo(
-            f"otari hook: session command evidence totals {total_chars:,} characters, over the "
-            f"{_HOOK_MAX_TOTAL_COMMAND_CHARS:,} limit; submitting no command evidence rather than an "
-            "arbitrary subset of it.",
-            err=True,
+    phrases = _hook_command_phrases(spec)
+    if all(len(command) <= _HOOK_MAX_COMMAND_LENGTH for command in commands):
+        return _bound_commands_for_submission(commands, phrases, report_notice)
+    distinct_phrases = tuple(dict.fromkeys(phrases))
+    if any(not _phrase_fits_in_command_limit(phrase) for phrase in distinct_phrases):
+        report_notice(
+            f"a command exceeds {_HOOK_MAX_COMMAND_LENGTH:,} characters and a phrase is too long "
+            "to match inside a shorter piece; submitting no command evidence rather than a partial check."
         )
         return None
-
-    return commands
+    if any(tokenize_phrase(phrase)[:1] == [""] for phrase in distinct_phrases):
+        report_notice(
+            "a phrase starts with an empty token that can match a command piece prefix; "
+            "submitting no command evidence rather than a partial check."
+        )
+        return None
+    phrase_token_count = max((len(tokenize_phrase(phrase)) for phrase in distinct_phrases), default=1)
+    pieces = (
+        piece for command in commands for piece in _pieces_of_command(command, phrase_token_count=phrase_token_count)
+    )
+    try:
+        return _bound_commands_for_submission(pieces, phrases, report_notice)
+    except _UnrepresentableCommandToken as exc:
+        report_notice(
+            f"{exc} within the {_HOOK_MAX_COMMAND_LENGTH:,} "
+            "character limit; submitting no command evidence rather than a partial check."
+        )
+        return None
 
 
 def _hook_find_repo_root(start: Path) -> Path | None:
@@ -2587,8 +2761,8 @@ def hook(
     `--repo-only` is for a person whose own rules do not suit one repository.
     It means what it does on `otari guardrails validate`, so a dry run there
     agrees with this. Pass it to `otari hook setup` rather than editing the
-    settings file: a later `setup` run rewrites the registered command, so a
-    flag added by hand does not survive one.
+    settings file: a later `setup` run rewrites the registered command, keeping
+    `--repo-only` and dropping any other flag added by hand.
 
     Exit code is this harness's own protocol, not otari policy check's:
     Claude Code's and Codex's PreToolUse and Stop hooks both take 0 (proceed)
@@ -2653,6 +2827,7 @@ def hook(
     # setting was ignored. The verdict exits at the end report it. The other
     # exits report nothing, or report that no gate is enforced at all.
     load_notice: str | None = None
+    command_notices: list[str] = []
     try:
         guardrail = _hook_load_guardrail(guardrail_files, root)
     except (GuardrailReadError, PolicyError) as exc:
@@ -2768,23 +2943,12 @@ def hook(
             path_source = "pre_tool_use.read_target"
         elif command_field:
             command = tool_input.get(command_field)
-            if not command:
+            if not isinstance(command, str) or not command:
                 return
-            # Truncated rather than checked whole: the evaluator raises on
-            # an oversize command, which fails the *whole* check open, taking
-            # every path gate in the same policy with it.
-            # A Bash call carrying a heredoc clears this limit routinely, so
-            # that is the common case rather than a pathological one. A tool
-            # name is argv[0], so keeping the head is what preserves detection
-            # for the shape this gate is actually for.
-            if len(command) > _HOOK_MAX_COMMAND_LENGTH:
-                click.echo(
-                    f"otari hook: command is {len(command):,} characters, checking only the first "
-                    f"{_HOOK_MAX_COMMAND_LENGTH:,}.",
-                    err=True,
-                )
-                command = command[:_HOOK_MAX_COMMAND_LENGTH]
-            commands = [command]
+            # Pieces, not a truncated head: the evaluator raises on an oversize
+            # command, which fails the whole check open, and cutting the tail
+            # lets a forbidden command after a long heredoc through.
+            commands = _prepare_hook_commands([command], spec, report_notice=command_notices.append)
             path_source = "pre_tool_use.command"
         else:
             return  # A tool this harness integration does not check yet.
@@ -2821,22 +2985,11 @@ def hook(
             commands = collect_transcript_commands(Path(transcript_path)) if transcript_path else None
         command_scope = "session"
         if commands:
-            # Same truncation the PreToolUse Bash branch applies to its one
-            # command, applied per command here: a whole session's worth of
-            # transcript-collected commands makes it more likely, not less,
-            # that at least one clears _HOOK_MAX_COMMAND_LENGTH (a heredoc
-            # anywhere in the session, not just in the single command a
-            # PreToolUse call would carry), and one oversize entry would
-            # otherwise fail the whole check open.
-            oversize = sum(1 for command in commands if len(command) > _HOOK_MAX_COMMAND_LENGTH)
-            if oversize:
-                click.echo(
-                    f"otari hook: {oversize} command(s) from the transcript exceeded "
-                    f"{_HOOK_MAX_COMMAND_LENGTH:,} characters, checking only the first that many of each.",
-                    err=True,
-                )
-                commands = [command[:_HOOK_MAX_COMMAND_LENGTH] for command in commands]
-            commands = _bound_commands_for_submission(commands)
+            # Same preparation as a PreToolUse command, per transcript command:
+            # a long heredoc anywhere in the session is past the per-command
+            # cap, and one oversize entry would otherwise fail the whole check
+            # open.
+            commands = _prepare_hook_commands(commands, spec, report_notice=command_notices.append)
 
         max_gates, cap_notice = _hook_judge_gate_cap(max_judges)
         if cap_notice is not None:
@@ -2872,7 +3025,9 @@ def hook(
             check_results=check_results,
         )
     except PolicyCheckError as exc:
-        _hook_not_enforcing(f"could not evaluate {guardrail_name} ({exc}); no gate is being enforced.")
+        _hook_not_enforcing(
+            "\n".join([*command_notices, f"could not evaluate {guardrail_name} ({exc}); no gate is being enforced."])
+        )
         return
     # What a tool call's check read; a Stop check reads the whole tree and session, which says nothing to a reader.
     evidence = None
@@ -2910,14 +3065,17 @@ def hook(
     # "pass": a future gate type's not_applicable is a clean result too, and
     # must not get reported here as something the caller needs to look at.
     if not failing:
-        if load_notice is not None:
-            _hook_not_enforcing(load_notice)
+        notices = [*command_notices, *([load_notice] if load_notice is not None else [])]
+        if notices:
+            _hook_not_enforcing("\n".join(notices))
         return
 
     summary = _failing_summary(failing)
     if load_notice is not None:
         summary += f"\n  ({load_notice})"
     if blocked:
+        if command_notices:
+            _hook_not_enforcing("\n".join(command_notices))
         # stop_hook_active is the harness's own signal that this Stop is
         # already the continuation a previous block forced. It matters because
         # Claude Code overrides a Stop hook that blocks eight times running
@@ -2952,7 +3110,12 @@ def hook(
     # non-blocking hook's stderr in its own debug log, never in the
     # transcript. `systemMessage` on stdout is the documented field for a
     # visible, non-blocking hook message.
-    output: dict[str, Any] = {"systemMessage": f"otari hook: advisory warning(s) ({harness}, {event}):\n{summary}"}
+    message = f"otari hook: advisory warning(s) ({harness}, {event}):\n{summary}"
+    if command_notices:
+        notice_text = "\n".join(f"otari hook: {notice}" for notice in command_notices)
+        click.echo(notice_text, err=True)
+        message = f"{notice_text}\n{message}"
+    output: dict[str, Any] = {"systemMessage": message}
     # A judge gate is advisory by construction: `domain/policy.py` rejects
     # `required` on one, so exit 2, the only path whose stderr Claude Code
     # feeds to the model, is a channel it can never take. Left at
@@ -3181,6 +3344,8 @@ def _merge_hook_entry(settings_path: Path, event: str, command: str, *, matcher:
     if settings_path.is_file():
         try:
             settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        except UnicodeDecodeError as exc:
+            raise click.ClickException(f"{settings_path} is not valid UTF-8: {exc}") from exc
         except json.JSONDecodeError as exc:
             raise click.ClickException(f"{settings_path} is not valid JSON: {exc}") from exc
         if not isinstance(settings, dict):
@@ -3268,23 +3433,22 @@ _HOOK_SETUP_BY_HARNESS = {
 }
 
 
-def _hook_global_registration_without_repo_only() -> Path | None:
-    """Claude Code's user settings file, if it registers otari hook there without `--repo-only`.
+def _registered_otari_hook_argvs(settings_path: Path, event: str | None = None) -> list[list[str]]:
+    """The argv of every otari hook registration in a harness settings file, in `event` or across all events.
 
-    That registration runs in every repository on this machine, so it would still enforce the
-    person's own gates in a repository whose own entry just turned them off.
+    A missing or unreadable file, or one not shaped like a settings file, registers nothing.
     """
-    settings_path = claude_user_settings_path()
     try:
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(settings, dict):
-        return None
-    hooks_section = settings.get("hooks")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    hooks_section = settings.get("hooks") if isinstance(settings, dict) else None
     if not isinstance(hooks_section, dict):
-        return None
-    for entries in hooks_section.values():
+        return []
+    argvs = []
+    for name, entries in hooks_section.items():
+        if event is not None and name != event:
+            continue
         if not isinstance(entries, list):
             continue
         for entry in entries:
@@ -3293,8 +3457,20 @@ def _hook_global_registration_without_repo_only() -> Path | None:
             for hook_item in entry["hooks"]:
                 command = hook_item.get("command") if isinstance(hook_item, dict) else None
                 argv = _otari_hook_argv(command) if isinstance(command, str) else None
-                if argv is not None and "--repo-only" not in argv:
-                    return settings_path
+                if argv is not None:
+                    argvs.append(argv)
+    return argvs
+
+
+def _hook_global_registration_without_repo_only() -> Path | None:
+    """Claude Code's user settings file, if it registers otari hook there without `--repo-only`.
+
+    That registration runs in every repository on this machine, so it would still enforce the
+    person's own gates in a repository whose own entry just turned them off.
+    """
+    settings_path = claude_user_settings_path()
+    if any("--repo-only" not in argv for argv in _registered_otari_hook_argvs(settings_path)):
+        return settings_path
     return None
 
 
@@ -3487,15 +3663,14 @@ def _offer_starter_guardrail(root: Path, repo_only: bool = False) -> None:
     help="Agent integration to configure.",
 )
 @click.option(
-    "--repo-only",
-    is_flag=True,
-    default=False,
+    "--repo-only/--no-repo-only",
+    default=None,
     help=(
         "Register the hook to enforce this repo's guardrail alone, leaving out your own in "
-        f"{GuardrailOrigin.USER.directory}."
+        f"{GuardrailOrigin.USER.directory}. Without either flag, an existing registration keeps its choice."
     ),
 )
-def hook_setup(harness: str, repo_only: bool) -> None:
+def hook_setup(harness: str, repo_only: bool | None) -> None:
     """Register otari hook in this repository, in a supported agent's own settings.
 
     Writes or updates a PreToolUse hook entry and a Stop hook entry in the
@@ -3515,6 +3690,8 @@ def hook_setup(harness: str, repo_only: bool) -> None:
     not run invokes it on every such tool call for nothing. On claude-code, it
     also warns when `~/.claude/settings.json` registers the hook for every
     repository without the flag, since that registration still runs here.
+    A re-run without either flag keeps `--repo-only` when the existing
+    PreToolUse registration has it; `--no-repo-only` removes it.
     pi registers through its extension, which has no such flag, so the
     combination is refused rather than silently ignored.
     """
@@ -3531,9 +3708,15 @@ def hook_setup(harness: str, repo_only: bool) -> None:
     if root is None:
         raise click.ClickException("Not inside a Git repository.")
 
+    setup = _HOOK_SETUP_BY_HARNESS[harness]
+    settings_path = root / setup.settings_dir / setup.settings_name
+    if repo_only is None:
+        repo_only = any("--repo-only" in argv for argv in _registered_otari_hook_argvs(settings_path, "PreToolUse"))
+        if repo_only:
+            click.echo("Keeping --repo-only from the existing registration; pass --no-repo-only to remove it.")
+
     _offer_starter_guardrail(root, repo_only)
 
-    setup = _HOOK_SETUP_BY_HARNESS[harness]
     needs = _guardrail_matcher_needs(_hook_guardrail_spec(root, repo_only=repo_only))
     matcher_parts = [setup.edit_matcher]
     if needs.read and setup.read_matcher is not None:
@@ -3549,7 +3732,6 @@ def hook_setup(harness: str, repo_only: bool) -> None:
         argv.append("--repo-only")
     command = shlex.join(argv)
 
-    settings_path = root / setup.settings_dir / setup.settings_name
     _refuse_write_outside_repo(root, settings_path)
     pretooluse_created = _merge_hook_entry(settings_path, "PreToolUse", command, matcher=matcher)
     click.echo(f"{'Added' if pretooluse_created else 'Updated'} the PreToolUse hook in {settings_path}.")

@@ -104,8 +104,8 @@ Which sign-in forms the page offers is described in
    `OTARI_SECRET_KEY` set first.
 4. Test the provider connection, or declare model IDs for a backend with no
    model-listing endpoint.
-5. Create an API key from the setup guide or the **Keys** page.
-6. Send a request and check that it appears in **Sessions**, in its
+5. Create an API key from the first-request page or the **Keys** page.
+6. Send a request and check that it appears in **Traces**, in its
    **Requests** view.
 
 The [Self-hosted quickstart](self-hosted-quickstart.md) has a complete request
@@ -226,26 +226,51 @@ On both pages, **Edit** sets a rate in dollars per call, in force once saved;
 no rate, because a request that would run it is refused. See
 [Pricing a gateway-run tool](tools.md#pricing-a-gateway-run-tool).
 
-## The setup guide
+## The first-request page
 
-The guide walks a workspace to its first successful request. Its owners and
-admins share one guide for the workspace: once a request from code succeeds
-there (a Playground message does not count), or one of them skips it, it is
-gone for all of them. A member who may run requests
-in the workspace without managing it gets a guide of their own: their own API
-key, their own first request and their own **Skip**. Viewers are not offered it.
+The dashboard opens on a full page, in place of Activity, until the
+organization has served its first successful request. A request from code
+counts; a Playground message does not. A workspace added to an organization
+already in use opens on Activity instead. For a member the organization is the
+workspaces they belong to, so someone added to a new workspace is still shown
+the page there.
 
-The guide creates its API key only when you ask for one. Reopened after that,
-it offers the key it already issued, named by its last characters, instead of
-a new one: **Use it** keeps that key, and **Replace it** issues a new one and
-the old key stops working.
+- **The deployment's operator** is asked to name the workspace and to say
+  where models come from (connect otari.ai, or add a provider key). Once the
+  gateway has a provider, the page goes on to the first request: a command to
+  paste, or a coding agent to point at the gateway, and a receipt when it lands.
+  A browser that has been through it, or where the operator chose **I'll do
+  this later** on the provider key screen, does not open it on a gateway with no
+  provider; adding one on Activity opens it at the first request.
+- **An owner or admin of an organization who is not the operator** gets the
+  first request on its own, in their workspace.
+- **A member who may make an API key** gets whose workspace it is, then their
+  own API key and first request.
+- **A viewer**, and anyone who cannot make an API key, is shown nothing.
+
+The key belongs to whoever asked for it, as a key they made on the
+**API keys** page does. Another owner or admin who asks gets a key of their
+own, and the first one keeps working. Making someone a viewer, or deactivating
+their account, switches their key off. A key that is switched off or has
+expired stays that way: asked again, the page issues a new one. No key is
+issued to someone whose user an operator deleted.
 
 Where the deployment sets `max_api_key_lifetime_days` (see
-[Configuration](configuration.md)), the guide's key carries an expiry at that
-cap like any other minted key, and **Replace it** restarts its lifetime.
+[Configuration](configuration.md)), the key expires at that cap, as a key
+made on the **API keys** page does. Asking again for a key that still works
+gives it a new secret and a new lifetime, counted from that moment.
 
-Set `activation_guide: false` to turn off the dashboard's
-setup guide for the deployment.
+**I'll do this later** retires the page for that workspace (for a member, for
+that member) and lands on the dashboard; it does not come back. Reloading in
+the middle resumes where the server and the browser know the place: at the
+fork once a provider exists, and at the request steps (the source chosen, the
+key already issued). The welcome, provider key and approval screens start again
+from the welcome, and a member who reloads at the command sees "You're joining"
+once more. A window narrower than 768 pixels is
+never shown a command: it offers to continue on a computer, or to chat with the
+gateway's models in the Playground.
+
+Set `activation_guide: false` to turn the page off for the deployment.
 
 ## Signup and terms
 
@@ -273,7 +298,7 @@ has it; a source install without it refuses to start.
 
 ## Custom documentation
 
-The dashboard's Documentation link opens docs.otari.ai unless `docs_url` names
+The dashboard's Docs link opens docs.otari.ai unless `docs_url` names
 another site; see [Documentation links](configuration.md#documentation-links).
 
 ## Legal pages

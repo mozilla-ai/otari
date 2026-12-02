@@ -38,7 +38,14 @@ Leaving `/api` off is the most common mistake:
   the same path under `/api/v1`.
 
 An otari.ai key belongs to one region. Sent to the other region's URL, it
-answers `421` naming the host it belongs to.
+answers `421` naming the host it belongs to, before the request reaches a model.
+Each region is a separate account, so signing up on both hosts gives two accounts
+with separate keys and separate wallets: a key from one region never spends the
+other region's balance.
+
+A client that can log in should choose the region there rather than setting the
+URL by hand, so the region travels with the stored key. [pi](pi.md) asks for it
+at `/login otari`, and [oh-my-pi](oh-my-pi.md) from omp 19.2.0.
 
 OTLP ingest is a sibling of the API at `/otlp`: point
 `OTEL_EXPORTER_OTLP_ENDPOINT` at `http://localhost:8000/otlp` and the exporter
@@ -720,7 +727,7 @@ for it works against Otari with its base URL changed. `include_raw` and
   a call that names it runs on it in any case; any other name is a 400 listing
   it. The deployment pays: it is priced under `otari:web_search`, and an
   `allowed_tools` grants it by that name. Once any search tool exists, the
-  legacy backend is neither served nor listed here.
+  search the legacy settings describe is neither served nor listed here.
 - The access check reads the key's `allowed_tools`, else its user's, for the
   tool's name or `*`. With neither set, it follows the key's model access, or
   its user's when the key has none: unrestricted model access runs every search
@@ -734,7 +741,7 @@ for it works against Otari with its base URL changed. `include_raw` and
 |---|---|---|
 | `query` | string, required | What to search for. |
 | `search_tool_name` | string | The tool, when the path does not name one. |
-| `max_results` | integer, at least 1 | How many results. 10 when unset. No upper bound of Otari's own: lowered to the workspace's ceiling when its web-access policy sets one, and to the provider's own maximum (100 for Exa). |
+| `max_results` | integer, at least 1 | How many results. When unset, the `max_results` of the tool, or of the organization key when it serves the call, else an Exa tool's `numResults`, else 10. Lowered to that `max_results` when set, to the workspace's ceiling when its web-access policy sets one, and to the provider's own maximum (100 for Exa). |
 | `search_domain_filter` | up to 20 domains | Only results from these domains and their subdomains; a leading `-` excludes a domain instead. Exa filters natively; for other providers the results are filtered after the search. |
 | `country` | two-letter ISO code | Localizes results where the provider can (Exa's `userLocation`); ignored where it cannot. |
 | `max_tokens_per_page` | integer, at least 1 | The page budget, at four characters a token: it cuts every result's `snippet`, and bounds the page text Exa returns, at most 10,000 characters. Unset, a budget of 1,024 tokens cuts every provider's snippet but Exa's, whose page text that budget already bounds. |
@@ -1316,6 +1323,7 @@ at the top level of the body.
 | `upstream_rate_limited` | 429 | The provider rate limited the gateway | `Retry-After` when the provider sent one |
 | `invalid_model` | 400 | The model selector names no configured provider, alias, policy or catalog model id, and the message points to `GET /api/v1/models`, which lists the caller's aliases and policies. A routing policy that chooses its model per request is refused with this code on every route but chat completions, Messages and Responses, and the message says so. Checked before the key's allow-list, so a restricted key gets it too, and before `require_pricing`, so it is never answered as `pricing_required`. A `provider:model` selector whose provider resolves is not judged here, since only the provider knows its models | |
 | `model_not_allowed` | 403 | The key may not use the model | |
+| `private_inference_not_allowed` | 403 | A request to the [Tinfoil relay](private-inference-with-tinfoil.md) from an organization that keeps private inference off, or that mandates guardrails (which cannot run on a request Otari cannot read) and has not allowed it anyway. An owner or admin decides with `PUT /api/v1/organizations/me/private-inference` | |
 | `model_not_serving` | 403 | The organization offers the model on a provider key, with its serving switch off | |
 | `model_not_found` | 404 | A provider key of the organization serves the provider, and none offers the model; or no credential serves the provider and neither the caller's catalog nor models.dev knows the model (a misspelled catalog id), when `detail` names up to two of the nearest catalog ids | |
 | `country_not_supported` | 403 | `provider_supported_countries` closes the model's provider to the country the request comes from, or the country is unknown. See [Supported countries](configuration.md#supported-countries) | |

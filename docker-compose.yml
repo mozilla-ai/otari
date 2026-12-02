@@ -48,7 +48,7 @@ services:
       # `brave`; the key stays in this process and is never handed to a caller.
       - OTARI_WEB_SEARCH_PROVIDER=${OTARI_WEB_SEARCH_PROVIDER:-}
       - OTARI_WEB_SEARCH_PROVIDER_API_KEY=${OTARI_WEB_SEARCH_PROVIDER_API_KEY:-}
-      # Optional knobs. Defaults are conservative — see web_retrieval_backend.py.
+      # Optional knobs. Defaults are conservative — see services/tools/.
       - OTARI_WEB_SEARCH_ENGINES=${OTARI_WEB_SEARCH_ENGINES:-}
       - OTARI_WEB_SEARCH_MAX_RESULTS=${OTARI_WEB_SEARCH_MAX_RESULTS:-}
       - OTARI_WEB_SEARCH_EXTRACT=${OTARI_WEB_SEARCH_EXTRACT:-}
@@ -84,10 +84,14 @@ services:
       - TAVILY_API_KEY=${TAVILY_API_KEY:-}
       # You.com's key serves `fetch_tools:` as well.
       - YDC_API_KEY=${YDC_API_KEY:-}
+      # Firecrawl's key serves `fetch_tools:` as well.
+      - FIRECRAWL_API_KEY=${FIRECRAWL_API_KEY:-}
       # Keenable's key is optional; a `keenable` tool without an `api_key` searches keyless.
       - KEENABLE_API_KEY=${KEENABLE_API_KEY:-}
       # Perplexity's key serves its models too, under `providers:`.
       - PERPLEXITY_API_KEY=${PERPLEXITY_API_KEY:-}
+      - SEARCHAPI_API_KEY=${SEARCHAPI_API_KEY:-}
+      - SPECSTREAM_API_KEY=${SPECSTREAM_API_KEY:-}
       # And for fetch providers, under `fetch_tools:` as
       # `api_key: ${TABSTACK_API_KEY}`.
       - TABSTACK_API_KEY=${TABSTACK_API_KEY:-}
@@ -108,9 +112,8 @@ services:
       #
       # Passed through only where it is set, rather than defaulted or required
       # here, because the gateway owns what a missing one means: it warns and
-      # turns provider copies off. An empty value fails its length check at
-      # startup, and a required one stops every other service in this file
-      # from starting without it.
+      # turns provider copies off. Requiring it stops every other service in
+      # this file from starting without it.
       - OTARI_PROVIDER_ACCOUNT_PEPPER
       # Local llamafile (open-weight model) endpoint. host.docker.internal
       # routes from Otari container back to a llamafile running on

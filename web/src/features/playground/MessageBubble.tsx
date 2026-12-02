@@ -9,7 +9,6 @@ import type { Components } from "react-markdown"
 import { CopyButton } from "@/design-system/actions/CopyButton"
 import { IconButton } from "@/design-system/actions/IconButton"
 import { CodeBlock } from "@/design-system/content/CodeBlock"
-import { Markdown } from "@/design-system/content/Markdown"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 // By its `@/…` specifier, never relatively: that specifier is the seam's alias key.
 import { PlaygroundErrorAction } from "@/features/playground/overlayErrorAction"
@@ -17,6 +16,7 @@ import { SentAttachmentList } from "./AttachmentChips"
 import { parseThinkTags } from "./helpers/parseThinkTags"
 import { splitModelKey } from "./helpers/playgroundModels"
 import type { ChatTurn } from "./helpers/playgroundTypes"
+import { PlaygroundMarkdown } from "./PlaygroundMarkdown"
 import { ThinkingBlock } from "./ThinkingBlock"
 import { ToolCalls } from "./ToolCalls"
 import { TurnReadout } from "./TurnReadout"
@@ -118,7 +118,9 @@ export function MessageBubble({
         <ToolCalls calls={turn.toolCalls} isStreaming={isStreaming} />
       ) : null}
       {response ? (
-        <Markdown components={ANSWER_MARKDOWN}>{response}</Markdown>
+        <PlaygroundMarkdown components={ANSWER_MARKDOWN}>
+          {response}
+        </PlaygroundMarkdown>
       ) : null}
       {turn.error ? (
         // Inline rather than a toast: a failure belongs where the answer would

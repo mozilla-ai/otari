@@ -16,6 +16,7 @@ import {
   FiSettings,
   FiShield,
   FiSun,
+  FiUser,
 } from "react-icons/fi"
 
 import {
@@ -56,9 +57,9 @@ import {
 // settings surface it will become is coming, and a menu that silently lacks it
 // reads as a menu that never will.
 
-// 36px rows at 13.5px, which is the menu's own scale: a step down from the
-// rail's 44px/14px, because a menu row is read once on the way to a decision
-// rather than scanned as a standing list.
+// 36px rows at 13.5px, which is the menu's own scale rather than the rail's,
+// because a menu row is read once on the way to a decision rather than scanned
+// as a standing list.
 //
 // That 36px is a desk figure. This menu also renders inside the mobile drawer,
 // where these rows are tapped, so below `md` they take the 44px touch floor and
@@ -265,11 +266,20 @@ function AppearanceControl() {
 export function AccountMenu({
   isCollapsed,
   deploymentLanding,
+  organizationLanding,
   triggerRef,
   onOpenDeploymentLevel,
+  onOpenOrganizationLevel,
+  onOrganizationNavigate,
   onOpenFeedback,
 }: {
   isCollapsed: boolean
+  /**
+   * Where the Organization settings row goes, or nothing when the caller does
+   * not manage the organization. Resolved by the shell, which owns the memory
+   * of where each rail was left.
+   */
+  organizationLanding?: LinkProps["to"]
   /**
    * Where the Deployment row goes, or nothing when that rail has no rows for
    * this caller. Resolved by the shell rather than here, because it is the
@@ -283,9 +293,13 @@ export function AccountMenu({
    * opens it as a level inside the drawer, and this popover has closed by then.
    */
   onOpenDeploymentLevel?: () => void
+  /** The same, for the Organization settings row. */
+  onOpenOrganizationLevel?: () => void
+  /** Called when the Organization settings row navigates, to record the move. */
+  onOrganizationNavigate?: () => void
   /**
    * Below `md`, opens the Contact dialog, which the shell mounts outside this
-   * popover. From `md` up the top bar carries it beside Documentation.
+   * popover. From `md` up the top bar carries it beside Docs.
    */
   onOpenFeedback?: () => void
 }) {
@@ -349,10 +363,47 @@ export function AccountMenu({
         >
           <MenuLink
             label="Account settings"
-            icon={FiSettings}
+            icon={FiUser}
             to="/account"
             onNavigate={() => setOpen(false)}
           />
+          {/* Below `md` this opens the organization rail as a level inside the
+              drawer rather than navigating, for the reason the Deployment row
+              below does. */}
+          {organizationLanding ? (
+            onOpenOrganizationLevel ? (
+              <MenuItem
+                label="Organization settings"
+                icon={FiSettings}
+                trailingIcon={
+                  <FiChevronRight
+                    aria-hidden="true"
+                    className={MENU_ICON_CLASS}
+                  />
+                }
+                onPress={() => {
+                  setOpen(false)
+                  onOpenOrganizationLevel()
+                }}
+              />
+            ) : (
+              <MenuLink
+                label="Organization settings"
+                icon={FiSettings}
+                to={organizationLanding}
+                onNavigate={() => {
+                  setOpen(false)
+                  onOrganizationNavigate?.()
+                }}
+                trailing={
+                  <FiChevronRight
+                    aria-hidden="true"
+                    className={MENU_ICON_CLASS}
+                  />
+                }
+              />
+            )
+          ) : null}
           {/* Whatever an edition adds under the account itself, before the
               appearance row: it belongs with who is signed in, not with how
               the page looks. */}
@@ -374,7 +425,7 @@ export function AccountMenu({
               404s), so a caller can be refused both, and a label over nothing
               names a group that is not there. */}
           {/* One row, not the pages themselves: it changes which rail the
-              shell is showing, the way the Organization row in the footer does.
+              shell is showing, the way the Organization settings row does.
               The pages behind it are the deployment's own (the running process,
               and every account across the organizations on it), which is why
               they are a context rather than a section inside a tenant's rail.
@@ -438,7 +489,7 @@ export function AccountMenu({
             />
           )}
           <MenuExternalLink
-            label="Documentation"
+            label="Docs"
             icon={FiBookOpen}
             href={documentationHref({ docs_url })}
             className="md:hidden"

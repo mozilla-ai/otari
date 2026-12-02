@@ -1,8 +1,8 @@
 import { Button } from "@heroui/react"
-import { useState } from "react"
+import { Fragment, useState } from "react"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
-import { PageLoading } from "@/design-system/feedback/PageLoading"
+import { Skeleton } from "@/design-system/feedback/Skeleton"
 import { Field } from "@/design-system/forms/Field"
 import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
 import { useMailSettings, useSendTestMail } from "@/shared/api/settings"
@@ -12,7 +12,6 @@ import { useMailSettings, useSendTestMail } from "@/shared/api/settings"
 // serving a newer gateway) renders its own name instead of a wrong description.
 const TRANSPORT_LABEL: Record<string, string> = {
   smtp: "SMTP",
-  console: "Console (logged, not delivered)",
   none: "None",
 }
 
@@ -66,7 +65,23 @@ export function MailDeliveryCard() {
     <SettingsGroup title="Email delivery">
       <div className="flex flex-col gap-4 py-4">
         <ErrorBanner error={mail.error} />
-        {loading ? <PageLoading label="Loading mail settings…" /> : null}
+        {loading ? (
+          // The same three rows the answer fills, so it lands in place. The
+          // test-send caption below already says the settings are being read.
+          <dl
+            aria-busy="true"
+            className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[10rem_1fr]"
+          >
+            {["Transport", "From", "Public base URL"].map((term) => (
+              <Fragment key={term}>
+                <dt className="text-muted">{term}</dt>
+                <dd className="flex h-5 items-center">
+                  <Skeleton className="h-3.5 w-40" />
+                </dd>
+              </Fragment>
+            ))}
+          </dl>
+        ) : null}
         {data ? (
           <>
             <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[10rem_1fr]">
@@ -125,12 +140,7 @@ export function MailDeliveryCard() {
             aria-live="polite"
           >
             {result.ok
-              ? result.transport === "console"
-                ? // The console transport delivers to nobody, so telling an
-                  // operator to check an inbox would send them looking for a
-                  // message that was only ever written to the gateway log.
-                  "Written to the gateway log. The console transport delivers to nobody."
-                : `Sent over ${result.transport}. Check the recipient's inbox.`
+              ? `Sent over ${result.transport}. Check the recipient's inbox.`
               : `Not sent: ${result.reason ?? "the transport gave no reason."}`}
           </p>
         ) : null}

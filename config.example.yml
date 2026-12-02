@@ -137,6 +137,9 @@ providers:
 # files_url: "gcs://my-bucket/otari-files"
 # files_storage_options: { project: "my-project" }
 # files_max_bytes: 536870912
+# Most bytes and uploads one workspace may hold at once (null: no limit):
+# files_workspace_max_bytes: 1073741824
+# files_workspace_max_files: 500
 # files_gemini_inline_max_bytes: 16777216
 # files_output_max_files: 20
 # files_output_max_bytes: 67108864
@@ -152,6 +155,10 @@ providers:
 #   "ollama:qwen2-vl":
 #     supports_image: true
 #     supports_pdf: false
+# Override the end-user identifier field where one deployment differs from its
+# provider. A non-OpenAI model on Azure defaults to no field; "user" restores it.
+# model_end_user_fields:
+#   "azureopenai:Kimi-K3.1-Pro": user
 
 # Managed Web Fetch permits model-directed outbound requests to public web
 # destinations. It is disabled by default. See docs/tools.md.
@@ -169,7 +176,8 @@ providers:
 
 # What runs code-execution tool calls: "protocol" (the default) talks to the
 # backend at sandbox_url, "e2b" runs them on E2B from this process and needs
-# the e2b extra plus E2B_API_KEY. See docs/tools.md.
+# the e2b extra plus E2B_API_KEY, and "boxd" runs each on an isolated boxd
+# machine and needs the boxd extra plus BOXD_API_KEY. See docs/tools.md.
 # sandbox_provider: protocol
 # How long a sandbox is held after its request so the next request can resume
 # it by container id, and the longest one may live from its first lease.

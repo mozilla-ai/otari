@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
+    HostedProviderServiceDep,
     IdentityServiceDep,
     get_config,
     get_db,
@@ -30,9 +31,10 @@ from gateway.api.deps import (
 )
 from gateway.api.routes._helpers import database_error
 from gateway.core.config import GatewayConfig
-from gateway.core.database import DATABASE_ERRORS
+from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.settings_view import derive_view
 from gateway.core.surface import Surface
+from gateway.log_config import logger
 from gateway.models.tenancy import User as TenancyUser
 from gateway.services.dashboard_session_service import (
     apply_session_cookie,
@@ -48,6 +50,7 @@ from gateway.services.master_key_service import (
     stage_generated_master_key_rotation,
 )
 from gateway.services.runtime_settings_service import (
+    DEFAULT_PRICING,
     SETTABLE_KEYS,
     SettingValue,
     apply_override,
@@ -250,12 +253,14 @@ async def update_settings(
     request: UpdateSettingsRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    hosted: HostedProviderServiceDep,
 ) -> GatewaySettings:
     """Persist and apply runtime setting changes.
 
     Each provided field is stored as an override (winning over config/env) and
     applied to the running gateway immediately. Operator-gated: these change
-    how the gateway meters and lists models.
+    how the gateway meters and lists models. Turning default pricing on also
+    serves the hosted models that were held off for want of a rate it now gives.
     """
     # Every field on the request maps 1:1 onto a settable key. Use the set of
     # fields actually present in the body (not a None check) so an explicit
@@ -279,6 +284,15 @@ async def update_settings(
         # leaves this worker metering or listing against an unpersisted value.
         for key, value in normalized.items():
             apply_override(config, key, value)
+        if normalized.get(DEFAULT_PRICING) is True:
+            try:
+                await hosted.serve_models_defaults_price()
+            except Exception as exc:
+                # The setting is committed and applied, so the change stands; the next start serves them instead.
+                logger.warning(
+                    "Default pricing is on, but the hosted models it prices could not be switched on yet: %s",
+                    describe_database_error(exc),
+                )
 
     return _current_settings(config)
 

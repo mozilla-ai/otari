@@ -33,7 +33,7 @@ PROVIDERS = [
 class Expected:
     """What a provider's live answers must hold."""
 
-    # The native options under which a search returns dated hits; None for a provider that dates none.
+    # The native options under which a search returns dated hits, over `options`; None for a provider that dates none.
     dated: dict[str, Any] | None = None
     # Its hits carry a snippet by default.
     snippets: bool = False
@@ -53,6 +53,8 @@ EXPECTED: dict[str, Expected] = {
     # DeepSeek returns page text only on request, so the snippet is what a hit says by default.
     "deepseek": Expected(dated={}, snippets=True),
     "exa": Expected(dated={"category": "news"}),
+    # Firecrawl returns highlights as the snippet by default, page text only under scrapeOptions, and dates no hit.
+    "firecrawl": Expected(snippets=True),
     # Keenable returns a snippet and no page text, and dates the hits it knows a publish date for. Without
     # KEENABLE_API_KEY it searches keyless, within a limit per IP address.
     "keenable": Expected(
@@ -62,11 +64,20 @@ EXPECTED: dict[str, Expected] = {
     "mojeek": Expected(dated={}, snippets=True),
     # Perplexity returns page text and no snippet, and dates the hits it knows a day for.
     "perplexity": Expected(dated={}),
+    # SearchApi returns Google's snippet and no page text, and dates no hit: a result's date is display text.
+    "searchapi": Expected(snippets=True),
+    # Searched where SEARXNG_BASE_URL names an instance, on four unrelated engines: any of them can refuse a call,
+    # a scraping engine by a CAPTCHA, and a search fails only when none returns a hit. Only Wikinews dates its
+    # hits, which SearXNG can rank after ten undated ones, so the dated search asks it alone.
+    "searxng": Expected(
+        dated={"engines": "wikinews"},
+        snippets=True,
+        options={"engines": "google cse,stackoverflow,duckduckgo,wikinews"},
+    ),
     # Serply returns Google's snippet and no page text, and dates no hit.
-    # Searched where SEARXNG_BASE_URL names an instance, on two engines with public APIs, which answer CI where
-    # scraping engines meet CAPTCHAs. Neither has a time filter, so a search with one comes back empty.
-    "searxng": Expected(dated={}, snippets=True, options={"engines": "wikinews,arxiv"}),
     "serply": Expected(snippets=True),
+    # SpecStream returns snippets, page text only with passages, and dates every news item.
+    "specstream": Expected(dated={"news": True}, snippets=True),
     # Synthetic returns page text and no snippet; it dates hits by default.
     "synthetic": Expected(dated={}),
     # Tavily returns a snippet, and page text only on request; it dates every hit on topic news.
@@ -89,12 +100,12 @@ def _require_key(provider: str) -> None:
 
 
 async def _live_search(provider: str, query: str, **kwargs: Any) -> SearchResult:
-    """One live search, after the provider's wait, with the options every live search sends."""
+    """One live search, after the provider's wait, with the options every live search sends under ``kwargs``."""
     expected = EXPECTED[provider]
     await asyncio.sleep(expected.wait)
     try:
         async with AnySearch.create(provider) as engine:
-            return await engine.search(query, **expected.options, **kwargs)
+            return await engine.search(query, **{**expected.options, **kwargs})
     except ProviderError as exc:
         if exc.status == 429 and exc.tag in expected.shared_limits:
             pytest.skip(f"{provider} answered {exc.tag}, a limit every caller from this address shares")

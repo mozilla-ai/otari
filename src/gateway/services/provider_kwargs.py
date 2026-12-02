@@ -926,6 +926,33 @@ def resolve_provider_selector(
     *,
     workspace_id: uuid.UUID | None = None,
     owned_endpoints: bool = False,
+    tinfoil_relay: bool = False,
+) -> ResolvedProvider:
+    """Resolve a request model selector, refusing Tinfoil anywhere but its relay.
+
+    Tinfoil is served only to a client that attests the enclave and encrypts to
+    it, through the relay, which reads no content. Served anywhere else, the
+    gateway would attest and encrypt on the caller's behalf and so read the
+    plaintext, which is the guarantee Tinfoil exists to give. The relay passes
+    ``tinfoil_relay``; every other path gets the refusal as an unresolvable
+    selector. The rest is :func:`_resolve_selector`.
+    """
+    resolved = _resolve_selector(
+        config, model_selector, user_id, workspace_id=workspace_id, owned_endpoints=owned_endpoints
+    )
+    if resolved.provider == LLMProvider.TINFOIL and not tinfoil_relay:
+        msg = f"'{model_selector}' is served only through the Tinfoil relay, to a client that encrypts its requests"
+        raise ValueError(msg)
+    return resolved
+
+
+def _resolve_selector(
+    config: GatewayConfig,
+    model_selector: str,
+    user_id: str | None = None,
+    *,
+    workspace_id: uuid.UUID | None = None,
+    owned_endpoints: bool = False,
 ) -> ResolvedProvider:
     """Resolve a request model selector into instance, implementation, and kwargs.
 

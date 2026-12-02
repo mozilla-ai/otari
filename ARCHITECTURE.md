@@ -72,9 +72,9 @@ A **port** is a domain-named interface (a Python `Protocol`), named for what it 
 | `IdentityProviderPort` | Authenticating users/sign-in. |
 | `RoutingPort` | Choosing the provider/model attempts for a request. |
 | `ModelProviderPort` | Resolving the deployment-owned credential that serves a request bringing none. |
-| `CodeExecutionPort` | Running model-generated code in a sandbox. Two core adapters: the published protocol over HTTP, and E2B's hosted sandboxes. |
+| `CodeExecutionPort` | Running model-generated code in a sandbox. Three core adapters: the published protocol over HTTP, E2B's hosted sandboxes, and boxd's cloud machines. |
 | `BillingPort` | Metering and charging for usage. |
-| `AccountCountryPort` | Where an organization's account is, so the provider country gate can check where a caller lives as well as where a request comes from. The core adapter knows no country. |
+| `AccountCountryPort` | The countries an organization's account is in, so the provider country gate can check where a caller lives as well as where a request comes from. The core adapter knows no country. |
 | `GrowthSignalPort` | Telling an outside CRM or support messenger about a user's lifecycle. |
 | `UsageSignalPort` | Telling an outside analytics or CRM vendor about each usage row a request settles. |
 | `TelemetryStoragePort` | Where captured agent telemetry is stored and read back. |
@@ -192,7 +192,7 @@ This is the open-core line: for each capability, what Otari's core ships and wha
 | SSO | **Core base + overlay adapter** | Social sign-in, passkeys, and per-organization OIDC sign-in ship in the core. A connection's resolution is a core invariant rather than adapter policy, so an overlay cannot rebind it away; deeper enterprise features (for example SAML, directory provisioning) remain overlay territory. A connection admits an account on a deployment with `open_signup` off, because membership comes from the organization's proven domain and connection rather than from the identity provider policy that setting otherwise gates. |
 | Routing | **Core base + overlay adapter** *(provisional)* | Ordered fallback and policies in the core; a richer model-selection strategy from an overlay adapter. Split pending an open decision. |
 | Model inference | **Core port + core adapter** | Self-hosting your own backends is a first-class path in the core, upstream of the port. The core adapter serves a request that brings no key of its own on the deployment's hosted providers, the credentials an operator configures for it. An overlay rebinds the port to decide differently, for example per organization. See [Hosted providers](docs/hosted-providers.md). |
-| Code execution | **Core port and adapters, managed service from an overlay** *(provisional)* | The core adapters reach a sandbox backend through the published protocol or E2B. A hardened, managed sandbox is a service an overlay runs, either behind the published protocol or behind an adapter of its own. Interface still provisional. |
+| Code execution | **Core port and adapters, managed service from an overlay** *(provisional)* | The core adapters reach a sandbox backend through the published protocol, E2B or boxd. A hardened, managed sandbox is a service an overlay runs, either behind the published protocol or behind an adapter of its own. Interface still provisional. |
 | Telemetry storage | **Core port, store from an overlay** | The core adapter keeps captured telemetry in this deployment's own database. An overlay binds a scale-out store behind the same port, for many tenants' retention and query volume. |
 | Billing (wallet/payments) | **Overlay-only** | A Null Object (no-op) adapter in the core; real billing exists only in an overlay. |
 | Account country | **Overlay-only** | A Null Object adapter in the core knows where no account is, so the provider country gate reads the request's country alone; a build that bills its customers binds an adapter that answers from the billing address. |

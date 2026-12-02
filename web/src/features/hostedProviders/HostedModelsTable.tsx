@@ -229,6 +229,7 @@ export function HostedModelsTable({
           {row.disabled_reason === "unavailable" ? (
             <Badge tone="warn">Unavailable</Badge>
           ) : null}
+          {row.delisted_since ? <Badge tone="warn">Delisted</Badge> : null}
         </div>
       ),
     },

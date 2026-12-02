@@ -2435,14 +2435,39 @@ export interface paths {
          * Refresh Hosted Models
          * @description Ask the provider again and offer whatever is newly listed.
          *
-         *     Nothing already offered is removed, even when the provider no longer lists
-         *     it. New models follow the offer rule, seeded with the community default
+         *     Nothing already offered is removed. A model the provider no longer lists
+         *     is flagged as delisted, and switched off when three listings in a row lack
+         *     it. When the provider lists it again the flag clears, and a model switched
+         *     off for that reason is served again. New models follow the offer rule, seeded with the community default
          *     price and off when nothing prices them. A seeded price nobody changed moves
          *     with the default. An offered model whose stored price has since been
          *     deleted is seeded again, or switched off where the default does not price
          *     it, even one an operator switched on: a refresh never switches a model on.
          */
         post: operations["hosted-providers-refresh_hosted_models"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/hosted-providers/{provider}/models/remove-delisted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Delisted Hosted Models
+         * @description Stop offering every model the provider no longer lists, of one vendor or of all.
+         *
+         *     A model counts once a refresh found the provider's listing without it. Pricing history stays,
+         *     so a model offered again later is priced as it was.
+         */
+        post: operations["hosted-providers-remove_delisted_hosted_models"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2485,8 +2510,9 @@ export interface paths {
          * Switch Hosted Vendor Models
          * @description Switch every model of one vendor on or off at once.
          *
-         *     Switching on serves only the models that have a price; the rest stay off and are counted
-         *     as skipped. ``only_unpriced`` with switching off withholds only the models served without a price.
+         *     Switching on serves only the models that have a price and that the provider neither refused
+         *     nor delisted; the rest stay off and are counted as skipped. ``only_unpriced`` with switching off
+         *     withholds only the models served without a price.
          */
         post: operations["hosted-providers-switch_hosted_vendor_models"];
         delete?: never;
@@ -3323,10 +3349,13 @@ export interface paths {
          *     request sends as `model` to let the gateway choose the provider: it tries the
          *     model's offerings best first and falls back down the list. An entry's price,
          *     token limits and capabilities are those of the offering tried first, at the
-         *     caller's own rate; a token limit that offering does not know is the smallest
-         *     the model's other offerings report, and an output limit filled that way is
-         *     capped at the entry's context window. A value nobody knows is omitted rather
-         *     than sent as null.
+         *     caller's own rate; a token limit or capability that offering does not know
+         *     comes from the model's other offerings, the smallest limit or the parameters
+         *     the first of them reports, and an output limit filled that way is capped at
+         *     the entry's context window. A field no offering reports is read
+         *     from models.dev's entry for the model, preferring the vendor's own, so a
+         *     model reached on an organization's key to an OpenAI-compatible endpoint is
+         *     described too. A value nobody knows is omitted rather than sent as null.
          *
          *     Aliases and routing policies are listed beside the models. An
          *     `instance:model` selector still pins a request to one provider, and
@@ -4002,7 +4031,10 @@ export interface paths {
          *     Organization owners and admins only. Omitted fields are left as they are.
          *     ``create_kwargs`` replaces the arguments whole when sent, an argument sent as
          *     ``***`` keeps the value stored under that name, and omitting the field
-         *     entirely leaves the stored credentials untouched and unread.
+         *     entirely leaves the stored credentials untouched and unread. A ``***``
+         *     keeps a credential only while ``guardrail_name`` and every argument that is
+         *     not a credential, but a top-level number or switch, stay as they were: an
+         *     edit that changes any of them must type the credentials again, or it is a 400.
          *
          *     The guardrail is rebuilt afterwards and the response reports the outcome in
          *     ``build_state``, so repairing a credential shows the definition running
@@ -4071,6 +4103,11 @@ export interface paths {
          *     ``applies_to_all_workspaces`` for it to cover workspaces created later;
          *     otherwise a new workspace inherits nothing and the entry runs only in the
          *     workspaces ``workspace_ids`` lists.
+         *
+         *     An entry with no ``url`` of its own goes to the deployment's guardrails
+         *     service, and may send it only the ``validate_kwargs`` its catalog declares
+         *     for the profile, never ``model_id`` or ``system_prompt``: anything else is
+         *     a 400.
          */
         post: operations["organization-guardrails-create_organization_guardrail"];
         delete?: never;
@@ -4106,6 +4143,16 @@ export interface paths {
          *     Organization owners and admins only. Omitted fields are left as they are;
          *     ``workspace_ids`` replaces the scope whole when sent, and ``url`` and
          *     ``credential`` are cleared by sending an empty string rather than null.
+         *     An entry left with no ``url`` of its own is held to the deployment
+         *     guardrails service's catalog, as on a create.
+         *     A change that sends the checks somewhere else (another ``url``, a new path
+         *     included, a definition, or the deployment's guardrails URL) must send ``credential``
+         *     and any secret ``validate_kwargs`` again, or clear them, while any are
+         *     stored: otherwise it is a 400. A change of ``profile``, or of anything in
+         *     ``validate_kwargs`` beside a ``***`` but a top-level number or switch,
+         *     must send the secret ``validate_kwargs`` again; the credential may stay.
+         *     While the stored arguments cannot be decrypted, a move or a ``profile``
+         *     change is a 400: they would go with it, and nothing overwrites them.
          */
         patch: operations["organization-guardrails-update_organization_guardrail"];
         trace?: never;
@@ -4334,6 +4381,263 @@ export interface paths {
          */
         post: operations["organization-keys-rotate_own_key"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/mcp-servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Organization Mcp Servers
+         * @description List the organization's own MCP servers, oldest first. Organization owners and admins only.
+         */
+        get: operations["mcp-servers-list_organization_mcp_servers"];
+        put?: never;
+        /**
+         * Create Organization Mcp Server
+         * @description Add an MCP server every workspace of the organization reaches. Organization owners and admins only.
+         *
+         *     Its access rules, attach setting and tool list are the defaults each workspace starts from, and its tool
+         *     list is the most any workspace's callers reach. A name another server of the organization has, its own or a
+         *     workspace's, is refused with a 409.
+         */
+        post: operations["mcp-servers-create_organization_mcp_server"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/mcp-servers/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Organization Mcp Server Connection
+         * @description Check connection details without storing anything. Organization owners and admins only.
+         */
+        post: operations["mcp-servers-check_organization_mcp_server_connection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/mcp-servers/same-url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * List Organization Mcp Server Copies
+         * @description The workspaces' own servers at a URL, which a new organization server can take the place of.
+         *
+         *     Organization owners and admins only. A lookup that changes nothing, sent as a body so the URL, which can carry
+         *     credentials, stays out of the request line. For each one: how many people signed in to it keep their sign-in,
+         *     how many must sign in again, how many keep working through the sign-in they already hold on the organization's
+         *     server, and whether a token or shared account of its own would be replaced. Fold them by naming them in
+         *     `fold_server_ids` when adding the server, or when promoting one.
+         */
+        post: operations["mcp-servers-list_organization_mcp_server_copies"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/mcp-servers/{server_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Organization Mcp Server
+         * @description One of the organization's own MCP servers. Organization owners and admins only.
+         */
+        get: operations["mcp-servers-get_organization_mcp_server"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Organization Mcp Server
+         * @description Delete one of the organization's own MCP servers, from every workspace. Organization owners and admins only.
+         *
+         *     Every sign-in to it ends, and its authorization server is asked to end their tokens once the deletion commits.
+         */
+        delete: operations["mcp-servers-delete_organization_mcp_server"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Organization Mcp Server
+         * @description Change one of the organization's own MCP servers. Organization owners and admins only.
+         */
+        patch: operations["mcp-servers-update_organization_mcp_server"];
+        trace?: never;
+    };
+    "/api/v1/organizations/me/mcp-servers/{server_id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Organization Mcp Server
+         * @description Check the server's connection now and store the outcome as `health`. Organization owners and admins only.
+         */
+        post: operations["mcp-servers-check_organization_mcp_server"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/mcp-servers/{server_id}/check/sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Organization Mcp Server Check Sign In
+         * @description Start a sign-in made only to check a per-user server. Organization owners and admins only.
+         */
+        post: operations["mcp-servers-start_organization_mcp_server_check_sign_in"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/mcp-servers/{server_id}/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Organization Mcp Server Connections
+         * @description Everyone signed in to the server, from any workspace. Organization owners and admins only.
+         */
+        get: operations["mcp-servers-list_organization_mcp_server_connections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/mcp-servers/{server_id}/connections/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Organization Mcp Server Connection
+         * @description End one person's sign-in to the server. Organization owners and admins only.
+         */
+        delete: operations["mcp-servers-remove_organization_mcp_server_connection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/mcp-servers/{server_id}/shared-account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Organization Mcp Server Shared Sign In
+         * @description Start a sign-in for everyone, which every workspace's calls then carry. Organization owners and admins only.
+         */
+        post: operations["mcp-servers-start_organization_mcp_server_shared_sign_in"];
+        /**
+         * End Organization Mcp Server Shared Account
+         * @description End the server's shared account, and check it again without one. Organization owners and admins only.
+         */
+        delete: operations["mcp-servers-end_organization_mcp_server_shared_account"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/mcp-servers/{server_id}/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Organization Mcp Server Workspaces
+         * @description Each workspace of the organization, whether it reaches the server, and the limit set for it.
+         *
+         *     Organization owners and admins only.
+         */
+        get: operations["mcp-servers-list_organization_mcp_server_workspaces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/mcp-servers/{server_id}/workspaces/{workspace_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Organization Mcp Server Workspace Limit
+         * @description Limit the tools a workspace's callers reach on the server. Organization owners and admins only.
+         *
+         *     The workspace's own rules still apply under the limit, and its admins can narrow it but never raise it.
+         *     `[]` turns the server off for the workspace.
+         */
+        put: operations["mcp-servers-set_organization_mcp_server_workspace_limit"];
+        post?: never;
+        /**
+         * Clear Organization Mcp Server Workspace Limit
+         * @description Lift the organization's limit in a workspace. Organization owners and admins only. Idempotent.
+         */
+        delete: operations["mcp-servers-clear_organization_mcp_server_workspace_limit"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4747,6 +5051,31 @@ export interface paths {
          *     operator may remove.
          */
         delete: operations["organization-pricing-delete_organization_pricing"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/private-inference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Private Inference
+         * @description Choose whether the caller's organization lets its members use private inference.
+         *
+         *     Owners and admins only. Private inference relays requests Otari cannot read,
+         *     so the organization's mandated guardrails cannot run on them: it is allowed
+         *     by default unless the organization mandates guardrails, and ``enabled``
+         *     overrides that either way. ``null`` returns to the default.
+         */
+        put: operations["organizations-set_private_inference"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -7215,7 +7544,8 @@ export interface paths {
          *
          *     Each provided field is stored as an override (winning over config/env) and
          *     applied to the running gateway immediately. Operator-gated: these change
-         *     how the gateway meters and lists models.
+         *     how the gateway meters and lists models. Turning default pricing on also
+         *     serves the hosted models that were held off for want of a rate it now gives.
          */
         patch: operations["settings-update_settings"];
         trace?: never;
@@ -7386,6 +7716,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tinfoil/attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tinfoil Attestation
+         * @description Relay Tinfoil's attestation bundle to a client, which verifies it against AMD's root and Sigstore.
+         *
+         *     Unauthenticated, as Tinfoil's SDKs fetch it without a credential, and it is
+         *     public: the only upstream it reaches is Tinfoil's bundle service.
+         */
+        get: operations["tinfoil-tinfoil_attestation"];
+        put?: never;
+        /**
+         * Tinfoil Enclave Attestation
+         * @description Relay the attestation bundle of the enclave or repository a client names, as the GET does for the default.
+         */
+        post: operations["tinfoil-tinfoil_enclave_attestation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tinfoil/{path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tinfoil Relay
+         * @description Relay one encrypted request to a Tinfoil enclave and stream its encrypted answer back.
+         */
+        post: operations["tinfoil-tinfoil_relay"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tool-settings": {
         parameters: {
             query?: never;
@@ -7519,9 +7896,9 @@ export interface paths {
          * Set Sandbox Credential
          * @description Store the key this deployment's hosted sandbox provider leases sandboxes with.
          *
-         *     Wins over the provider's environment variable (``E2B_API_KEY``), on this
-         *     worker at once and on every other within 30 seconds, so a rotated key needs
-         *     no redeploy. Refused for the ``protocol`` provider, which takes no key of
+         *     Wins over the provider's environment variable (``E2B_API_KEY`` or
+         *     ``BOXD_API_KEY``), on this worker at once and on every other within 30
+         *     seconds, so a rotated key needs no redeploy. Refused for the ``protocol`` provider, which takes no key of
          *     its own. Operator-gated.
          */
         put: operations["tool-settings-set_sandbox_credential"];
@@ -8350,10 +8727,13 @@ export interface paths {
          * @description Issue the setup API key, rotating the one the guide already issued.
          *
          *     The workspace's for its owners and admins, the caller's own for a member who
-         *     does not manage it; a viewer is refused. The plaintext is returned once and
-         *     never stored, so a reopened guide rotates the same key row rather than
-         *     collecting a second one, and answers 409 once the guide is finished or was
-         *     dismissed.
+         *     does not manage it; a viewer of the workspace or of its organization is
+         *     refused. The plaintext is returned once and never stored, so a second press
+         *     rotates the caller's own working key rather than collecting a second one;
+         *     another manager's key, or one switched off or expired, is left as it is and
+         *     a new one issued. Answers 409 once the guide is finished or was dismissed,
+         *     and to a caller whose user an operator deleted. The key is the caller's own,
+         *     so a demotion to viewer or a deactivation switches it off.
          */
         post: operations["workspace-activation-create_workspace_activation_key"];
         delete?: never;
@@ -8730,8 +9110,8 @@ export interface paths {
          *     What a form's Test button calls before it saves. Answers with what a stored
          *     server's `health` would say, and records nothing. Pass `server_id` and omit
          *     `authorization_token` to test with that server's stored credential, which is
-         *     only sent to a URL on that server's own origin (scheme, host and port): any
-         *     other is a 400. The URL is checked for SSRF safety first, with the same 400
+         *     only sent to that server's own URL: any other, a new path on the same host
+         *     included, is a 400. The URL is checked for SSRF safety first, with the same 400
          *     a create gets.
          */
         post: operations["mcp-servers-check_workspace_mcp_server_connection"];
@@ -8819,9 +9199,12 @@ export interface paths {
          *
          *     Only the fields sent are applied. Omit `authorization_token` to leave the
          *     stored token alone, send an empty string to clear it, or send a value to
-         *     rotate it. A change to the URL, the token or the allow-list checks the
-         *     server again, as creating it does. `everyone_tools` is what every key of
-         *     the workspace may call; the server's grants override it per key or user.
+         *     rotate it. A new `url`, even a new path on the same host, must send
+         *     `authorization_token` too while a token is stored, or switch the server to
+         *     `per_user`, which clears it: otherwise it is a 400.
+         *     A change to the URL, the token or the allow-list checks the server again,
+         *     as creating it does. `everyone_tools` is what every key of the workspace
+         *     may call; the server's grants override it per key or user.
          */
         patch: operations["mcp-servers-update_workspace_mcp_server"];
         trace?: never;
@@ -9082,6 +9465,60 @@ export interface paths {
         get: operations["mcp-servers-get_my_workspace_mcp_server_tools"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/override": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Clear Workspace Mcp Server Override
+         * @description Take this workspace's own settings off its organization's server, so it inherits the server's. Idempotent.
+         *
+         *     Organization owners/admins or this workspace's owners/admins. The organization's limit for the workspace stays.
+         */
+        delete: operations["mcp-servers-clear_workspace_mcp_server_override"];
+        options?: never;
+        head?: never;
+        /**
+         * Set Workspace Mcp Server Override
+         * @description Change this workspace's own settings on its organization's server.
+         *
+         *     Organization owners/admins or this workspace's owners/admins. Sets only the fields sent; one left out
+         *     keeps what is stored, so two admins changing different settings do not undo each other. `enabled` is
+         *     the workspace's switch and is never null. `everyone_tools` and `attach_by_default` take null to follow
+         *     the server's own again. The organization's limit for the workspace stays, and caps what is set here.
+         */
+        patch: operations["mcp-servers-set_workspace_mcp_server_override"];
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Promote Workspace Mcp Server
+         * @description Make this workspace's server its organization's, for every workspace. Organization owners and admins only.
+         *
+         *     It keeps its id, its settings and every sign-in to it, and its grants stay this workspace's. Other workspaces'
+         *     servers at the same URL named in `fold_server_ids` are folded into it.
+         */
+        post: operations["mcp-servers-promote_workspace_mcp_server"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11300,6 +11737,8 @@ export interface components {
          * @description An address the bulk invite could not invite, and why.
          */
         BulkInvitationFailurePublic: {
+            /** Code */
+            code?: string | null;
             /** Detail */
             detail: string;
             /** Email */
@@ -13693,6 +14132,18 @@ export interface components {
             provider: string;
         };
         /**
+         * DroppedCandidateRecord
+         * @description One candidate a request's plan left out before dispatch, and why.
+         */
+        DroppedCandidateRecord: {
+            /** Detail */
+            detail: string;
+            /** Reason */
+            reason: string;
+            /** Selector */
+            selector: string;
+        };
+        /**
          * DroppedResponse
          * @description A candidate that was filtered out, and why.
          */
@@ -13806,6 +14257,62 @@ export interface components {
             prompt_tokens: number;
             /** Total Tokens */
             total_tokens: number;
+        };
+        /**
+         * EnclaveAttestationRecord
+         * @description The attestation of the Tinfoil enclave a private request was relayed to, as its row recorded it.
+         *
+         *     Otari verified it with Tinfoil's SDK, and checked that the TLS key the
+         *     enclave presented is the one it names, before sending the request.
+         */
+        EnclaveAttestationRecord: {
+            /**
+             * Config Repo
+             * @description The repository whose code the measurement was checked against.
+             */
+            config_repo: string;
+            /**
+             * Host
+             * @description The enclave's host.
+             */
+            host: string;
+            /**
+             * Hpke Public Key
+             * @description The key the enclave holds for clients to encrypt requests to.
+             */
+            hpke_public_key: string;
+            /**
+             * Measurement
+             * @description The enclave's measurement, which matched the code's.
+             */
+            measurement: string;
+            /**
+             * Measurement Type
+             * @description Tinfoil's predicate type for the hardware report, naming the platform (AMD SEV-SNP or Intel TDX).
+             */
+            measurement_type: string;
+            /**
+             * Release Digest
+             * @description The digest of the release Sigstore attests the code repository built, searchable on Sigstore.
+             */
+            release_digest: string;
+            /** Release Tag */
+            release_tag?: string | null;
+            /**
+             * Tls Public Key
+             * @description SHA-256 of the enclave's TLS public key, which the attestation binds and the connection presented.
+             */
+            tls_public_key: string;
+            /**
+             * Verified At
+             * @description When Otari verified the attestation (ISO 8601, UTC).
+             */
+            verified_at: string;
+            /**
+             * Verifier
+             * @description The software that verified it, and its version.
+             */
+            verifier: string;
         };
         /**
          * EndUserBudgetPublic
@@ -15013,6 +15520,8 @@ export interface components {
              * @default false
              */
             credential_unreadable: boolean;
+            /** Delisted */
+            delisted?: string[];
             /**
              * Discovery Unsupported
              * @default false
@@ -15030,6 +15539,8 @@ export interface components {
              * @enum {string}
              */
             source: "database" | "config";
+            /** Switched Off */
+            switched_off?: string[];
         };
         /**
          * HostedCatalogRefreshPublic
@@ -15110,6 +15621,25 @@ export interface components {
             digest?: string | null;
         };
         /**
+         * HostedDelistedRemovePublic
+         * @description The models a removal of delisted models stopped offering, by name.
+         */
+        HostedDelistedRemovePublic: {
+            /** Removed */
+            removed: string[];
+        };
+        /**
+         * HostedDelistedRemoveRequest
+         * @description Stop offering every model the provider no longer lists, narrowed to ``vendor`` when one is given.
+         * @example {
+         *       "vendor": "Mistral"
+         *     }
+         */
+        HostedDelistedRemoveRequest: {
+            /** Vendor */
+            vendor?: string | null;
+        };
+        /**
          * HostedModelCreateRequest
          * @description Offer a model on a hosted provider, optionally at a custom price.
          *
@@ -15151,7 +15681,10 @@ export interface components {
          *     ``enabled`` is the serving switch; a model offered without a discoverable
          *     price starts off. ``disabled_reason`` says why a model is off: ``unpriced``
          *     while it waits for a rate, ``operator`` when an operator switched it off,
-         *     ``unavailable`` when its provider refused to serve it. ``type`` is the
+         *     ``unavailable`` when its provider refused to serve it, ``delisted`` when
+         *     its provider's listing went without it for three refreshes in a row. ``delisted_since``
+         *     is when a refresh first found the provider's listing without the model,
+         *     and None while the provider lists it. ``type`` is the
          *     kind of model, from models.dev, and None when it does not know.
          *     ``vendor`` is who makes the model, ``Other`` when nothing names one.
          *     ``default_rates`` is what the default rung (models.dev, or the provider's
@@ -15172,8 +15705,10 @@ export interface components {
              */
             created_at: string;
             default_rates?: components["schemas"]["HostedModelRates"] | null;
+            /** Delisted Since */
+            delisted_since?: string | null;
             /** Disabled Reason */
-            disabled_reason?: ("unpriced" | "operator" | "unavailable") | null;
+            disabled_reason?: ("unpriced" | "operator" | "unavailable" | "delisted") | null;
             /** Enabled */
             enabled: boolean;
             /**
@@ -15279,6 +15814,11 @@ export interface components {
          * HostedModelsRefreshPublic
          * @description What a refresh did: the models newly offered, the seeded rates it moved, and the list's new size.
          *
+         *     ``delisted`` names the offered models the provider's listing did not
+         *     name, and ``switched_off`` those among them this refresh stopped serving,
+         *     as the third listing in a row without them. Both are empty where a missing model says nothing: a provider that
+         *     serves unlisted models, one that cannot list, and a failed or empty listing.
+         *
          *     Failure is a field rather than a status, for the reason
          *     ``HostedAvailableModelsPublic`` gives: the list is still standing, and the
          *     panel renders the reason beside it.
@@ -15288,6 +15828,8 @@ export interface components {
             added: string[];
             /** Count */
             count: number;
+            /** Delisted */
+            delisted?: string[];
             /**
              * Discovery Unsupported
              * @default false
@@ -15297,6 +15839,8 @@ export interface components {
             error?: string | null;
             /** Repriced */
             repriced: string[];
+            /** Switched Off */
+            switched_off?: string[];
         };
         /**
          * HostedPriceResetChangePublic
@@ -15810,11 +16354,17 @@ export interface components {
          * @description What a vendor-wide switch did: how many models it changed, and how many it left off.
          *
          *     ``skipped_unpriced`` counts those left off for want of a rate, ``skipped_unavailable``
-         *     those the provider refused to serve, which an operator switches on one at a time.
+         *     those the provider refused to serve and ``skipped_delisted`` those it no longer lists,
+         *     which an operator switches on one at a time.
          */
         HostedVendorModelsSwitchPublic: {
             /** Changed */
             changed: number;
+            /**
+             * Skipped Delisted
+             * @default 0
+             */
+            skipped_delisted: number;
             /**
              * Skipped Unavailable
              * @default 0
@@ -15854,13 +16404,15 @@ export interface components {
          *     vendor, including ones offered later, and keeps each model's own switch.
          *     The counts cover the whole provider, whatever the list was narrowed to:
          *     ``serving`` the models served, ``unpriced`` those held off for want of a
-         *     rate, ``unavailable`` those the provider refused to serve, and
-         *     ``custom_differs`` those an operator priced where the default rate now
-         *     says something else.
+         *     rate, ``unavailable`` those the provider refused to serve, ``delisted``
+         *     those the provider no longer lists, and ``custom_differs`` those an
+         *     operator priced where the default rate now says something else.
          */
         HostedVendorPublic: {
             /** Custom Differs */
             custom_differs: number;
+            /** Delisted */
+            delisted: number;
             /** Enabled */
             enabled: boolean;
             /** Serving */
@@ -16406,15 +16958,19 @@ export interface components {
         };
         /**
          * MailReadiness
-         * @description How far an email carrying a link back to this deployment gets.
+         * @description Whether this deployment is configured to put a link into somebody's inbox.
          *
          *     The members are exclusive and cover every deployment.
          *     ``none`` means no message is sent at all.
-         *     ``sends_only`` means a message is sent and no link the recipient can open reaches them.
-         *     ``delivers`` means the recipient's mailbox receives it.
+         *     ``delivers`` means a message is sent to the address it names, which is what the
+         *     configuration permits rather than what a mail server went on to do with it.
+         *     Whether a send succeeds is :meth:`Mailer.send`'s answer, once.
+         *
+         *     NOTE: An operator confirms a real end-to-end delivery through the mail test
+         *     surface. This value never stands for a send that has been tried.
          * @enum {string}
          */
-        MailReadiness: "none" | "sends_only" | "delivers";
+        MailReadiness: "none" | "delivers";
         /**
          * MailSettings
          * @description What this deployment can send, and what stands in the way if it cannot.
@@ -16447,12 +17003,12 @@ export interface components {
             public_base_url: string | null;
             /**
              * Ready
-             * @description Whether a message carrying a link back to this deployment can be sent, which is what every message the control plane sends needs. True for a transport that delivers to nobody. The 'mail' field on /api/v1/bootstrap tells those apart.
+             * @description Whether an email carrying a link back to this deployment reaches its recipient, which is what every message the control plane sends needs.
              */
             ready: boolean;
             /**
              * Transport
-             * @description The transport a send would use: 'smtp', 'console' (logged, not delivered), or 'none'.
+             * @description The transport a send would use: 'smtp' or 'none'.
              */
             transport: string;
         };
@@ -16751,6 +17307,13 @@ export interface components {
             /** Server Name */
             server_name: string;
             /**
+             * Server Scope
+             * @description Whose the server is: one workspace's own, or its organization's, which a member signs in to from a workspace that reaches it
+             * @default workspace
+             * @enum {string}
+             */
+            server_scope: "workspace" | "organization";
+            /**
              * Shared
              * @description The sign-in was a manager's for everyone: it is now the shared server's account
              * @default false
@@ -16758,9 +17321,9 @@ export interface components {
             shared: boolean;
             /**
              * Workspace Id
-             * Format: uuid
+             * @description The workspace the sign-in started from; null for an owner's sign-in to an organization's server
              */
-            workspace_id: string;
+            workspace_id: string | null;
         };
         /**
          * McpConnectionPublic
@@ -16800,7 +17363,7 @@ export interface components {
         McpConnectionStart: {
             /**
              * Return To
-             * @description A dashboard path to land on once signed in, such as /tools/mcp-servers. Anything that is not a path inside the dashboard is refused
+             * @description A dashboard path to land on once signed in, such as /mcp-servers. Anything that is not a path inside the dashboard is refused
              */
             return_to?: string | null;
         };
@@ -16959,6 +17522,99 @@ export interface components {
             data: components["schemas"]["McpServerConnectionPublic"][];
         };
         /**
+         * McpServerFoldCandidate
+         * @description A workspace's own copy of a server, and what folding it into the organization's would do.
+         */
+        McpServerFoldCandidate: {
+            credential_mode: components["schemas"]["McpCredentialMode"];
+            /**
+             * Enabled
+             * @description Whether it is on. An organization server that is off cannot take the place of one that is on
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Keep Sign In
+             * @description Of those, how many keep their sign-in on the organization's server
+             */
+            keep_sign_in: number;
+            /** Name */
+            name: string;
+            /**
+             * Replaces Shared Credential
+             * @description It holds a token or a shared account, which the organization server's credential replaces
+             */
+            replaces_shared_credential: boolean;
+            /**
+             * Same Credential
+             * @description It signs in the way the organization's server does and holds no token or shared account of its own, so folding it changes no account its calls use. A fold step ticks these by default, unless someone would have to sign in again or go on through another sign-in
+             */
+            same_credential: boolean;
+            /**
+             * Server Id
+             * Format: uuid
+             */
+            server_id: string;
+            /**
+             * Sign In Again
+             * @description Of those, how many must sign in again
+             */
+            sign_in_again: number;
+            /**
+             * Signed In
+             * @description People signed in to it with their own account
+             */
+            signed_in: number;
+            /**
+             * Switch Account
+             * @description Of those, how many already hold a sign-in on the organization's server and go on through it, which may be another account upstream than the one they used here
+             * @default 0
+             */
+            switch_account: number;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+            /** Workspace Name */
+            workspace_name: string;
+        };
+        /**
+         * McpServerFoldCandidates
+         * @description The workspaces' own servers an organization's server could take the place of, and what that would do.
+         */
+        McpServerFoldCandidates: {
+            /** Data */
+            data: components["schemas"]["McpServerFoldCandidate"][];
+        };
+        /**
+         * McpServerFoldLookup
+         * @description Which workspaces' copies to list: those of a new server at ``url``, or of the server ``server_id`` names.
+         */
+        McpServerFoldLookup: {
+            /**
+             * @description How the new server signs in, when no server_id is given
+             * @default shared
+             */
+            credential_mode: components["schemas"]["McpCredentialMode"];
+            /**
+             * Server Id
+             * @description The server about to be made the organization's, whose own URL is matched, if any
+             */
+            server_id?: string | null;
+            /**
+             * Url
+             * @description The URL of the server to add; not sent with server_id
+             */
+            url?: string | null;
+            /**
+             * With Token
+             * @description The new server is added with a token of its own, when no server_id is given
+             * @default false
+             */
+            with_token: boolean;
+        };
+        /**
          * McpServerLeftOut
          * @description A server the key's access list grants and that is still not listed, and why.
          */
@@ -16981,6 +17637,17 @@ export interface components {
              * @constant
              */
             reason: "key_has_no_user";
+        };
+        /**
+         * McpServerPromote
+         * @description Making a workspace's own server its organization's.
+         */
+        McpServerPromote: {
+            /**
+             * Fold Server Ids
+             * @description Other workspaces' own servers at the same URL to fold into it, as for a new organization server
+             */
+            fold_server_ids?: string[];
         };
         /**
          * McpServerRequestCreate
@@ -17196,6 +17863,37 @@ export interface components {
              * @description With sign_in_required: a link that starts this key's user's own sign-in to the server, working for 30 minutes
              */
             sign_in_url?: string | null;
+        };
+        /**
+         * McpServerWorkspaceSettings
+         * @description One workspace's settings on its organization's server, and whether the workspace reaches it.
+         */
+        McpServerWorkspaceSettings: {
+            /**
+             * Attach By Default
+             * @description Whether the workspace attaches it; null takes the server's own
+             */
+            attach_by_default: boolean | null;
+            /**
+             * Enabled
+             * @description The workspace's own switch
+             */
+            enabled: boolean;
+            /**
+             * Everyone Tools
+             * @description What every key of the workspace may call; null takes the server's own
+             */
+            everyone_tools: string[] | null;
+            /**
+             * Organization Tools
+             * @description The organization's limit for the workspace, which caps every rule set here; null sets none
+             */
+            organization_tools: string[] | null;
+            /**
+             * Reached
+             * @description The workspace's requests reach the server: neither the organization nor the workspace turned it off here, and the server itself is on
+             */
+            reached: boolean;
         };
         /**
          * McpServersResponse
@@ -17711,6 +18409,7 @@ export interface components {
              * @default none
              */
             pricing_source: string;
+            reasoning?: components["schemas"]["ModelReasoning"] | null;
             /** Release Date */
             release_date?: string | null;
             /** Supported Parameters */
@@ -17743,6 +18442,18 @@ export interface components {
              * @enum {string}
              */
             unit: "token" | "request" | "image" | "character" | "megapixel" | "second" | "minute" | "web_search";
+        };
+        /**
+         * ModelReasoning
+         * @description How a model's reasoning can be set, in OpenRouter's ``reasoning`` shape; a field models.dev omits is unset.
+         */
+        ModelReasoning: {
+            /** Default Effort */
+            default_effort?: string | null;
+            /** Default Enabled */
+            default_enabled?: boolean | null;
+            /** Supported Efforts */
+            supported_efforts?: string[] | null;
         };
         /**
          * ModerationRequest
@@ -19029,6 +19740,11 @@ export interface components {
          *     Changing ``guardrail_name`` without sending ``create_kwargs`` re-splits the
          *     stored arguments under the new class, because the plain/secret split is the
          *     old class's answer and would otherwise go stale.
+         *
+         *     A stored credential is kept through ``***`` only while ``guardrail_name``
+         *     and every argument that is not a credential, but a top-level number or
+         *     switch, stay as they were: an edit that changes any of them and sends
+         *     ``***`` is refused, so the credentials are typed again.
          * @example {
          *       "create_kwargs": {
          *         "api_key": "***",
@@ -19163,7 +19879,9 @@ export interface components {
          *     explicit ``null`` also leaves them alone, matching
          *     `WorkspaceMcpServerUpdate`: a client that serializes its whole form back,
          *     with an empty credential box it never filled in, must not destroy a
-         *     credential it was never shown.
+         *     credential it was never shown. An edit that sends the checks somewhere else
+         *     is the exception: the credential and any secret ``validate_kwargs`` were
+         *     entered for where they went, so the edit must send them again or clear them.
          *
          *     ``workspace_ids`` replaces the scope whole when sent; ``[]`` clears it.
          *
@@ -19222,6 +19940,60 @@ export interface components {
             count: number;
             /** Data */
             data: components["schemas"]["OrganizationGuardrailPublic"][];
+        };
+        /**
+         * OrganizationMcpServerLimit
+         * @description The organization's limit on one workspace's callers of one of its servers.
+         */
+        OrganizationMcpServerLimit: {
+            /**
+             * Tools
+             * @description Tool patterns ('*', a name, 'prefix*', '@read') the workspace's callers may reach at most; [] turns the server off for the workspace, and its admins cannot turn it back on
+             */
+            tools: string[];
+        };
+        /**
+         * OrganizationMcpServerWorkspace
+         * @description One workspace of the organization, as one of its servers reaches it.
+         */
+        OrganizationMcpServerWorkspace: {
+            /** Name */
+            name: string;
+            /**
+             * Narrowed
+             * @description The workspace's admins changed something of their own: turned the server off, or set its default access or whether it is attached
+             */
+            narrowed: boolean;
+            /**
+             * Organization Tools
+             * @description The organization's limit for the workspace; null sets none, [] turns the server off there
+             */
+            organization_tools: string[] | null;
+            /**
+             * Reached
+             * @description The workspace's requests reach the server: neither the organization nor the workspace turned it off there, and the server itself is on
+             */
+            reached: boolean;
+            /**
+             * Workspace Enabled
+             * @description The workspace's own switch, which its admins set
+             */
+            workspace_enabled: boolean;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+        };
+        /**
+         * OrganizationMcpServerWorkspaces
+         * @description Every workspace of the organization, as one of its servers reaches each, by name.
+         */
+        OrganizationMcpServerWorkspaces: {
+            /** Count */
+            count: number;
+            /** Data */
+            data: components["schemas"]["OrganizationMcpServerWorkspace"][];
         };
         /**
          * OrganizationMembershipContextPublic
@@ -19469,6 +20241,8 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /** Private Inference Enabled */
+            private_inference_enabled?: boolean | null;
             /** Slug */
             slug: string;
             /** Updated At */
@@ -20512,6 +21286,17 @@ export interface components {
             output_price_per_million?: number | null;
         };
         /**
+         * PrivateInferenceUpdateRequest
+         * @description Whether the organization's members may use private inference.
+         *
+         *     ``null`` returns to the default, which allows it unless the organization
+         *     mandates guardrails: those cannot run on a request Otari cannot read.
+         */
+        PrivateInferenceUpdateRequest: {
+            /** Enabled */
+            enabled: boolean | null;
+        };
+        /**
          * ProviderCapabilitiesSchema
          * @description Curated capability flags for a provider.
          */
@@ -21542,6 +22327,25 @@ export interface components {
             master_key: string;
         };
         /**
+         * RoutingPlanRecord
+         * @description Why a request's plan looked the way it did, as its row recorded it.
+         *
+         *     Written only when there is something to say, so a routed request whose plan
+         *     dropped nothing and whose router did not decline carries null instead.
+         */
+        RoutingPlanRecord: {
+            /**
+             * Declined
+             * @description The router's own reason for not choosing, when it was asked and declined.
+             */
+            declined?: string | null;
+            /**
+             * Dropped
+             * @description The candidates that never became attempts, each with the reason it was left out.
+             */
+            dropped?: components["schemas"]["DroppedCandidateRecord"][];
+        };
+        /**
          * SandboxCredentialPublic
          * @description Where the key a hosted sandbox provider leases with comes from. Never the key itself.
          */
@@ -21580,7 +22384,7 @@ export interface components {
          *     Values are read without regard to case or surrounding whitespace.
          * @enum {string}
          */
-        SandboxProvider: "protocol" | "e2b";
+        SandboxProvider: "protocol" | "e2b" | "boxd";
         /**
          * SavingsAmounts
          * @description What a group of subagent decisions comes to, in USD.
@@ -21988,7 +22792,7 @@ export interface components {
             include_raw: boolean;
             /**
              * Max Results
-             * @description Maximum number of results to return; 10 when unset. Lowered to the workspace's ceiling when it sets one, and to the provider's own maximum.
+             * @description Maximum number of results to return; when unset, the max_results of the tool or of the organization key serving the call, else an Exa tool's numResults, else 10. Lowered to that max_results and to the workspace's ceiling when either is set, and to the provider's own maximum.
              */
             max_results?: number | null;
             /**
@@ -23208,7 +24012,7 @@ export interface components {
             fields: components["schemas"]["ToolSettingField"][];
             /** @description The key a hosted sandbox_provider leases with. Null for the protocol provider, which takes none, and for a reader who does not operate the deployment. */
             sandbox_credential?: components["schemas"]["SandboxCredentialPublic"] | null;
-            /** @description What runs generated code: 'protocol' (a sandbox at sandbox_url) or 'e2b'. Set at startup, not editable here. Null for a reader who does not operate the deployment. */
+            /** @description What runs generated code: 'protocol' (a sandbox at sandbox_url), 'e2b' or 'boxd'. Set at startup, not editable here. Null for a reader who does not operate the deployment. */
             sandbox_provider?: components["schemas"]["SandboxProvider"] | null;
         };
         /**
@@ -24020,6 +24824,7 @@ export interface components {
              * @default false
              */
             deployment_paid: boolean;
+            enclave_attestation?: components["schemas"]["EnclaveAttestationRecord"] | null;
             /** Endpoint */
             endpoint: string;
             /** Error Message */
@@ -24050,6 +24855,7 @@ export interface components {
             request_group_id?: string | null;
             /** Requested Model */
             requested_model?: string | null;
+            routing_plan?: components["schemas"]["RoutingPlanRecord"] | null;
             /** Selection Reason */
             selection_reason?: string | null;
             /** Source */
@@ -24977,10 +25783,10 @@ export interface components {
             allowed: boolean;
             /**
              * Decided By
-             * @description The key's own grant, its owner's, the server's everyone_tools, or the server itself (disabled, or its allowed_tools leaves the tool out)
+             * @description The key's own grant, its owner's, the server's everyone_tools, the server itself (disabled, or its allowed_tools leaves the tool out), or on an organization's server the organization's limit for the workspace
              * @enum {string}
              */
-            decided_by: "key" | "user" | "everyone" | "server";
+            decided_by: "key" | "user" | "everyone" | "server" | "organization";
             /**
              * Grant Id
              * @description The deciding grant, when a grant decided
@@ -24997,9 +25803,9 @@ export interface components {
          * @description Connection details to check without storing them, for a form to test before it saves.
          *
          *     ``server_id`` names a stored server whose credential stands in when
-         *     ``authorization_token`` is omitted, so an edit form can test a new path with
-         *     a token it was never shown. The credential is only sent to that server's own
-         *     origin. ``""`` checks with no token at all.
+         *     ``authorization_token`` is omitted, so an edit form can test the server's
+         *     own URL with a token it was never shown. The credential is only sent to
+         *     that URL, not to a new path on the same host. ``""`` checks with no token at all.
          */
         WorkspaceMcpServerCheckRequest: {
             /**
@@ -25014,7 +25820,7 @@ export interface components {
             authorization_token?: string | null;
             /**
              * Server Id
-             * @description A stored server whose credential to use, when `url` is on that server's origin
+             * @description A stored server whose credential to use, when `url` is that server's own URL
              */
             server_id?: string | null;
             /**
@@ -25064,6 +25870,11 @@ export interface components {
              * @description What every key of the workspace may call on this server: tool names, '*' for every tool, or 'prefix*', or '@read' for read_tools; [] denies everyone. A grant for a key or its owner overrides it
              */
             everyone_tools?: string[];
+            /**
+             * Fold Server Ids
+             * @description On an organization's server: workspaces' own servers at the same URL to fold into it. Each one's rules become its workspace's settings on the new server, its id keeps working there, and it is deleted. A personal sign-in is kept where the new server is personal at its very URL and can renew it: the sign-in holds a refresh token and was made through the new server's client. The rest end
+             */
+            fold_server_ids?: string[];
             /**
              * Name
              * @description Label for the server, unique within the workspace
@@ -25181,6 +25992,8 @@ export interface components {
              * @description The HTTP status the server refused with, if any
              */
             http_status?: number | null;
+            /** @description The most recent contact that got no answer, however long ago; null if none is known */
+            last_failure?: components["schemas"]["WorkspaceMcpServerLastFailure"] | null;
             /**
              * Missing Allowed Tools
              * @description Allow-listed names the server did not offer
@@ -25193,9 +26006,10 @@ export interface components {
             read_only_hinted_tools?: string[];
             /**
              * Status
+             * @description failing: the last contact got no answer. degraded: the last contact got one, but another failed within the last 60 minutes. healthy: neither
              * @enum {string}
              */
-            status: "healthy" | "failing";
+            status: "healthy" | "degraded" | "failing";
             /**
              * Tool Count
              * @description Live tools the allow-list admits; null when the check failed, or when the server answered a request that did not list its tools and no listing is on record
@@ -25236,6 +26050,11 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * Organization Tools
+             * @description On an organization's server, its limit for this workspace, which caps every rule; null sets none
+             */
+            organization_tools?: string[] | null;
+            /**
              * Read Tools
              * @description The server's tools labeled read, which '@read' in tools stands for
              */
@@ -25250,6 +26069,20 @@ export interface components {
              * @description The deciding rule's tool patterns; [] means the key cannot reach the server
              */
             tools: string[];
+        };
+        /**
+         * WorkspaceMcpServerLastFailure
+         * @description The most recent time the gateway could not get an answer from the server, and why.
+         */
+        WorkspaceMcpServerLastFailure: {
+            error: components["schemas"]["CheckFailure"];
+            /** Failed At */
+            failed_at: string;
+            /**
+             * Http Status
+             * @description The HTTP status the server refused with, if any
+             */
+            http_status?: number | null;
         };
         /**
          * WorkspaceMcpServerLogoPublic
@@ -25381,6 +26214,8 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** @description On an organization's server read through a workspace: that workspace's own settings on it, and the organization's limit there. The fields above are the organization's definition */
+            in_workspace?: components["schemas"]["McpServerWorkspaceSettings"] | null;
             /** Name */
             name: string;
             /**
@@ -25406,6 +26241,12 @@ export interface components {
              * @description True while no manager has edited read_tools, so they are the readOnlyHint of the server's first listing
              */
             read_tools_from_server: boolean;
+            /**
+             * Scope
+             * @description Who owns the server: one workspace, or its organization
+             * @enum {string}
+             */
+            scope: "workspace" | "organization";
             /** @description On a shared server: the account a manager signed in to for everyone, which every call carries in place of a token; null when it has none */
             shared_account?: components["schemas"]["McpSharedAccountPublic"] | null;
             /** Updated At */
@@ -25414,9 +26255,30 @@ export interface components {
             url: string;
             /**
              * Workspace Id
-             * Format: uuid
+             * @description The workspace that owns the server; null for an organization's
              */
-            workspace_id: string;
+            workspace_id: string | null;
+        };
+        /**
+         * WorkspaceMcpServerSettingsUpdate
+         * @description A change to a workspace's own settings on its organization's server. A field left out keeps what is stored.
+         */
+        WorkspaceMcpServerSettingsUpdate: {
+            /**
+             * Attach By Default
+             * @description Whether every request of the workspace gets the server; null takes the server's
+             */
+            attach_by_default?: boolean | null;
+            /**
+             * Enabled
+             * @description The workspace's own switch: false turns the server off for this workspace
+             */
+            enabled?: boolean;
+            /**
+             * Everyone Tools
+             * @description Tool patterns every key of the workspace may call; [] denies everyone; null takes the server's
+             */
+            everyone_tools?: string[] | null;
         };
         /**
          * WorkspaceMcpServerUpdate
@@ -25427,7 +26289,9 @@ export interface components {
          *     ``""`` to clear it, send a value to rotate it. An explicit ``null`` also
          *     leaves it alone, matching the platform: a client that serializes its whole
          *     form back, with an empty token box it never filled in, must not destroy a
-         *     token it was never shown. ``oauth_client_secret`` follows the same three
+         *     token it was never shown. A new ``url`` is the exception: the stored token
+         *     was entered for the old one, so the edit must send a token or ``""`` while
+         *     one is stored. ``oauth_client_secret`` follows the same three
          *     states, and so does ``oauth_client_id``, where ``""`` goes back to letting
          *     Otari register itself.
          *
@@ -25808,7 +26672,7 @@ export interface components {
             fetch_executor?: components["schemas"]["CodeExecutor"] | null;
             /**
              * Max Results
-             * @description Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the provider's own maximum is the only limit.
+             * @description Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the max_results of the tool or the organization key is the limit, or else the provider's own maximum.
              */
             max_results?: number | null;
             /**
@@ -28784,7 +29648,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIFileObject"] | components["schemas"]["AnthropicFileMetadata"];
                 };
             };
-            /** @description The upload exceeds the configured maximum size. */
+            /** @description The upload exceeds the configured maximum size, or would take its workspace past the number of files or bytes the deployment allows. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -29530,6 +30394,8 @@ export interface operations {
                 enabled?: boolean | null;
                 /** @description Only models made by this vendor, `Other` for those nothing names one for */
                 vendor?: string | null;
+                /** @description Only models the provider no longer lists (`true`) or only models it still lists (`false`) */
+                delisted?: boolean | null;
             };
             header?: never;
             path: {
@@ -29612,6 +30478,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostedModelsRefreshPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "hosted-providers-remove_delisted_hosted_models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostedDelistedRemoveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedDelistedRemovePublic"];
                 };
             };
             /** @description Validation Error */
@@ -33154,6 +34055,554 @@ export interface operations {
             };
         };
     };
+    "mcp-servers-list_organization_mcp_servers": {
+        parameters: {
+            query?: {
+                /** @description Number of records to skip */
+                skip?: number;
+                /** @description Maximum number of records to return */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMcpServersPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-create_organization_mcp_server": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceMcpServerCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMcpServerPublic"];
+                };
+            };
+            /** @description Another server of the organization, its own or a workspace's, already has this name. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationRefusal"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-check_organization_mcp_server_connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceMcpServerCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMcpServerHealth"];
+                };
+            };
+            /** @description The URL failed the SSRF or TLS check */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-list_organization_mcp_server_copies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpServerFoldLookup"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerFoldCandidates"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-get_organization_mcp_server": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMcpServerPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-delete_organization_mcp_server": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-update_organization_mcp_server": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceMcpServerUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMcpServerPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-check_organization_mcp_server": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMcpServerPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Every check slot on this gateway was busy; nothing was recorded. Try again shortly. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "mcp-servers-start_organization_mcp_server_check_sign_in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpConnectionStart"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpConnectionStarted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-list_organization_mcp_server_connections": {
+        parameters: {
+            query?: {
+                /** @description Number of records to skip */
+                skip?: number;
+                /** @description Maximum number of records to return */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerConnectionsPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-remove_organization_mcp_server_connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-start_organization_mcp_server_shared_sign_in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpConnectionStart"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpConnectionStarted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-end_organization_mcp_server_shared_account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMcpServerPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-list_organization_mcp_server_workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationMcpServerWorkspaces"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-set_organization_mcp_server_workspace_limit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationMcpServerLimit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationMcpServerWorkspace"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-clear_organization_mcp_server_workspace_limit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationMcpServerWorkspace"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "organizations-invite_active_organization_member": {
         parameters: {
             query?: never;
@@ -33776,6 +35225,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "organizations-set_private_inference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrivateInferenceUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationMembershipContextPublic"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -36305,7 +37787,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIFileObject"];
                 };
             };
-            /** @description The upload exceeds the configured maximum size. */
+            /** @description The upload exceeds the configured maximum size, or would take its workspace past the number of files or bytes the deployment allows. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -38318,6 +39800,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DecisionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "tinfoil-tinfoil_attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    "tinfoil-tinfoil_enclave_attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    "tinfoil-tinfoil_relay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -40594,7 +42147,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspaceMcpServerHealth"];
                 };
             };
-            /** @description The URL failed the SSRF or TLS check, or is on another origin than the stored server whose credential was asked for; nothing was sent to it. */
+            /** @description The URL failed the SSRF or TLS check, or is not the URL of the stored server whose credential was asked for; nothing was sent to it. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -41205,6 +42758,124 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkspaceMcpServerMyTools"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-clear_workspace_mcp_server_override": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMcpServerPublic"];
+                };
+            };
+            /** @description No organization server by that id reaches the workspace. A workspace's own server is a 404 here too: it is changed with `PATCH /{server_id}`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-set_workspace_mcp_server_override": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceMcpServerSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMcpServerPublic"];
+                };
+            };
+            /** @description No organization server by that id reaches the workspace. A workspace's own server is a 404 here too: it is changed with `PATCH /{server_id}`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "mcp-servers-promote_workspace_mcp_server": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpServerPromote"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMcpServerPublic"];
                 };
             };
             /** @description Validation Error */

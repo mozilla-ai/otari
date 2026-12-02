@@ -96,7 +96,7 @@ from gateway.api.routes._attempts import (
 )
 from gateway.api.routes._guardrail_answers import finish_result, guarded_stream
 from gateway.api.routes._guardrail_targets import RequestTarget
-from gateway.api.routes._guardrails import RequestGuardrails
+from gateway.api.routes._guardrails import RequestGuardrails, deployment_guardrails_url
 from gateway.api.routes._helpers import (
     GUARDRAILS_RESULT_HEADER,
     country_gate_for,
@@ -110,7 +110,6 @@ from gateway.api.routes._idempotency import (
     IdempotentReplay,
 )
 from gateway.api.routes._tools import (
-    _build_web_retrieval_backend,
     _resolve_sandbox_purpose_hint,
     _resolve_web_search_purpose_hint,
 )
@@ -128,7 +127,6 @@ from gateway.core.config import (
     GatewayConfig,
 )
 from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
-from gateway.core.env import otari_env
 from gateway.core.error_codes import (
     BUDGET_EXCEEDED,
     COUNTRY_NOT_SUPPORTED,
@@ -230,7 +228,7 @@ from gateway.rate_limit import (
     rate_limit_headers,
 )
 from gateway.schemas.inference import SettledCost
-from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE
+from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE, DroppedCandidateRecord, RoutingPlanRecord
 from gateway.services.api_keys import names_end_user, resolve_user_id
 from gateway.services.budgets import (
     ZERO,
@@ -258,6 +256,12 @@ from gateway.services.code_execution import (
     names_provider_container,
 )
 from gateway.services.files import SandboxFileBridge
+from gateway.services.guardrail_catalog import (
+    held_arguments,
+    reaches_service,
+    refused_arguments,
+    tenant_arguments,
+)
 from gateway.services.guardrails import InProcessGuardrail
 from gateway.services.inference import (
     BlockedCaller,
@@ -450,11 +454,6 @@ from gateway.services.traces import (
     resolve_session,
 )
 from gateway.services.upstream_redaction import stored_error_message
-from gateway.services.web_retrieval_backend import (
-    WebRetrievalBackend,
-    WebRetrievalCounter,
-    WebSearchNotReachableError,
-)
 from gateway.services.web_retrieval_policy import DomainPolicy
 from gateway.services.workspace_scope import (
     organization_for_workspace_id,
@@ -545,10 +544,6 @@ SANDBOX_UNREACHABLE_DETAIL = (
     "Tools settings, or OTARI_SANDBOX_URL, and that the container is running."
 )
 SANDBOX_UNAVAILABLE_DETAIL = "code_execution sandbox temporarily unavailable. Retry later."
-WEB_SEARCH_UNREACHABLE_DETAIL = (
-    "web_search backend unreachable. Check the deployment's web search settings, and that the search "
-    "provider is reachable."
-)
 
 
 def _model_as_named(provider: Any, model: str, display_model: str | None) -> str:
@@ -1935,6 +1930,8 @@ class RoutingAttribution:
     attempt_count: int
     request_group_id: str
     absorbed: bool = False
+    routing_plan: dict[str, Any] | None = None
+    """Why the plan looked the way it did, as stored on the row; see :func:`_routing_plan_record`."""
 
 
 def _row_status(*, error: str | None, attribution: RoutingAttribution | None, incomplete: bool = False) -> str:
@@ -2725,6 +2722,7 @@ async def resolve_request_context(
             settings=config.automatic_routing,
             costs=costs,
             scope=f"{workspace_id}:{user_id}:{api_key_id}:{adapter.endpoint}",
+            organization=str(organization_id or workspace_id),
             anchor=signal.conversation_id or "",
             region=preferred_region(config.automatic_routing, raw_request.headers),
             mode=f"{adapter.endpoint}:{'stream' if streaming else 'completion'}",
@@ -3456,9 +3454,7 @@ class ToolContext:
         self.use_budget: ToolUseBudget | None = shared.use_budget
         # Holds each tool-loop round after the first on the request's budgets.
         self.round_gate: ReservationRoundGate | None = shared.round_gate
-        # On the old backend, Search and Fetch share a fixed attempted-call cap across routing attempts.
-        self.web_retrieval_counter: WebRetrievalCounter = shared.web_retrieval_counter
-        # On the libraries, they share the deployment's ``web_search_max_calls`` across routing attempts.
+        # Search and Fetch share the deployment's ``web_search_max_calls`` across routing attempts.
         self.web_call_cap: WebToolCallCap = shared.web_call_cap
         # Each candidate's tools by its provider and model, where the request's candidates are not all dispatched alike.
         self.candidate_variants: dict[tuple[str | None, str | None], CandidateVariant] = {}
@@ -3612,15 +3608,13 @@ class ToolContext:
             or self.use_web_fetch
         )
 
-    def build_web_backends(self) -> Sequence[WebSearchBackend | WebFetchBackend | WebRetrievalBackend]:
-        """Build the request's web tool backends: on the libraries, else the old backend for a search.
+    def build_web_backends(self) -> Sequence[WebSearchBackend | WebFetchBackend]:
+        """Build the request's web tool backends.
 
         The search and fetch backends are members of the request's pool, sharing
         its call allowance. A request that declared only the fetch tool gets the
         fetch backend alone, on the instance its admission resolved.
         """
-        if self.web.on_old_backend:
-            return [self.build_web_retrieval_backend()]
         search_tool_entry = self.web_search_tool_entry or {}
         return build_web_search_backends(
             self.config,
@@ -3635,22 +3629,6 @@ class ToolContext:
             trace=self.trace,
         )
 
-    def build_web_retrieval_backend(self) -> WebRetrievalBackend:
-        """Build the request's shared Search and Fetch backend."""
-        return _build_web_retrieval_backend(
-            base_url=self.web.search_url,
-            search_tool_entry=self.web_search_tool_entry,
-            fetch_tool_entry=self.web_fetch_tool_entry,
-            fetch_policy=self.web_fetch_policy,
-            counter=self.web_retrieval_counter,
-            credential=self.web.search_credential,
-            config=self.config,
-            tally=self.tally,
-            trace=self.trace,
-            web_provider_client=self.web_provider_client,
-            fetch=self.web.fetch,
-        )
-
 
 @dataclass
 class SharedToolUse:
@@ -3659,7 +3637,6 @@ class SharedToolUse:
     tally: ToolUsageTally = field(default_factory=ToolUsageTally)
     use_budget: ToolUseBudget | None = None
     round_gate: ReservationRoundGate | None = None
-    web_retrieval_counter: WebRetrievalCounter = field(default_factory=WebRetrievalCounter)
     # Sized by the deployment's ``web_search_max_calls`` when the request is admitted.
     web_call_cap: WebToolCallCap = field(kw_only=True)
 
@@ -3764,6 +3741,8 @@ def merge_guardrail_layers(
     ctx: RequestContext,
     requested: list[GuardrailConfig] | None,
     organization: Sequence[ResolvedOrganizationGuardrail],
+    *,
+    policy: Sequence[GuardrailConfig] | None = None,
 ) -> EffectiveGuardrails:
     """The effective guardrails for this request, and the credentials they need.
 
@@ -3792,7 +3771,8 @@ def merge_guardrail_layers(
     as "no guardrails ran", and it is what keeps a deployment that configures
     nothing behaving exactly as it did.
     """
-    policy = ctx.plan.guardrails if ctx.plan is not None else []
+    if policy is None:
+        policy = ctx.plan.guardrails if ctx.plan is not None else []
     if not organization and not policy:
         return EffectiveGuardrails(requested, _caller_credentials(requested, frozenset()), frozenset(), {})
 
@@ -3852,6 +3832,72 @@ def _in_process_guardrails(ctx: RequestContext, effective: EffectiveGuardrails) 
         profile: guardrail_handle(organization_id, definition_id)
         for profile, definition_id in effective.in_process.items()
     }
+
+
+# Profiles and arguments already reported as dropped, so a mandate stored before the rule is
+# logged once per worker rather than on every request it runs on. Bounded, since tenants name them.
+_DROPPED_ARGUMENTS_REPORTED: set[tuple[str, tuple[str, ...]]] = set()
+_DROPPED_ARGUMENTS_REPORT_LIMIT = 1024
+
+
+async def _held_to_the_catalog(service: str, guardrail: GuardrailConfig) -> GuardrailConfig:
+    """A stored entry with what it sends the operator's service held to `held_arguments`."""
+    if not reaches_service(guardrail.url, service) or not guardrail.validate_kwargs:
+        return guardrail
+    kept = held_arguments(guardrail.validate_kwargs, await tenant_arguments(service, guardrail.profile))
+    if kept == guardrail.validate_kwargs:
+        return guardrail
+    dropped = (guardrail.profile, tuple(sorted(set(guardrail.validate_kwargs) - set(kept))))
+    if (
+        dropped not in _DROPPED_ARGUMENTS_REPORTED
+        and len(_DROPPED_ARGUMENTS_REPORTED) < _DROPPED_ARGUMENTS_REPORT_LIMIT
+    ):
+        _DROPPED_ARGUMENTS_REPORTED.add(dropped)
+        logger.warning("Guardrail %s keeps arguments its service's catalog does not admit; dropped %s", *dropped)
+    return guardrail.model_copy(update={"validate_kwargs": kept})
+
+
+async def _hold_tenant_arguments_to_the_catalog(
+    adapter: FormatAdapter[Any, Any],
+    ctx: RequestContext,
+    requested: list[GuardrailConfig] | None,
+    organization: list[ResolvedOrganizationGuardrail],
+) -> tuple[list[GuardrailConfig] | None, list[ResolvedOrganizationGuardrail], list[GuardrailConfig]]:
+    """Every layer's guardrails, with what they send the operator's service held to its catalog.
+
+    An entry with no ``url`` of its own, or one naming that service (`reaches_service`), goes to the
+    deployment's guardrails service, which answers with the operator's provider keys and may let an
+    argument choose where they go (an ``api_base``), so it is sent only what `tenant_arguments`
+    admits for the profile. A caller's
+    entry asking for more is refused; the caller's entry for a profile another layer mandates is
+    replaced whole, so it is not checked. An organization's mandate and a routing policy's entry
+    are stored configuration, which an organization writes too, so they keep what
+    `held_arguments` holds and the check still runs. Returned in the three layers'
+    order: the caller's, the organization's, the routing policy's.
+    """
+    policy = list(ctx.plan.guardrails) if ctx.plan is not None else []
+    service = deployment_guardrails_url(ctx.config)
+    if service is None:
+        return requested, organization, policy
+    mandated = {guardrail.profile for guardrail in policy} | {entry.config.profile for entry in organization}
+    for guardrail in requested or []:
+        if reaches_service(guardrail.url, service) and guardrail.validate_kwargs and guardrail.profile not in mandated:
+            refused = refused_arguments(guardrail.validate_kwargs, await tenant_arguments(service, guardrail.profile))
+            if refused:
+                raise adapter.error(
+                    400,
+                    f"Guardrail '{guardrail.profile}' goes to this deployment's guardrails service, which takes "
+                    "only the validate_kwargs its catalog declares for the profile, and never model_id or "
+                    f"system_prompt: {', '.join(refused)} cannot be sent. Name a url of your own to send "
+                    "anything else.",
+                    ErrorKind.INVALID_REQUEST,
+                )
+    held: list[ResolvedOrganizationGuardrail] = []
+    for entry in organization:
+        if entry.definition_id is None:
+            entry = replace(entry, config=await _held_to_the_catalog(service, entry.config))
+        held.append(entry)
+    return requested, held, [await _held_to_the_catalog(service, guardrail) for guardrail in policy]
 
 
 async def _resolve_organization_guardrails(
@@ -4442,7 +4488,10 @@ async def _admit_guardrails(
     answer goes on checking the results of the tools the gateway runs.
     """
     # Merged here rather than in each route, so no completion endpoint can skip a mandate.
-    effective = merge_guardrail_layers(ctx, declared.guardrails, await _resolve_organization_guardrails(adapter, ctx))
+    requested, organization, policy = await _hold_tenant_arguments_to_the_catalog(
+        adapter, ctx, declared.guardrails, await _resolve_organization_guardrails(adapter, ctx)
+    )
+    effective = merge_guardrail_layers(ctx, requested, organization, policy=policy)
     guardrails = RequestGuardrails(
         effective.configs,
         response=response,
@@ -4578,7 +4627,6 @@ async def _admit_web_access(
 
     ``requested`` is what the policy is read for, where this is the first to read it.
     """
-    search_url: str | None = ctx.config.web_search_url or otari_env("WEB_SEARCH_URL") or None
     if not web.declared_any:
         return NO_WEB_TOOLS
     try:
@@ -4595,7 +4643,7 @@ async def _admit_web_access(
         WebToolDeclarationError,
     ) as exc:
         raise domain_error(adapter, exc) from exc
-    return replace(admitted, search_url=search_url)
+    return admitted
 
 
 def _caller_workspace_id(api_key: APIKey | None, session_principal: SessionPrincipal | None) -> uuid.UUID | None:
@@ -5009,6 +5057,7 @@ async def record_usage(
         attempt_position=attribution.position if attribution else None,
         attempt_count=attribution.attempt_count if attribution else None,
         request_group_id=attribution.request_group_id if attribution else request_id,
+        routing_plan=attribution.routing_plan if attribution else None,
         tags=tags,
         deployment_paid=deployment_paid,
         source_label=source_label,
@@ -5866,7 +5915,7 @@ async def _enter_tool_backends(
 ) -> _OpenedTools:
     """:func:`_open_tool_backends`, closing whatever it entered on ``stack`` when it raises."""
     try:
-        # May raise SandboxNotReachableError, WebSearchNotReachableError or a refusal.
+        # May raise SandboxNotReachableError or a refusal.
         return await _open_tool_backends(adapter, tool_ctx, stack)
     except BaseException as exc:
         await _close_tool_backend(stack.__aexit__(type(exc), exc, exc.__traceback__), _ToolBackendKind.of(tool_ctx))
@@ -6131,7 +6180,7 @@ def build_streaming_response(
         nonlocal first_chunk_at
         first_chunk_at = time.monotonic()
         if automatic_observation is not None:
-            automatic_observation.first_response()
+            automatic_observation.first_response(waited_on_gateway=tool_loop)
 
     def _extract_usage(chunk: ChunkT) -> CompletionUsage | None:
         nonlocal reported_usage, streamed_chars, streamed_tier, usage_is_final
@@ -6312,9 +6361,7 @@ def build_streaming_response(
     async def _on_error(exc: BaseException) -> None:
         report_refusal(exc)
         if automatic_observation is not None:
-            automatic_observation.finish(
-                unhealthy=_automatic_unhealthy(exc), account=AutomaticRouter.is_account_failure(exc)
-            )
+            _finish_failed(automatic_observation, exc)
         if isinstance(exc, IncompleteStreamError):
             # codeql[py/clear-text-logging-sensitive-data]
             logger.warning(
@@ -6538,7 +6585,6 @@ _GATEWAY_SIDE_FAILURES: tuple[type[BaseException], ...] = (
     asyncio.CancelledError,
     MaxToolIterationsExceeded,
     SandboxNotReachableError,
-    WebSearchNotReachableError,
 )
 
 
@@ -6553,6 +6599,15 @@ def _automatic_unhealthy(exc: BaseException) -> bool:
         or kind in {"timeout", "conn_err"}
         or code in (402, 429)
         or (code is not None and code >= 500)
+    )
+
+
+def _finish_failed(observation: AutomaticObservation, exc: BaseException) -> None:
+    """Report a failed call to automatic routing, as an outage, a failed credential or a model not served."""
+    observation.finish(
+        unhealthy=_automatic_unhealthy(exc),
+        account=AutomaticRouter.is_account_failure(exc),
+        missing=AutomaticRouter.is_missing_model(exc),
     )
 
 
@@ -6807,9 +6862,7 @@ async def run_single_attempt_stream(
                     )
                 except BaseException as exc:
                     if observation is not None:
-                        observation.finish(
-                            unhealthy=_automatic_unhealthy(exc), account=AutomaticRouter.is_account_failure(exc)
-                        )
+                        _finish_failed(observation, exc)
                     raise
 
             absorbed_rows: list[asyncio.Task[None]] = []
@@ -6876,11 +6929,6 @@ async def run_single_attempt_stream(
         if isinstance(exc, SandboxSessionGoneError):
             await served_tools.forget_container()
         raise _sandbox_error(adapter, exc, tool_ctx=served_tools) from exc
-    except WebSearchNotReachableError as exc:
-        # codeql[py/clear-text-logging-sensitive-data]
-        logger.error("Web search backend unreachable for %s:%s: %s", provider, model, exc)
-        await release_reservation(ctx)
-        raise adapter.error(502, WEB_SEARCH_UNREACHABLE_DETAIL, ErrorKind.API) from exc
     except Exception as exc:
         ctx.unavailable_model_reporter.report(
             exc, instance=provider, model=model, uses_deployment_credential=ctx.deployment_paid
@@ -6974,6 +7022,33 @@ def _sandbox_error(
     return adapter.error(502, SANDBOX_UNREACHABLE_DETAIL, ErrorKind.API)
 
 
+def _routing_plan_record(plan: CompiledPlan | None) -> dict[str, Any] | None:
+    """Why ``plan`` looked the way it did, or None when it has nothing to say.
+
+    Stored on every row the request writes, so a client holding one attempt still
+    knows what the plan left out. Null for the common case (nothing dropped, no
+    decline), which keeps the payload of an ordinary routed row unchanged.
+
+    The reasons are not reconstructable from the policy after the fact: they depend
+    on the caller's allow-list, its country, and what its providers resolve to.
+    """
+    if plan is None:
+        return None
+    ordering = plan.router_ordering
+    # An empty ordering is a decline, and its rationale is the only record of why
+    # the policy's default target served instead.
+    declined = ordering.rationale if ordering is not None and not ordering.selectors else None
+    if not plan.dropped and declined is None:
+        return None
+    return RoutingPlanRecord(
+        declined=declined,
+        dropped=[
+            DroppedCandidateRecord(selector=item.selector, reason=item.reason, detail=item.detail)
+            for item in plan.dropped
+        ],
+    ).model_dump(exclude_none=True)
+
+
 def _attribution_for(ctx: RequestContext, attempt: Attempt, *, absorbed: bool = False) -> RoutingAttribution | None:
     """Attribution for a row produced by ``attempt``, or None when unrouted."""
     if ctx.plan is None or ctx.request_group_id is None:
@@ -6985,6 +7060,7 @@ def _attribution_for(ctx: RequestContext, attempt: Attempt, *, absorbed: bool = 
         attempt_count=len(ctx.plan.attempts),
         request_group_id=ctx.request_group_id,
         absorbed=absorbed,
+        routing_plan=_routing_plan_record(ctx.plan),
     )
 
 
@@ -7245,9 +7321,7 @@ async def run_non_stream(
                     )
                 except BaseException as exc:
                     if observation is not None:
-                        observation.finish(
-                            unhealthy=_automatic_unhealthy(exc), account=AutomaticRouter.is_account_failure(exc)
-                        )
+                        _finish_failed(observation, exc)
                     raise
                 if observation is not None:
                     observation.finish(success=True)
@@ -7427,11 +7501,6 @@ async def run_non_stream(
         if isinstance(e, SandboxSessionGoneError):
             await served_tools.forget_container()
         raise _sandbox_error(adapter, e, tool_ctx=served_tools) from e
-    except WebSearchNotReachableError as e:
-        # codeql[py/clear-text-logging-sensitive-data]
-        logger.error("Web search backend unreachable for %s:%s: %s", provider, model, e)
-        await release_reservation(ctx)
-        raise adapter.error(502, WEB_SEARCH_UNREACHABLE_DETAIL, ErrorKind.API) from e
     except Exception as e:
         ctx.unavailable_model_reporter.report(
             e, instance=provider, model=model, uses_deployment_credential=ctx.deployment_paid

@@ -155,6 +155,7 @@ from gateway.api.deps.tools import (
     McpToolListingsDep,
     McpWorkspaceServersDep,
     OptionalWebProviderClientDep,
+    OrganizationMcpServerWorkspacesDep,
     PlaygroundToolOfferDep,
     SearchCatalogCallerDep,
     SearchToolServiceDep,
@@ -168,14 +169,17 @@ from gateway.api.deps.tools import (
     WorkspaceMcpServersDep,
     WorkspaceWebSearchPoliciesDep,
     WorkspaceWebSearchServiceDep,
+    build_mcp_server_fold,
     build_search_tool_refresh,
     build_search_tool_service,
+    build_workspace_mcp_server_urls,
     get_code_execution_environment_service,
     get_direct_tool_availability,
     get_direct_tool_service,
     get_mcp_tool_listings,
     get_mcp_workspace_servers,
     get_optional_web_provider_client,
+    get_organization_mcp_server_workspaces,
     get_playground_tool_offer,
     get_search_catalog_caller,
     get_search_tool_service,
@@ -213,7 +217,12 @@ from gateway.api.deps.traces import (
     workspace_members,
     workspaces_keeping_content_for,
 )
-from gateway.api.deps.usage_and_telemetry import UsageServiceDep, get_usage_service
+from gateway.api.deps.usage_and_telemetry import (
+    UsageRowBuilderDep,
+    UsageServiceDep,
+    get_usage_row_builder,
+    get_usage_service,
+)
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import get_db
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
@@ -340,7 +349,6 @@ from gateway.services.tools import (
     McpServerRequestService,
     McpSignedInServers,
     McpWorkspaceServers,
-    WorkspaceMcpServerUrls,
 )
 from gateway.services.update_check import UpdateCheckService
 from gateway.services.usage_and_telemetry import VideoUsageWriter
@@ -868,7 +876,7 @@ def build_mcp_catalog_service(
         McpCatalogSyncStateRepository(uow),
         workspaces,
         config,
-        workspace_servers=WorkspaceMcpServerUrls(WorkspaceMcpServerRepository(uow)),
+        workspace_servers=build_workspace_mcp_server_urls(uow),
     )
 
 
@@ -929,7 +937,7 @@ def get_mcp_server_request_service(
     return McpServerRequestService(
         uow,
         McpServerRequestRepository(uow),
-        WorkspaceMcpServerRepository(uow),
+        build_workspace_mcp_server_urls(uow),
         workspaces,
         catalog,
         Mailer(config),
@@ -948,7 +956,9 @@ def get_workspace_mcp_server_service(
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> WorkspaceMcpServerService:
     """Build the service on the request's session, with the keys its access lists name and the sign-ins it starts."""
-    return WorkspaceMcpServerService(db, api_keys, connections=connections, requests=requests, config=config)
+    return WorkspaceMcpServerService(
+        db, api_keys, connections=connections, requests=requests, fold=build_mcp_server_fold(db), config=config
+    )
 
 
 WorkspaceMcpServerServiceDep = Annotated[WorkspaceMcpServerService, Depends(get_workspace_mcp_server_service)]
@@ -1279,11 +1289,13 @@ __all__ = [
     "TraceServiceDep",
     "UnitOfWorkDep",
     "UpdateCheckServiceDep",
+    "UsageRowBuilderDep",
     "UsageServiceDep",
     "VisibleWorkspaces",
     "VisibleWorkspacesDep",
     "WebProviderClientDep",
     "WebSearchKeyServiceDep",
+    "OrganizationMcpServerWorkspacesDep",
     "McpWorkspaceServersDep",
     "get_mcp_workspace_servers",
     "WorkspaceAccessDep",
@@ -1310,6 +1322,8 @@ __all__ = [
     "build_trace_service",
     "build_unavailable_model_reporter",
     "build_update_check_service",
+    "build_mcp_server_fold",
+    "build_workspace_mcp_server_urls",
     "catalog_reader_operates_deployment",
     "catalog_reader_organization",
     "cookie_may_authenticate",
@@ -1373,11 +1387,13 @@ __all__ = [
     "get_trace_service",
     "get_unavailable_model_reporter",
     "get_unit_of_work",
+    "get_usage_row_builder",
     "get_user_access",
     "get_visible_workspaces",
     "get_mcp_tool_listings",
     "get_web_provider_client",
     "get_web_search_key_service",
+    "get_organization_mcp_server_workspaces",
     "get_workspace_access",
     "get_workspace_activation_service",
     "get_workspace_code_execution_policies",

@@ -106,6 +106,12 @@ DELETE /api/v1/files/{file_id}           # not yet wrapped
 # otari SDK wrapping decisions would wrap the canonical path only.
 POST /api/v1/decisions                   # not yet wrapped
 POST /api/v1/systemone                   # alias of /api/v1/decisions for TypeSafe-compatible clients
+# Tinfoil's relay: its callers are Tinfoil's own SDKs and any-llm's tinfoil
+# provider, which attest the enclave and encrypt each body, so an otari SDK
+# could not wrap it without doing the same.
+GET /api/v1/tinfoil/attestation          # Tinfoil SDKs fetch the attestation bundle here
+POST /api/v1/tinfoil/attestation         # Tinfoil SDKs ask for one enclave's bundle here
+POST /api/v1/tinfoil/{path}              # encrypted bodies; called by Tinfoil clients, not an otari SDK
 
 # The Playground, which is the dashboard's own chat page and is excluded on a
 # stronger ground than "not yet wrapped": its completion endpoint is authorized
@@ -164,6 +170,7 @@ POST /api/v1/hosted-providers/{provider}/models     # dashboard-only
 POST /api/v1/hosted-providers/{provider}/models/refresh                  # dashboard-only
 POST /api/v1/hosted-providers/{provider}/models/switch                   # dashboard-only
 POST /api/v1/hosted-providers/{provider}/models/reset-prices             # dashboard-only
+POST /api/v1/hosted-providers/{provider}/models/remove-delisted          # dashboard-only
 PATCH /api/v1/hosted-providers/{provider}/vendors                        # dashboard-only
 GET /api/v1/hosted-providers/{provider}/available-models                 # dashboard-only
 PATCH /api/v1/hosted-providers/{provider}/models/{model_id}              # dashboard-only
@@ -177,6 +184,7 @@ POST /api/v1/routing/recommenders                   # dashboard-only
 PATCH /api/v1/routing/recommenders/{recommender_id}  # dashboard-only
 DELETE /api/v1/routing/recommenders/{recommender_id} # dashboard-only
 GET /api/v1/organizations/me/subagent-savings       # dashboard-only
+PUT /api/v1/organizations/me/private-inference     # dashboard-only
 # Provider credentials (runtime provider management)
 # Providers catalog
 GET /api/v1/providers                               # not yet wrapped
@@ -635,6 +643,27 @@ DELETE /api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/connections/{us
 GET /api/v1/workspaces/{workspace_id}/mcp-servers/logos                       # dashboard-only
 PUT /api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/logo            # dashboard-only
 DELETE /api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/logo         # dashboard-only
+PATCH /api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/override      # operator surface
+DELETE /api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/override     # operator surface
+# An organization's own MCP servers (otari#3342), which every workspace reaches: the
+# same operator surface as a workspace's, held by the organization's owners and admins.
+GET /api/v1/organizations/me/mcp-servers                                      # operator surface
+POST /api/v1/organizations/me/mcp-servers                                     # operator surface
+POST /api/v1/organizations/me/mcp-servers/check                               # operator surface
+GET /api/v1/organizations/me/mcp-servers/{server_id}                          # operator surface
+PATCH /api/v1/organizations/me/mcp-servers/{server_id}                        # operator surface
+DELETE /api/v1/organizations/me/mcp-servers/{server_id}                       # operator surface
+POST /api/v1/organizations/me/mcp-servers/{server_id}/check                   # operator surface
+POST /api/v1/organizations/me/mcp-servers/{server_id}/check/sign-in           # operator surface
+POST /api/v1/organizations/me/mcp-servers/{server_id}/shared-account          # dashboard surface: starts a browser sign-in
+DELETE /api/v1/organizations/me/mcp-servers/{server_id}/shared-account        # operator surface
+GET /api/v1/organizations/me/mcp-servers/{server_id}/connections              # operator surface
+DELETE /api/v1/organizations/me/mcp-servers/{server_id}/connections/{user_id} # operator surface
+GET /api/v1/organizations/me/mcp-servers/{server_id}/workspaces               # operator surface
+PUT /api/v1/organizations/me/mcp-servers/{server_id}/workspaces/{workspace_id}  # operator surface
+DELETE /api/v1/organizations/me/mcp-servers/{server_id}/workspaces/{workspace_id}  # operator surface
+POST /api/v1/organizations/me/mcp-servers/same-url                            # operator surface
+POST /api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/promote        # operator surface
 GET /api/v1/workspaces/{workspace_id}/mcp-server-requests                     # dashboard surface: members ask admins for a catalog server
 POST /api/v1/workspaces/{workspace_id}/mcp-server-requests                    # dashboard surface: members ask admins for a catalog server
 GET /api/v1/workspaces/{workspace_id}/mcp-server-requests/mine                # dashboard surface: members ask admins for a catalog server

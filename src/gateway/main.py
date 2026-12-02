@@ -162,6 +162,7 @@ from gateway.services.pricing_service import (
     configure_default_pricing,
     configure_provider_types,
     configure_region_parents,
+    default_pricing_enabled,
 )
 from gateway.services.provider_kwargs import (
     configure_hosted_names,
@@ -552,6 +553,24 @@ async def _move_deployment_providers(config: GatewayConfig) -> None:
                 row.outcome,
                 row.detail or (row.notes[-1] if row.notes else "review the move on the Hosted providers page."),
             )
+
+
+async def _serve_models_defaults_price(config: GatewayConfig) -> None:
+    """Serve the hosted models held off for want of a rate, now that default pricing gives them one.
+
+    For default pricing switched on in config.yml or the environment after a
+    provider was added, which no settings change announces.
+    """
+    if not default_pricing_enabled():
+        return
+    try:
+        async with create_unit_of_work() as uow:
+            served = await build_hosted_provider_service(uow, config=config).serve_models_defaults_price()
+    except Exception as exc:
+        logger.error("Could not serve the hosted models default pricing prices: %s", describe_database_error(exc))
+        return
+    for provider, models in served.items():
+        logger.info("Serving %d model(s) of %s at default rates", len(models), provider)
 
 
 async def _import_configured_providers(config: GatewayConfig) -> None:
@@ -1353,6 +1372,7 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             await load_sandbox_credentials_at_startup(config.effective_sandbox_provider())
         await _move_deployment_providers(config)
         await _import_configured_providers(config)
+        await _serve_models_defaults_price(config)
         await load_hosted_names_at_startup(config)
         await load_agent_recommenders_at_startup()
         # On a Unit of Work of its own, after the session above has closed.

@@ -10,7 +10,7 @@ be built against something canonical.
 
 The reference backend is
 [otari-sandbox-container](https://github.com/mozilla-ai/otari-sandbox-container),
-a single container that stands alone with no orchestrator. mozilla.ai operates a
+a single container that stands alone with no orchestrator. Mozilla AI operates a
 second, pool-backed backend for [otari.ai](https://otari.ai). Both implement this
 contract, and Otari cannot tell which one answered.
 
@@ -406,7 +406,7 @@ with the reference one rather than merely similar to it.
 
 | Setting | Env var | Meaning |
 |---|---|---|
-| `sandbox_provider` | `OTARI_SANDBOX_PROVIDER` | What runs the code: `protocol` (the default) speaks this contract to `sandbox_url`; `e2b` drives [E2B](https://e2b.dev)'s hosted sandboxes from the gateway process and needs no backend of your own. |
+| `sandbox_provider` | `OTARI_SANDBOX_PROVIDER` | What runs the code: `protocol` (the default) speaks this contract to `sandbox_url`; `e2b` drives [E2B](https://e2b.dev)'s hosted sandboxes from the gateway process and needs no backend of your own; `boxd` does the same with [boxd](https://boxd.sh/?ref=otari)'s isolated cloud machines. |
 | `sandbox_url` | `OTARI_SANDBOX_URL` | Base URL of the backend, for the `protocol` provider. Unset, `otari_code_execution` requests are rejected. |
 | `sandbox_purpose_hint` | `OTARI_SANDBOX_PURPOSE_HINT` | Default purpose hint for the tool, when a request supplies none. |
 | `code_execution_executor` | `OTARI_CODE_EXECUTION_EXECUTOR` | Who runs a provider-native code-execution declaration: `auto` (default), `otari` or `provider`. See [Built-in tools](tools.md#code-execution-executor). |
@@ -420,7 +420,8 @@ instance, has a second option: set `sandbox_provider` to a hosted provider and
 Otari drives it in its own process, over that provider's SDK rather than over
 this contract. `e2b` ships in the core (`uv sync --extra e2b`, then a key: one
 stored on the dashboard's Tools page, which wins and is rotated without a
-restart, or `E2B_API_KEY`). Everything above the seam is the same either way, including the
+restart, or `E2B_API_KEY`), and so does `boxd` (`uv sync --extra boxd`, then a
+key stored the same way or `BOXD_API_KEY`). Everything above the seam is the same whichever runs the code, including the
 per-workspace policy, the usage tally, and seeding and collecting files, so the
 choice is about what you run, not about what a request can do. The seam itself
 is `CodeExecutionPort` (see [ARCHITECTURE.md](../ARCHITECTURE.md)); a provider
@@ -431,6 +432,8 @@ certifies a backend rather than an adapter.
 provider calls the sandbox a run gets: on `e2b`, a template's name or id, built
 in the provider's own account. The `e2b` adapter creates each sandbox from the
 session image as its template, and from E2B's default template when none is set.
+On `boxd`, it is a snapshot's name: the adapter restores each machine from it,
+and creates a fresh Ubuntu machine when none is set.
 
 The isolation a run gets is the provider's too, and it is worth knowing what
 you traded for not running a container. What the reference backend confines,
@@ -441,6 +444,8 @@ reference container an operator deliberately gave egress, but it is the
 default here rather than a choice, and the controls over it live in the
 provider's account rather than in Otari's settings. A deployment handling data
 that must not leave should confine it there before choosing this provider.
+boxd's machines are created isolated, which keeps them off the organization's
+private network, but they reach the internet by default as E2B's do.
 
 See [Configuration](configuration.md) for the full settings reference and
 [Built-in tools](tools.md) for the user-facing view of the tool.

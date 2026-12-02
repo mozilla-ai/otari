@@ -56,12 +56,14 @@ describe("a build that replaces the nav-item module", () => {
     expect(
       section(NAV_SECTIONS, "index")?.items.map((item) => item.label),
     ).toEqual([
-      "Home",
-      "Sessions",
+      "Activity",
+      "Traces",
       "People",
-      "Rules",
+      "Guardrails",
+      "Routing",
       "Models",
       "Tools",
+      "MCP servers",
       "API keys",
       "Reports",
     ])
@@ -96,7 +98,7 @@ describe("a build that replaces the nav-item module", () => {
     ])
     expect(
       section(ORG_NAV_SECTIONS, "org-general")?.items.map((item) => item.label),
-    ).toEqual(["Providers", "Guardrails", "Org settings"])
+    ).toEqual(["Providers", "MCP servers", "Guardrails", "Org settings"])
   })
 
   it("leaves a contributed row ungated unless it says otherwise", () => {

@@ -40,6 +40,7 @@ from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 from gateway.log_config import logger
 from gateway.models.routing import RoutingConfig
 from gateway.models.tools import CodeExecutor, SandboxProvider
+from gateway.types.end_user_field import EndUserField
 from gateway.types.models_dev import MODELS_DEV_BASE_URL, normalize_models_dev_base_url
 
 API_KEY_HEADER = "Otari-Key"
@@ -181,7 +182,7 @@ VISION_STRATEGIES = ("describe", "ocr", "off")
 # Selectable mail transports, plus the two states that are not a transport:
 # "auto" derives one from whether SMTP is configured, "none" turns mail off
 # even when it is. See GatewayConfig.mail_transport.
-MAIL_TRANSPORT_SETTINGS = ("auto", "smtp", "console", "none")
+MAIL_TRANSPORT_SETTINGS = ("auto", "smtp", "none")
 
 # Upstreams POST /api/v1/decisions can dispatch to. All answer TypeSafe's
 # question-and-answer shape, which OpenRouter's alpha Decisions API and
@@ -971,10 +972,8 @@ class GatewayConfig(
         description=(
             "Which transport delivers outgoing mail: 'auto' (default) uses SMTP when "
             "smtp_host and mail_from_email are both set and sends nothing otherwise, "
-            "'smtp' requires them and refuses to start without them, 'console' logs "
-            "each message instead of delivering it (local development only: the log "
-            "line contains the message body, including the invitation or reset token "
-            "in its link), and 'none' turns mail off even where SMTP is configured."
+            "'smtp' requires them and refuses to start without them, and 'none' turns "
+            "mail off even where SMTP is configured."
         ),
     )
     public_base_url: Annotated[str | None, Shown(SettingsGroup.MAIL)] = Field(
@@ -1182,7 +1181,7 @@ class GatewayConfig(
     models_dev_base_url: Annotated[str, Shown(SettingsGroup.MODELS)] = Field(
         default=MODELS_DEV_BASE_URL,
         description=(
-            "Where the models.dev catalog is fetched from. The default is Mozilla.ai's fork, which "
+            "Where the models.dev catalog is fetched from. The default is Mozilla AI's fork, which "
             "publishes models.dev's catalog plus the models it does not list yet. Set "
             "https://models.dev to read models.dev itself, or a mirror that serves the same paths."
         ),
@@ -1267,6 +1266,24 @@ class GatewayConfig(
         default=512 * 1024 * 1024,
         ge=1,
         description="Maximum size in bytes for a single uploaded file.",
+    )
+    files_workspace_max_bytes: Annotated[int | None, Shown(SettingsGroup.FILES)] = Field(
+        default=1024 * 1024 * 1024,
+        ge=1,
+        description=(
+            "Most bytes of uploads one workspace may hold at once (1 GB by default), counting files not yet "
+            "deleted or expired. An upload that would go past it is refused with 413, and nothing stored is "
+            "deleted. Null in the config file sets no limit."
+        ),
+    )
+    files_workspace_max_files: Annotated[int | None, Shown(SettingsGroup.FILES)] = Field(
+        default=500,
+        ge=1,
+        description=(
+            "Most uploads one workspace may hold at once (500 by default), counting files not yet deleted or "
+            "expired. An upload past it is refused with 413, and nothing stored is deleted. "
+            "Null in the config file sets no limit."
+        ),
     )
     files_gemini_inline_max_bytes: Annotated[int, Shown(SettingsGroup.FILES)] = Field(
         default=16 * 1024 * 1024,
@@ -1389,6 +1406,13 @@ class GatewayConfig(
             "local models behind OpenAI-compatible servers."
         ),
     )
+    model_end_user_fields: Annotated[dict[str, EndUserField], OMITTED] = Field(
+        default_factory=dict,
+        description=(
+            "Per-model end-user field overrides (provider:model -> default, none, safety_identifier "
+            "or user). Use when a deployment accepts a different field than its provider's default."
+        ),
+    )
     sandbox_url: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
         default=None,
         description=(
@@ -1441,10 +1465,10 @@ class GatewayConfig(
         max_length=255,
         description=(
             "Sandbox image this deployment asks the code-execution backend to run "
-            "(e.g. 'mzdotai/otari-sandbox-container:latest'), or with sandbox_provider 'e2b' the E2B "
-            "template's name or id. When unset, nothing is asked for and the backend runs whatever it "
-            "runs by default. A workspace policy or a direct run may name a different image only if "
-            "sandbox_allowed_session_images lists it."
+            "(e.g. 'mzdotai/otari-sandbox-container:latest'), with sandbox_provider 'e2b' the E2B "
+            "template's name or id, or with sandbox_provider 'boxd' a boxd snapshot's name. When unset, "
+            "nothing is asked for and the backend runs whatever it runs by default. A workspace policy or a "
+            "direct run may name a different image only if sandbox_allowed_session_images lists it."
         ),
     )
     sandbox_allowed_session_images: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
@@ -1452,9 +1476,10 @@ class GatewayConfig(
         description=(
             "Comma-separated sandbox images a workspace's code-execution policy may pin and a direct run "
             "may name as its environment (e.g. 'mzdotai/otari-sandbox-container:latest,ghcr.io/acme/sandbox:2', "
-            "or E2B template names with sandbox_provider 'e2b'). Deliberately not editable from the "
-            "dashboard: it is the operator's supply-chain allow-list, and sandbox_session_image is always "
-            "pinnable whether or not it appears here. When unset, a workspace may not pin an image at all."
+            "E2B template names with sandbox_provider 'e2b', or boxd snapshot names with sandbox_provider "
+            "'boxd'). Deliberately not editable from the dashboard: it is the operator's supply-chain "
+            "allow-list, and sandbox_session_image is always pinnable whether or not it appears here. "
+            "When unset, a workspace may not pin an image at all."
         ),
     )
     sandbox_environments: Annotated[dict[str, SandboxEnvironmentConfig], OMITTED] = Field(
@@ -1471,7 +1496,8 @@ class GatewayConfig(
             "What runs the code a code-execution tool call asks for: 'protocol' (the default) speaks the "
             "published code-execution protocol to the backend at sandbox_url, which is a container the "
             "operator runs; 'e2b' drives E2B's hosted sandboxes from this process and needs no sandbox_url, "
-            "only the e2b extra and E2B_API_KEY."
+            "only the e2b extra and E2B_API_KEY; 'boxd' does the same with boxd's isolated cloud machines, "
+            "and needs the boxd extra and BOXD_API_KEY."
         ),
     )
     sandbox_container_idle_ttl_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
@@ -1592,7 +1618,7 @@ class GatewayConfig(
 
     @property
     def effective_mail_transport(self) -> str:
-        """Which transport a send would actually use: ``smtp``, ``console`` or ``none``.
+        """Which transport a send would actually use: ``smtp`` or ``none``.
 
         Answers what a send *would use*, never what was asked for, and it stays
         the same answer whether or not :meth:`validate_mail_transport` was ever
@@ -1609,7 +1635,7 @@ class GatewayConfig(
         transport at all otherwise.
         """
         configured = self.mail_transport.strip().lower()
-        if configured in {"console", "none"}:
+        if configured == "none":
             return configured
         # 'auto' and an explicit 'smtp' resolve identically, because what SMTP
         # needs to exist does not depend on how it was asked for. They differ
@@ -2392,6 +2418,13 @@ class GatewayConfig(
             raise ValueError(msg)
         return executor.value
 
+    @field_validator("model_end_user_fields", mode="before")
+    @classmethod
+    def _normalize_end_user_fields(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        return {key: field.strip().lower() if isinstance(field, str) else field for key, field in value.items()}
+
     @field_validator("vision_strategy")
     @classmethod
     def _validate_vision_strategy(cls, value: str) -> str:
@@ -2412,16 +2445,6 @@ class GatewayConfig(
         failure never waits until someone presses Invite.
         """
         configured = self.mail_transport.strip().lower()
-        if configured == "console":
-            # Once, at load, rather than per send: an operator who selected this
-            # deliberately does not need it repeated, but one who inherited it
-            # from a copied config needs to see it at least once, because the
-            # log it writes carries the token in every link it "delivers".
-            logger.warning(
-                "mail_transport is 'console': outgoing mail is written to the log, token-bearing "
-                "links included, and delivered to nobody. Use 'smtp' to actually send."
-            )
-            return
         # The *configured* value, not the effective one: an explicit 'smtp' that
         # cannot be built now resolves to 'none', which is precisely the state
         # this refuses. Keying on the effective value would make the check

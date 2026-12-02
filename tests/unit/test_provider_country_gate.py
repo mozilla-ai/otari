@@ -116,20 +116,30 @@ def test_the_gate_refuses_a_listed_vendor_outside_its_countries(
 
 
 @pytest.mark.parametrize(
-    ("country", "account_country", "refused"),
+    ("country", "account_countries", "refused"),
     [
-        ("US", "DE", False),
-        ("US", "FR", True),
-        ("FR", "US", True),
-        ("US", None, False),
-        (None, "US", True),
+        ("US", {"DE"}, False),
+        ("US", {"FR"}, True),
+        ("FR", {"US"}, True),
+        ("US", set(), False),
+        (None, {"US"}, True),
+        ("US", {"US", "DE"}, False),
+        ("US", {"US", "FR"}, True),
     ],
-    ids=["both listed", "account unlisted", "request unlisted", "account unknown", "request unknown"],
+    ids=[
+        "both listed",
+        "account unlisted",
+        "request unlisted",
+        "account unknown",
+        "request unknown",
+        "every account country listed",
+        "one account country unlisted",
+    ],
 )
-def test_the_gate_refuses_when_either_known_country_is_off_the_list(
-    country: str | None, account_country: str | None, refused: bool
+def test_the_gate_refuses_when_any_known_country_is_off_the_list(
+    country: str | None, account_countries: set[str], refused: bool
 ) -> None:
-    gate = CountryGate(country, account_country=account_country)
+    gate = CountryGate(country, account_countries=frozenset(account_countries))
 
     assert (closed_provider(_config(), gate, "openai") is not None) is refused
 
@@ -145,18 +155,24 @@ def test_an_account_the_port_could_not_resolve_is_refused_by_a_list_only() -> No
 @pytest.mark.parametrize(
     ("gate", "closed"),
     [
-        (CountryGate("FR", account_country="FR"), "country 'FR'"),
-        (CountryGate(None, account_country="US"), "an unknown country"),
-        (CountryGate("US", account_country="FR"), "account country 'FR'"),
+        (CountryGate("FR", account_countries=frozenset({"FR"})), "country 'FR'"),
+        (CountryGate(None, account_countries=frozenset({"US"})), "an unknown country"),
+        (CountryGate("US", account_countries=frozenset({"FR"})), "account country 'FR'"),
+        (CountryGate("US", account_countries=frozenset({"US", "GR", "FR"})), "account countries 'FR', 'GR'"),
     ],
-    ids=["request", "unknown request", "account"],
+    ids=["request", "unknown request", "account", "two of the account's"],
 )
 def test_the_operator_detail_names_the_half_that_decided(gate: CountryGate, closed: str) -> None:
     assert closed_provider(_config(), gate, "openai") == closed
 
 
 @pytest.mark.parametrize(
-    "gate", [CountryGate("US", account_country="FR"), CountryGate("US", account_unresolved=True), CountryGate("US")]
+    "gate",
+    [
+        CountryGate("US", account_countries=frozenset({"FR"})),
+        CountryGate("US", account_unresolved=True),
+        CountryGate("US"),
+    ],
 )
 def test_the_refusal_reads_the_same_whichever_country_decided(gate: CountryGate) -> None:
     # The caller's own country is named; neither the account's nor which half refused is.
@@ -174,7 +190,10 @@ async def test_the_image_describe_side_call_is_skipped_for_the_accounts_country(
     config = _config(vision_describe_model="openai:gpt-5-mini")
 
     described = await describe_image(
-        config, "data:image/png;base64,AA==", upstream_user=None, country_gate=CountryGate("US", account_country="FR")
+        config,
+        "data:image/png;base64,AA==",
+        upstream_user=None,
+        country_gate=CountryGate("US", account_countries=frozenset({"FR"})),
     )
 
     assert described == (None, None)
@@ -250,19 +269,28 @@ def test_a_hosted_providers_own_list_excludes_the_countries_it_leaves_out(
 
 
 @pytest.mark.parametrize(
-    ("account_country", "countries", "excluded"),
-    [("DE", ("US", "DE"), False), ("FR", ("US", "DE"), True), (None, ("US", "DE"), False), ("FR", None, False)],
-    ids=["listed", "unlisted", "unknown", "every country"],
+    ("account_countries", "countries", "excluded"),
+    [
+        ({"DE"}, ("US", "DE"), False),
+        ({"FR"}, ("US", "DE"), True),
+        ({"DE", "FR"}, ("US", "DE"), True),
+        (set(), ("US", "DE"), False),
+        ({"FR"}, None, False),
+    ],
+    ids=["listed", "unlisted", "one unlisted", "unknown", "every country"],
 )
-def test_a_hosted_providers_own_list_also_excludes_the_accounts_country(
-    account_country: str | None, countries: tuple[str, ...] | None, excluded: bool
+def test_a_hosted_providers_own_list_also_excludes_the_accounts_countries(
+    account_countries: set[str], countries: tuple[str, ...] | None, excluded: bool
 ) -> None:
-    assert (CountryGate("US", account_country=account_country).closed_to(countries) is not None) is excluded
+    gate = CountryGate("US", account_countries=frozenset(account_countries))
+
+    assert (gate.closed_to(countries) is not None) is excluded
 
 
 def _put_off(account_country: str | None) -> tuple[CountryGate, AsyncMock]:
     """A gate from ``US`` whose account's country is read only when a list asks for it."""
-    lookup = AsyncMock(return_value=CountryGate("US", account_country=account_country))
+    known = frozenset({account_country} if account_country is not None else ())
+    lookup = AsyncMock(return_value=CountryGate("US", account_countries=known))
     return CountryGate("US", account_lookup=lookup), lookup
 
 

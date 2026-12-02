@@ -43,6 +43,7 @@ from gateway.api.routes import (
     responses,
     retired_root,
     search,
+    tinfoil,
     videos,
 )
 from gateway.core.config import API_ROOT, OTLP_ROOT, GatewayConfig
@@ -56,6 +57,7 @@ from gateway.main import (
     _under as _main_under,
 )
 from gateway.models.usage import DECISIONS_ENDPOINT, PLAYGROUND_USAGE_ENDPOINT
+from gateway.services.providers import TinfoilRelay
 
 # App-level paths that deliberately stay at the origin root. Each has a reason
 # outside this repository's control; see the spec's D8.
@@ -281,6 +283,7 @@ FROZEN_LABELS = frozenset(
         rerank.USAGE_ENDPOINT,
         responses.USAGE_ENDPOINT,
         search.SEARCH_ENDPOINT,
+        tinfoil.USAGE_ENDPOINT_PREFIX,
         videos.USAGE_ENDPOINT,
         videos.USAGE_ENDPOINT_COMPLETED,
         PLAYGROUND_USAGE_ENDPOINT,
@@ -292,6 +295,8 @@ BATCH_WIRE_VALUES = frozenset({"/v1/chat/completions"})
 # TypeSafe's and llama-server's own path for a decision, which the decisions
 # client calls on them. Provider contract, not ours.
 DECISION_WIRE_VALUES = frozenset({"/v1/systemone"})
+# Tinfoil's enclaves serve their API under their own /v1/, which the relay dials.
+TINFOIL_WIRE_VALUES = frozenset({TinfoilRelay.API_PREFIX})
 
 _SPELLED_API_ROOT = re.compile(r"""["']/api/v1""")
 # The quoted value, up to the closing quote or the end of the line, so a
@@ -340,7 +345,7 @@ def test_no_gateway_source_spells_the_old_root() -> None:
     value. The OTLP module is read past whole, because OTel owns the
     ``/v1/{traces,logs,metrics}`` tail it declares.
     """
-    allowed = FROZEN_LABELS | BATCH_WIRE_VALUES | DECISION_WIRE_VALUES
+    allowed = FROZEN_LABELS | BATCH_WIRE_VALUES | DECISION_WIRE_VALUES | TINFOIL_WIRE_VALUES
     stray: list[str] = []
     for path, number, line in _source_lines(GATEWAY_SRC, (".py",)):
         if path == Path("api/routes/otlp.py"):

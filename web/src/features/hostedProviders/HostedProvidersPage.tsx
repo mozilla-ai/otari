@@ -563,7 +563,7 @@ export function HostedProvidersPage() {
           className="mb-4 border border-border p-4"
         >
           <PlatformConnect
-            // The empty page's own route to the setup guide, as the panel's.
+            // The empty page's own route to the first request, as the panel's.
             onConnected={isEmpty ? () => void navigate({ to: "/" }) : undefined}
           />
         </section>
@@ -582,8 +582,8 @@ export function HostedProvidersPage() {
           }
           isEnabling={updateSettings.isPending}
           secretKeyConfigured={!isKeyEncryptionMissing}
-          // On to the Overview, whose setup guide hands out a key and the
-          // first request to send now that a provider can serve it.
+          // On to Home, where the first-request page hands out a key and the
+          // request to send now that a provider can serve it.
           onConnected={() => void navigate({ to: "/" })}
         />
       ) : (

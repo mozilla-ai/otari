@@ -6,6 +6,7 @@ import uuid
 import httpx
 
 from gateway.core.config import API_ROOT
+from gateway.core.outbound_proxy import environment_proxy
 from gateway.exceptions.feedback_exceptions import FeedbackDeliveryError
 from gateway.log_config import logger
 from gateway.ports.feedback_delivery_port import FeedbackDeliveryPort
@@ -33,7 +34,11 @@ class ReceiverFeedbackDeliveryAdapter(FeedbackDeliveryPort):
             async with (
                 asyncio.timeout(10),
                 httpx.AsyncClient(
-                    timeout=10, follow_redirects=False, trust_env=False, transport=self._transport
+                    timeout=10,
+                    follow_redirects=False,
+                    trust_env=False,
+                    transport=self._transport,
+                    proxy=None if self._transport is not None else environment_proxy(FEEDBACK_RECEIVER),
                 ) as client,
                 client.stream("POST", FEEDBACK_RECEIVER, json=payload) as response,
             ):

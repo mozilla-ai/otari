@@ -95,7 +95,7 @@ through the explicit overlay seams.
   run things in the selected workspace (`contributor`); a row on the
   organization rail is a manager's without saying so
 - `reachableWithoutOrganization`, an opt-in for the few rows a signed-in
-  caller with no organization can use (Home today); every other row,
+  caller with no organization can use (Activity today); every other row,
   overlay rows included, is hidden from that caller, and from every caller
   until `GET /v1/organizations/me` has answered
 
@@ -116,9 +116,9 @@ page the caller may not open is not drawn; a feature asks
 shell.
 
 The workspace and organization rails have separate registries. A sidebar item
-points to a real page, never a redirect. A few destinations have no row of
-their own (`OFF_RAIL_ITEMS`) and select the row that stands for them: Routing
-and the workspace's guardrails select Rules, and the workspace roster People.
+points to a real page, never a redirect. A destination with no row of its
+own (`OFF_RAIL_ITEMS`) selects the row that stands for it: the workspace
+roster selects People.
 `/playground`, `/account`, and `/invitations` are chrome destinations and do
 not belong in a rail.
 
@@ -137,10 +137,11 @@ line under the password field after a refused sign-in), `features/auth/overlaySi
 (the reason the sign-in card gives in place of its default description, such as
 an invitation's organization), `app/nav/overlayAccountMenuRows.tsx` (extra
 rows in the account menu), and `app/nav/overlayAccountBadge.tsx` (the mark on
-the account control, the person's avatar here). Three more carry account state
+the account control, the person's avatar here). Four more carry account state
 into the chrome: `app/overlayShellBanner.tsx` (a band above the header on every
 signed-in page), `app/nav/overlayMobileWalletSlot.tsx` (a balance in the mobile
-header, where the top bar's wallet slot is hidden), and
+header, where the top bar's wallet slot is hidden), `app/nav/overlaySidebarFooterSlot.tsx`
+(a control at the foot of the sidebar, above the account band), and
 `features/playground/overlayErrorAction.tsx` (an action under a failed
 Playground turn, given the refusal's status and error code). One more adds to
 an owner's Home: `features/home/overlayHomeAccount.tsx` (a figure in place of
@@ -220,7 +221,7 @@ and publishes it to Pages from `main`. `STORYBOOK_BASE_PATH` is what makes the
 published build resolve its assets under `/<repo>/`, since the merged
 `vite.config.ts` carries the app's own `base: "/"`.
 
-The dashboard bundles no documentation. Its Documentation links open `docs_url`
+The dashboard bundles no documentation. Its Docs links open `docs_url`
 where a deployment sets one and `https://docs.otari.ai/` otherwise
 (`web/src/shared/helpers/docs.ts`).
 
@@ -247,12 +248,13 @@ pnpm --dir web run build
 ```
 
 **`nav[aria-label="Sidebar"]` is not the whole rail.** The scope band above it
-(the workspace switcher, the back row) and the footer below it (the Organization
-switch, the account control) are siblings of the landmark inside the `<aside>`,
-not children of it. A query scoped to the landmark misses them while they sit
-visibly in the rail, and the failure reads as the element not rendering rather
-than as the query looking in the wrong place. Query the page for anything in the
-band or the footer.
+(the workspace switcher, the back row) and the account band below it are
+siblings of the landmark inside the `<aside>`, not children of it. A query
+scoped to the landmark misses them while they sit visibly in the rail, and the
+failure reads as the element not rendering rather than as the query looking in
+the wrong place. Query the page for anything in either band. The account menu is
+a popover, and while it is open it hides the rest of the page from the
+accessibility tree, so read the rail before opening it.
 
 **After resolving a conflict, go looking by name for every fix that landed in
 that file since the merge base.** A conflict resolution reverts a review fix more

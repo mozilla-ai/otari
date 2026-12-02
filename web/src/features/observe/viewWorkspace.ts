@@ -25,13 +25,13 @@ const URL_DEFAULTS = {
   request: "",
 }
 
-/** What a link carries so a Sessions view opens on its scope: an id, or "" for every workspace. */
+/** What a link carries so a view opens on its scope: an id, or "" for every workspace. */
 export const workspaceSearch = (workspaceId: string) => ({
   workspace: workspaceId || ALL_WORKSPACES,
 })
 
 /**
- * The workspace the URL names for a Sessions view: an id, "" for every
+ * The workspace the URL names for a view: an id, "" for every
  * workspace, or undefined where it names none and the view follows the shell.
  */
 export function useCarriedWorkspace(): string | undefined {
@@ -45,7 +45,7 @@ export function useCarriedWorkspace(): string | undefined {
 }
 
 /**
- * The workspace a Sessions view reads: the one its URL names, else the shell's
+ * The workspace a view reads: the one its URL names, else the shell's
  * (`useNarrowingWorkspace`), with "" for every workspace and null while the
  * shell's selection is not final.
  */
@@ -62,7 +62,7 @@ interface ViewWorkspaceFilter {
 }
 
 /**
- * The control that names the workspace a Sessions view shows when its URL
+ * The control that names the workspace a view shows when its URL
  * names one, since the shell's switcher may name another. Null where the view
  * follows the shell, or the caller sees one workspace. Kept where the list of
  * workspaces fails, so the scope the URL names stays on screen.

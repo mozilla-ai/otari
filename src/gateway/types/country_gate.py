@@ -9,23 +9,23 @@ class CountryGate:
     """The countries a request is judged by, as the provider country gate reads them.
 
     ``country`` is where the request comes from, None when no source knows it,
-    and an unknown one is refused by any list. ``account_country`` is where the
-    account lives, as ``AccountCountryPort`` answers it, and an unknown one is
-    no opinion: a list refuses it only when it is known and left out.
+    and an unknown one is refused by any list. ``account_countries`` are where
+    the account lives, as ``AccountCountryPort`` answers them, and none known is
+    no opinion: a list refuses when it leaves out any country that is known.
     ``account_unresolved`` says the port could not answer, which is not the
     same as knowing no country: a list then refuses rather than going by the
     request's country alone, so an outage cannot open the gate.
-    ``account_lookup`` reads the account's country later, for a gate built
+    ``account_lookup`` reads the account's countries later, for a gate built
     before anything knew whether a list would apply: ``for_list`` calls it.
     """
 
     country: str | None
-    account_country: str | None = None
+    account_countries: frozenset[str] = frozenset()
     account_unresolved: bool = False
     account_lookup: Callable[[], Awaitable["CountryGate"]] | None = field(default=None, compare=False, repr=False)
 
     async def for_list(self, countries: Collection[str] | None) -> "CountryGate":
-        """This gate with its account's country read, where ``countries`` could refuse it and the read was put off."""
+        """This gate with its account's countries read, where ``countries`` could refuse it and the read was put off."""
         if countries is None or self.account_lookup is None:
             return self
         return await self.account_lookup()
@@ -43,8 +43,10 @@ class CountryGate:
             return f"country '{self.country}'" if self.country is not None else "an unknown country"
         if self.account_unresolved:
             return "an account country that could not be read"
-        if self.account_country is not None and self.account_country not in countries:
-            return f"account country '{self.account_country}'"
+        left_out = sorted(self.account_countries.difference(countries))
+        if left_out:
+            noun = "account country" if len(left_out) == 1 else "account countries"
+            return f"{noun} {', '.join(repr(code) for code in left_out)}"
         return None
 
     def refusal_detail(self, selector: str, *, noun: str = "Model") -> str:

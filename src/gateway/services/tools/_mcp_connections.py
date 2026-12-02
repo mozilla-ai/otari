@@ -28,7 +28,7 @@ from collections.abc import Awaitable, Callable, Collection
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import ClassVar, Protocol
+from typing import ClassVar, Literal, Protocol
 from urllib.parse import urlencode, urlsplit
 
 from cryptography.fernet import InvalidToken
@@ -107,6 +107,11 @@ _LINK_FLOW_STATE_PURPOSE = b"otari-mcp-link-flow:"
 CLIENT_METADATA_PATH = "/mcp-connections/client-metadata"
 # Where a manager supplies a client, said wherever a sign-in cannot start without one.
 _WHERE_TO_ADD_A_CLIENT = "Add an OAuth client ID: on the server's page, open Settings."
+# A workspace cannot change its organization's server, so its members are sent to who can.
+_WHERE_TO_ADD_AN_ORGANIZATION_CLIENT = (
+    "An organization owner or admin must add an OAuth client ID: open Settings on the server's page in "
+    "Organization > MCP servers."
+)
 # The dashboard route that finishes a sign-in a dashboard session started.
 DASHBOARD_CALLBACK_ROUTE = "/mcp-connections/callback"
 _MAX_RETURN_TO_LENGTH = 2048
@@ -193,9 +198,28 @@ def _approved(pinned: str | None, recorded: str | None, client: McpOAuthClient) 
     client with one sends nothing while the pin is unset (the client was saved again since) or
     names another endpoint.
     """
+    return _endpoint_approved(pinned, recorded, has_secret=client.client_secret is not None)
+
+
+def _endpoint_approved(pinned: str | None, recorded: str | None, *, has_secret: bool) -> bool:
+    """:func:`_approved`, for a client known only by whether it has a secret."""
     if recorded is None:
         return False
-    return client.client_secret is None or pinned == recorded
+    return not has_secret or pinned == recorded
+
+
+def renews_through(server: WorkspaceMcpServer, connection: McpUserConnection) -> bool:
+    """Whether ``server`` can renew ``connection``: it holds a refresh token, ``server``'s client issued it and can
+    authenticate the renewal as the sign-in did, a secret where it sent one, and :func:`_approved` admits the
+    endpoint."""
+    stored = stored_oauth_client(server)
+    if connection.encrypted_refresh_token is None or stored is None or stored.client_id != connection.client_id:
+        return False
+    if connection.client_auth_method != _mcp_oauth.AUTH_METHOD_NONE and not stored.encrypted_secret:
+        return False
+    return _endpoint_approved(
+        server.oauth_client_token_endpoint, connection.token_endpoint, has_secret=bool(stored.encrypted_secret)
+    )
 
 
 def _revocation(
@@ -231,7 +255,7 @@ def _pin_issuer(server: WorkspaceMcpServer, client: StoredMcpOAuthClient, metada
     elif not pin.admits(metadata):
         if not client.dynamic:
             logger.warning("MCP sign-in refused reason=issuer_changed server_id=%s", server.id)
-            raise McpOAuthIssuerChangedError
+            raise McpOAuthIssuerChangedError(organization=server.workspace_id is None)
         raise McpConnectionFlowError("The server changed while the sign-in was starting. Start it again.")
 
 
@@ -254,7 +278,7 @@ def checked_return_to(return_to: str | None) -> str | None:
         and not any(ord(char) < 0x20 or ord(char) == 0x7F for char in return_to)
     )
     if not usable:
-        raise McpConnectionSetupError("return_to must be a path inside the dashboard, such as /tools/mcp-servers")
+        raise McpConnectionSetupError("return_to must be a path inside the dashboard, such as /mcp-servers")
     return return_to
 
 
@@ -304,8 +328,11 @@ def client_metadata(config: GatewayConfig) -> dict[str, object] | None:
     return _mcp_oauth.client_metadata_document(url, callback_url(config)) if url is not None else None
 
 
-def _registration_refusal(exc: McpOAuthRegistrationError) -> str:
-    """Why no client could be had for a sign-in, and where a manager supplies one."""
+def _registration_refusal(exc: McpOAuthRegistrationError, *, organization: bool = False) -> str:
+    """Why no client could be had for a sign-in, and where a manager supplies one.
+
+    On an ``organization`` server, that manager is one of the organization's owners or admins.
+    """
     if exc.status_code is None:
         what = "This server's sign-in does not let Otari register itself as a client."
     else:
@@ -314,7 +341,7 @@ def _registration_refusal(exc: McpOAuthRegistrationError) -> str:
         what = f"This server's sign-in refused to register Otari as a client ({detail})."
     if exc.takes_client_metadata:
         what += " It reads a client's details from a public https address instead, which this deployment does not have."
-    return f"{what} {_WHERE_TO_ADD_A_CLIENT}"
+    return f"{what} {_WHERE_TO_ADD_AN_ORGANIZATION_CLIENT if organization else _WHERE_TO_ADD_A_CLIENT}"
 
 
 def sign_in_link(config: GatewayConfig, *, server_id: uuid.UUID, user_id: str, workspace_id: uuid.UUID | None) -> str:
@@ -598,8 +625,12 @@ class CompletedConnection:
     """
 
     server_id: uuid.UUID
-    workspace_id: uuid.UUID
+    # The workspace the sign-in started from; ``None`` for an owner's sign-in to their organization's own server.
+    workspace_id: uuid.UUID | None
     server_name: str
+    # Whose the server is, which ``workspace_id`` does not say: a member's own sign-in to an organization's
+    # server names the workspace it started from.
+    server_scope: Literal["workspace", "organization"]
     return_to: str | None
     # The server URL the sign-in was approved for. Its token is never sent anywhere else.
     server_url: str
@@ -632,6 +663,7 @@ class _Pending:
     return_to: str | None
     for_check: bool
     for_shared: bool
+    shared_account_generation: int | None
     expires_at: datetime
 
 
@@ -662,6 +694,10 @@ class McpConnectionEligibility(Protocol):
 
     async def organization_of(self, workspace_id: uuid.UUID) -> uuid.UUID | None:
         """The organization a workspace belongs to, or ``None`` for one that does not exist."""
+        ...
+
+    async def may_manage_organization(self, organization_id: uuid.UUID, identity_id: uuid.UUID) -> bool:
+        """Whether a dashboard identity is still an owner or admin of the organization, locking what it read."""
         ...
 
 
@@ -907,10 +943,10 @@ class McpConnectionService:
         redirect_uri = callback_url(self._config)
         return_to = checked_return_to(return_to)
         async with self._uow:
-            server = await self._reachable_in_mode(server_id, mode, workspace_id)
+            server = await self._reachable_in_mode(server_id, mode, workspace_id, managing=for_check or for_shared)
+            # A manager's sign-in to an organization's server from no workspace starts from none.
             started_in = server.workspace_id or workspace_id
-            if started_in is None:
-                raise WorkspaceMcpServerNotFoundError(server_id)
+            is_organizations = server.workspace_id is None
             url, stored, pinned = server.url, stored_oauth_client(server), _Pin.of(server)
         try:
             metadata = await _mcp_oauth.discover(url)
@@ -918,12 +954,12 @@ class McpConnectionService:
                 if not stored.dynamic:
                     # Before anything is sent through the client: its secret was saved for the other server.
                     logger.warning("MCP sign-in refused reason=issuer_changed server_id=%s", server_id)
-                    raise McpOAuthIssuerChangedError
+                    raise McpOAuthIssuerChangedError(organization=is_organizations)
                 # A client Otari registered with the other server means nothing to this one: register anew.
                 stored = None
             client = await self._client(server_id, mode, url, stored, metadata, redirect_uri)
         except McpOAuthRegistrationError as exc:
-            raise McpConnectionSetupError(_registration_refusal(exc)) from None
+            raise McpConnectionSetupError(_registration_refusal(exc, organization=is_organizations)) from None
         except McpOAuthPkceUnsupportedError as exc:
             raise McpConnectionSetupError(f"This server cannot be signed in to: {exc}") from None
         except McpOAuthDiscoveryError as exc:
@@ -948,11 +984,18 @@ class McpConnectionService:
             # in the order completion and a workspace's deletion take them, and both are read again: a
             # sign-in found for the server as it was cannot be stored against it as a manager has since
             # made it, nor for someone who has since left the workspace.
-            await self._eligibility.hold(started_in)
-            server = await self._reachable_in_mode(server_id, mode, started_in, lock=True)
+            if started_in is not None:
+                await self._eligibility.hold(started_in)
+            server = await self._reachable_in_mode(
+                server_id, mode, started_in, managing=for_check or for_shared, lock=True
+            )
             # On an organization's server the workspace is the one way in, so someone who left it during
             # discovery is refused now. A workspace's own server leaves that to completion, as it always has.
-            if server.workspace_id is None and not await self._eligibility.may_connect(started_in, user_id):
+            if (
+                started_in is not None
+                and server.workspace_id is None
+                and not await self._eligibility.may_connect(started_in, user_id)
+            ):
                 raise McpConnectionFlowError("You no longer have access to this server's workspace.")
             current = stored_oauth_client(server)
             if server.url != url or current is None or current.client_id != client.client_id:
@@ -983,6 +1026,7 @@ class McpConnectionService:
                 return_to=return_to,
                 for_check=for_check,
                 for_shared=for_shared,
+                shared_account_generation=server.shared_account_generation if for_shared else None,
                 expires_at=now + FLOW_LIFETIME,
             )
         logger.info("MCP sign-in started server_id=%s user_id=%s", server_id, user_id)
@@ -1005,7 +1049,7 @@ class McpConnectionService:
                 raise McpSignInLinkUsedError
             # An organization's server the link's workspace no longer reaches is not shown, as starting it refuses.
             server = await self._reachable_in_mode(
-                await self._linked_server(link), McpCredentialMode.PER_USER, link.workspace_id
+                await self._linked_server(link), McpCredentialMode.PER_USER, link.workspace_id, managing=False
             )
             alias = (await self._users.aliases([link.user_id])).get(link.user_id)
             return SignInLinkTarget(
@@ -1057,7 +1101,13 @@ class McpConnectionService:
         return LinkSignIn(url=url, state=_link_flow_state(browser_token), browser_token=browser_token)
 
     async def _reachable_in_mode(
-        self, server_id: uuid.UUID, mode: McpCredentialMode, workspace_id: uuid.UUID | None, *, lock: bool = False
+        self,
+        server_id: uuid.UUID,
+        mode: McpCredentialMode,
+        workspace_id: uuid.UUID | None,
+        *,
+        managing: bool,
+        lock: bool = False,
     ) -> WorkspaceMcpServer:
         """A server the workspace reaches, in the mode a sign-in is for.
 
@@ -1070,19 +1120,26 @@ class McpConnectionService:
         server = await self._servers.find(server_id, lock=lock)
         if server is None:
             raise WorkspaceMcpServerNotFoundError(server_id)
-        await self._started_in(server, workspace_id)
+        await self._started_in(server, workspace_id, managing=managing)
         if server.credential_mode != mode:
             raise McpConnectionModeError(server_id, mode=McpCredentialMode(server.credential_mode))
         return server
 
-    async def _started_in(self, server: WorkspaceMcpServer, workspace_id: uuid.UUID | None) -> uuid.UUID:
+    async def _started_in(
+        self, server: WorkspaceMcpServer, workspace_id: uuid.UUID | None, *, managing: bool
+    ) -> uuid.UUID | None:
         """The workspace a sign-in to ``server`` starts from: its own, or one that reaches an organization's server.
+
+        A manager's sign-in (``managing``) to an organization's server from no workspace is the organization's
+        owners' and admins', and starts from none.
 
         Raises:
             WorkspaceMcpServerNotFoundError: the server is an organization's and ``workspace_id`` does not reach it.
         """
         if server.workspace_id is not None:
             return server.workspace_id
+        if managing and workspace_id is None:
+            return None
         if (
             workspace_id is None
             or await self._eligibility.organization_of(workspace_id) != server.organization_id
@@ -1207,12 +1264,12 @@ class McpConnectionService:
             logger.warning("MCP sign-in callback refused reason=other_browser")
             return CallbackOutcome(error="sign_in_failed", conversation=True)
         if error or not code:
-            await self.abandon(state)
+            return_to = await self.abandon(state)
             # A short code the authorization server chose; anything else is not passed on.
             refused = error if error and _SAFE_ERROR.fullmatch(error) else "invalid_request"
-            return CallbackOutcome(
-                error=refused, conversation=conversation, state=state if landing.needs_dashboard else None
-            )
+            if not landing.needs_dashboard:
+                return CallbackOutcome(error=refused, conversation=conversation)
+            return CallbackOutcome(error=refused, state=state, return_to=return_to)
         if not landing.known:
             return CallbackOutcome(error="unknown_state")
         if landing.needs_dashboard:
@@ -1234,10 +1291,14 @@ class McpConnectionService:
                 return FlowLanding(known=False)
             return FlowLanding(known=True, needs_dashboard=flow.identity_id is not None)
 
-    async def abandon(self, state: str) -> None:
-        """Drop the pending sign-in a ``state`` names: its authorization server refused it."""
+    async def abandon(self, state: str) -> str | None:
+        """Drop the pending sign-in a ``state`` names: its authorization server refused it.
+
+        Returns the dashboard path it was started with, if any, so a cancel lands back there.
+        """
         async with self._uow:
-            await self._flows.consume(_state_hash(state))
+            flow = await self._flows.consume(_state_hash(state))
+            return None if flow is None else flow.return_to
 
     async def complete(
         self, *, state: str, code: str, identity_id: uuid.UUID | None = None, iss: str | None = None
@@ -1280,6 +1341,7 @@ class McpConnectionService:
                     return_to=flow.return_to,
                     for_check=flow.for_check,
                     for_shared=flow.for_shared,
+                    shared_account_generation=flow.shared_account_generation,
                     expires_at=flow.expires_at,
                 )
             )
@@ -1324,8 +1386,8 @@ class McpConnectionService:
             logger.warning("MCP sign-in refused reason=token_endpoint_changed server_id=%s", pending.server_id)
             raise McpConnectionFlowError("The server changed while you were signing in. Start it again.")
         workspace_id = server.workspace_id or pending.workspace_id
-        if workspace_id is None:
-            # An organization's server names no workspace, and a sign-in to one always records where it started.
+        if workspace_id is None and not (pending.for_check or pending.for_shared):
+            # A person's own sign-in to an organization's server always records the workspace it started from.
             raise McpConnectionFlowError("This sign-in can no longer be finished. Start it again.")
         # Copied now: the row is read again below into this same object.
         url_before = server.url
@@ -1348,7 +1410,8 @@ class McpConnectionService:
             # workspace's deletion), then the server row (its edit or deletion), then the user
             # (their deletion, inside ``may_connect``). Whichever of the two commits second sees
             # the other.
-            await self._eligibility.hold(workspace_id)
+            if workspace_id is not None:
+                await self._eligibility.hold(workspace_id)
             # The exchange took seconds. Tokens issued for the server as it was are not stored
             # against the server as a manager has since made it.
             current = await self._servers.find(pending.server_id, lock=True)
@@ -1361,18 +1424,30 @@ class McpConnectionService:
                 or client_now.client_id != pending.client_id
             ):
                 refusal = "The server changed while you were signing in. Start it again."
-            elif current.workspace_id is None and (
-                # A workspace deleted during the exchange holds no lock and reads as reaching every server.
-                await self._eligibility.organization_of(workspace_id) != current.organization_id
-                or not await self._views.reaches(workspace_id, current)
+            elif (
+                current.workspace_id is None
+                and workspace_id is not None
+                and (
+                    # A workspace deleted during the exchange holds no lock and reads as reaching every server.
+                    await self._eligibility.organization_of(workspace_id) != current.organization_id
+                    or not await self._views.reaches(workspace_id, current)
+                )
             ):
                 refusal = "This server is no longer available in your workspace."
             elif pending.for_check:
                 # A check stores nothing here: its token is handed back below, used once, and dropped.
                 pass
             elif pending.for_shared:
-                if pending.identity_id is None or not await self._eligibility.may_manage(
-                    workspace_id, pending.identity_id
+                if pending.shared_account_generation != current.shared_account_generation:
+                    # A manager ended the shared account while this sign-in was exchanging its code.
+                    logger.info("MCP shared sign-in refused reason=account_ended server_id=%s", pending.server_id)
+                    refusal = "The server's shared account was ended while you were signing in. Start it again."
+                elif pending.identity_id is None or not (
+                    # Whoever manages the server as it is now: a promotion during the exchange makes it the
+                    # organization's, whose account a workspace's manager may not set.
+                    await self._eligibility.may_manage(current.workspace_id, pending.identity_id)
+                    if current.workspace_id is not None
+                    else await self._eligibility.may_manage_organization(current.organization_id, pending.identity_id)
                 ):
                     logger.info("MCP shared sign-in refused reason=no_longer_manager server_id=%s", pending.server_id)
                     refusal = "You can no longer manage this server's workspace."
@@ -1395,7 +1470,7 @@ class McpConnectionService:
                     # the health recorded with it.
                     current.encrypted_token = None
                     current.health = None
-            elif not await self._eligibility.may_connect(workspace_id, pending.user_id):
+            elif workspace_id is None or not await self._eligibility.may_connect(workspace_id, pending.user_id):
                 logger.info("MCP sign-in refused reason=no_longer_eligible server_id=%s", pending.server_id)
                 refusal = "You no longer have access to this server's workspace."
             else:
@@ -1432,6 +1507,7 @@ class McpConnectionService:
                 server_id=server.id,
                 workspace_id=workspace_id,
                 server_name=server.name,
+                server_scope="workspace" if server.workspace_id is not None else "organization",
                 return_to=pending.return_to,
                 server_url=url_before,
                 check_token=tokens.access_token,
@@ -1449,6 +1525,7 @@ class McpConnectionService:
                 server_id=server.id,
                 workspace_id=workspace_id,
                 server_name=server.name,
+                server_scope="workspace" if server.workspace_id is not None else "organization",
                 return_to=pending.return_to,
                 server_url=url_before,
                 shared=True,
@@ -1458,6 +1535,7 @@ class McpConnectionService:
             server_id=server.id,
             workspace_id=workspace_id,
             server_name=server.name,
+            server_scope="workspace" if server.workspace_id is not None else "organization",
             return_to=pending.return_to,
             server_url=url_before,
             user_id=pending.user_id,
@@ -1489,16 +1567,25 @@ class McpConnectionService:
             await self._flows.remove_for_user(user_id)
         revoke_in_background(revocations, unread=unread)
 
-    async def disconnect(self, *, server_id: uuid.UUID, user_id: str) -> None:
+    async def disconnect(
+        self,
+        *,
+        server_id: uuid.UUID,
+        user_id: str,
+        still_managed: Callable[[WorkspaceMcpServer | None], object] | None = None,
+    ) -> None:
         """End a user's connection to a server: drop its tokens, and ask the authorization server to end them.
 
         The revocation is best effort. The tokens are gone from here whether or not the remote side
-        confirms it.
+        confirms it. A manager ending another person's names ``still_managed``, which is asked of the
+        server once locked and raises where a promotion has since taken it out of their hands.
 
         Raises:
             McpConnectionNotFoundError: the user has no connection to this server.
         """
         async with self._uow:
+            if still_managed is not None:
+                still_managed(await self._servers.find(server_id, lock=True))
             # Locked, so a renewal in flight finishes first and it is the token it stored that is revoked.
             connection = await self._connections.find(server_id, user_id, lock=True)
             if connection is None:
@@ -1512,16 +1599,21 @@ class McpConnectionService:
         logger.info("MCP connection ended server_id=%s user_id=%s", server_id, user_id)
         await self._revoke_now(server, revocation_endpoint, encrypted_token, client_id, auth_method)
 
-    async def disconnect_shared(self, *, server_id: uuid.UUID) -> None:
+    async def disconnect_shared(
+        self, *, server_id: uuid.UUID, still_managed: Callable[[WorkspaceMcpServer | None], object]
+    ) -> None:
         """End a shared server's account: drop its tokens, and ask the authorization server to end them.
 
-        The health recorded with the account goes too. The caller has decided that the person asking may.
+        The health recorded with the account goes too. The caller has decided that the person asking may,
+        and ``still_managed`` asks again of the server once locked, raising where a promotion has since
+        taken it out of their hands.
 
         Raises:
             McpConnectionNotFoundError: the server has no shared account.
         """
         async with self._uow:
             server = await self._servers.find(server_id, lock=True)
+            still_managed(server)
             connection = await self._connections.find_shared(server_id, lock=True)
             if connection is None or server is None:
                 raise McpConnectionNotFoundError(server_id)
@@ -1530,6 +1622,8 @@ class McpConnectionService:
             client_id, auth_method = connection.client_id, connection.client_auth_method
             await self._connections.remove(connection)
             await self._flows.remove_for_server(server_id)
+            # A shared sign-in already exchanging its code has left no flow to remove; this is what it finds.
+            server.shared_account_generation += 1
             server.health = None
         logger.info("MCP shared connection ended server_id=%s", server_id)
         await self._revoke_now(server, revocation_endpoint, encrypted_token, client_id, auth_method)
@@ -1921,6 +2015,7 @@ __all__ = [
     "UserAliases",
     "McpRevocation",
     "McpServerRef",
+    "renews_through",
     "revocations_for",
     "collect_revocations",
     "revoke_in_background",
