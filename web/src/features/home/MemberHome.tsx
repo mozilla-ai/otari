@@ -17,12 +17,9 @@ import { canOpenInKeys } from "@/features/home/keyAccess"
 import { MemberFirstRun } from "@/features/home/MemberFirstRun"
 import {
   hasActiveKey,
-  isSpendRefusal,
-  lowerLimitNote,
   memberLimit,
-  memberLimitLabel,
-  rosterRowOf,
-  unseenLimitLines,
+  memberLimitLine,
+  memberLimitNote,
 } from "@/features/home/memberHomeModel"
 import { hasProviderSlot, ProviderSlot } from "@/features/home/ProviderSlot"
 import { ShareCell } from "@/features/home/ShareCell"
@@ -55,14 +52,14 @@ import { billedTokenTotal, cacheSums } from "@/features/usage/usageTotals"
 import { useTopModels } from "@/features/usage/useTopModels"
 import { useWorkspaceActivation } from "@/shared/api/activation"
 import { useKeys } from "@/shared/api/apiKeys"
+import { useOwnSpendCeilings } from "@/shared/api/budgets"
 import { useModels } from "@/shared/api/models"
-import { useOrganizationMembers } from "@/shared/api/organizations"
-import { useTraceCount } from "@/shared/api/traces"
 import {
-  useOrganizationHasRequests,
-  useRefusedUsage,
-  useUsageSummary,
-} from "@/shared/api/usage"
+  useOrganizationContext,
+  useOrganizationMembers,
+} from "@/shared/api/organizations"
+import { useTraceCount } from "@/shared/api/traces"
+import { useOrganizationHasRequests } from "@/shared/api/usage"
 import { useWorkspaceBudgetDefaults } from "@/shared/api/workspaces"
 import {
   deltaFraction,
@@ -135,6 +132,8 @@ export function MemberHome({
   const keys = useKeys(workspaceId)
   const members = useOrganizationMembers()
   const defaults = useWorkspaceBudgetDefaults(workspaceId)
+  const ownCeilings = useOwnSpendCeilings()
+  const callerMemberId = useOrganizationContext().data?.organization_member_id
   // A deployment that records no sessions serves no route to count them, and
   // has none to open.
   const hasSurface = useSurfaces()
@@ -244,87 +243,39 @@ export function MemberHome({
     ...(me ? { user_id: me } : {}),
   }
 
-  const limitReads = [readState(members), readState(defaults)]
-  const limitRead: ReadState =
-    owner.isFailed || limitReads.includes("failed")
-      ? "failed"
-      : limitReads.includes("loading")
-        ? "loading"
-        : "ready"
+  const limitReads = [
+    readState(members),
+    readState(defaults),
+    readState(ownCeilings),
+  ]
+  const limitRead: ReadState = limitReads.includes("failed")
+    ? "failed"
+    : limitReads.includes("loading")
+      ? "loading"
+      : "ready"
+  // The caller's roster row names their membership of this workspace, which
+  // is what a ceiling on them here is keyed on.
+  const caller = members.data?.find(
+    (one) => one.organization_member_id === callerMemberId,
+  )
   const limit =
     limitRead === "ready"
       ? memberLimit({
-          member: rosterRowOf(members.data ?? [], me),
+          ceilings: ownCeilings.data ?? [],
+          member: caller ?? { organization_member_id: callerMemberId },
           workspaceId,
           defaults: defaults.data ?? [],
           now,
         })
       : undefined
-  // The note weighs the per-person figure against its own period, not the
-  // window shown. Read from the refused requests themselves: the summary
-  // counts every 403 alike, and only a spend refusal says the limit is why.
-  // An unseen limit is only said to have refused the member over the window.
-  const periodStart = limit?.kind === "default" ? limit.periodStart : ""
-  const refusedSince = limit?.kind === "unseen" ? window.start : periodStart
-  const refused = useRefusedUsage(
-    { userIds: me ? [me] : undefined, workspaceId },
-    refusedSince,
-    100,
-    me !== undefined && refusedSince !== "",
-    limit?.kind === "unseen" ? window.end : "",
-  )
-  const spendRefusals =
-    limit?.kind === "default"
-      ? (refused.data ?? []).filter((row) => isSpendRefusal(row.error_message))
-          .length
-      : 0
-  const periodSpend = useUsageSummary(
-    {
-      workspace_id: workspaceId,
-      user_id: me ? [me] : undefined,
-      start_date: periodStart,
-    },
-    "day",
-    [],
-    me !== undefined && spendRefusals > 0,
-    "organization",
-  )
-
-  const unseen = unseenLimitLines({
-    limit,
-    // A caller with no billing id has no refused requests to read.
-    refusals:
-      me === undefined || refused.isError
-        ? []
-        : refused.data?.map((row) => row.error_message),
-    words,
-    workspace,
-  })
-  // An unseen limit reads as loading until its lines are known.
-  const shown = limit?.kind === "unseen" && !unseen ? undefined : limit
 
   const limitWords =
-    shown === undefined
-      ? limitRead === "failed"
-        ? "Could not load"
-        : "Loading"
-      : shown.kind === "own"
-        ? isMobile
-          ? `in ${workspace}, set by an owner or admin`
-          : "Set by an owner or admin"
-        : shown.kind === "default"
-          ? `${shown.per ? `${shown.per}, ` : ""}for everyone in ${workspace}`
-          : (unseen?.subline ?? "")
-
-  const limitNote =
-    (periodSpend.data && !periodSpend.isPlaceholderData
-      ? lowerLimitNote({
-          limit,
-          since: periodSpend.data.start_date,
-          spent: periodSpend.data.totals.cost,
-          spendRefusals,
-        })
-      : undefined) ?? unseen?.note
+    limit === undefined
+      ? limitRead === "loading"
+        ? "Loading"
+        : "Could not load"
+      : memberLimitLine(limit)
+  const limitNote = limit ? memberLimitNote(limit, workspace) : undefined
 
   const open = (row: SpendRow) => {
     if (!row.filterKey) return
@@ -514,20 +465,19 @@ export function MemberHome({
           )}
         />
         <KpiCell
-          label={memberLimitLabel(limit, workspace)}
+          label="Your limit"
           value={
-            shown === undefined
+            limit === undefined
               ? "—"
-              : shown.kind === "unseen"
-                ? "Not shown"
-                : formatUsd(shown.amount)
+              : limit.kind === "none"
+                ? "None"
+                : formatUsd(limit.limit.max)
           }
           subline={isMobile ? undefined : limitWords}
-          // A half-width cell would cut the subline short, and it is where the
-          // workspace is named now that the label is not: on a phone the
-          // words and the hint wrap together, under the figure, as far apart
-          // as the desktop cell sets them (18px between the two lines, there
-          // by the graphic row centering the hint).
+          // A half-width cell would cut the subline short, so on a phone the
+          // words and the note wrap together under the figure, as far apart
+          // as the desktop cell sets them (18px, there by the graphic row
+          // centering the note).
           delta={
             isMobile && limitWords ? (
               <span className="flex flex-col gap-4.5 whitespace-normal">

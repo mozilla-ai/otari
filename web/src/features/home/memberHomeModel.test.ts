@@ -1,20 +1,16 @@
 import { describe, expect, it } from "vitest"
 import {
   hasActiveKey,
-  isMemberLimitRefusal,
-  isSpendRefusal,
-  LOWER_LIMIT_NOTE,
-  lowerLimitNote,
   type MemberAttentionInput,
   type MemberAttentionKey,
+  type MemberLimit,
   memberAttention,
   memberLimit,
-  memberLimitLabel,
+  memberLimitLine,
+  memberLimitNote,
   ownReadState,
-  rosterRowOf,
-  UNSEEN_LIMIT_NOTE,
-  unseenLimitLines,
 } from "@/features/home/memberHomeModel"
+import { ownSpendCeiling } from "@/tests/fixtures"
 
 const PLATFORM = "ws-platform"
 const DATA = "ws-data"
@@ -22,164 +18,135 @@ const DAY = 86_400_000
 // Noon, so a day either side stays on its calendar day in any time zone.
 const NOW = new Date(2026, 10, 11, 12).getTime()
 
-const monthly = {
-  budget_id: "b-default",
-  max_budget: 1,
-  provider_key_id: null,
-  reset_alignment: "calendar_month",
-  budget_duration_sec: null,
-} as const
+/** Wei, a member of Platform and Data. */
+const WEI = {
+  organization_member_id: "om-wei",
+  workspaces: [PLATFORM, DATA].map((workspaceId) => ({
+    workspace_id: workspaceId,
+    workspace_member_id: `wm-${workspaceId}`,
+    workspace_name: workspaceId,
+    role: "member",
+    ceiling: null,
+  })),
+}
 
-const placed = (workspaceId: string, budgetId: string, max: number | null) => ({
-  workspaces: [
-    {
-      workspace_id: workspaceId,
-      workspace_member_id: `wm-${workspaceId}`,
-      workspace_name: workspaceId,
-      role: "member",
-      ceiling: { id: `c-${budgetId}`, budget_id: budgetId, max_budget: max },
-    },
-  ],
-})
+const onWei = ownSpendCeiling({ id: "c-own", scope_id: "om-wei" })
+const inPlatform = (overrides = {}) =>
+  ownSpendCeiling({
+    id: "c-platform",
+    scope_type: "workspace_member",
+    scope_id: `wm-${PLATFORM}`,
+    budget_id: "b-default",
+    max_budget: 100,
+    current_spend: 5,
+    ...overrides,
+  })
+const DEFAULT = { budget_id: "b-default", provider_key_id: null }
 
-// A Sunday, so the week it is in began the Monday before.
-const SUNDAY = Date.parse("2026-11-15T18:00:00Z")
-const MONTH_START = "2026-11-01T00:00:00.000Z"
+const limitOf = (
+  ceilings: ReturnType<typeof ownSpendCeiling>[],
+  defaults = [DEFAULT],
+) =>
+  memberLimit({
+    ceilings,
+    member: WEI,
+    workspaceId: PLATFORM,
+    defaults,
+    now: NOW,
+  })
 
 describe("memberLimit", () => {
-  it("starts the default's period where the gateway does, on UTC calendar lines", () => {
-    const at = (alignment: string) =>
-      memberLimit({
-        member: undefined,
-        workspaceId: PLATFORM,
-        defaults: [{ ...monthly, reset_alignment: alignment }],
-        now: SUNDAY,
-      })
-    expect(at("calendar_month")).toMatchObject({ periodStart: MONTH_START })
-    expect(at("calendar_week")).toMatchObject({
-      periodStart: "2026-11-09T00:00:00.000Z",
-    })
-    expect(at("calendar_day")).toMatchObject({
-      periodStart: "2026-11-15T00:00:00.000Z",
+  it("is none when nothing is set on the caller", () => {
+    expect(limitOf([])).toEqual({ kind: "none" })
+  })
+
+  it("reads a limit set on the caller alone", () => {
+    const limit = limitOf([onWei])
+    expect(limit).toMatchObject({
+      kind: "set",
+      count: 1,
+      isEveryone: false,
+      limit: { max: 40, spent: 10, per: "a week" },
     })
   })
 
-  it("knows no period start for a default that rolls from a request", () => {
-    expect(
-      memberLimit({
-        member: undefined,
-        workspaceId: PLATFORM,
-        defaults: [
-          { ...monthly, reset_alignment: null, budget_duration_sec: 86_400 },
-        ],
-        now: SUNDAY,
-      }),
-    ).toMatchObject({ kind: "default", periodStart: "" })
-  })
-
-  it("reads the roster's amount as set by an owner or admin", () => {
-    expect(
-      memberLimit({
-        member: placed(PLATFORM, "b-own", 40),
-        workspaceId: PLATFORM,
-        defaults: [monthly],
-        now: SUNDAY,
-      }),
-    ).toEqual({ kind: "own", amount: 40 })
-  })
-
-  it("reads a roster ceiling drawn from the team default as everyone's", () => {
-    expect(
-      memberLimit({
-        member: placed(PLATFORM, "b-default", 1),
-        workspaceId: PLATFORM,
-        defaults: [monthly],
-        now: SUNDAY,
-      }),
-    ).toEqual({
-      kind: "default",
-      amount: 1,
-      per: "a month",
-      periodStart: MONTH_START,
+  it("names the workspace's limit for each person as everyone's", () => {
+    expect(limitOf([inPlatform()])).toMatchObject({
+      kind: "set",
+      isEveryone: true,
+      limit: { max: 100 },
+    })
+    // The same figure on a budget of the caller's own is theirs alone.
+    expect(limitOf([inPlatform({ budget_id: "b-mine" })])).toMatchObject({
+      isEveryone: false,
     })
   })
 
-  it("falls back to the team default when the roster has no ceiling there", () => {
-    expect(
-      memberLimit({
-        member: placed(DATA, "b-own", 25),
-        workspaceId: PLATFORM,
-        defaults: [monthly],
-        now: SUNDAY,
-      }),
-    ).toEqual({
-      kind: "default",
-      amount: 1,
-      per: "a month",
-      periodStart: MONTH_START,
+  it("is the tightest of several, counting each", () => {
+    // $10 of $40 is closer to its cap than $5 of $100.
+    expect(limitOf([inPlatform(), onWei])).toMatchObject({
+      kind: "set",
+      count: 2,
+      limit: { ceiling: { id: "c-own" } },
     })
   })
 
-  it("ignores a default on one provider key", () => {
+  it("leaves out a limit in another workspace, and one on a single provider", () => {
     expect(
-      memberLimit({
-        member: undefined,
-        workspaceId: PLATFORM,
-        defaults: [{ ...monthly, provider_key_id: "pk-1" }],
-        now: SUNDAY,
-      }),
-    ).toEqual({ kind: "unseen" })
+      limitOf([
+        inPlatform({ scope_id: `wm-${DATA}` }),
+        ownSpendCeiling({ provider_key_id: "openai", scope_id: "om-wei" }),
+      ]),
+    ).toEqual({ kind: "none" })
   })
 
-  it("reads a $0 limit as a limit, on the roster or as the default", () => {
-    expect(
-      memberLimit({
-        member: placed(PLATFORM, "b-own", 0),
-        workspaceId: PLATFORM,
-        defaults: [],
-        now: SUNDAY,
-      }),
-    ).toEqual({ kind: "own", amount: 0 })
-    expect(
-      memberLimit({
-        member: undefined,
-        workspaceId: PLATFORM,
-        defaults: [{ ...monthly, max_budget: 0 }],
-        now: SUNDAY,
-      }),
-    ).toEqual({
-      kind: "default",
-      amount: 0,
-      per: "a month",
-      periodStart: MONTH_START,
+  it("reads a period that ended as spent nothing yet", () => {
+    const ended = ownSpendCeiling({
+      scope_id: "om-wei",
+      period_end: new Date(NOW - DAY).toISOString(),
+      current_spend: 40,
     })
-  })
-
-  // A limit set on the person across the organization is on no roster row and
-  // in no read a member may make, so what they can read never rules one out.
-  it("says unseen, not none, when nothing the caller can read caps them", () => {
-    expect(
-      memberLimit({
-        member: placed(PLATFORM, "b-own", null),
-        workspaceId: PLATFORM,
-        defaults: [],
-        now: SUNDAY,
-      }),
-    ).toEqual({ kind: "unseen" })
+    expect(limitOf([ended])).toMatchObject({ limit: { spent: 0 } })
   })
 })
 
-describe("rosterRowOf", () => {
-  const rows = [
-    { user_id: "u-1", attribution_user_id: "a-1", name: "one" },
-    { user_id: null, attribution_user_id: "a-2", name: "two" },
-  ]
-  it("finds the caller by either id", () => {
-    expect(rosterRowOf(rows, "u-1")?.name).toBe("one")
-    expect(rosterRowOf(rows, "a-2")?.name).toBe("two")
+describe("the words under a member's limit", () => {
+  const set = (
+    max: number,
+    spent: number,
+    per = "a week",
+    more: { count?: number; isEveryone?: boolean } = {},
+  ): MemberLimit => ({
+    kind: "set",
+    count: 1,
+    isEveryone: false,
+    limit: { ceiling: onWei, max, spent, per },
+    ...more,
   })
-  it("finds nobody without an id", () => {
-    expect(rosterRowOf(rows, undefined)).toBeUndefined()
+
+  it("says what is left now, or that it is used up", () => {
+    expect(memberLimitLine(set(40, 12.5))).toBe("$27.50 left this week")
+    expect(memberLimitLine(set(40, 12.5, "a day"))).toBe("$27.50 left today")
+    expect(memberLimitLine(set(40, 12.5, ""))).toBe("$27.50 left")
+    expect(memberLimitLine(set(40, 12.5, "every 10 days"))).toBe(
+      "$27.50 left this period",
+    )
+    expect(memberLimitLine(set(40, 41))).toBe("Used up this week")
+    expect(memberLimitLine(set(0, 0))).toBe("Nothing may be spent")
+    expect(memberLimitLine({ kind: "none" })).toBe("None set on you")
+  })
+
+  it("says who set it, and how many there are when several are", () => {
+    expect(memberLimitNote(set(40, 1), "Platform")).toBe(
+      "Set on you by an owner or admin.",
+    )
+    expect(
+      memberLimitNote(
+        set(40, 1, "a week", { isEveryone: true, count: 2 }),
+        "Platform",
+      ),
+    ).toBe("Everyone in Platform has this limit. The tightest of 2 on you.")
+    expect(memberLimitNote({ kind: "none" }, "Platform")).toBe(undefined)
   })
 })
 
@@ -439,172 +406,5 @@ describe("hasActiveKey", () => {
         NOW,
       ),
     ).toBe(false)
-  })
-})
-
-describe("the figure on a member's Home", () => {
-  const WEEK_START = "2026-11-09T00:00:00.000Z"
-  const WEEKLY = {
-    kind: "default",
-    amount: 40,
-    per: "a week",
-    periodStart: WEEK_START,
-  } as const
-
-  it("is named for what it is: the workspace's amount, or the person's own", () => {
-    expect(memberLimitLabel(WEEKLY, "Platform")).toBe("Limit per person")
-    expect(memberLimitLabel({ kind: "unseen" }, "Platform")).toBe("Your limit")
-    expect(memberLimitLabel({ kind: "own", amount: 5 }, "Platform")).toBe(
-      "Your limit in Platform",
-    )
-  })
-
-  it("says a lower limit may apply when a spend refusal came with spend under the figure", () => {
-    expect(
-      lowerLimitNote({
-        limit: WEEKLY,
-        since: WEEK_START,
-        spent: 0.48,
-        spendRefusals: 3,
-      }),
-    ).toBe(LOWER_LIMIT_NOTE)
-  })
-
-  it("says nothing to a member who was not refused, or who spent the figure", () => {
-    expect(
-      lowerLimitNote({
-        limit: WEEKLY,
-        since: WEEK_START,
-        spent: 0.48,
-        spendRefusals: 0,
-      }),
-    ).toBe(undefined)
-    expect(
-      lowerLimitNote({
-        limit: WEEKLY,
-        since: WEEK_START,
-        spent: 40,
-        spendRefusals: 3,
-      }),
-    ).toBe(undefined)
-    expect(
-      lowerLimitNote({
-        limit: { kind: "unseen" },
-        since: WEEK_START,
-        spent: 1,
-        spendRefusals: 3,
-      }),
-    ).toBe(undefined)
-  })
-
-  it("compares only figures read over the limit's own period", () => {
-    // A week of spend says nothing of a monthly limit that began weeks ago.
-    expect(
-      lowerLimitNote({
-        limit: {
-          kind: "default",
-          amount: 40,
-          per: "a month",
-          periodStart: "2026-11-01T00:00:00.000Z",
-        },
-        since: WEEK_START,
-        spent: 30,
-        spendRefusals: 3,
-      }),
-    ).toBe(undefined)
-    // Nor does a month of it say anything of this week.
-    expect(
-      lowerLimitNote({
-        limit: WEEKLY,
-        since: "2026-11-01T00:00:00.000Z",
-        spent: 30,
-        spendRefusals: 3,
-      }),
-    ).toBe(undefined)
-  })
-
-  it("says nothing for a default whose period rolls from a request", () => {
-    expect(
-      lowerLimitNote({
-        limit: { ...WEEKLY, periodStart: "" },
-        since: WEEK_START,
-        spent: 0.48,
-        spendRefusals: 3,
-      }),
-    ).toBe(undefined)
-  })
-
-  it("counts a refusal over budget, and not a blocked caller or a model outside a key's list", () => {
-    expect(
-      isSpendRefusal(
-        "Member has $0.015145 of budget remaining, less than this",
-      ),
-    ).toBe(true)
-    expect(isSpendRefusal("Model not allowed for this key")).toBe(false)
-    expect(isSpendRefusal(null)).toBe(false)
-  })
-})
-
-describe("a limit a member cannot read", () => {
-  const UNSEEN = { kind: "unseen" } as const
-
-  it("is a limit on the member only where the refusal names a member", () => {
-    expect(isMemberLimitRefusal("Member has exceeded budget limit")).toBe(true)
-    expect(
-      isMemberLimitRefusal(
-        "Member has $0.01 of budget remaining, less than this request's estimated cost",
-      ),
-    ).toBe(true)
-    for (const other of [
-      "Organization has exceeded budget limit",
-      "Workspace has exceeded budget limit",
-      "API key has exceeded budget limit",
-      "User 'u-1' has exceeded budget limit",
-      "Model not allowed for this key",
-      null,
-    ]) {
-      expect(isMemberLimitRefusal(other)).toBe(false)
-    }
-  })
-
-  it("says who can see it, and that it refused the member when it did", () => {
-    const lines = (refusals: string[], words = "this month") =>
-      unseenLimitLines({
-        limit: UNSEEN,
-        refusals,
-        words,
-        workspace: "Platform",
-      })
-    const unrefused = {
-      subline: "None for everyone in Platform",
-      note: UNSEEN_LIMIT_NOTE,
-    }
-    expect(lines([])).toEqual(unrefused)
-    expect(lines(["Workspace has exceeded budget limit"])).toEqual(unrefused)
-    expect(
-      lines(["Member has exceeded budget limit"], "in the last 7 days"),
-    ).toEqual({
-      subline: "Only owners and admins see it",
-      note: "A limit set on you refused requests in the last 7 days.",
-    })
-  })
-
-  it("waits for the refusals, and says nothing over a limit the member can read", () => {
-    expect(
-      unseenLimitLines({
-        limit: UNSEEN,
-        refusals: undefined,
-        words: "this month",
-        workspace: "Platform",
-      }),
-    ).toBe(undefined)
-    expect(
-      unseenLimitLines({
-        limit: { kind: "own", amount: 40 },
-        refusals: ["Member has exceeded budget limit"],
-        words: "this month",
-        workspace: "Platform",
-      }),
-    ).toBe(undefined)
   })
 })
