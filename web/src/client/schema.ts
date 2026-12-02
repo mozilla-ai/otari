@@ -7702,6 +7702,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tinfoil/attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tinfoil Attestation
+         * @description Relay Tinfoil's attestation bundle to a client, which verifies it against AMD's root and Sigstore.
+         *
+         *     Unauthenticated, as Tinfoil's SDKs fetch it without a credential, and it is
+         *     public: the only upstream it reaches is Tinfoil's bundle service.
+         */
+        get: operations["tinfoil-tinfoil_attestation"];
+        put?: never;
+        /**
+         * Tinfoil Enclave Attestation
+         * @description Relay the attestation bundle of the enclave or repository a client names, as the GET does for the default.
+         */
+        post: operations["tinfoil-tinfoil_enclave_attestation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tinfoil/{path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tinfoil Relay
+         * @description Relay one encrypted request to a Tinfoil enclave and stream its encrypted answer back.
+         */
+        post: operations["tinfoil-tinfoil_relay"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tool-settings": {
         parameters: {
             query?: never;
@@ -14196,6 +14243,62 @@ export interface components {
             prompt_tokens: number;
             /** Total Tokens */
             total_tokens: number;
+        };
+        /**
+         * EnclaveAttestationRecord
+         * @description The attestation of the Tinfoil enclave a private request was relayed to, as its row recorded it.
+         *
+         *     Otari verified it with Tinfoil's SDK, and checked that the TLS key the
+         *     enclave presented is the one it names, before sending the request.
+         */
+        EnclaveAttestationRecord: {
+            /**
+             * Config Repo
+             * @description The repository whose code the measurement was checked against.
+             */
+            config_repo: string;
+            /**
+             * Host
+             * @description The enclave's host.
+             */
+            host: string;
+            /**
+             * Hpke Public Key
+             * @description The key the enclave holds for clients to encrypt requests to.
+             */
+            hpke_public_key: string;
+            /**
+             * Measurement
+             * @description The enclave's measurement, which matched the code's.
+             */
+            measurement: string;
+            /**
+             * Measurement Type
+             * @description Tinfoil's predicate type for the hardware report, naming the platform (AMD SEV-SNP or Intel TDX).
+             */
+            measurement_type: string;
+            /**
+             * Release Digest
+             * @description The digest of the release Sigstore attests the code repository built, searchable on Sigstore.
+             */
+            release_digest: string;
+            /** Release Tag */
+            release_tag?: string | null;
+            /**
+             * Tls Public Key
+             * @description SHA-256 of the enclave's TLS public key, which the attestation binds and the connection presented.
+             */
+            tls_public_key: string;
+            /**
+             * Verified At
+             * @description When Otari verified the attestation (ISO 8601, UTC).
+             */
+            verified_at: string;
+            /**
+             * Verifier
+             * @description The software that verified it, and its version.
+             */
+            verifier: string;
         };
         /**
          * EndUserBudgetPublic
@@ -24701,6 +24804,7 @@ export interface components {
              * @default false
              */
             deployment_paid: boolean;
+            enclave_attestation?: components["schemas"]["EnclaveAttestationRecord"] | null;
             /** Endpoint */
             endpoint: string;
             /** Error Message */
@@ -39668,6 +39772,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DecisionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "tinfoil-tinfoil_attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    "tinfoil-tinfoil_enclave_attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    "tinfoil-tinfoil_relay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

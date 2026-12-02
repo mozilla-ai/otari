@@ -370,6 +370,11 @@ module = ["e2b", "e2b.*", "e2b_code_interpreter", "e2b_code_interpreter.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
+# Tinfoil's SDK ships no py.typed; the Tinfoil relay verifies enclaves through it.
+module = ["tinfoil", "tinfoil.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 # The boxd SDK is an optional extra, absent from the default environment the
 # type check runs in; the adapter drives it through an untyped namespace.
 module = ["boxd", "boxd.*"]
