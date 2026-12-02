@@ -316,7 +316,9 @@ export function useOwnSpendCeilings(enabled = true) {
       apiFetch<OwnSpendCeilings>("/organizations/me/spend-ceilings/mine"),
     select: (page) => page.data,
     staleTime: 60_000,
-    enabled,
+    // Held until the organization is known, so its rows are never cached
+    // under no organization at all.
+    enabled: enabled && organizationId !== undefined,
   })
 }
 

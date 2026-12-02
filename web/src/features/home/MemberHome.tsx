@@ -133,7 +133,8 @@ export function MemberHome({
   const members = useOrganizationMembers()
   const defaults = useWorkspaceBudgetDefaults(workspaceId)
   const ownCeilings = useOwnSpendCeilings()
-  const callerMemberId = useOrganizationContext().data?.organization_member_id
+  const context = useOrganizationContext()
+  const callerMemberId = context.data?.organization_member_id
   // A deployment that records no sessions serves no route to count them, and
   // has none to open.
   const hasSurface = useSurfaces()
@@ -247,6 +248,7 @@ export function MemberHome({
     readState(members),
     readState(defaults),
     readState(ownCeilings),
+    readState(context),
   ]
   const limitRead: ReadState = limitReads.includes("failed")
     ? "failed"
