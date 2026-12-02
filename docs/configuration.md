@@ -1339,6 +1339,7 @@ which is how an `HH:MM` time or an ISO date compares. Otari answers these keys:
 | `input_video` | Whether a video request names `reference_videos`. Unknown for an imported event or a video job started before Otari kept it, so a rule on it is skipped |
 | `generate_audio` | A video request's `generate_audio`. Unknown when the request leaves it to the provider's default, so a rule on it is skipped |
 | `websocket` | False: Otari sends nothing over a websocket. Unknown for an imported event, so a rule on it is skipped |
+| `batch` | True for a line of a batch sent through `/v1/batches`, false for every other request. Unknown for an imported event, so a rule on it is skipped |
 
 A rule whose condition names any other key, such as `mode` or `thinking`, is
 skipped, as models.dev's schema says, and the base price applies. A key Otari

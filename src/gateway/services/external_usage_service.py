@@ -378,10 +378,10 @@ class PricedEvent:
 def _priced_at(pricing: ModelPricing, usage: BillableUsage, at: datetime) -> AppliedRate:
     """``pricing`` at the rules an imported event meets: its context and its own time.
 
-    An event does not say whether it carried a video or ran over a websocket,
-    so a rule on either is skipped.
+    An event does not say whether it carried a video, ran over a websocket or
+    ran in a batch, so a rule on any of them is skipped.
     """
-    facts = PriceFacts(context=usage.total_input_tokens, at=at, input_video=None, websocket=None)
+    facts = PriceFacts(context=usage.total_input_tokens, at=at, input_video=None, websocket=None, batch=None)
     return apply_rules(pricing, facts)
 
 

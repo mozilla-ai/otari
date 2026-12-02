@@ -4,6 +4,40 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.62.0](https://github.com/mozilla-ai/otari/releases/tag/v0.62.0) - 2026-12-02
+
+
+
+### Bug Fixes
+
+- **identity:** Order account deletion locks like issuance in [#3681](https://github.com/mozilla-ai/otari/pull/3681) by [@HareeshBahuleyan](https://github.com/HareeshBahuleyan) ([`0210637`](https://github.com/mozilla-ai/otari/commit/0210637941d7be4d45f9d6cb43537716e9984f2b))
+- Refresh membership state under the organization lock in [#3682](https://github.com/mozilla-ai/otari/pull/3682) by [@HareeshBahuleyan](https://github.com/HareeshBahuleyan) ([`f715ee5`](https://github.com/mozilla-ai/otari/commit/f715ee51b8ad06c50bc20739d97e9499856458f3))
+- **hook:** Match command gates against the whole shell command in [#3609](https://github.com/mozilla-ai/otari/pull/3609) by [@fuadsn](https://github.com/fuadsn) ([`0536360`](https://github.com/mozilla-ai/otari/commit/0536360c5a1b1ddc3301175f2355ed7765bf3784))
+- **web:** Hold layout steady while pages load in [#3724](https://github.com/mozilla-ai/otari/pull/3724) by [@jigjigjig](https://github.com/jigjigjig) ([`da58a2b`](https://github.com/mozilla-ai/otari/commit/da58a2bb6d817ceaa7ed93556bdd52f0eec00a00))
+- **catalog:** Keep a first start quiet when models.dev names a price condition Otari does not know in [#3723](https://github.com/mozilla-ai/otari/pull/3723) by [@jigjigjig](https://github.com/jigjigjig) ([`47e5e10`](https://github.com/mozilla-ai/otari/commit/47e5e103c61362bb1c952870070ca70ae3a1c148))
+- **providers:** Serve a hosted provider's models once default pricing prices them in [#3720](https://github.com/mozilla-ai/otari/pull/3720) by [@jigjigjig](https://github.com/jigjigjig) ([`40129b0`](https://github.com/mozilla-ai/otari/commit/40129b0b9e5deec8db05e42cbbb2e8358a68122c))
+- Send the calls to otari.ai through the proxy the environment names in [#3725](https://github.com/mozilla-ai/otari/pull/3725) by [@jigjigjig](https://github.com/jigjigjig) ([`bb748bd`](https://github.com/mozilla-ai/otari/commit/bb748bdccd62334f94c98a4e6356d6ed5cdeb77b))
+- **first-run:** Open the full-page first run only for an organization that has never sent a request in [#3726](https://github.com/mozilla-ai/otari/pull/3726) by [@jigjigjig](https://github.com/jigjigjig) ([`e5f6360`](https://github.com/mozilla-ai/otari/commit/e5f63603347de9fc5192bba7e0dc51043c44b082))
+- **providers:** Give the welcome card the real API base URL and walk the docs through the first-run page in [#3727](https://github.com/mozilla-ai/otari/pull/3727) by [@jigjigjig](https://github.com/jigjigjig) ([`62d7f3f`](https://github.com/mozilla-ai/otari/commit/62d7f3f010c0d3c6b7026d2f276ee1652b58656c))
+
+
+### Features
+
+- **BREAKING:** **tools:** Bound what a scraping search tool can cost per call in [#3689](https://github.com/mozilla-ai/otari/pull/3689) by [@aittalam](https://github.com/aittalam) ([`4867fdf`](https://github.com/mozilla-ai/otari/commit/4867fdf9c153dd92a0005bb5639d5b611e8a0a41))
+- **routing:** Move router savings under Routing as a Savings tab in [#3715](https://github.com/mozilla-ai/otari/pull/3715) by [@jigjigjig](https://github.com/jigjigjig) ([`3c8149a`](https://github.com/mozilla-ai/otari/commit/3c8149a6e659f1bdf30e62f0542abe627bc25289))
+- **organizations:** Let an organization decide whether private inference is allowed in [#3683](https://github.com/mozilla-ai/otari/pull/3683) by [@agpituk](https://github.com/agpituk) ([`f6de63a`](https://github.com/mozilla-ai/otari/commit/f6de63aae683f7b330f49a6baa4024e1c9a32c6e))
+- **tinfoil:** Relay private inference to Tinfoil enclaves without reading it in [#3684](https://github.com/mozilla-ai/otari/pull/3684) by [@agpituk](https://github.com/agpituk) ([`ba70873`](https://github.com/mozilla-ai/otari/commit/ba7087333aba77e7fed81c3f7d299202d8246d14))
+- **dashboard:** Mark TEE requests on Activity and show their enclave attestation in [#3685](https://github.com/mozilla-ai/otari/pull/3685) by [@agpituk](https://github.com/agpituk) ([`6346176`](https://github.com/mozilla-ai/otari/commit/6346176ed16b3bf058edfca4da5e27f80315efaa))
+- **router-savings:** Empty states that say how to set the router up in [#3717](https://github.com/mozilla-ai/otari/pull/3717) by [@jigjigjig](https://github.com/jigjigjig) ([`3c2efa5`](https://github.com/mozilla-ai/otari/commit/3c2efa5fe19bf6a3f5fadc8308c7f062e070187d))
+- **web:** Add a sidebar footer seam for an edition's own control in [#3719](https://github.com/mozilla-ai/otari/pull/3719) by [@hasangzl](https://github.com/hasangzl) ([`2fcb801`](https://github.com/mozilla-ai/otari/commit/2fcb801a3cf1f3dc3bcae653c16ff05077683e50))
+
+
+
+### New Contributors
+
+- [@fuadsn](https://github.com/fuadsn) made their first contribution in [#3609](https://github.com/mozilla-ai/otari/pull/3609)
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.61.0...v0.62.0
 ## [0.61.0](https://github.com/mozilla-ai/otari/releases/tag/v0.61.0) - 2026-12-02
 
 

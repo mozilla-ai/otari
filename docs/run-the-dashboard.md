@@ -100,13 +100,33 @@ Which sign-in forms the page offers is described in
 2. Open the setup link from the log and choose an email address and password.
    If you set `OTARI_MASTER_KEY` yourself, no link is printed: open the gateway
    root, usually `http://localhost:8000/`, and sign in with that key.
-3. Add a provider. On PostgreSQL, storing its credential in the dashboard needs
-   `OTARI_SECRET_KEY` set first.
-4. Test the provider connection, or declare model IDs for a backend with no
-   model-listing endpoint.
-5. Create an API key from the first-request page or the **Keys** page.
-6. Send a request and check that it appears in **Traces**, in its
-   **Requests** view.
+3. On **Welcome to Otari**, enter the **Workspace name** your API keys and
+   requests live in, then **Continue**.
+4. Choose where models come from. On PostgreSQL the first run needs
+   `OTARI_SECRET_KEY` set first: without it, a gateway with no provider opens
+   on the dashboard instead.
+   - **Connect otari.ai** shows a code to approve on otari.ai, then serves its
+     hosted open-weight models. Where `platform_url` is empty it is not
+     offered, and the page goes straight to the provider key.
+   - **No, I'll bring my own keys** asks for a **Provider** and its **API key**,
+     stored by **Add provider**, which turns default pricing on when the
+     gateway requires prices.
+     **I'll do this later**, on that screen, opens the dashboard with no
+     provider. **Activity** shows how to add one; accept **Enable default
+     pricing** when it is offered, so its models serve, and the page comes back
+     at step 5.
+5. On **What will you use Otari for?**, choose **Use Otari in my coding agent**
+   or **Use Otari in my product**. The page issues an API key and a command to
+   paste, or the settings for your coding tool.
+6. Run it. The page says **It worked**, with the model, latency and cost, once
+   the request lands, and the request is in **Traces**, in its **Requests**
+   view.
+
+A provider with no model-listing endpoint needs its model IDs declared on
+**Hosted providers** before the page has a model to call. Later API keys come
+from the **API keys** page. With `activation_guide: false` there is no
+first-run page: add a provider on **Hosted providers** and create a key on
+**API keys**.
 
 The [Self-hosted quickstart](self-hosted-quickstart.md) has a complete request
 example.
