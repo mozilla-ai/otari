@@ -103,8 +103,10 @@ With Tinfoil's SDK, call `client.get_verification_document()`. The SDK verifies
 again when the enclave's key changes, so read the record again rather than
 keeping an old copy.
 
-Otari verifies the enclave too, and records it on each request. To compare
-with your client's record, read `enclave_attestation` from `GET /api/v1/usage`: its `hpke_public_key`,
+Otari verifies the enclave too, and records it on each request. **Activity**
+marks those requests **TEE**, and their detail shows the enclave, the code
+release and when Otari verified it. To compare with your client's record, read
+`enclave_attestation` from `GET /api/v1/usage`: its `hpke_public_key`,
 `measurement` and `release_digest` match the record of a client that verified
 the same enclave.
 
