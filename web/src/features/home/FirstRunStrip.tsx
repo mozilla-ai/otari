@@ -35,7 +35,7 @@ function useHasAnyUsage(enabled: boolean) {
 
 /**
  * Home's first step on a gateway with nothing to route to and nothing served:
- * add a provider. The first-request guide (`SetupGuide`) holds back in exactly
+ * add a provider. The first-request page (`features/firstRun/`) holds back in exactly
  * that state, so this is the one thing telling a fresh install what to do.
  *
  * The operator is counted on the deployment's providers, configured or

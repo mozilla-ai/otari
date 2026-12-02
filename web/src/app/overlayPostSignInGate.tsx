@@ -1,6 +1,14 @@
-import type { ReactNode } from "react"
+import { useRouterState } from "@tanstack/react-router"
+import { type ReactNode, useEffect, useState } from "react"
 
-import { WelcomeDialog } from "@/features/welcome/WelcomeDialog"
+import { ConnectionStatus } from "@/app/ConnectionStatus"
+import { TelemetryIdentity } from "@/app/TelemetryIdentity"
+import { FirstRunPage } from "@/features/firstRun/FirstRunPage"
+import { MemberPage } from "@/features/firstRun/MemberPage"
+import { type Journey, useFirstRunOffer } from "@/features/firstRun/offer"
+import type { FinishHow } from "@/features/firstRun/requestFlow"
+import { markFirstRunShown } from "@/features/firstRun/shownThisLoad"
+import { OWN_KEYS, writeWelcomeAnswer } from "@/features/welcome/welcomeAnswer"
 
 /**
  * Where a build that has a post-sign-in step mounts it.
@@ -15,9 +23,11 @@ import { WelcomeDialog } from "@/features/welcome/WelcomeDialog"
  * composition with no surface of their own, so a step that had to precede the
  * dashboard had nowhere to go.
  *
- * The base default mounts `WelcomeDialog` here rather than in the chrome so
- * that the build replacing this module, otari.ai's own, can never show its
- * offer to connect to otari.ai.
+ * The base default mounts the full-page first run here (`features/firstRun/`):
+ * the operator's welcome and where their models come from, and the first
+ * request for them and for anyone added to a workspace. It sits here rather
+ * than in the chrome so that the build replacing this module, otari.ai's own,
+ * can never show its offer to connect to otari.ai.
  *
  * One export, and its shape is the contract: a component named `PostSignInGate`
  * taking `{ children }`.
@@ -63,7 +73,8 @@ import { WelcomeDialog } from "@/features/welcome/WelcomeDialog"
  * which is precisely what someone posting a step's answers needs to be told, so
  * a replacement owns its own submit-failure feedback for as long as the band is
  * unmounted. `AutoUpdate` is the one that can wait: a step is short, the stale
- * tab keeps working, and the next page change after it picks the build up.
+ * tab keeps working, and the next page change after it picks the build up. The
+ * default here mounts the first two beside its page.
  *
  * Hoisting `TelemetryIdentity` above this seam is deliberately not the fix: it
  * reads `GET /v1/organizations/me`, and the account answering a signup's first
@@ -78,10 +89,12 @@ import { WelcomeDialog } from "@/features/welcome/WelcomeDialog"
  * thing being wired here: the answers reach the overlay's own contributed route,
  * so the port stays uncalled for the reason its docstring gives.
  *
- * **Not a change to the setup guide.** `SetupGuideCard`'s docstring argues why
- * this repository shows a panel where otari.ai shows a blocking sheet, and
- * that argument stands for an operator running this build. This seam leaves it alone: a
- * sheet exists only in a build that has a signup to serve.
+ * **There is no sheet.** The page is this gateway's only first-request
+ * onboarding. Someone it is not offered to (a viewer, anyone who cannot make an
+ * API key, anyone whose workspace has served a request, anyone who left it
+ * for good) is shown nothing over the dashboard. `features/onboarding/SetupGuide`
+ * is the seam a superset build replaces for its own guide, and renders nothing
+ * here.
  *
  * **Reached by its `@/app/overlayPostSignInGate` specifier and never
  * relatively**, which is the seam rule rather than a style call:
@@ -91,10 +104,88 @@ import { WelcomeDialog } from "@/features/welcome/WelcomeDialog"
  * composition and not a hook or a piece of chrome.
  */
 export function PostSignInGate({ children }: { children: ReactNode }) {
+  const pathname = useRouterState({
+    select: (router) => router.location.pathname,
+  })
+  const offer = useFirstRunOffer(pathname)
+  // Held once it opens, so the page outlives the reads that opened it (a
+  // provider it adds ends the "no provider" offer).
+  const [page, setPage] = useState<{
+    journey: Journey
+    workspaceId: string
+    hasProvider: boolean
+  } | null>(null)
+  // What was true when the page last handed the dashboard back for good. The
+  // page opens again only for a different reason: another workspace, or a
+  // provider that was not there (someone who left the provider key for later and
+  // then added one).
+  const [closed, setClosed] = useState<{
+    workspaceId: string
+    hasProvider: boolean
+  } | null>(null)
+  const isClosedForThis =
+    closed !== null &&
+    closed.workspaceId === offer.workspaceId &&
+    closed.hasProvider === offer.hasProvider
+  if (
+    page === null &&
+    offer.isOffered &&
+    offer.journey &&
+    offer.workspaceId &&
+    !isClosedForThis
+  ) {
+    setPage({
+      journey: offer.journey,
+      workspaceId: offer.workspaceId,
+      hasProvider: offer.hasProvider,
+    })
+  }
+  const isOpen = page !== null
+  useEffect(() => {
+    if (isOpen) markFirstRunShown()
+  }, [isOpen])
+  if (page === null) return <>{children}</>
+
+  const finish = (how?: FinishHow) => {
+    // Finished for good, so no later visit from this browser opens the page
+    // again. A phone that left for the session asks again in the next one, and
+    // one that only stepped aside is offered the page again on Activity.
+    if (how === undefined) writeWelcomeAnswer(new Date().toISOString())
+    if (how !== "aside") {
+      setClosed({
+        workspaceId: page.workspaceId,
+        hasProvider: offer.hasProvider,
+      })
+    }
+    setPage(null)
+  }
   return (
     <>
-      {children}
-      <WelcomeDialog />
+      <TelemetryIdentity />
+      <ConnectionStatus />
+      {page.journey === "operator" ? (
+        <FirstRunPage
+          key={page.workspaceId}
+          workspaceId={page.workspaceId}
+          hasProvider={page.hasProvider}
+          onFinish={finish}
+          onOwnKeysLater={() => {
+            writeWelcomeAnswer(OWN_KEYS)
+            setClosed({
+              workspaceId: page.workspaceId,
+              hasProvider: offer.hasProvider,
+            })
+            setPage(null)
+          }}
+        />
+      ) : (
+        <MemberPage
+          key={page.workspaceId}
+          workspaceId={page.workspaceId}
+          joins={page.journey === "member"}
+          onFinish={finish}
+        />
+      )}
     </>
   )
 }

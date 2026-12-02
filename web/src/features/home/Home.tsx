@@ -22,8 +22,9 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
  *   limit, and where it went;
  * - anyone else: the owner's Home for one person (`MemberHome.tsx`).
  *
- * A workspace that has never served a request gets the first-request guide
- * over it, mounted by the layout (`features/overview/OverviewPage.tsx`).
+ * A workspace that has never served a request gets the first-request page
+ * in place of it, mounted by the post-sign-in gate
+ * (`app/overlayPostSignInGate.tsx`).
  */
 export function Home() {
   const { selected, isSettled } = useSelectedWorkspace()

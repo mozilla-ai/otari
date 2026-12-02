@@ -208,7 +208,7 @@ export const authHeaders = {
  *
  * A fixture step, not a flow: the guide is offered until a *gateway* request in
  * the workspace succeeds, and the suite's usage is imported rather than served,
- * so without this it sits at the top of the Overview every later spec reads.
+ * so without this it opens in place of the Overview every later spec reads.
  * Permanent and idempotent server-side, so calling it on a warm database is
  * fine.
  */
