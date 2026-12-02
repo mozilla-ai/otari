@@ -3112,9 +3112,9 @@ def hook(
     # visible, non-blocking hook message.
     message = f"otari hook: advisory warning(s) ({harness}, {event}):\n{summary}"
     if command_notices:
-        notices = "\n".join(f"otari hook: {notice}" for notice in command_notices)
-        click.echo(notices, err=True)
-        message = f"{notices}\n{message}"
+        notice_text = "\n".join(f"otari hook: {notice}" for notice in command_notices)
+        click.echo(notice_text, err=True)
+        message = f"{notice_text}\n{message}"
     output: dict[str, Any] = {"systemMessage": message}
     # A judge gate is advisory by construction: `domain/policy.py` rejects
     # `required` on one, so exit 2, the only path whose stderr Claude Code
