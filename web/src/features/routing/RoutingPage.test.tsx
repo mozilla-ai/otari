@@ -599,6 +599,29 @@ describe("RoutingPage", () => {
 // admin every workspace of their organization's, while resolution is scoped to
 // one workspace. Both reads and both writes name the selected workspace now,
 // and the surface they land on is still the caller's role.
+describe("RoutingPage, whoever reads it", () => {
+  for (const role of ["owner", "admin", "member", "viewer"] as const) {
+    it(`titles it Routing, with no Guardrails page chrome, for a ${role}`, async () => {
+      mockApi([], null, [], {
+        context: organizationContext({ role, deployment_operator: false }),
+      })
+      renderPage(<RoutingPage />, "/routing")
+
+      expect(
+        await screen.findByRole("heading", { name: "Routing" }),
+      ).toBeInTheDocument()
+      expect(screen.queryByRole("heading", { name: "Guardrails" })).toBeNull()
+      expect(screen.queryByRole("button", { name: "New guardrail" })).toBeNull()
+      expect(
+        screen.queryByRole("navigation", { name: "Guardrails views" }),
+      ).toBeNull()
+      expect(
+        await screen.findByText("No routing policies yet"),
+      ).toBeInTheDocument()
+    })
+  }
+})
+
 describe("RoutingPage scoped to the selected workspace", () => {
   const OPERATOR_WORKSPACE = ADMIN_WORKSPACE
 

@@ -129,9 +129,12 @@ async def update_workspace_mcp_server(
 
     Only the fields sent are applied. Omit `authorization_token` to leave the
     stored token alone, send an empty string to clear it, or send a value to
-    rotate it. A change to the URL, the token or the allow-list checks the
-    server again, as creating it does. `everyone_tools` is what every key of
-    the workspace may call; the server's grants override it per key or user.
+    rotate it. A new `url`, even a new path on the same host, must send
+    `authorization_token` too while a token is stored, or switch the server to
+    `per_user`, which clears it: otherwise it is a 400.
+    A change to the URL, the token or the allow-list checks the server again,
+    as creating it does. `everyone_tools` is what every key of the workspace
+    may call; the server's grants override it per key or user.
     """
     return await service.update_server(
         user=current_identity,
@@ -388,7 +391,7 @@ async def end_workspace_mcp_server_shared_account(
     responses={
         status.HTTP_400_BAD_REQUEST: {
             "description": (
-                "The URL failed the SSRF or TLS check, or is on another origin than the stored server "
+                "The URL failed the SSRF or TLS check, or is not the URL of the stored server "
                 "whose credential was asked for; nothing was sent to it."
             )
         },
@@ -408,8 +411,8 @@ async def check_workspace_mcp_server_connection(
     What a form's Test button calls before it saves. Answers with what a stored
     server's `health` would say, and records nothing. Pass `server_id` and omit
     `authorization_token` to test with that server's stored credential, which is
-    only sent to a URL on that server's own origin (scheme, host and port): any
-    other is a 400. The URL is checked for SSRF safety first, with the same 400
+    only sent to that server's own URL: any other, a new path on the same host
+    included, is a 400. The URL is checked for SSRF safety first, with the same 400
     a create gets.
     """
     return await service.check_connection(user=current_identity, workspace_id=workspace_id, request=body)

@@ -296,7 +296,7 @@ async def country_gate_for(
     api_key: APIKey | None,
     session: bool = False,
 ) -> CountryGate:
-    """The country gate for ``raw_request``: its country, and the country of the account it is served to.
+    """The country gate for ``raw_request``: its country, and the countries of the account it is served to.
 
     The account is ``organization_id``'s, an API key's organization or a
     dashboard session's, asked of ``AccountCountryPort`` only where a list can
@@ -320,14 +320,14 @@ async def country_gate_for(
         if read:
             return read[0]
         try:
-            account_country = await port.country(organization_id=organization_id)
+            account_countries = await port.countries(organization_id=organization_id)
         except AccountCountryUnavailableError as exc:
             logger.warning(
                 "Account country unavailable for organization %s: %s; a listed provider refuses", organization_id, exc
             )
             gate = request_country_gate(config, raw_request.headers, client_host, account_unresolved=True)
         else:
-            gate = request_country_gate(config, raw_request.headers, client_host, account_country=account_country)
+            gate = request_country_gate(config, raw_request.headers, client_host, account_countries=account_countries)
         read.append(gate)
         return gate
 

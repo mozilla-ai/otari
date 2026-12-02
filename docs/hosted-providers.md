@@ -311,6 +311,43 @@ Refreshing a provider's models:
 - keeps on a model switched on without a price on purpose (one a moved or
   copied provider lists, one an operator switched on unpriced, and every model
   of a provider that serves unlisted models)
+- flags a model the provider no longer lists as delisted (see
+  [Delisted models](#delisted-models))
+
+### Delisted models
+
+A provider can retire a model that is still on the roster. A refresh, and the
+catalog update, compare the roster with what the provider lists:
+
+- A model the listing lacks is flagged, with the time of the first miss in
+  `delisted_since`. It is still served.
+- The third listing in a row without it switches the model off with
+  `disabled_reason: delisted`. The row and its price stay.
+  A model that was off for want of a price gets the same reason, so a price
+  it gains later does not switch it on.
+- A listing that names the model again clears the flag, and switches the
+  model back on if `delisted` was why it was off. A model an operator switched
+  off stays off.
+- The switch-off happens once. A model an operator switches back on stays on,
+  and stays flagged while the provider does not list it.
+
+A model is never removed on its own, because a listing is not always complete
+and a removal would lose the model's price and switch. Nothing is flagged
+where a missing model says nothing:
+
+- a provider that serves unlisted models
+- a provider that cannot list its models, including one whose models
+  `config.yml` declares
+- a listing that failed or came back empty, which is not counted as a miss
+
+A model added by hand that the provider does not list is flagged too. Switch
+it back on after the third refresh if the provider still serves it.
+
+`GET /api/v1/hosted-providers/{provider}/models` takes `delisted=true` to
+list only the flagged models, and counts them per vendor in `delisted`.
+`POST /api/v1/hosted-providers/{provider}/models/remove-delisted` stops
+offering all of them, or those of one vendor with `{"vendor": "DeepSeek"}`.
+Pricing history stays.
 
 ### Vendors
 
@@ -339,7 +376,7 @@ Through the API:
 | --- | --- |
 | `GET /api/v1/hosted-providers/{provider}/models` | Lists each model's `vendor`, and in `vendors` counts each vendor's models across the whole provider with the vendor's switch. Takes `vendor` to list one vendor's models; `search` matches a model's name or its vendor. |
 | `PATCH /api/v1/hosted-providers/{provider}/vendors` | Switches one vendor on or off: `{"vendor": "Alibaba", "enabled": false}`. |
-| `POST /api/v1/hosted-providers/{provider}/models/switch` | Sets every model's own switch for one vendor at once. Switching on serves the models that have a price and leaves the rest off, as it does a model the provider refused to serve (`skipped_unavailable`); `only_unpriced` with switching off withholds only the models served without a price. |
+| `POST /api/v1/hosted-providers/{provider}/models/switch` | Sets every model's own switch for one vendor at once. Switching on serves the models that have a price and leaves the rest off, as it does a model the provider refused to serve (`skipped_unavailable`) or no longer lists (`skipped_delisted`); `only_unpriced` with switching off withholds only the models served without a price. |
 
 A vendor switched off is stored under its name. If no offered model goes by
 that name any more (models.dev renamed the vendor, or its models were
@@ -377,7 +414,7 @@ preview does. With `default_pricing` off, only an
 
 ### Workspace access
 
-On a workspace's **Providers** tab (**Organization**, then **Workspaces**),
+On a workspace's **Providers** tab (**Organization settings**, then **Workspaces**),
 an organization or workspace owner or admin can switch a hosted provider off
 for that workspace or narrow it to some of its models. Workspace members can
 read the setting.
@@ -666,14 +703,16 @@ each provider's settings and models are on a page of its own.
   cannot be edited, switched or removed here, while its models can.
 
 **Models** are listed under their vendors (see [Vendors](#vendors)). A summary
-counts the models, vendors, models serving, models without a price, operator
-prices that differ from the default, and vendors switched off. Each vendor's
+counts the models, vendors, models serving, models without a price, models
+the provider no longer lists, operator prices that differ from the default,
+and vendors switched off. Each vendor's
 row shows how many of its models it serves, and:
 
 - its own switch, **Serve X models**, which withholds every model of the
   vendor while keeping each model's own switch
 - a menu with **Serve all models**, **Withhold all models**, **Withhold
-  unpriced models** and **Reset custom prices to default…**
+  unpriced models** and **Reset custom prices to default…**, and **Remove
+  delisted models…** while the provider no longer lists one of them
 
 Open a vendor to see its models, each with a serving switch and a price, set
 in any unit on [Entering a rate](#entering-a-rate) with **Edit price** (a
@@ -698,6 +737,11 @@ sets the region's own price, and **Use provider price** removes it.
 
 **Refresh models** asks the provider again, and **Add model** offers a model
 it does not list.
+
+A model the provider no longer lists carries a **Delisted** badge (see
+[Delisted models](#delisted-models)). The **Delisted** filter, beside
+**Not serving**, shows only those models. While there is one, **Remove
+delisted…** stops offering all of them, after a confirm.
 
 ## Deployment-paid credentials
 

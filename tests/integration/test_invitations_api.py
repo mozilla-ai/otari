@@ -169,13 +169,7 @@ def test_accepting_mints_the_attribution_user_so_the_member_can_own_a_key(
     client: TestClient,
     master_key_header: dict[str, str],
 ) -> None:
-    """An accepted invitee must be offerable as a key owner, the same as a member added directly.
-
-    ``create_active_organization_member_for_user`` calls
-    ``get_or_create_attribution_user`` before it commits; ``accept_invitation``
-    did not, which would have left an accepted invitee's roster row with no
-    ``attribution_user_id`` and no key of their own possible.
-    """
+    """A new invitee gets a spend identity on acceptance, just like a directly added member."""
     result = _invite(client, master_key_header, email="nadia@example.com")
     accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": _token_from(result["accept_link"])})
     assert accept.status_code == 200, accept.text

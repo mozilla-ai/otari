@@ -10,13 +10,39 @@ This quickstart gets you to your first LLM request as fast as possible. You'll u
 
 To run Otari on your own machine instead, follow the [Self-hosted quickstart](self-hosted-quickstart.md).
 
+## The first-request page
+
+The first time you sign in to a new otari.ai account, a page opens in place of
+the dashboard and takes you to a first request:
+
+- If the account has a welcome credit, the page shows it, and
+  **Get my API key** creates your key.
+- Choose where the request comes from: your coding agent, or your own code.
+- For your own code, copy one command (cURL, Python or TypeScript) with your
+  key already in it, and run it in a terminal. The Python and TypeScript
+  versions need nothing installed beyond the language itself. For a coding
+  agent, pick OpenCode, Pi, Hermes, Claude Code or Codex and paste the setup
+  it shows.
+- The page waits for the request, then shows **It worked** with the model,
+  the latency and the cost, and the credit left when the request ran on the
+  welcome credit.
+
+**I'll do this later** leaves the page for the dashboard, and on a computer it
+does not open again; the credit offers it too if making the key fails. On a
+phone, the page asks you to continue on a computer, since the command needs a
+terminal, and leaving it there only hides it until you next sign in. Someone who joins an existing organization is
+offered the same steps while their workspace has served no request, after a
+short joining screen if they are new there; a viewer is not offered a key.
+
+The steps below do the same by hand, at any time.
+
 ## 1. Open a workspace
 
 Use your default workspace for the first request.
 
 1. Log in to [otari.ai](https://otari.ai).
 2. Open your default workspace in the top-left corner.
-3. You will use the **API keys**, Models, and **Sessions** pages in this guide.
+3. You will use the **API keys**, Models, and **Traces** pages in this guide.
 
 ## 2. Generate an API token
 
@@ -72,7 +98,7 @@ print(response.choices[0].message.content)
 
 ## 4. Confirm it worked
 
-1. Open **Sessions** and its **Requests** view.
+1. Open **Traces** and its **Requests** view.
 2. Look for the request you just sent.
 3. If it does not appear, double-check the provider key and workspace token first.
 

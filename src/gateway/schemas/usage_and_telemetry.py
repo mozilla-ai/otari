@@ -198,7 +198,7 @@ class DroppedCandidateRecord(BaseModel):
 
     selector: str
     # Machine-readable: ``unresolvable``, ``not_allowed``, ``country_not_supported``,
-    # ``duplicate``, ``over_cap``. An open set, since a new filter adds a value.
+    # ``duplicate``, ``over_cap``, ``cooling``. An open set, since a new filter adds a value.
     reason: str
     # Human-readable, and phrased to read after the selector.
     detail: str

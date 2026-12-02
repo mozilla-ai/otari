@@ -437,6 +437,169 @@ describe("MandateDialog, editing one on your own service", () => {
     expect(sent(calls, "PATCH")?.url).toBe("")
   })
 
+  it("clears the stored credential, and says so, when the endpoint changes", async () => {
+    const calls = mockApi()
+    const mandate = organizationGuardrail({
+      url: "https://guardrails.example/v1",
+      has_credential: true,
+    })
+    const onSaved = renderDialog({ mandate })
+
+    expect(dialog().queryByText(/clears the stored credential/)).toBeNull()
+    // A new path on the same host counts: a shared host routes paths to
+    // different tenants.
+    const endpoint = dialog().getByLabelText("Endpoint")
+    await userEvent.clear(endpoint)
+    await userEvent.type(endpoint, "https://guardrails.example/v2")
+    expect(dialog().getByText(/clears the stored credential/)).toBeVisible()
+
+    await userEvent.clear(endpoint)
+    await userEvent.type(endpoint, "https://elsewhere.example/v1")
+    expect(dialog().getByText(/clears the stored credential/)).toBeVisible()
+    await submit(mandate)
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    expect(sent(calls, "PATCH")).toMatchObject({
+      url: "https://elsewhere.example/v1",
+      credential: "",
+    })
+  })
+
+  it("sends a credential typed for the new host when the endpoint moves", async () => {
+    const calls = mockApi()
+    const mandate = organizationGuardrail({
+      url: "https://guardrails.example/v1",
+      has_credential: true,
+    })
+    const onSaved = renderDialog({ mandate })
+
+    const endpoint = dialog().getByLabelText("Endpoint")
+    await userEvent.clear(endpoint)
+    await userEvent.type(endpoint, "https://elsewhere.example/v1")
+    await userEvent.type(dialog().getByLabelText("Credential"), "fresh")
+    expect(dialog().queryByText(/clears the stored credential/)).toBeNull()
+    await submit(mandate)
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    expect(sent(calls, "PATCH")).toMatchObject({
+      url: "https://elsewhere.example/v1",
+      credential: "fresh",
+    })
+  })
+
+  it("holds a new endpoint until stored secret parameters are entered again", async () => {
+    const calls = mockApi()
+    const mandate = organizationGuardrail({
+      url: "https://guardrails.example/v1",
+      validate_kwargs: { api_key: "***" },
+    })
+    renderDialog({ mandate })
+    const save = dialog().getByRole("button", { name: submitLabel(mandate) })
+
+    const endpoint = dialog().getByLabelText("Endpoint")
+    await userEvent.clear(endpoint)
+    await userEvent.type(endpoint, "https://elsewhere.example/v1")
+    expect(dialog().getByText(/stored secret parameters/)).toBeVisible()
+    expect(save).toBeDisabled()
+
+    await userEvent.clear(endpoint)
+    await userEvent.type(endpoint, "https://guardrails.example/v1")
+    expect(dialog().queryByText(/stored secret parameters/)).toBeNull()
+    expect(save).toBeEnabled()
+    expect(calls.filter((call) => call.method === "PATCH")).toHaveLength(0)
+  })
+
+  it("holds an address added beside a stored secret parameter until it is entered again", async () => {
+    // The service may dial an address among the parameters (an `api_base`),
+    // and the gateway does not send a restored secret beside a new one.
+    const calls = mockApi()
+    const mandate = organizationGuardrail({
+      url: "https://guardrails.example/v1",
+      validate_kwargs: { api_key: "***" },
+    })
+    renderDialog({ mandate })
+    const save = dialog().getByRole("button", { name: submitLabel(mandate) })
+    const raw = dialog().getByLabelText("Parameters (JSON)")
+
+    await userEvent.clear(raw)
+    await userEvent.paste(
+      '{"api_key": "***", "api_base": "https://elsewhere.example/v1"}',
+    )
+    expect(dialog().getByText(/stored secret parameters/)).toBeVisible()
+    expect(save).toBeDisabled()
+
+    await userEvent.clear(raw)
+    await userEvent.paste(
+      '{"api_key": "typed", "api_base": "https://elsewhere.example/v1"}',
+    )
+    expect(dialog().queryByText(/stored secret parameters/)).toBeNull()
+    expect(save).toBeEnabled()
+    expect(calls.filter((call) => call.method === "PATCH")).toHaveLength(0)
+  })
+
+  it("keeps a stored secret parameter while only a number beside it changes", async () => {
+    const calls = mockApi()
+    const mandate = organizationGuardrail({
+      profile: "house-policy",
+      url: "https://guardrails.example/v1",
+      validate_kwargs: {
+        policy: "Stored policy.",
+        threshold: 0.5,
+        api_key: "***",
+      },
+    })
+    const onSaved = renderDialog({ mandate })
+    const save = dialog().getByRole("button", { name: submitLabel(mandate) })
+
+    await userEvent.clear(dialog().getByLabelText("Threshold"))
+    await userEvent.type(dialog().getByLabelText("Threshold"), "0.9")
+    expect(dialog().queryByText(/stored secret parameters/)).toBeNull()
+
+    // Text beside it can name where the service sends it, so that does not.
+    await userEvent.type(dialog().getByLabelText("Policy"), " Reworded.")
+    expect(dialog().getByText(/stored secret parameters/)).toBeVisible()
+    expect(save).toBeDisabled()
+
+    await userEvent.clear(dialog().getByLabelText("Policy"))
+    await userEvent.type(dialog().getByLabelText("Policy"), "Stored policy.")
+    await submit(mandate)
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    expect(sent(calls, "PATCH")?.validate_kwargs).toEqual({
+      policy: "Stored policy.",
+      threshold: 0.9,
+      api_key: "***",
+    })
+  })
+
+  it("saves an untouched form beside a stored secret parameter, sending no parameters", async () => {
+    // The form leaves a blank optional parameter out and gives each one its
+    // type, so a stored null, or a number stored as text, would otherwise read
+    // as a change beside the secret and hold the save.
+    const calls = mockApi()
+    const mandate = organizationGuardrail({
+      profile: "house-policy",
+      url: "https://guardrails.example/v1",
+      mode: "monitor",
+      validate_kwargs: {
+        policy: "Stored policy.",
+        threshold: "0.5",
+        prompt_version: null,
+        api_key: "***",
+      },
+    })
+    const onSaved = renderDialog({ mandate })
+
+    await userEvent.click(dialog().getByRole("button", { name: /Mode$/ }))
+    await userEvent.click(screen.getByRole("option", { name: "Block" }))
+    expect(dialog().queryByText(/stored secret parameters/)).toBeNull()
+    await submit(mandate)
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    const body = sent(calls, "PATCH")
+    expect(body?.mode).toBe("block")
+    expect(body).not.toHaveProperty("validate_kwargs")
+  })
+
   it("renders a stored parameter into its typed field", () => {
     renderDialog({
       mandate: organizationGuardrail({
@@ -460,11 +623,14 @@ describe("MandateDialog, editing one on your own service", () => {
     expect(dialog().getByLabelText("Parameters (JSON)")).toHaveValue(
       JSON.stringify({ unmapped: [1, 2] }, null, 2),
     )
+    // Untouched, nothing is sent, so all of it stays as stored; an edit of one
+    // parameter sends the rest back with it.
+    await userEvent.type(dialog().getByLabelText("Policy"), " Reworded.")
     await submit(mandate)
 
     await waitFor(() => expect(onSaved).toHaveBeenCalled())
     expect(sent(calls, "PATCH")).toMatchObject({
-      validate_kwargs: { policy: "Stored policy.", unmapped: [1, 2] },
+      validate_kwargs: { policy: "Stored policy. Reworded.", unmapped: [1, 2] },
     })
   })
 

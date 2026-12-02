@@ -22,15 +22,24 @@ walk runs off the loop and outside any block.
 """
 
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from any_llm.types.model import Model
 
 from gateway.core.config import region_instance
 from gateway.exceptions.providers_exceptions import HostedModelAlreadyOfferedError
 from gateway.models.pricing import CONFIG_ORIGIN, LISTED_ORIGIN, SEED_ORIGIN, HostedPriceSource, ModelPricing
-from gateway.models.providers import DISABLED_BY_OPERATOR, DISABLED_UNAVAILABLE, DISABLED_UNPRICED, HostedProviderModel
+from gateway.models.providers import (
+    DISABLED_BY_OPERATOR,
+    DISABLED_DELISTED,
+    DISABLED_UNAVAILABLE,
+    DISABLED_UNPRICED,
+    HostedProviderModel,
+)
 from gateway.repositories.providers import HostedModelConflict, HostedProviderModelRepository
 from gateway.schemas.providers import HostedModelCreateRequest, HostedModelRates, HostedModelUpdateRequest
+from gateway.services.model_discovery_service import ProviderDiscovery
 from gateway.services.pricing import DeploymentPricingService
 from gateway.services.pricing_service import default_pricing_enabled, normalize_effective_at
 
@@ -42,6 +51,10 @@ PRICE_SOURCE_PROVIDER: HostedPriceSource = "provider"
 
 # The origins a refresh may move: nobody chose a rate that carries one.
 _MOVABLE_ORIGINS = (SEED_ORIGIN, LISTED_ORIGIN)
+
+# How many listings in a row must lack a model before it is switched off: one
+# short answer from a provider is not a retirement.
+DELISTED_AFTER_MISSES = 3
 
 _CACHE_RATE_FIELDS = (
     "cache_read_price_per_million",
@@ -59,9 +72,32 @@ def _key(provider: str, model: str) -> str:
     return f"{provider}:{model}"
 
 
+def listing_counts(discovery: ProviderDiscovery, *, serves_unlisted: bool) -> bool:
+    """Whether a model missing from ``discovery`` was delisted by its provider.
+
+    Not when the listing failed or came back empty, since one bad answer
+    would flag every model; not when configuration declared it for a provider
+    that cannot list; and not for a provider that serves models it does not list.
+    """
+    if serves_unlisted or discovery.error is not None or discovery.discovery_unsupported:
+        return False
+    return bool(discovery.models) and not discovery.declared_only
+
+
+@dataclass(frozen=True)
+class Delisting:
+    """What one listing said of the offered models: those it lacks, and those switched off for it. Both sorted."""
+
+    missing: list[str]
+    switched_off: list[str]
+
+
+NOT_DELISTED = Delisting(missing=[], switched_off=[])
+
+
 def _hold_for_a_price(row: HostedProviderModel) -> None:
     """Switch a row off for want of a rate, unless it is already off for a reason a rate does not cure."""
-    if row.disabled_reason not in (DISABLED_BY_OPERATOR, DISABLED_UNAVAILABLE):
+    if row.disabled_reason not in (DISABLED_BY_OPERATOR, DISABLED_UNAVAILABLE, DISABLED_DELISTED):
         row.enabled = False
         row.disabled_reason = DISABLED_UNPRICED
 
@@ -148,6 +184,46 @@ class HostedOffers:
             return await self.models.create_many(provider, names, disabled=dict.fromkeys(unpriced, DISABLED_UNPRICED))
         except HostedModelConflict as conflict:
             raise HostedModelAlreadyOfferedError(provider, conflict.model) from conflict
+
+    async def record_listing(self, provider: str, listed: Collection[str]) -> Delisting:
+        """Flag each offered model ``listed`` lacks as delisted, and clear the flag of each it names.
+
+        ``listed`` is a listing that counts: the provider's own, not empty,
+        and from a provider that serves only what it lists. The listing that
+        makes ``DELISTED_AFTER_MISSES`` in a row switches the model off, once:
+        an operator who switches it back on is not overruled by the next one.
+        A model that is off only for want of a rate is held as delisted too,
+        so a rate it gains later does not switch it on.
+        A model listed again is switched back on only where delisting is why
+        it was off. Call it ahead of :meth:`reseed`, which holds such a model
+        if it has lost its rate meanwhile.
+        """
+        now = datetime.now(UTC)
+        missing: list[str] = []
+        switched_off: list[str] = []
+        # Locked, so a refresh and a catalog update at once do not lose a miss.
+        for row in await self.models.list_all_for_provider(provider, lock=True):
+            if row.model in listed:
+                row.delisted_since = None
+                row.delisted_misses = 0
+                if row.disabled_reason == DISABLED_DELISTED:
+                    row.enabled = True
+                    row.disabled_reason = None
+                continue
+            if row.delisted_since is None:
+                row.delisted_since = now
+            row.delisted_misses += 1
+            missing.append(row.model)
+            if row.delisted_misses != DELISTED_AFTER_MISSES:
+                continue
+            if row.enabled:
+                row.enabled = False
+                row.disabled_reason = DISABLED_DELISTED
+                switched_off.append(row.model)
+            elif row.disabled_reason == DISABLED_UNPRICED:
+                row.disabled_reason = DISABLED_DELISTED
+        await self.models.flush()
+        return Delisting(missing=sorted(missing), switched_off=sorted(switched_off))
 
     def serve_once_priced(self, row: HostedProviderModel) -> None:
         """Switch back on a row that was off only for want of a rate, as a rate just given for it allows."""

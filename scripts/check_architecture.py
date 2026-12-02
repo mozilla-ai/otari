@@ -3014,7 +3014,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "baseline": (
             "gateway/api/routes/budgets.py",
             "gateway/api/routes/keys.py",
-            "gateway/api/routes/organization_keys.py",
             "gateway/api/routes/users.py",
             "gateway/repositories/budgets/budget_repository.py",
             "gateway/repositories/budgets/end_user_repository.py",
@@ -3025,7 +3024,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/services/budgets/_reservations.py",
             "gateway/services/external_usage_service.py",
             "gateway/services/model_access.py",
-            "gateway/services/playground_service.py",
         ),
     },
 }

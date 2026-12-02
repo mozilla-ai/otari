@@ -75,6 +75,9 @@ class ProviderDiscovery:
     # other way. A caller that dialed with more than one credential cannot tell
     # from the message which of them was refused, so it says so itself.
     credentials_rejected: bool = False
+    # True when ``models`` is what configuration declares for a provider that
+    # cannot list, so a model absent from it was not delisted by the provider.
+    declared_only: bool = False
     # How an SGLang server says it was started; ``None`` from any other provider.
     engine_settings: EngineSettings | None = None
 
@@ -92,6 +95,7 @@ def _copy_discovery(discovery: ProviderDiscovery) -> ProviderDiscovery:
         error=discovery.error,
         discovery_unsupported=discovery.discovery_unsupported,
         credentials_rejected=discovery.credentials_rejected,
+        declared_only=discovery.declared_only,
         engine_settings=discovery.engine_settings,
     )
 

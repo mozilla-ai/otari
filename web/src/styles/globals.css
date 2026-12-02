@@ -2786,9 +2786,9 @@ body {
     color-mix(in oklab, var(--color-text) 6%, transparent)
   );
 }
-/* The session panel's rows and resize handles sit flush with a scrolling
-   pane, which would clip the base ring's outward 2px, so theirs is drawn
-   inside. */
+/* A ring drawn inside. The session panel's rows and resize handles sit flush
+   with a scrolling pane, which would clip the base ring's outward 2px, and a
+   Tools row sits between two rules, which the outward ring would cross. */
 .otari-trace-ring:focus-visible {
   outline: 2px solid var(--focus-ring-ink, var(--color-focus));
   outline-offset: -2px;
@@ -3322,7 +3322,7 @@ body {
 }
 @media (min-width: 48rem) {
   [data-rail="expanded"] {
-    --rail-width: 16.5rem;
+    --rail-width: 15rem;
   }
   [data-rail="collapsed"] {
     --rail-width: 4.5rem;
@@ -3384,27 +3384,24 @@ body {
   border-top: 1px solid var(--color-border);
   border-bottom: 1px solid var(--color-border);
 }
-/* Each view's lanes plus 14rem for the name, which a narrower table would
-   squeeze to nothing: the frame scrolls instead. */
+/* Each band's lanes plus room for its first column, which a narrower table
+   would squeeze to nothing: the frame scrolls instead. */
 .otari-rules-table .table__content {
   table-layout: fixed;
   width: 100%;
-  min-width: 69.5rem; /* All: 55.5rem of lanes */
+  min-width: 68.5rem; /* Budget: 54.25rem of lanes */
 }
-.otari-rules-table:is(.is-spend, .is-access, .is-data) .table__content {
-  min-width: 64.5rem; /* 50.5rem */
+.otari-rules-table.is-access .table__content {
+  min-width: 60rem; /* 47.5rem, the tools taking the rest */
+}
+.otari-rules-table.is-data .table__content {
+  min-width: 68rem; /* 51.25rem */
+}
+.otari-rules-table.is-member.is-spend .table__content {
+  min-width: 61.5rem; /* 31.25rem, the name and the limit sharing the rest */
 }
 .otari-rules-table.is-people .table__content {
   min-width: 36rem;
-}
-.otari-rules-table.is-member .table__content {
-  min-width: 67.5rem; /* All: 53.5rem */
-}
-.otari-rules-table.is-member.is-spend .table__content {
-  min-width: 62.5rem; /* 48.5rem */
-}
-.otari-rules-table.is-member.is-access .table__content {
-  min-width: 70.5rem; /* 56.5rem */
 }
 .otari-rules-table .table__row .table__cell {
   height: 2.75rem;
@@ -3416,43 +3413,53 @@ body {
   overflow: hidden;
 }
 /* Each lane is its widest content plus the cell's padding: "$40.00 each,
-   a month" is 166px, the Enforce chip 59px. */
-.otari-rules-table .table__column[data-key="type"] {
-  width: 5rem;
-}
-.otari-rules-table .table__column[data-key="mode"] {
-  width: 6rem;
-}
+   a month" is 166px. */
 .otari-rules-table .table__column[data-key="scope"] {
-  width: 15rem;
+  width: 16.25rem;
 }
 .otari-rules-table .table__column[data-key="limit"] {
-  width: 12.5rem;
+  width: 15rem;
 }
 .otari-rules-table .table__column[data-key="spent"] {
-  width: 5.5rem;
+  width: 7rem;
 }
 .otari-rules-table .table__column[data-key="used"] {
-  width: 8.5rem;
-}
-.otari-rules-table .table__column[data-key="models"] {
-  width: 14rem;
-}
-.otari-rules-table .table__column[data-key="tools"] {
-  width: 11rem;
+  width: 13rem;
 }
 .otari-rules-table .table__column[data-key="actions"] {
   width: 3rem;
 }
+/* A key's name, then its lists, the tools taking what is left. */
+.otari-rules-table.is-access .table__column[data-key="name"] {
+  width: 16.25rem;
+}
+.otari-rules-table.is-access .table__column[data-key="models"] {
+  width: 31.25rem;
+}
+/* The profile takes what is left, since under a broken guardrail it also
+   carries "Requests served unchecked". */
 .otari-rules-table.is-data .table__column[data-key="scope"] {
-  width: 40rem;
+  width: 15.25rem;
+}
+.otari-rules-table.is-data .table__column[data-key="runs_on"] {
+  width: 8.5rem;
+}
+.otari-rules-table.is-data .table__column[data-key="checks"] {
+  width: 11.875rem;
+}
+.otari-rules-table.is-data .table__column[data-key="mode"] {
+  width: 5.5rem;
+}
+/* "Serve it unchecked" on one line, since a wrapped answer reads as two. */
+.otari-rules-table.is-data .table__column[data-key="on_unavailable"] {
+  width: 10.125rem;
 }
 /* A member's list has no spend lanes, so its words get the room. */
 .otari-rules-table.is-member .table__column[data-key="scope"] {
-  width: 22.5rem;
+  width: 31.25rem;
 }
 .otari-rules-table.is-member .table__column[data-key="limit"] {
-  width: 17rem;
+  width: auto;
 }
 /* The people under one rule: a name, then two or three figures. */
 .otari-rules-table.is-people .table__column[data-key="spent"],
@@ -3469,15 +3476,20 @@ body {
   .otari-rules-table .table__row .table__cell {
     height: 1.75rem;
   }
-  .otari-rules-table .table__column[data-key="name"],
-  .otari-rules-table .table__cell[data-column="name"] {
+  /* Each table's first column, whatever it is keyed: a guardrail's name or a
+     profile. */
+  .otari-rules-table .table__column:is([data-key="name"], [data-key="profile"]),
+  .otari-rules-table
+    .table__cell:is([data-column="name"], [data-column="profile"]) {
     position: sticky;
     left: 0;
     z-index: 1;
     background-color: var(--color-background);
   }
-  .otari-rules-table[data-scrolled="true"] .table__column[data-key="name"],
-  .otari-rules-table[data-scrolled="true"] .table__cell[data-column="name"] {
+  .otari-rules-table[data-scrolled="true"]
+    .table__column:is([data-key="name"], [data-key="profile"]),
+  .otari-rules-table[data-scrolled="true"]
+    .table__cell:is([data-column="name"], [data-column="profile"]) {
     border-right: 1px solid var(--color-control-border);
   }
 }

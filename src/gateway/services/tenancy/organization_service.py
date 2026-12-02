@@ -121,6 +121,7 @@ from gateway.repositories.tenancy import (
 from gateway.repositories.tenancy.organization_repository import SsoSettings
 from gateway.repositories.users_repository import (
     attribution_spend,
+    ensure_attribution_user,
     get_or_create_attribution_user,
     get_or_create_default_user,
     live_attribution_user_ids,
@@ -1067,7 +1068,7 @@ class OrganizationService:
             # The request-plane owner every other membership path mints beside the membership,
             # without which this account carries no attribution id and could never be offered as
             # the owner of a key.
-            await get_or_create_attribution_user(self.db, user_id=str(identity.id), alias=full_name)
+            await ensure_attribution_user(self.db, user_id=str(identity.id), alias=full_name)
             await self.grant_default_workspace(user_id=identity.id, organization_id=organization_id, role=default_role)
             return identity
 
@@ -1081,16 +1082,16 @@ class OrganizationService:
         takes the management authority a plain member has not got, so nobody but a manager
         could resolve it.
 
-        Keyed on ``DEFAULT_WORKSPACE_NAME``, the name every path that provisions a workspace
-        gives the first one. An organization whose workspaces are all named something else is
-        granted nothing. A membership of that workspace the user already holds is set to the
-        role named here and made active.
+        Keyed on ``DEFAULT_WORKSPACE_NAME``, the name every path that provisions a workspace gives
+        the first one, or else the organization's only workspace, whatever its name. An organization
+        with several workspaces, none of that name, is granted nothing. A membership of that
+        workspace the user already holds is set to the role named here and made active.
 
         Owns every failure of its own, the workspace lookup included, rather than passing one
         up, because the admission this completes matters more than the workspace it adds. Both
         statements run in one savepoint, so a refusal is discarded and logged while the
         admission around it still lands, leaving the member exactly where an organization with
-        no such workspace leaves them. Without that, contending for the workspace row with
+        no workspace to grant leaves them. Without that, contending for the workspace row with
         another membership write would refuse the admission, and on the paths that admit
         somebody as they sign in it would refuse the sign-in. The lookup is inside the savepoint
         rather than merely inside the handler because a failed statement leaves the transaction
@@ -1107,10 +1108,11 @@ class OrganizationService:
                     organization_id, DEFAULT_WORKSPACE_NAME
                 )
                 if workspace is None:
+                    workspace = await self.workspace_rows.get_sole_by_organization(organization_id)
+                if workspace is None:
                     logger.info(
-                        "Organization %s has no workspace named %r, so identity %s holds none in it",
+                        "Organization %s has no workspace to grant, so identity %s holds none in it",
                         organization_id,
-                        DEFAULT_WORKSPACE_NAME,
                         user_id,
                     )
                     return
@@ -1197,7 +1199,7 @@ class OrganizationService:
         # The request-plane owner every other roster path mints beside a
         # membership (`create_active_organization_member_for_user`), without
         # which this identity could not hold a key in the organization it owns.
-        await get_or_create_attribution_user(self.db, user_id=str(identity.id), alias=address)
+        await ensure_attribution_user(self.db, user_id=str(identity.id), alias=address)
         workspace = await self.workspace_rows.create_workspace(
             name=DEFAULT_WORKSPACE_NAME,
             organization_id=organization.id,
@@ -1581,10 +1583,8 @@ class OrganizationService:
                         {"role": request.role, "status": "active"},
                     )
 
-                # After both branches, not inside either: keyed on the identity's
-                # UUID, so the create path mints and the revive path finds the row it
-                # minted the first time rather than a second one.
-                attribution = await get_or_create_attribution_user(
+                # Restoring membership must not restore spending access revoked by an operator.
+                attribution = await ensure_attribution_user(
                     self.db,
                     user_id=str(target.id),
                     alias=email,
@@ -1601,7 +1601,7 @@ class OrganizationService:
             status="active",
             organization_member_id=membership.id,
             user_id=target.id,
-            attribution_user_id=attribution.user_id,
+            attribution_user_id=attribution.user_id if attribution.deleted_at is None else None,
             email=email,
             full_name=target.full_name,
             role=membership.role,
@@ -2320,13 +2320,7 @@ class OrganizationService:
             # invitation permanently stuck pending).
             assignments = await self._drop_vanished_workspace_assignments(organization, assignments)
             await self._apply_workspace_assignments(user_id=membership.user_id, assignments=assignments)
-            # Same as the immediate-add path: keyed on the identity's UUID, so an
-            # address invited and later re-invited (revoke, then re-add) finds the
-            # row it minted the first time rather than a second one. Without this,
-            # an accepted invitee's roster row would carry no attribution_user_id
-            # and could never be offered as a key owner, unlike a member added
-            # directly through POST /me/members.
-            await get_or_create_attribution_user(self.db, user_id=str(membership.user_id), alias=invitation.email)
+            await ensure_attribution_user(self.db, user_id=str(membership.user_id), alias=invitation.email)
 
         return AcceptedMembershipPublic(organization_name=organization.name, role=membership.role)
 
@@ -2377,7 +2371,7 @@ class OrganizationService:
                 await self._require_membership_listener().organization_member_changed(membership, workspace_ids)
             assignments = await self._drop_vanished_workspace_assignments(organization, list(workspaces))
             await self._apply_workspace_assignments(user_id=user_id, assignments=assignments)
-            await get_or_create_attribution_user(self.db, user_id=str(user_id), alias=identity.email)
+            await ensure_attribution_user(self.db, user_id=str(user_id), alias=identity.email)
             await self.users.move_active_organization([user_id], organization_id)
             return AdmittedMember(created=created, member_id=membership.id)
 
@@ -2795,6 +2789,11 @@ class OrganizationService:
                     )
                 )
                 workspace_ids = [workspace_id for workspace_id in workspace_ids if workspace_id not in kept]
+                # Where they stay a viewer member, the role took them from writing to reading,
+                # which is what a workspace's own demotion to viewer does.
+                for member in await self.workspaces.get_by_workspaces_and_user(kept, membership.user_id):
+                    if member.status == "active" and member.role == "viewer":
+                        await self._membership_listener.member_role_changed(member)
             if workspace_ids:
                 await self._membership_listener.member_lost_workspaces(membership.user_id, workspace_ids)
 

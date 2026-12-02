@@ -2547,14 +2547,39 @@ export interface paths {
          * Refresh Hosted Models
          * @description Ask the provider again and offer whatever is newly listed.
          *
-         *     Nothing already offered is removed, even when the provider no longer lists
-         *     it. New models follow the offer rule, seeded with the community default
+         *     Nothing already offered is removed. A model the provider no longer lists
+         *     is flagged as delisted, and switched off when three listings in a row lack
+         *     it. When the provider lists it again the flag clears, and a model switched
+         *     off for that reason is served again. New models follow the offer rule, seeded with the community default
          *     price and off when nothing prices them. A seeded price nobody changed moves
          *     with the default. An offered model whose stored price has since been
          *     deleted is seeded again, or switched off where the default does not price
          *     it, even one an operator switched on: a refresh never switches a model on.
          */
         post: operations["hosted-providers-refresh_hosted_models"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/hosted-providers/{provider}/models/remove-delisted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Delisted Hosted Models
+         * @description Stop offering every model the provider no longer lists, of one vendor or of all.
+         *
+         *     A model counts once a refresh found the provider's listing without it. Pricing history stays,
+         *     so a model offered again later is priced as it was.
+         */
+        post: operations["hosted-providers-remove_delisted_hosted_models"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2597,8 +2622,9 @@ export interface paths {
          * Switch Hosted Vendor Models
          * @description Switch every model of one vendor on or off at once.
          *
-         *     Switching on serves only the models that have a price; the rest stay off and are counted
-         *     as skipped. ``only_unpriced`` with switching off withholds only the models served without a price.
+         *     Switching on serves only the models that have a price and that the provider neither refused
+         *     nor delisted; the rest stay off and are counted as skipped. ``only_unpriced`` with switching off
+         *     withholds only the models served without a price.
          */
         post: operations["hosted-providers-switch_hosted_vendor_models"];
         delete?: never;
@@ -4111,7 +4137,10 @@ export interface paths {
          *     Organization owners and admins only. Omitted fields are left as they are.
          *     ``create_kwargs`` replaces the arguments whole when sent, an argument sent as
          *     ``***`` keeps the value stored under that name, and omitting the field
-         *     entirely leaves the stored credentials untouched and unread.
+         *     entirely leaves the stored credentials untouched and unread. A ``***``
+         *     keeps a credential only while ``guardrail_name`` and every argument that is
+         *     not a credential, but a top-level number or switch, stay as they were: an
+         *     edit that changes any of them must type the credentials again, or it is a 400.
          *
          *     The guardrail is rebuilt afterwards and the response reports the outcome in
          *     ``build_state``, so repairing a credential shows the definition running
@@ -4180,6 +4209,11 @@ export interface paths {
          *     ``applies_to_all_workspaces`` for it to cover workspaces created later;
          *     otherwise a new workspace inherits nothing and the entry runs only in the
          *     workspaces ``workspace_ids`` lists.
+         *
+         *     An entry with no ``url`` of its own goes to the deployment's guardrails
+         *     service, and may send it only the ``validate_kwargs`` its catalog declares
+         *     for the profile, never ``model_id`` or ``system_prompt``: anything else is
+         *     a 400.
          */
         post: operations["organization-guardrails-create_organization_guardrail"];
         delete?: never;
@@ -4215,6 +4249,16 @@ export interface paths {
          *     Organization owners and admins only. Omitted fields are left as they are;
          *     ``workspace_ids`` replaces the scope whole when sent, and ``url`` and
          *     ``credential`` are cleared by sending an empty string rather than null.
+         *     An entry left with no ``url`` of its own is held to the deployment
+         *     guardrails service's catalog, as on a create.
+         *     A change that sends the checks somewhere else (another ``url``, a new path
+         *     included, a definition, or the deployment's guardrails URL) must send ``credential``
+         *     and any secret ``validate_kwargs`` again, or clear them, while any are
+         *     stored: otherwise it is a 400. A change of ``profile``, or of anything in
+         *     ``validate_kwargs`` beside a ``***`` but a top-level number or switch,
+         *     must send the secret ``validate_kwargs`` again; the credential may stay.
+         *     While the stored arguments cannot be decrypted, a move or a ``profile``
+         *     change is a 400: they would go with it, and nothing overwrites them.
          */
         patch: operations["organization-guardrails-update_organization_guardrail"];
         trace?: never;
@@ -8756,10 +8800,13 @@ export interface paths {
          * @description Issue the setup API key, rotating the one the guide already issued.
          *
          *     The workspace's for its owners and admins, the caller's own for a member who
-         *     does not manage it; a viewer is refused. The plaintext is returned once and
-         *     never stored, so a reopened guide rotates the same key row rather than
-         *     collecting a second one, and answers 409 once the guide is finished or was
-         *     dismissed.
+         *     does not manage it; a viewer of the workspace or of its organization is
+         *     refused. The plaintext is returned once and never stored, so a second press
+         *     rotates the caller's own working key rather than collecting a second one;
+         *     another manager's key, or one switched off or expired, is left as it is and
+         *     a new one issued. Answers 409 once the guide is finished or was dismissed,
+         *     and to a caller whose user an operator deleted. The key is the caller's own,
+         *     so a demotion to viewer or a deactivation switches it off.
          */
         post: operations["workspace-activation-create_workspace_activation_key"];
         delete?: never;
@@ -9136,8 +9183,8 @@ export interface paths {
          *     What a form's Test button calls before it saves. Answers with what a stored
          *     server's `health` would say, and records nothing. Pass `server_id` and omit
          *     `authorization_token` to test with that server's stored credential, which is
-         *     only sent to a URL on that server's own origin (scheme, host and port): any
-         *     other is a 400. The URL is checked for SSRF safety first, with the same 400
+         *     only sent to that server's own URL: any other, a new path on the same host
+         *     included, is a 400. The URL is checked for SSRF safety first, with the same 400
          *     a create gets.
          */
         post: operations["mcp-servers-check_workspace_mcp_server_connection"];
@@ -9225,9 +9272,12 @@ export interface paths {
          *
          *     Only the fields sent are applied. Omit `authorization_token` to leave the
          *     stored token alone, send an empty string to clear it, or send a value to
-         *     rotate it. A change to the URL, the token or the allow-list checks the
-         *     server again, as creating it does. `everyone_tools` is what every key of
-         *     the workspace may call; the server's grants override it per key or user.
+         *     rotate it. A new `url`, even a new path on the same host, must send
+         *     `authorization_token` too while a token is stored, or switch the server to
+         *     `per_user`, which clears it: otherwise it is a 400.
+         *     A change to the URL, the token or the allow-list checks the server again,
+         *     as creating it does. `everyone_tools` is what every key of the workspace
+         *     may call; the server's grants override it per key or user.
          */
         patch: operations["mcp-servers-update_workspace_mcp_server"];
         trace?: never;
@@ -15494,6 +15544,8 @@ export interface components {
              * @default false
              */
             credential_unreadable: boolean;
+            /** Delisted */
+            delisted?: string[];
             /**
              * Discovery Unsupported
              * @default false
@@ -15511,6 +15563,8 @@ export interface components {
              * @enum {string}
              */
             source: "database" | "config";
+            /** Switched Off */
+            switched_off?: string[];
         };
         /**
          * HostedCatalogRefreshPublic
@@ -15591,6 +15645,25 @@ export interface components {
             digest?: string | null;
         };
         /**
+         * HostedDelistedRemovePublic
+         * @description The models a removal of delisted models stopped offering, by name.
+         */
+        HostedDelistedRemovePublic: {
+            /** Removed */
+            removed: string[];
+        };
+        /**
+         * HostedDelistedRemoveRequest
+         * @description Stop offering every model the provider no longer lists, narrowed to ``vendor`` when one is given.
+         * @example {
+         *       "vendor": "Mistral"
+         *     }
+         */
+        HostedDelistedRemoveRequest: {
+            /** Vendor */
+            vendor?: string | null;
+        };
+        /**
          * HostedModelCreateRequest
          * @description Offer a model on a hosted provider, optionally at a custom price.
          *
@@ -15632,7 +15705,10 @@ export interface components {
          *     ``enabled`` is the serving switch; a model offered without a discoverable
          *     price starts off. ``disabled_reason`` says why a model is off: ``unpriced``
          *     while it waits for a rate, ``operator`` when an operator switched it off,
-         *     ``unavailable`` when its provider refused to serve it. ``type`` is the
+         *     ``unavailable`` when its provider refused to serve it, ``delisted`` when
+         *     its provider's listing went without it for three refreshes in a row. ``delisted_since``
+         *     is when a refresh first found the provider's listing without the model,
+         *     and None while the provider lists it. ``type`` is the
          *     kind of model, from models.dev, and None when it does not know.
          *     ``vendor`` is who makes the model, ``Other`` when nothing names one.
          *     ``default_rates`` is what the default rung (models.dev, or the provider's
@@ -15653,8 +15729,10 @@ export interface components {
              */
             created_at: string;
             default_rates?: components["schemas"]["HostedModelRates"] | null;
+            /** Delisted Since */
+            delisted_since?: string | null;
             /** Disabled Reason */
-            disabled_reason?: ("unpriced" | "operator" | "unavailable") | null;
+            disabled_reason?: ("unpriced" | "operator" | "unavailable" | "delisted") | null;
             /** Enabled */
             enabled: boolean;
             /**
@@ -15760,6 +15838,11 @@ export interface components {
          * HostedModelsRefreshPublic
          * @description What a refresh did: the models newly offered, the seeded rates it moved, and the list's new size.
          *
+         *     ``delisted`` names the offered models the provider's listing did not
+         *     name, and ``switched_off`` those among them this refresh stopped serving,
+         *     as the third listing in a row without them. Both are empty where a missing model says nothing: a provider that
+         *     serves unlisted models, one that cannot list, and a failed or empty listing.
+         *
          *     Failure is a field rather than a status, for the reason
          *     ``HostedAvailableModelsPublic`` gives: the list is still standing, and the
          *     panel renders the reason beside it.
@@ -15769,6 +15852,8 @@ export interface components {
             added: string[];
             /** Count */
             count: number;
+            /** Delisted */
+            delisted?: string[];
             /**
              * Discovery Unsupported
              * @default false
@@ -15778,6 +15863,8 @@ export interface components {
             error?: string | null;
             /** Repriced */
             repriced: string[];
+            /** Switched Off */
+            switched_off?: string[];
         };
         /**
          * HostedPriceResetChangePublic
@@ -16291,11 +16378,17 @@ export interface components {
          * @description What a vendor-wide switch did: how many models it changed, and how many it left off.
          *
          *     ``skipped_unpriced`` counts those left off for want of a rate, ``skipped_unavailable``
-         *     those the provider refused to serve, which an operator switches on one at a time.
+         *     those the provider refused to serve and ``skipped_delisted`` those it no longer lists,
+         *     which an operator switches on one at a time.
          */
         HostedVendorModelsSwitchPublic: {
             /** Changed */
             changed: number;
+            /**
+             * Skipped Delisted
+             * @default 0
+             */
+            skipped_delisted: number;
             /**
              * Skipped Unavailable
              * @default 0
@@ -16335,13 +16428,15 @@ export interface components {
          *     vendor, including ones offered later, and keeps each model's own switch.
          *     The counts cover the whole provider, whatever the list was narrowed to:
          *     ``serving`` the models served, ``unpriced`` those held off for want of a
-         *     rate, ``unavailable`` those the provider refused to serve, and
-         *     ``custom_differs`` those an operator priced where the default rate now
-         *     says something else.
+         *     rate, ``unavailable`` those the provider refused to serve, ``delisted``
+         *     those the provider no longer lists, and ``custom_differs`` those an
+         *     operator priced where the default rate now says something else.
          */
         HostedVendorPublic: {
             /** Custom Differs */
             custom_differs: number;
+            /** Delisted */
+            delisted: number;
             /** Enabled */
             enabled: boolean;
             /** Serving */
@@ -17292,7 +17387,7 @@ export interface components {
         McpConnectionStart: {
             /**
              * Return To
-             * @description A dashboard path to land on once signed in, such as /tools/mcp-servers. Anything that is not a path inside the dashboard is refused
+             * @description A dashboard path to land on once signed in, such as /mcp-servers. Anything that is not a path inside the dashboard is refused
              */
             return_to?: string | null;
         };
@@ -19742,6 +19837,11 @@ export interface components {
          *     Changing ``guardrail_name`` without sending ``create_kwargs`` re-splits the
          *     stored arguments under the new class, because the plain/secret split is the
          *     old class's answer and would otherwise go stale.
+         *
+         *     A stored credential is kept through ``***`` only while ``guardrail_name``
+         *     and every argument that is not a credential, but a top-level number or
+         *     switch, stay as they were: an edit that changes any of them and sends
+         *     ``***`` is refused, so the credentials are typed again.
          * @example {
          *       "create_kwargs": {
          *         "api_key": "***",
@@ -19876,7 +19976,9 @@ export interface components {
          *     explicit ``null`` also leaves them alone, matching
          *     `WorkspaceMcpServerUpdate`: a client that serializes its whole form back,
          *     with an empty credential box it never filled in, must not destroy a
-         *     credential it was never shown.
+         *     credential it was never shown. An edit that sends the checks somewhere else
+         *     is the exception: the credential and any secret ``validate_kwargs`` were
+         *     entered for where they went, so the edit must send them again or clear them.
          *
          *     ``workspace_ids`` replaces the scope whole when sent; ``[]`` clears it.
          *
@@ -25826,9 +25928,9 @@ export interface components {
          * @description Connection details to check without storing them, for a form to test before it saves.
          *
          *     ``server_id`` names a stored server whose credential stands in when
-         *     ``authorization_token`` is omitted, so an edit form can test a new path with
-         *     a token it was never shown. The credential is only sent to that server's own
-         *     origin. ``""`` checks with no token at all.
+         *     ``authorization_token`` is omitted, so an edit form can test the server's
+         *     own URL with a token it was never shown. The credential is only sent to
+         *     that URL, not to a new path on the same host. ``""`` checks with no token at all.
          */
         WorkspaceMcpServerCheckRequest: {
             /**
@@ -25843,7 +25945,7 @@ export interface components {
             authorization_token?: string | null;
             /**
              * Server Id
-             * @description A stored server whose credential to use, when `url` is on that server's origin
+             * @description A stored server whose credential to use, when `url` is that server's own URL
              */
             server_id?: string | null;
             /**
@@ -26312,7 +26414,9 @@ export interface components {
          *     ``""`` to clear it, send a value to rotate it. An explicit ``null`` also
          *     leaves it alone, matching the platform: a client that serializes its whole
          *     form back, with an empty token box it never filled in, must not destroy a
-         *     token it was never shown. ``oauth_client_secret`` follows the same three
+         *     token it was never shown. A new ``url`` is the exception: the stored token
+         *     was entered for the old one, so the edit must send a token or ``""`` while
+         *     one is stored. ``oauth_client_secret`` follows the same three
          *     states, and so does ``oauth_client_id``, where ``""`` goes back to letting
          *     Otari register itself.
          *
@@ -30515,6 +30619,8 @@ export interface operations {
                 enabled?: boolean | null;
                 /** @description Only models made by this vendor, `Other` for those nothing names one for */
                 vendor?: string | null;
+                /** @description Only models the provider no longer lists (`true`) or only models it still lists (`false`) */
+                delisted?: boolean | null;
             };
             header?: never;
             path: {
@@ -30597,6 +30703,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostedModelsRefreshPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "hosted-providers-remove_delisted_hosted_models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostedDelistedRemoveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedDelistedRemovePublic"];
                 };
             };
             /** @description Validation Error */
@@ -42183,7 +42324,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspaceMcpServerHealth"];
                 };
             };
-            /** @description The URL failed the SSRF or TLS check, or is on another origin than the stored server whose credential was asked for; nothing was sent to it. */
+            /** @description The URL failed the SSRF or TLS check, or is not the URL of the stored server whose credential was asked for; nothing was sent to it. */
             400: {
                 headers: {
                     [name: string]: unknown;

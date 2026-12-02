@@ -139,6 +139,59 @@ describe("McpServerDetailPage, exposed tools and settings", () => {
     expect(mcpWrites(calls)).toHaveLength(0)
   })
 
+  it("asks for a token before giving a server with one stored a new URL", async () => {
+    const calls = mockMcpServerApi({ server: SERVER })
+    const user = userEvent.setup()
+    await openSettings(user)
+
+    // A new path on the same host counts: a shared host routes paths to
+    // different tenants.
+    const url = screen.getByLabelText("URL")
+    for (const next of [
+      "https://mcp.example.com/tenants/other",
+      "https://elsewhere.example.com/mcp",
+    ]) {
+      await user.clear(url)
+      await user.type(url, next)
+      await waitFor(() =>
+        expect(
+          screen.getByLabelText(/Authorization token/),
+        ).toHaveAccessibleDescription(/not sent to a new URL/),
+      )
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+    }
+
+    await user.type(
+      screen.getByLabelText(/Authorization token/),
+      "ghp_new_host",
+    )
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    expect(await patchBody(calls)).toMatchObject({
+      url: "https://elsewhere.example.com/mcp",
+      authorization_token: "ghp_new_host",
+    })
+  })
+
+  it("moves a server to a new URL without a token once the stored one is removed", async () => {
+    const calls = mockMcpServerApi({ server: SERVER })
+    const user = userEvent.setup()
+    await openSettings(user)
+
+    const url = screen.getByLabelText("URL")
+    await user.clear(url)
+    await user.type(url, "https://elsewhere.example.com/mcp")
+    await user.click(
+      screen.getByRole("checkbox", { name: "Remove the stored token" }),
+    )
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    expect(await patchBody(calls)).toMatchObject({
+      url: "https://elsewhere.example.com/mcp",
+      authorization_token: "",
+    })
+  })
+
   it("turns the server off from its one Availability choice", async () => {
     const calls = mockMcpServerApi({ server: SERVER })
     const user = userEvent.setup()
@@ -337,7 +390,60 @@ describe("McpServerDetailPage, exposed tools and settings", () => {
     expect(body).not.toHaveProperty("authorization_token")
   })
 
-  it("warns that moving a server to another host clears the client a manager entered", async () => {
+  it("keeps the client when its secret is typed again with a new URL", async () => {
+    const perUser = workspaceMcpServer({
+      workspace_id: WORKSPACE,
+      credential_mode: "per_user",
+      oauth_client_id: "otari-client",
+      has_oauth_client_secret: true,
+    })
+    const calls = mockMcpServerApi({ server: perUser })
+    const user = userEvent.setup()
+    await openSettings(user)
+
+    const url = screen.getByLabelText("URL")
+    await user.clear(url)
+    await user.type(url, "https://mcp.example.com/other")
+    expect(screen.getByText(/clears the OAuth client/)).toBeVisible()
+    await user.type(screen.getByLabelText(/Client secret/), "new-secret")
+    expect(
+      screen.queryByText(/clears the OAuth client/),
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    const body = await patchBody(calls)
+    expect(body).toMatchObject({
+      url: "https://mcp.example.com/other",
+      oauth_client_secret: "new-secret",
+    })
+    expect(body).not.toHaveProperty("oauth_client_id")
+  })
+
+  it("keeps a client with no secret through a new URL, without a warning", async () => {
+    const perUser = workspaceMcpServer({
+      workspace_id: WORKSPACE,
+      credential_mode: "per_user",
+      oauth_client_id: "public-client",
+      has_oauth_client_secret: false,
+    })
+    const calls = mockMcpServerApi({ server: perUser })
+    const user = userEvent.setup()
+    await openSettings(user)
+
+    const url = screen.getByLabelText("URL")
+    await user.clear(url)
+    await user.type(url, "https://mcp.example.com/other")
+    expect(
+      screen.queryByText(/clears the OAuth client/),
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    const body = await patchBody(calls)
+    expect(body).toMatchObject({ url: "https://mcp.example.com/other" })
+    expect(body).not.toHaveProperty("oauth_client_id")
+  })
+
+  it("warns that a new URL clears the client a manager entered", async () => {
     const perUser = workspaceMcpServer({
       workspace_id: WORKSPACE,
       credential_mode: "per_user",
@@ -349,12 +455,17 @@ describe("McpServerDetailPage, exposed tools and settings", () => {
     await openSettings(user)
 
     const url = screen.getByLabelText("URL")
+    expect(
+      screen.queryByText(/clears the OAuth client/),
+    ).not.toBeInTheDocument()
     await user.clear(url)
     await user.type(url, "https://mcp.example.com/other")
-    expect(screen.queryByText(/another host/)).not.toBeInTheDocument()
+    expect(screen.getByText(/clears the OAuth client/)).toBeVisible()
     await user.clear(url)
-    await user.type(url, "https://elsewhere.example.com/mcp")
-    expect(screen.getByText(/another host/)).toBeVisible()
+    await user.type(url, perUser.url)
+    expect(
+      screen.queryByText(/clears the OAuth client/),
+    ).not.toBeInTheDocument()
   })
 
   it("shows the mode as a label and opens Settings on the field a press is about", async () => {

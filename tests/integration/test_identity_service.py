@@ -364,13 +364,13 @@ async def test_a_connections_viewer_default_is_a_viewer_of_the_default_workspace
     assert member.role == "viewer"
 
 
-async def test_a_first_sso_sign_in_grants_nothing_where_no_workspace_carries_the_default_name(
+async def test_a_first_sso_sign_in_joins_the_renamed_default_workspace(
     async_db: AsyncSession,
 ) -> None:
-    """The cost of keying on the name: the sign-in still succeeds, with no workspace granted."""
+    """An organization's only workspace is joined on a first SSO sign-in whatever it is called."""
     organization = await create_organization(async_db, slug="acme")
     owner = await create_member(async_db, organization, role="owner", full_name="Owner")
-    await create_workspace(async_db, organization, name="Renamed", owner=owner)
+    workspace = await create_workspace(async_db, organization, name="Renamed", owner=owner)
     await _add_connection(async_db, organization.id)
     await _add_claim(async_db, organization.id, domain="acme.example")
 
@@ -380,7 +380,7 @@ async def test_a_first_sso_sign_in_grants_nothing_where_no_workspace_carries_the
     granted = await WorkspaceMemberRepository(async_db).get_workspace_ids_for_user(
         user_id=signed_in.account.id, organization_id=organization.id
     )
-    assert granted == []
+    assert granted == [workspace.id]
 
 
 async def test_an_sso_sign_in_succeeds_with_open_signup_off(async_db: AsyncSession) -> None:

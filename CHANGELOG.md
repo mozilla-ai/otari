@@ -4,6 +4,39 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.60.0](https://github.com/mozilla-ai/otari/releases/tag/v0.60.0) - 2026-12-01
+
+
+
+### Features
+
+- **inference:** Let the country gate hold more than one account country by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`0e42f68`](https://github.com/mozilla-ai/otari/commit/0e42f68323ce513cedc9304be56646a2ccbdd185))
+- **BREAKING:** **inference:** Let the account country port answer with a set by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`f18e773`](https://github.com/mozilla-ai/otari/commit/f18e7736118da614d8a43f524882e91172b1296a))
+- **web:** Simplify the dashboard sidebar in [#3630](https://github.com/mozilla-ai/otari/pull/3630) by [@jigjigjig](https://github.com/jigjigjig) ([`836d283`](https://github.com/mozilla-ai/otari/commit/836d283a864a453c816b009c31be054c0cae36c7))
+- **web:** Rename Rules to Guardrails, one band per type in [#3631](https://github.com/mozilla-ai/otari/pull/3631) by [@jigjigjig](https://github.com/jigjigjig) ([`9752d5c`](https://github.com/mozilla-ai/otari/commit/9752d5cfdda6b460be550c08715be3661b1dbcd5))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.59.1...v0.60.0
+## [0.59.1](https://github.com/mozilla-ai/otari/releases/tag/v0.59.1) - 2026-12-01
+
+
+
+### Bug Fixes
+
+- **tenancy:** Keep stored credentials with the URL they were entered for by [@macaab26](https://github.com/macaab26) ([`cde34eb`](https://github.com/mozilla-ai/otari/commit/cde34eb44191a1fc3024b3a4cf4abe0f6d0658cd))
+- **guardrails:** Hold what tenants send the deployment guardrails service to its catalog by [@macaab26](https://github.com/macaab26) ([`3b183f0`](https://github.com/mozilla-ai/otari/commit/3b183f0da208c66263f71a7f0ac2814473c7d9c7))
+- **activation:** Keep the setup guide's key within its holder's access by [@macaab26](https://github.com/macaab26) ([`afbafce`](https://github.com/mozilla-ai/otari/commit/afbafce8cb6f40c17cc14641bf5ef036e3745441))
+
+
+### Features
+
+- **providers:** Flag hosted models the provider no longer lists by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`d2798f5`](https://github.com/mozilla-ai/otari/commit/d2798f57cca7cb682a2610b2593c2a55f676d7b9))
+- **providers:** Switch off a hosted model after three missed listings by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`55d9665`](https://github.com/mozilla-ai/otari/commit/55d96658332cfbede7622479aa008c043e6290d7))
+- **providers:** Remove all delisted hosted models in one call by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`15203da`](https://github.com/mozilla-ai/otari/commit/15203da31258d127770c6777146e72e3c05121fe))
+- **web:** Show and remove delisted hosted models by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`ca6d744`](https://github.com/mozilla-ai/otari/commit/ca6d744d111ef0535f072d62939b27bc32f5d5fc))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.59.0...v0.59.1
 ## [0.59.0](https://github.com/mozilla-ai/otari/releases/tag/v0.59.0) - 2026-12-01
 
 

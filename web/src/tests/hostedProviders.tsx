@@ -187,6 +187,7 @@ export function vendorFacets(
       unavailable: members.filter(
         (model) => model.disabled_reason === "unavailable",
       ).length,
+      delisted: members.filter((model) => model.delisted_since).length,
       custom_differs: members.filter((model) => model.default_rates).length,
     }
   })
@@ -378,6 +379,18 @@ export function mockApi(
         skipped_unavailable: 0,
       })
     }
+    if (url.includes("/models/remove-delisted")) {
+      const sent = body as { vendor: string | null }
+      return jsonResponse({
+        removed: models
+          .filter(
+            (model) =>
+              model.delisted_since &&
+              (!sent.vendor || model.vendor === sent.vendor),
+          )
+          .map((model) => model.model),
+      })
+    }
     if (url.includes("/models/reset-prices")) {
       const sent = body as { dry_run: boolean; models?: string[] | null }
       const reset = opts.priceReset ?? { changes: [], skipped_no_default: [] }
@@ -412,7 +425,8 @@ export function mockApi(
         (model) =>
           (!kind || (model.type ?? "unknown") === kind) &&
           (!search || model.model.toLowerCase().includes(search)) &&
-          (enabled === null || String(model.enabled) === enabled),
+          (enabled === null || String(model.enabled) === enabled) &&
+          (params.get("delisted") !== "true" || Boolean(model.delisted_since)),
       )
       return jsonResponse({
         data: shown,

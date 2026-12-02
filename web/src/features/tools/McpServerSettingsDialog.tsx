@@ -35,16 +35,6 @@ import { useUpdateMcpServer } from "@/shared/api/tools"
 /** The field a press elsewhere on the page opens Settings on. */
 export type McpSettingsFocus = "none" | "mode" | "token" | "client_id"
 
-/** A URL's scheme and host, which an OAuth client is bound to; the whole text when it does not parse. */
-function getOrigin(url: string): string {
-  try {
-    const parsed = new URL(url.trim())
-    return `${parsed.protocol}//${parsed.host}`
-  } catch {
-    return url.trim()
-  }
-}
-
 /** One titled group of the form, ruled off from the one above it. */
 function Group({
   title,
@@ -195,13 +185,29 @@ export function McpServerSettingsDialog({
   // A server sends one credential, so a token typed here takes the shared account's place.
   const willEndSharedAccount =
     Boolean(server.shared_account) && (signInsMove || typedToken)
-  // A client and its secret were issued for the old host, so the gateway drops them on a move.
+  // A new path on the same host counts: a shared host routes paths to
+  // different tenants.
+  const movesUrl = body.url !== server.url
+  // A client and its secret were entered for the old URL, so the gateway drops them on a move.
+  // Typing the client's secret enters the client again, which keeps it. A client with no secret
+  // has nothing to send anywhere, and stays.
+  const typesClientSecret =
+    clientSecretField !== undefined && clientSecretField !== ""
   const willDropClient =
     server.oauth_client_id !== null &&
+    server.has_oauth_client_secret &&
     clientIdField === undefined &&
-    getOrigin(body.url ?? server.url) !== getOrigin(server.url)
+    !typesClientSecret &&
+    movesUrl
+  // Nor does the stored token go to a new URL: the gateway refuses the save
+  // unless a token is typed for it or the stored one is removed.
+  const needsToken =
+    !isPerUser && server.has_token && tokenField === undefined && movesUrl
   const isInvalid =
-    name.trim() === "" || url.trim() === "" || urlReason !== undefined
+    name.trim() === "" ||
+    url.trim() === "" ||
+    urlReason !== undefined ||
+    needsToken
   // The gateway checks the server again when its URL or token changes.
   const rechecks =
     body.url !== server.url ||
@@ -265,8 +271,8 @@ export function McpServerSettingsDialog({
         />
         {willDropClient ? (
           <InfoBanner tone="warning">
-            This URL is on another host, so saving clears the OAuth client.
-            Enter the new host's client, or leave it blank.
+            Saving a new URL clears the OAuth client. Enter the client for this
+            URL, or leave it blank.
           </InfoBanner>
         ) : null}
         <Field
@@ -323,6 +329,13 @@ export function McpServerSettingsDialog({
                 server.has_token
                   ? "Leave blank to keep the stored token"
                   : "Optional"
+              }
+              isRequired={needsToken}
+              isInvalid={needsToken}
+              errorMessage={
+                needsToken
+                  ? "The stored token is not sent to a new URL. Enter the token for this one, or remove the stored one."
+                  : undefined
               }
               description={
                 server.has_token

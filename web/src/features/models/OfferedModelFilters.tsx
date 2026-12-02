@@ -6,8 +6,11 @@ import { useDebounced } from "@/shared/hooks/useDebounced"
 // would be refused with a 422 rather than searched.
 const MAX_SEARCH_LENGTH = 200
 
-/** Which models a provider's list shows by whether each is served; empty for both. */
-export type ServingFilter = "" | "serving" | "withheld"
+/**
+ * Which models a provider's list shows: by whether each is served, or only
+ * those the provider no longer lists; empty for all.
+ */
+export type ServingFilter = "" | "serving" | "withheld" | "delisted"
 
 const SERVING_OPTIONS: { value: ServingFilter; label: string }[] = [
   { value: "", label: "All" },
@@ -15,14 +18,21 @@ const SERVING_OPTIONS: { value: ServingFilter; label: string }[] = [
   { value: "withheld", label: "Not serving" },
 ]
 
+const DELISTED_OPTION: { value: ServingFilter; label: string } = {
+  value: "delisted",
+  label: "Delisted",
+}
+
 /** A URL value read as a serving filter, and anything else as both. */
 export function servingFilterOf(value: string): ServingFilter {
   return value === "serving" || value === "withheld" ? value : ""
 }
 
-/** The list endpoint's `enabled` for a serving filter; undefined for both. */
+/** The list endpoint's `enabled` for a serving filter; undefined where it does not filter on it. */
 export function servedParam(filter: ServingFilter): boolean | undefined {
-  return filter === "" ? undefined : filter === "serving"
+  return filter === "" || filter === "delisted"
+    ? undefined
+    : filter === "serving"
 }
 
 /** What an empty table says under a search or a serving filter; undefined for the default. */
@@ -33,6 +43,7 @@ export function filteredEmptyContent(
   if (term) return "No models match this search."
   if (serving === "withheld") return "Every model here is served."
   if (serving === "serving") return "No model here is served."
+  if (serving === "delisted") return "The provider lists every model here."
   return undefined
 }
 
@@ -52,6 +63,7 @@ export function OfferedModelFilters({
   onServingChange,
   search,
   onSearchChange,
+  hasDelistedFilter = false,
 }: {
   providerName: string
   serving: ServingFilter
@@ -59,6 +71,8 @@ export function OfferedModelFilters({
   /** What is typed, as it is typed; the caller debounces it on the way to a query. */
   search: string
   onSearchChange: (search: string) => void
+  /** Offers the filter for models the provider no longer lists. */
+  hasDelistedFilter?: boolean
 }) {
   return (
     // Pushed to the end of the actions' row, and onto a row of its own end
@@ -67,9 +81,19 @@ export function OfferedModelFilters({
       <Segmented
         label={`Serving models on ${providerName}`}
         size="md"
-        options={SERVING_OPTIONS}
+        options={
+          hasDelistedFilter
+            ? [...SERVING_OPTIONS, DELISTED_OPTION]
+            : SERVING_OPTIONS
+        }
         value={serving}
-        onChange={(next) => onServingChange(servingFilterOf(next))}
+        onChange={(next) =>
+          onServingChange(
+            hasDelistedFilter && next === DELISTED_OPTION.value
+              ? DELISTED_OPTION.value
+              : servingFilterOf(next),
+          )
+        }
       />
       <SearchField
         label={`Search models on ${providerName}`}

@@ -11,11 +11,11 @@ You need two things from your own company:
 - Someone who can register an application (an OIDC client) in your identity provider.
 - Someone who can add a DNS record for your email domain.
 
-You also need a deployment that offers single sign-on. It does by default. If **Single sign-on** is missing from **Organization**, whoever runs the deployment has turned it off, and only they can turn it back on.
+You also need a deployment that offers single sign-on. It does by default. If **Single sign-on** is missing from **Organization settings**, whoever runs the deployment has turned it off, and only they can turn it back on.
 
 ## Register Otari with your identity provider
 
-1. Go to **Organization** → **Single sign-on**.
+1. Open the account menu and choose **Organization settings** → **Single sign-on**.
 2. Copy the **Redirect URI** under **Provider setup**.
 3. In your identity provider, create an OIDC web application with that redirect URI. Allow the `openid`, `email` and `profile` scopes.
 4. Keep the application's issuer URL, client ID and client secret for the next section.
@@ -38,7 +38,7 @@ You also need a deployment that offers single sign-on. It does by default. If **
 
 A connection only admits addresses at a domain your organization has proven it controls.
 
-1. Go to **Organization** → **Email domains** and claim your domain, as in [Let colleagues join by email domain](members.md#let-colleagues-join-by-email-domain).
+1. Open the account menu and choose **Organization settings** → **Email domains**, then claim your domain, as in [Let colleagues join by email domain](members.md#let-colleagues-join-by-email-domain).
 2. Back on **Single sign-on**, check that the domain is listed under **Domains that admit sign-in** with a proof date.
 
 ![A saved connection, with example.com listed under Domains that admit sign-in.](assets/screenshots/sso-connection.png)

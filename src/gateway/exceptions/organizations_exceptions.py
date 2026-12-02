@@ -550,6 +550,17 @@ class WorkspaceActivationUnavailableError(TenancyConflictError):
     """
 
 
+class WorkspaceActivationSpendIdentityRevokedError(TenancyConflictError):
+    """The caller's spend identity was revoked by an operator, so the guide issues them no key.
+
+    ``DELETE /api/v1/users`` soft-deletes it and switches off every key it holds. Issuing a
+    key would revive it, so the guide answers as the member key route and the Playground do.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("Your spend identity has been deactivated on this deployment; ask an operator to restore it.")
+
+
 class WorkspaceAlreadyActivatedError(TenancyConflictError):
     """A request in this workspace has already succeeded, so the guide is finished.
 

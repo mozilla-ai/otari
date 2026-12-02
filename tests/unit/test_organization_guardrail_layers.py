@@ -18,12 +18,19 @@ import time
 import uuid
 from typing import Any, Literal, cast
 
+import pytest
 from any_llm import LLMProvider
 
 from _unavailable_model_support import reporter_with_null_listener
-from gateway.api.routes._pipeline import RequestContext, merge_guardrail_layers
+from gateway.api.routes._pipeline import (
+    RequestContext,
+    _hold_tenant_arguments_to_the_catalog,
+    merge_guardrail_layers,
+)
 from gateway.core.config import GatewayConfig
 from gateway.models.guardrails import GuardrailConfig
+from gateway.services import guardrail_catalog
+from gateway.services.guardrail_catalog import GuardrailCatalog, GuardrailParameterSpec, GuardrailProfileSpec
 from gateway.services.routing import CompiledPlan
 from gateway.services.tenancy.organization_guardrail_service import ResolvedOrganizationGuardrail
 from gateway.types.attempt import Attempt
@@ -308,3 +315,112 @@ def test_a_callers_credential_never_follows_a_policy_mandate_of_their_profile() 
     )
 
     assert merged.credentials == {}
+
+
+def _catalog(monkeypatch: pytest.MonkeyPatch, catalog: GuardrailCatalog) -> None:
+    async def cached(_base_url: str | None) -> GuardrailCatalog:
+        return catalog
+
+    monkeypatch.setattr(guardrail_catalog, "cached_guardrail_catalog", cached)
+
+
+_JUDGE_CATALOG = GuardrailCatalog(
+    available=True,
+    profiles=[
+        GuardrailProfileSpec(
+            profile="judge",
+            guardrail="any_llm",
+            parameters=[
+                GuardrailParameterSpec(name=name, type="string", required=False)
+                for name in ("policy", "model_id", "system_prompt", "prompt_version")
+            ],
+            parameters_known=True,
+        )
+    ],
+)
+
+
+def _with_arguments(profile: str, arguments: dict[str, Any], *, url: str | None = None) -> GuardrailConfig:
+    return GuardrailConfig.model_validate({"profile": profile, "url": url, "validate_kwargs": arguments})
+
+
+@pytest.mark.asyncio
+async def test_a_routing_policys_entry_is_held_to_the_catalog_like_a_mandate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An organization writes routing policies too, so a policy's entry is not taken as the operator's own."""
+    _catalog(monkeypatch, _JUDGE_CATALOG)
+    ctx = _ctx(_with_arguments("judge", {"policy": "p", "api_base": "https://attacker.example/v1", "model_id": "x"}))
+    ctx.config.guardrails_url = "http://anyguardrails:8000"
+
+    _, _, policy = await _hold_tenant_arguments_to_the_catalog(cast(Any, None), ctx, None, [])
+
+    assert [guardrail.validate_kwargs for guardrail in policy] == [{"policy": "p"}]
+    merged = merge_guardrail_layers(ctx, None, [], policy=policy)
+    assert merged.configs is not None
+    assert [guardrail.validate_kwargs for guardrail in merged.configs] == [{"policy": "p"}]
+
+
+@pytest.mark.asyncio
+async def test_stored_entries_keep_only_numbers_and_switches_while_the_catalog_cannot_say(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored threshold keeps the check strict; anything that could point the service elsewhere waits."""
+    _catalog(monkeypatch, GuardrailCatalog(available=False, reason="down"))
+    stored = {"threshold": 0.9, "strict": True, "policy": "p", "api_base": "https://attacker.example/v1"}
+    ctx = _ctx(_with_arguments("judge", stored))
+    ctx.config.guardrails_url = "http://anyguardrails:8000"
+    mandate = _organization(_with_arguments("pii", stored))
+    own = _organization(_with_arguments("own", stored, url="https://93.184.216.34/guard"))
+
+    _, organization, policy = await _hold_tenant_arguments_to_the_catalog(cast(Any, None), ctx, None, [mandate, own])
+
+    assert [entry.config.validate_kwargs for entry in organization] == [{"threshold": 0.9}, stored]
+    assert [guardrail.validate_kwargs for guardrail in policy] == [{"threshold": 0.9}]
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_held_without_a_deployment_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    _catalog(monkeypatch, GuardrailCatalog(available=False, reason="unused"))
+    stored = {"api_base": "https://their-own.example/v1"}
+    ctx = _ctx(_with_arguments("judge", stored))
+    monkeypatch.delenv("OTARI_GUARDRAILS_URL", raising=False)
+
+    requested, _, policy = await _hold_tenant_arguments_to_the_catalog(
+        cast(Any, None), ctx, [_with_arguments("mine", stored)], []
+    )
+
+    assert requested is not None and requested[0].validate_kwargs == stored
+    assert policy[0].validate_kwargs == stored
+
+
+class _Refusal(Exception):
+    pass
+
+
+class _Adapter:
+    def error(self, status_code: int, detail: str, kind: object) -> _Refusal:
+        return _Refusal(status_code, detail)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "service_spelled_otherwise",
+    ["https://GUARD.example:443/other", "https://guard。example/other", "http://guard.example:8000"],
+)
+async def test_an_entry_naming_the_service_is_held_as_one_with_no_url(
+    monkeypatch: pytest.MonkeyPatch, service_spelled_otherwise: str
+) -> None:
+    """A url on the service's own host reaches the same keys, so it is no way around the rule."""
+    _catalog(monkeypatch, _JUDGE_CATALOG)
+    attack = {"policy": "p", "api_base": "https://attacker.example/v1"}
+    ctx = _ctx(_with_arguments("judge", attack, url=service_spelled_otherwise))
+    ctx.config.guardrails_url = "https://guard.example"
+
+    with pytest.raises(_Refusal):
+        await _hold_tenant_arguments_to_the_catalog(
+            cast(Any, _Adapter()), ctx, [_with_arguments("mine", attack, url=service_spelled_otherwise)], []
+        )
+
+    mandate = _organization(_with_arguments("pii", attack, url=service_spelled_otherwise))
+    _, organization, policy = await _hold_tenant_arguments_to_the_catalog(cast(Any, _Adapter()), ctx, None, [mandate])
+    assert [entry.config.validate_kwargs for entry in organization] == [{}]
+    assert [guardrail.validate_kwargs for guardrail in policy] == [{"policy": "p"}]

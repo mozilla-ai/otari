@@ -240,18 +240,24 @@ class HostedProviderModelRepository(BaseRepository[HostedProviderModel, Never, N
         )
         return result.scalar_one_or_none()
 
-    async def list_all_for_provider(self, provider: str, *, reload: bool = False) -> Sequence[HostedProviderModel]:
+    async def list_all_for_provider(
+        self, provider: str, *, reload: bool = False, lock: bool = False
+    ) -> Sequence[HostedProviderModel]:
         """Every offered row on one provider, for the pass that reprices them.
 
         ``reload`` reads each row afresh even where the session already holds it, for a
         write that must see what another request committed since this one first read it.
+        ``lock`` also locks the rows until the transaction ends, for a write that counts
+        on what it read. SQLite ignores the lock.
         """
         statement = (
             select(HostedProviderModel)
             .where(HostedProviderModel.provider == provider)
             .order_by(HostedProviderModel.model)
         )
-        if reload:
+        if lock:
+            statement = statement.with_for_update()
+        if reload or lock:
             statement = statement.execution_options(populate_existing=True)
         result = await self.db.execute(statement)
         return result.scalars().all()
@@ -378,6 +384,12 @@ class HostedProviderModelRepository(BaseRepository[HostedProviderModel, Never, N
 
     async def delete_row(self, row: HostedProviderModel) -> None:
         await self.db.delete(row)
+        await self.db.flush()
+
+    async def delete_rows(self, rows: Sequence[HostedProviderModel]) -> None:
+        """Remove several offered rows in one flush."""
+        for row in rows:
+            await self.db.delete(row)
         await self.db.flush()
 
     async def delete_for_provider(self, provider: str) -> int:

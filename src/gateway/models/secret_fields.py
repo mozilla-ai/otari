@@ -172,6 +172,26 @@ def stored_secrets_survive(stored: dict[str, Any] | None, submitted: dict[str, A
     return stored is not None and redact_secret_like_values(stored) != stored
 
 
+def changes_beside_secrets(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Whether two argument maps differ in anything but a top-level number or switch.
+
+    For an edit that keeps a stored secret its caller was never shown: the secret rides with the
+    other arguments, and any text among them (an address, a host written without a scheme, the
+    provider in a model name), any nested value and any added or dropped argument can decide where
+    it goes, while a number or a switch (a threshold) names no destination. A null argument is no
+    argument: it names nothing either, and a form leaves a blank optional one out. Secret entries
+    are compared as passed, so mask them on both sides first.
+    """
+    before = {name: value for name, value in before.items() if value is not None}
+    after = {name: value for name, value in after.items() if value is not None}
+    if before.keys() != after.keys():
+        return True
+    return any(
+        old != new and not (isinstance(old, int | float) and isinstance(new, int | float))
+        for old, new in ((before[name], after[name]) for name in before)
+    )
+
+
 def restore_is_unsafe(stored: dict[str, Any] | None, submitted: dict[str, Any] | None, *, sealed: bool) -> bool:
     """Whether a submitted object cannot be restored against a stored one that was not read back.
 

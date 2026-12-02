@@ -168,7 +168,7 @@ class InferenceSettings(BaseModel):
         description=(
             "Path to a MaxMind DB country file (GeoLite2 Country, DB-IP Lite Country) in which the "
             "client address is looked up. A replaced file is read again without a restart. When set, "
-            "a country file stored from the Settings page is not read. Needs the geoip extra."
+            "a country file stored from the Settings page is not read."
         ),
     )
 

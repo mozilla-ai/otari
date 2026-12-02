@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
@@ -15,6 +16,7 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import InvitationNoLongerValidError, MembershipUpdateError
 from gateway.models.organizations import OrganizationInvitation
 from gateway.models.tenancy import Organization, OrganizationDomain, User, Workspace, WorkspaceMember
+from gateway.models.users import User as GatewayUser
 from gateway.repositories.organizations import NewInvitation, OrganizationRepositories, SendRequest
 from gateway.repositories.organizations.organization_invitation_repository import OrganizationInvitationRepository
 from gateway.repositories.tenancy import (
@@ -142,6 +144,27 @@ async def _invitee(session: AsyncSession, organization: Organization, *, email: 
 def _no_mail_settings_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("OTARI_MAIL_FROM_EMAIL", "OTARI_MAIL_TRANSPORT", "OTARI_PUBLIC_BASE_URL", "OTARI_SMTP_HOST"):
         monkeypatch.delenv(name, raising=False)
+
+
+async def test_accepting_preserves_the_invitees_revoked_spend_identity(async_db: AsyncSession) -> None:
+    organization = await create_organization(async_db, slug="revoked-spend")
+    await create_member(async_db, organization, role="owner", full_name="Owner")
+    invitee = await _invitee(async_db, organization, email="ada@example.com")
+    owner_id = str(invitee.id)
+    revoked_at = _NOW - timedelta(days=1)
+    async_db.add(GatewayUser(user_id=owner_id, deleted_at=revoked_at, spend=Decimal("12.5")))
+    await async_db.commit()
+    await _invite(async_db, organization, email="ada@example.com")
+
+    await _acceptance(async_db).accept(_TOKEN, by=AcceptingPerson(email="ada@example.com", user_id=invitee.id))
+
+    membership = await OrganizationMemberRepository(async_db).get_by_organization_and_user(organization.id, invitee.id)
+    assert membership is not None and membership.status == "active"
+    async_db.expire_all()
+    owner = await async_db.get(GatewayUser, owner_id)
+    assert owner is not None
+    assert owner.deleted_at == revoked_at
+    assert owner.spend == Decimal("12.5")
 
 
 async def test_two_accepts_of_one_link_give_one_membership(postgres_url: str) -> None:
