@@ -9,7 +9,9 @@ that protects and what Otari still sees, see
 You need a deployment you run, a Tinfoil API key from the
 [Tinfoil dashboard](https://dash.tinfoil.sh), and a client that encrypts for
 the enclave: any-llm's `tinfoil` provider or Tinfoil's own SDK. A plain OpenAI
-client cannot, so Otari serves no `tinfoil:` model on `/api/v1/chat/completions`.
+client cannot, so Otari serves no `tinfoil:` model on `/api/v1/chat/completions`,
+and a catalog model id such as `openai/gpt-oss-120b` never reaches Tinfoil there,
+even where Tinfoil serves it too.
 
 ## 1. Give Otari your Tinfoil key
 
