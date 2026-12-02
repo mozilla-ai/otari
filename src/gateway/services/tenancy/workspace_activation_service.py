@@ -748,9 +748,7 @@ class WorkspaceActivationService:
             # The cap counts from ``created_at``, so the new secret's lifetime starts there.
             if self.config.max_api_key_lifetime_days is not None:
                 record.created_at = now
-                record.expires_at, _ceiling = ApiKeyService.cap_key_expiry(
-                    self.config, None, created_at=now, now=now
-                )
+                record.expires_at, _ceiling = ApiKeyService.cap_key_expiry(self.config, None, created_at=now, now=now)
             return record, False
         expires_at, _ceiling = ApiKeyService.cap_key_expiry(self.config, None, created_at=now, now=now)
         record = APIKey(

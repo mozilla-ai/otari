@@ -223,10 +223,10 @@ class UpdateOwnKeyRequest(BaseModel):
         default=None,
         description=(
             "New expiration timestamp, or null to clear it. Where the deployment sets "
-            "max_api_key_lifetime_days, a later expiry is clamped to the key's creation plus that cap, "
-            "and a clear becomes an expiry at the cap; a clamped change answers with the "
-            "Otari-Key-Lifetime-Capped header. On a key older than that cap, a write that "
-            "would clamp is refused with 409 rather than stored as an expiry already past."
+            "max_api_key_lifetime_days, a change that lets the key live longer (a later expiry, or null "
+            "on a key that has one) is clamped to the key's creation plus that cap and answers with the "
+            "Otari-Key-Lifetime-Capped header, or 409 on a key older than the cap. The stored expiry "
+            "sent again, or an earlier one, is stored as sent."
         ),
     )
     reject_user_mismatch: bool | None = None
@@ -444,6 +444,7 @@ async def create_own_key(
         key_suffix=key_suffix(api_key),
         key_name=request.key_name,
         user_id=owner.user_id,
+        created_at=created_at,
         expires_at=expires_at,
         allowed_models=allowed_models,
         allowed_tools=allowed_tools,
@@ -544,10 +545,10 @@ async def update_own_key(
 ) -> KeyInfo:
     """Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin.
 
-    A new ``expires_at`` is capped by the deployment's ``max_api_key_lifetime_days``,
-    measured from the key's creation, and a capped change answers with
-    ``Otari-Key-Lifetime-Capped``. A capped write on a key older than the cap is refused
-    with 409 rather than stored as an expiry already past.
+    An ``expires_at`` that lets the key live longer is capped by the deployment's
+    ``max_api_key_lifetime_days``, measured from the key's creation: a capped change
+    answers with ``Otari-Key-Lifetime-Capped``, and one on a key older than the cap
+    with 409.
     """
     fields = request.model_fields_set
     switching_off = fields == {"is_active"} and request.is_active is False
@@ -561,8 +562,8 @@ async def update_own_key(
         include=fields - {"is_active", "metadata", "is_service_key", "scopes"} - END_USER_SETTINGS
     )
     if "expires_at" in changes:
-        expires_at, capped_to = ApiKeyService.cap_key_expiry(
-            config, changes["expires_at"], created_at=key.created_at, now=datetime.now(UTC)
+        expires_at, capped_to = ApiKeyService.cap_expiry_update(
+            config, key, changes["expires_at"], now=datetime.now(UTC)
         )
         changes["expires_at"] = expires_at
         if capped_to is not None:

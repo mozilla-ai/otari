@@ -41,6 +41,18 @@ from gateway.services.organizations import AccessLists, UserAccess
 from gateway.types.key_scope import KeyScope, KeyScopeSet
 
 
+def _as_utc(moment: datetime) -> datetime:
+    """``moment`` as an aware instant: an offset-less timestamp is read as UTC, as the admission check reads one."""
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def _lengthens_life(current: datetime | None, requested: datetime | None) -> bool:
+    """Whether moving a key's expiry from ``current`` to ``requested`` lets it live longer; None is no expiry."""
+    if current is None:
+        return False
+    return requested is None or _as_utc(requested) > _as_utc(current)
+
+
 class KeySummary(NamedTuple):
     """A key as an access list shows it: never its secret."""
 
@@ -102,20 +114,36 @@ class ApiKeyService:
         days = config.max_api_key_lifetime_days
         if days is None:
             return requested, None
-        # An offset-less timestamp is read as UTC, as the admission check reads one, so the
-        # comparisons are against instants rather than a ``TypeError``.
-        start = created_at if created_at.tzinfo else created_at.replace(tzinfo=UTC)
-        ceiling = start + timedelta(days=days)
+        ceiling = _as_utc(created_at) + timedelta(days=days)
         if requested is not None:
-            requested_utc = requested if requested.tzinfo else requested.replace(tzinfo=UTC)
+            requested_utc = _as_utc(requested)
             if requested_utc <= ceiling:
                 return requested_utc.astimezone(UTC), None
         # The ask becomes the ceiling; storing a ceiling already past would kill the key
         # on what reads as a renewal, so a cap the key has outlived refuses the write.
-        now_utc = now if now.tzinfo else now.replace(tzinfo=UTC)
-        if ceiling <= now_utc:
+        if ceiling <= _as_utc(now):
             raise KeyLifetimeCapPassedError(days)
         return ceiling, ceiling
+
+    @staticmethod
+    def cap_expiry_update(
+        config: GatewayConfig, key: APIKey, requested: datetime | None, *, now: datetime
+    ) -> tuple[datetime | None, datetime | None]:
+        """The ``expires_at`` to store when an update moves ``key``'s expiry to ``requested``, and the cap applied.
+
+        Only an update that lets the key live longer meets the cap: an expiry later than
+        the stored one, or none on a key that has one. It is capped as
+        :meth:`cap_key_expiry` caps it, from the key's creation. An update that keeps or
+        shortens the key's life is stored as asked, so a client that sends a key's stored
+        expiry back with an edit to another field, as the dashboard's edit form does,
+        changes nothing, even on a key older than the cap.
+
+        Raises:
+            KeyLifetimeCapPassedError: as :meth:`cap_key_expiry` does.
+        """
+        if not _lengthens_life(key.expires_at, requested):
+            return requested, None
+        return ApiKeyService.cap_key_expiry(config, requested, created_at=key.created_at, now=now)
 
     async def issue_app_key(
         self,

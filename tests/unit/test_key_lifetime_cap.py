@@ -1,8 +1,8 @@
 """The ``max_api_key_lifetime_days`` clamp on a key's requested expiry.
 
 The route behavior lives with the routes (``tests/integration/test_max_key_lifetime.py``);
-this pins the pure arithmetic: what is stored, when the answer counts as clamped, and the
-refusal when the ceiling has already passed.
+this pins the pure arithmetic: what is stored, when the answer counts as clamped, the
+refusal when the ceiling has already passed, and which updates meet the cap at all.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.api_keys_exceptions import KeyLifetimeCapPassedError
+from gateway.models.api_keys import APIKey
 from gateway.services.api_keys import ApiKeyService
 
 _CREATED = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
@@ -118,3 +119,58 @@ def test_the_cap_bounds_its_days() -> None:
     # Past this, creation plus the cap leaves datetime.max and every capped write raises.
     with pytest.raises(ValidationError):
         GatewayConfig(max_api_key_lifetime_days=36501)
+
+
+# An update meets the cap only when it lets the key live longer.
+
+_OUTLIVED = _CREATED + timedelta(days=100)  # past a 30-day cap on a key made at _CREATED
+
+
+def _key(expires_at: datetime | None) -> APIKey:
+    return APIKey(created_at=_CREATED, expires_at=expires_at)
+
+
+def test_an_update_sending_the_stored_expiry_back_changes_nothing() -> None:
+    """The dashboard's edit form sends the stored expiry with every save, a rename included."""
+    for current in (None, _CREATED + timedelta(days=365)):
+        stored, capped_to = ApiKeyService.cap_expiry_update(_config(30), _key(current), current, now=_OUTLIVED)
+        assert (stored, capped_to) == (current, None)
+
+
+def test_an_update_that_shortens_a_key_is_stored_as_sent_past_the_cap() -> None:
+    sooner = _OUTLIVED + timedelta(days=1)
+    for current in (None, _OUTLIVED + timedelta(days=365)):
+        stored, capped_to = ApiKeyService.cap_expiry_update(_config(30), _key(current), sooner, now=_OUTLIVED)
+        assert (stored, capped_to) == (sooner, None)
+
+
+def test_an_update_that_lengthens_a_key_is_capped_from_its_creation() -> None:
+    now = _CREATED + timedelta(days=10)
+    for requested in (_CREATED + timedelta(days=365), None):
+        stored, capped_to = ApiKeyService.cap_expiry_update(
+            _config(30), _key(_CREATED + timedelta(days=20)), requested, now=now
+        )
+        assert stored == capped_to == _CREATED + timedelta(days=30)
+
+
+def test_an_update_that_lengthens_a_key_older_than_the_cap_is_refused() -> None:
+    for requested in (_OUTLIVED + timedelta(days=1), None):
+        with pytest.raises(KeyLifetimeCapPassedError):
+            ApiKeyService.cap_expiry_update(_config(30), _key(_CREATED + timedelta(days=30)), requested, now=_OUTLIVED)
+
+
+def test_a_naive_stored_expiry_is_read_as_utc() -> None:
+    """SQLite hands the stored expiry back without an offset."""
+    current = _OUTLIVED + timedelta(days=5)
+    stored, capped_to = ApiKeyService.cap_expiry_update(
+        _config(30), _key(current.replace(tzinfo=None)), current, now=_OUTLIVED
+    )
+    assert (stored, capped_to) == (current, None)
+
+
+def test_no_cap_leaves_an_update_untouched() -> None:
+    requested = _OUTLIVED + timedelta(days=3650)
+    stored, capped_to = ApiKeyService.cap_expiry_update(
+        _config(None), _key(_CREATED + timedelta(days=1)), requested, now=_OUTLIVED
+    )
+    assert (stored, capped_to) == (requested, None)

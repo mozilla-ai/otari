@@ -2877,10 +2877,10 @@ export interface paths {
          * Update Key
          * @description Update an API key in the caller's organization.
          *
-         *     Requires master key authentication. A new ``expires_at`` is capped by the deployment's
-         *     ``max_api_key_lifetime_days``, measured from the key's creation, and a capped change
-         *     answers with ``Otari-Key-Lifetime-Capped``. A capped write on a key older than the cap
-         *     is refused with 409 rather than stored as an expiry already past.
+         *     Requires master key authentication. An ``expires_at`` that lets the key live longer is
+         *     capped by the deployment's ``max_api_key_lifetime_days``, measured from the key's
+         *     creation: a capped change answers with ``Otari-Key-Lifetime-Capped``, and one on a key
+         *     older than the cap with 409.
          */
         patch: operations["keys-update_key"];
         trace?: never;
@@ -4253,10 +4253,10 @@ export interface paths {
          * Update Own Key
          * @description Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin.
          *
-         *     A new ``expires_at`` is capped by the deployment's ``max_api_key_lifetime_days``,
-         *     measured from the key's creation, and a capped change answers with
-         *     ``Otari-Key-Lifetime-Capped``. A capped write on a key older than the cap is refused
-         *     with 409 rather than stored as an expiry already past.
+         *     An ``expires_at`` that lets the key live longer is capped by the deployment's
+         *     ``max_api_key_lifetime_days``, measured from the key's creation: a capped change
+         *     answers with ``Otari-Key-Lifetime-Capped``, and one on a key older than the cap
+         *     with 409.
          */
         patch: operations["organization-keys-update_own_key"];
         trace?: never;
@@ -24476,7 +24476,7 @@ export interface components {
             exclude_from_budget?: boolean | null;
             /**
              * Expires At
-             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, a later expiry is clamped to the key's creation plus that cap, and a clear becomes an expiry at the cap; a clamped change answers with the Otari-Key-Lifetime-Capped header. On a key older than that cap, a write that would clamp is refused with 409 rather than stored as an expiry already past.
+             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, a change that lets the key live longer (a later expiry, or null on a key that has one) is clamped to the key's creation plus that cap and answers with the Otari-Key-Lifetime-Capped header, or 409 on a key older than the cap. The stored expiry sent again, or an earlier one, is stored as sent.
              */
             expires_at?: string | null;
             /** Is Active */
@@ -24534,7 +24534,7 @@ export interface components {
             end_user_budget_ids?: string[] | null;
             /**
              * Expires At
-             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, a later expiry is clamped to the key's creation plus that cap, and a clear becomes an expiry at the cap; a clamped change answers with the Otari-Key-Lifetime-Capped header. On a key older than that cap, a write that would clamp is refused with 409 rather than stored as an expiry already past.
+             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, a change that lets the key live longer (a later expiry, or null on a key that has one) is clamped to the key's creation plus that cap and answers with the Otari-Key-Lifetime-Capped header, or 409 on a key older than the cap. The stored expiry sent again, or an earlier one, is stored as sent.
              */
             expires_at?: string | null;
             /** Is Active */
