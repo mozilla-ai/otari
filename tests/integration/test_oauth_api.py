@@ -295,6 +295,54 @@ def test_the_provider_is_recorded_on_the_identity_it_signed_in(
     assert identity.email_verified_at is not None
 
 
+def test_a_reset_link_for_a_provider_account_names_the_provider(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    oauth_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_mail: RecordingTransport,
+) -> None:
+    """Somebody who forgot they sign in with GitHub is told so, rather than led to add a password."""
+    configure_mail(monkeypatch, test_config)
+    add_member(client, master_key_header, email="ada@example.com")
+    stub_exchange(monkeypatch)
+    assert client.post(f"{API_ROOT}/auth/oauth/github/callback", json={"code": "c", "state": "s"}).status_code == 200
+    client.cookies.clear()
+
+    assert client.post(f"{API_ROOT}/auth/password/reset", json={"email": "ada@example.com"}).status_code == 200
+
+    message = recorded_mail.last.message
+    hint = "This account signs in with GitHub and has no password. Sign in with GitHub;"
+    assert hint in message.text
+    assert hint in message.html
+    assert "token=" in message.text
+
+
+def test_a_reset_link_names_no_provider_the_deployment_stopped_offering(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    oauth_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_mail: RecordingTransport,
+) -> None:
+    """A link to a provider nobody can sign in through here is no way in, so the message does not point at it."""
+    configure_mail(monkeypatch, test_config)
+    add_member(client, master_key_header, email="ada@example.com")
+    stub_exchange(monkeypatch)
+    assert client.post(f"{API_ROOT}/auth/oauth/github/callback", json={"code": "c", "state": "s"}).status_code == 200
+    client.cookies.clear()
+    monkeypatch.setattr(test_config, "oauth_github_client_secret", None)
+
+    assert client.post(f"{API_ROOT}/auth/password/reset", json={"email": "ada@example.com"}).status_code == 200
+
+    message = recorded_mail.last.message
+    assert "token=" in message.text
+    assert "GitHub" not in message.text
+    assert "has no password" not in message.text
+
+
 def test_a_verified_provider_address_lifts_the_local_verification_gate(
     client: TestClient,
     master_key_header: dict[str, str],

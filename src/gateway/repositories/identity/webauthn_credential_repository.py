@@ -31,6 +31,33 @@ class WebAuthnCredentialRepository(BaseRepository[WebAuthnCredential, Never, Nev
         )
         return result.first() is not None
 
+    async def get_for_user(self, user_id: uuid.UUID, credential_id: uuid.UUID) -> WebAuthnCredential | None:
+        """One passkey, if this identity holds it; None for somebody else's as well as a missing one."""
+        result = await self.db.execute(
+            select(WebAuthnCredential).where(
+                col(WebAuthnCredential.id) == credential_id,
+                col(WebAuthnCredential.user_id) == user_id,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def exists_other_for_user(self, user_id: uuid.UUID, *, rp_id: str, excluding: uuid.UUID) -> bool:
+        """Whether this identity holds a passkey usable under ``rp_id`` besides ``excluding``."""
+        result = await self.db.execute(
+            select(col(WebAuthnCredential.id))
+            .where(
+                col(WebAuthnCredential.user_id) == user_id,
+                col(WebAuthnCredential.rp_id) == rp_id,
+                col(WebAuthnCredential.id) != excluding,
+            )
+            .limit(1)
+        )
+        return result.first() is not None
+
+    async def remove(self, credential: WebAuthnCredential) -> None:
+        """Stage the removal of one passkey."""
+        await self.db.delete(credential)
+
     async def delete_for_user(self, user_id: uuid.UUID) -> None:
         """Stage the removal of every passkey one identity holds, on every relying party."""
         await self.db.execute(delete(WebAuthnCredential).where(col(WebAuthnCredential.user_id) == user_id))

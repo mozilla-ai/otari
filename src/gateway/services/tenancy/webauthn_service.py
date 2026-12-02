@@ -33,6 +33,13 @@ authenticator that cannot store discoverable credentials will not be offered;
 registration asks for a discoverable one, so that is a property of old hardware
 rather than of a normal passkey.
 
+**User verification is required, in every ceremony.** A passkey here can be an
+account's only way in (password sign-in can be turned off), so it has to be two
+factors on its own: the device it lives on and the PIN or biometric that unlocks
+it. Options ask for user verification, and verification refuses an answer whose
+UV flag is clear, because a client may ignore what the options asked. A hardware
+key with no PIN set registers once its owner sets one.
+
 **A passkey never bootstraps an identity.** Registration is performed from
 inside a session, so it only ever adds a credential to somebody who is already
 here. There is no passkey signup: a deployment is claimed with the master key
@@ -76,6 +83,7 @@ from gateway.exceptions.identity_exceptions import (
     PasskeyLimitReachedError,
     PasskeyNameTakenError,
     PasskeyNotFoundError,
+    PasskeyReauthenticationFailedError,
     PasskeySignInFailedError,
     PasskeysNotConfiguredError,
 )
@@ -292,9 +300,12 @@ async def begin_registration(db: AsyncSession, config: GatewayConfig, identity: 
     A discoverable (resident) credential is *required*, not preferred, because
     sign-in here is usernameless and a non-discoverable credential would
     register successfully and then never be offered at sign-in, which is the
-    worst of the two outcomes. User verification is preferred rather than
-    required: a hardware key with no PIN is still a second factor worth having,
-    and requiring it would turn those authenticators away.
+    worst of the two outcomes. User verification is required too; see the
+    module docstring.
+
+    No attestation is asked for and no authenticator is singled out: a password
+    manager or a phone answers with no attestation, and refusing those would
+    leave only the hardware a person happens to own.
 
     The caller commits.
     """
@@ -322,7 +333,7 @@ async def begin_registration(db: AsyncSession, config: GatewayConfig, identity: 
         ],
         authenticator_selection=AuthenticatorSelectionCriteria(
             resident_key=ResidentKeyRequirement.REQUIRED,
-            user_verification=UserVerificationRequirement.PREFERRED,
+            user_verification=UserVerificationRequirement.REQUIRED,
         ),
     )
     await _issue_challenge(db, options.challenge, ceremony="registration", user_id=identity.id)
@@ -365,6 +376,7 @@ async def finish_registration(
             expected_challenge=challenge,
             expected_rp_id=relying_party.rp_id,
             expected_origin=list(relying_party.origins),
+            require_user_verification=True,
         )
     except (InvalidRegistrationResponse, InvalidJSONStructure, ValueError) as exc:
         # The library's reason is worth having when an operator reports "my
@@ -463,7 +475,7 @@ async def begin_authentication(db: AsyncSession, config: GatewayConfig) -> dict[
     relying_party = require_relying_party(config)
     options = generate_authentication_options(
         rp_id=relying_party.rp_id,
-        user_verification=UserVerificationRequirement.PREFERRED,
+        user_verification=UserVerificationRequirement.REQUIRED,
     )
     await _issue_challenge(db, options.challenge, ceremony="authentication", user_id=None)
     parsed: dict[str, Any] = json.loads(options_to_json(options))
@@ -520,6 +532,22 @@ async def finish_authentication(db: AsyncSession, config: GatewayConfig, respons
     if not identity.is_active:
         raise PasskeySignInFailedError
 
+    _verify_assertion(db, relying_party, response, challenge, credential)
+    return identity
+
+
+def _verify_assertion(
+    db: AsyncSession,
+    relying_party: RelyingParty,
+    response: dict[str, Any],
+    challenge: bytes,
+    credential: WebAuthnCredential,
+) -> None:
+    """Check an assertion's signature against ``credential`` and record the use.
+
+    User verification is required, whatever the options asked for; see the
+    module docstring.
+    """
     try:
         verified = verify_authentication_response(
             credential=response,
@@ -528,6 +556,7 @@ async def finish_authentication(db: AsyncSession, config: GatewayConfig, respons
             expected_origin=list(relying_party.origins),
             credential_public_key=base64url_to_bytes(credential.public_key),
             credential_current_sign_count=credential.sign_count,
+            require_user_verification=True,
         )
     except (InvalidAuthenticationResponse, InvalidJSONStructure, ValueError) as exc:
         logger.info("Passkey assertion did not verify for credential %s: %s", credential.id, exc)
@@ -542,7 +571,78 @@ async def finish_authentication(db: AsyncSession, config: GatewayConfig, respons
     credential.backed_up = verified.credential_backed_up
     credential.last_used_at = datetime.now(UTC)
     db.add(credential)
-    return identity
+
+
+async def begin_reauthentication(db: AsyncSession, config: GatewayConfig, identity: User) -> dict[str, Any]:
+    """Issue options for a signed-in identity to prove it is still them, with a passkey.
+
+    Unlike a sign-in, these name the identity's own usable passkeys in
+    ``allowCredentials``. The caller is signed in and the list is theirs, so it
+    publishes nothing, and it is what keeps a browser on a shared machine from
+    offering somebody else's passkey for this account. The challenge names the
+    identity, so it cannot be answered for another one.
+
+    The caller commits.
+
+    Raises:
+        PasskeyCeremonyError: The identity holds no passkey this deployment can
+            verify, so there is nothing to ask for.
+    """
+    relying_party = require_relying_party(config)
+    held = await _credentials_for(db, identity.id, relying_party.rp_id)
+    if not held:
+        raise PasskeyCeremonyError
+    options = generate_authentication_options(
+        rp_id=relying_party.rp_id,
+        allow_credentials=[
+            PublicKeyCredentialDescriptor(id=base64url_to_bytes(credential.credential_id)) for credential in held
+        ],
+        user_verification=UserVerificationRequirement.REQUIRED,
+    )
+    await _issue_challenge(db, options.challenge, ceremony="reauthentication", user_id=identity.id)
+    parsed: dict[str, Any] = json.loads(options_to_json(options))
+    return parsed
+
+
+async def finish_reauthentication(
+    db: AsyncSession, config: GatewayConfig, identity: User, response: dict[str, Any]
+) -> None:
+    """Verify that ``identity`` itself just answered with one of its own passkeys.
+
+    The challenge must be one issued to this identity for this ceremony, and the
+    credential must be this identity's: an assertion from somebody else's passkey
+    proves somebody else is at the keyboard, which is the opposite of the point.
+    The caller commits, which retires the challenge.
+
+    Raises:
+        PasskeyReauthenticationFailedError: Any part of it does not hold.
+    """
+    relying_party = require_relying_party(config)
+    try:
+        challenge = _challenge_of(response)
+        issued_to = await _spend_challenge(db, challenge, ceremony="reauthentication")
+    except PasskeyCeremonyError:
+        raise PasskeyReauthenticationFailedError from None
+    if issued_to != identity.id:
+        raise PasskeyReauthenticationFailedError
+    raw_id = response.get("rawId") or response.get("id")
+    if not isinstance(raw_id, str):
+        raise PasskeyReauthenticationFailedError
+    credential = (
+        await db.execute(
+            select(WebAuthnCredential).where(
+                col(WebAuthnCredential.credential_id) == raw_id,
+                col(WebAuthnCredential.user_id) == identity.id,
+                col(WebAuthnCredential.rp_id) == relying_party.rp_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if credential is None:
+        raise PasskeyReauthenticationFailedError
+    try:
+        _verify_assertion(db, relying_party, response, challenge, credential)
+    except PasskeySignInFailedError:
+        raise PasskeyReauthenticationFailedError from None
 
 
 async def list_credentials(db: AsyncSession, user_id: uuid.UUID) -> list[WebAuthnCredential]:
@@ -606,19 +706,6 @@ async def rename_credential(
     credential.name = cleaned
     db.add(credential)
     return credential
-
-
-async def delete_credential(db: AsyncSession, user_id: uuid.UUID, credential_id: uuid.UUID) -> None:
-    """Remove one of this identity's passkeys. The caller commits.
-
-    Deleting the last one is allowed. It is not a lockout on its own: this
-    deployment's steady-state login is still an email and a password, and a
-    passkey is something added beside it. Refusing here would instead strand
-    somebody whose authenticator is lost, which is precisely when this button is
-    pressed.
-    """
-    credential = await _owned_credential(db, user_id, credential_id)
-    await db.delete(credential)
 
 
 async def _owned_credential(db: AsyncSession, user_id: uuid.UUID, credential_id: uuid.UUID) -> WebAuthnCredential:

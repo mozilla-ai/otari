@@ -55,13 +55,19 @@ async def has_route_without(
         return True
     others = await repositories.links.get_other_providers_for_user(provider=provider, user_id=user.id)
     for other in others:
-        if is_organization_connection_provider(other):
-            issuer = other.removeprefix(OIDC_PROVIDER_PREFIX)
-            if await repositories.connections.list_enabled_by_resolved_issuer(issuer):
-                return True
-        elif other in offered_providers:
+        if await provider_signs_in(other, offered_providers=offered_providers, repositories=repositories):
             return True
     return False
+
+
+async def provider_signs_in(
+    provider: str, *, offered_providers: frozenset[str], repositories: IdentityRepositories
+) -> bool:
+    """Whether somebody can sign in through ``provider`` here: offered, or an organization connection still enabled."""
+    if is_organization_connection_provider(provider):
+        issuer = provider.removeprefix(OIDC_PROVIDER_PREFIX)
+        return bool(await repositories.connections.list_enabled_by_resolved_issuer(issuer))
+    return provider in offered_providers
 
 
 async def sso_enforcement_refuses_every_membership(
@@ -96,4 +102,9 @@ async def sso_enforcement_refuses_every_membership(
     return True
 
 
-__all__ = ["has_link_to_organization", "has_route_without", "sso_enforcement_refuses_every_membership"]
+__all__ = [
+    "has_link_to_organization",
+    "has_route_without",
+    "provider_signs_in",
+    "sso_enforcement_refuses_every_membership",
+]

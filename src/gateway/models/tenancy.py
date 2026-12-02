@@ -1814,6 +1814,13 @@ class DashboardSession(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    # When the person holding this session last proved it was them again (a passkey or
+    # their password) without starting a new one. NULL until they do; the sign-in that
+    # minted the session is ``created_at``. The later of the two is what a sensitive
+    # change asks about (``AccountSecurityService.require_recent_authentication``), so a
+    # session that has sat open for hours cannot add a passkey or drop a password on the
+    # strength of a sign-in nobody watched.
+    reauthenticated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class WorkspaceActivationState(Base):

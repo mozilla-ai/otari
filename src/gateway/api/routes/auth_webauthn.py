@@ -16,6 +16,14 @@ signup and reset routes. Everything else here (registering a passkey, listing,
 renaming and deleting them) is behind the ordinary management credential, so a
 passkey is always added by somebody who is already inside.
 
+**Changing how an account signs in needs a recent proof.** Starting a
+registration and removing a passkey both ask that the caller's session was
+started, or re-proved, in the last few minutes (``AccountSecurityService``), so a
+session left open on a shared machine cannot plant a passkey its holder keeps
+after the session is gone. The two ``/reauthenticate`` routes are how a signed-in
+caller re-proves one with a passkey; ``POST /auth/password/reauthenticate`` does
+it with the password.
+
 **Why registration is not a signup.** There is no way to arrive here without an
 identity: registration attaches a credential to the caller's own session
 identity. A deployment is still claimed with the master key and a password, and
@@ -36,6 +44,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
+    AccountSecurityServiceDep,
+    CallerSessionHash,
     CurrentIdentity,
     GrowthSignalPortDep,
     IdentityServiceDep,
@@ -104,6 +114,12 @@ class AuthenticatePasskeyRequest(BaseModel):
     credential: dict[str, Any] = Field(description="The browser's PublicKeyCredential assertion, serialized.")
 
 
+class ReauthenticatePasskeyRequest(BaseModel):
+    """A completed re-authentication ceremony, answered with one of the caller's own passkeys."""
+
+    credential: dict[str, Any] = Field(description="The browser's PublicKeyCredential assertion, serialized.")
+
+
 class PasskeySessionResponse(BaseModel):
     """A dashboard session minted by a passkey (the token travels only in the cookie).
 
@@ -162,13 +178,21 @@ async def registration_options(
     identity: CurrentIdentity,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    security: AccountSecurityServiceDep,
+    session_hash: CallerSessionHash,
 ) -> Any:
     """Start registering a passkey for the signed-in identity.
 
     A POST rather than a GET even though it reads like one: it issues a
     server-side challenge and writes it, so it is not safe to repeat, cache, or
     prefetch.
+
+    Refused with 403 and the code ``reauthentication_required`` when the caller's
+    session was neither started nor re-proved in the last five minutes. Only this
+    half asks: the registration that follows needs a challenge issued here to the
+    same identity, so it cannot be reached without passing this check.
     """
+    await security.require_recent_authentication(identity, session_token_hash=session_hash)
     options = await webauthn_service.begin_registration(db, config, identity)
     await _commit(db, "issue a passkey registration challenge")
     return options
@@ -267,6 +291,54 @@ async def authenticate_passkey(
     )
 
 
+@router.post(
+    "/reauthenticate/options",
+    response_model=CeremonyOptions,
+    dependencies=[Depends(require_passkey_support)],
+)
+async def reauthentication_options(
+    identity: CurrentIdentity,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    config: Annotated[GatewayConfig, Depends(get_config)],
+) -> Any:
+    """Start confirming, with a passkey, that the signed-in caller is still who they were.
+
+    The options name the caller's own passkeys, so a browser offers only those.
+    Refused with 400 when the caller holds no passkey this deployment can verify;
+    such a caller re-proves with ``POST /api/v1/auth/password/reauthenticate`` or by
+    signing in again.
+    """
+    options = await webauthn_service.begin_reauthentication(db, config, identity)
+    await _commit(db, "issue a passkey re-authentication challenge")
+    return options
+
+
+@router.post(
+    "/reauthenticate",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_passkey_support)],
+)
+async def reauthenticate_with_passkey(
+    body: ReauthenticatePasskeyRequest,
+    identity: CurrentIdentity,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    security: AccountSecurityServiceDep,
+    session_hash: CallerSessionHash,
+) -> None:
+    """Confirm the signed-in caller with one of their own passkeys.
+
+    On success the caller's session counts as recently proved for the next five
+    minutes, which is what adding or removing a passkey and turning password
+    sign-in off ask for. A passkey that is not the caller's, or an assertion that
+    does not verify, is a 400 rather than a 401: the session is still valid.
+    Unthrottled, unlike the password route: a signature cannot be guessed.
+    """
+    await webauthn_service.finish_reauthentication(db, config, identity, body.credential)
+    await _commit(db, "record a passkey re-authentication")
+    await security.record_reauthentication(identity, session_token_hash=session_hash)
+
+
 @router.get("/credentials", response_model=WebAuthnCredentialsPublic)
 async def list_passkeys(
     identity: CurrentIdentity,
@@ -314,13 +386,16 @@ async def rename_passkey(
 async def delete_passkey(
     credential_id: uuid.UUID,
     identity: CurrentIdentity,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    security: AccountSecurityServiceDep,
+    session_hash: CallerSessionHash,
 ) -> None:
     """Remove one of the caller's passkeys.
 
-    Removing the last one is allowed: an email and password is still this
-    deployment's login, so this is not a lockout, and refusing would strand
-    whoever lost the authenticator.
+    Needs a recent sign-in or re-authentication, like registering one (403,
+    ``reauthentication_required``). Refused with 409 and the code
+    ``last_sign_in_method`` when the passkey is the account's only way in: no
+    password, no other passkey this deployment can verify, and no provider it can
+    still sign in through. A passkey registered under a relying party this
+    deployment no longer serves signs nobody in, so it can always be removed.
     """
-    await webauthn_service.delete_credential(db, identity.id, credential_id)
-    await _commit(db, "delete a passkey")
+    await security.remove_passkey(identity, credential_id, session_token_hash=session_hash)

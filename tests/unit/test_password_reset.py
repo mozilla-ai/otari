@@ -290,10 +290,10 @@ def test_request_reset_for_a_deactivated_identity_sends_nothing(
         assert sent == 0
 
 
-def test_request_reset_for_a_verified_identity_with_no_password_mails_how_it_signs_in_and_no_link(
+def test_request_reset_for_a_verified_identity_with_no_password_mails_a_link(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
-    """It signs in with a provider, so it gets no reset link, and a notice saying so rather than silence."""
+    """A passwordless account gets a link like any other: it is how one that lost its passkeys gets back in."""
     with _client(tmp_path) as client:
         assert (
             client.post(
@@ -315,13 +315,11 @@ def test_request_reset_for_a_verified_identity_with_no_password_mails_how_it_sig
         engine.dispose()
 
         status_code, sent = _request_reset(client, recorded_mail, email="ada@example.com")
-        notice = recorded_mail.last.message.text
+        message = recorded_mail.last.message.text
         _, unknown_sent = _request_reset(client, recorded_mail, email="nobody@example.com")
 
         assert (status_code, sent) == (200, 1)
-        assert "You already have an Otari account" in notice
-        assert "signs in with GitHub" in notice
-        assert "token=" not in notice
+        assert "token=" in message
         assert unknown_sent == 0
 
     engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
@@ -330,7 +328,7 @@ def test_request_reset_for_a_verified_identity_with_no_password_mails_how_it_sig
             text('SELECT password_reset_token_hash FROM "user" WHERE email = :email'), {"email": "ada@example.com"}
         ).scalar_one()
     engine.dispose()
-    assert token_hash is None
+    assert token_hash is not None
 
 
 def test_request_reset_without_mail_configured_is_refused(tmp_path: Path, recorded_mail: RecordingTransport) -> None:

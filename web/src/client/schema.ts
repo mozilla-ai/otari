@@ -496,6 +496,10 @@ export interface paths {
          *     keys revoked and its stored credentials cleared. Invitations to the
          *     account's address are withdrawn everywhere. Refused while the account is the last active owner of
          *     an organization other people are active in.
+         *
+         *     An account with no password has no password to give, so its session must
+         *     have been started or re-proved in the last five minutes instead (403,
+         *     ``reauthentication_required``).
          */
         delete: operations["auth-delete_own_account"];
         options?: never;
@@ -605,9 +609,58 @@ export interface paths {
          *
          *     Every other session this identity holds ends, the caller's own excepted, so
          *     a cookie stolen before the change does not outlive it.
+         *
+         *     Checking ``current_password`` is throttled per client IP and per account
+         *     (429), sharing the account's budget with ``POST /reauthenticate``.
+         *
+         *     Setting a first password from a session needs that session to have been
+         *     started or re-proved in the last five minutes (403,
+         *     ``reauthentication_required``), except for the unclaimed deployment's first
+         *     claim.
          */
         put: operations["auth-set_dashboard_password"];
         post?: never;
+        /**
+         * Remove Dashboard Password
+         * @description Turn password sign-in off for the caller's own account.
+         *
+         *     The account must hold a passkey this deployment can verify (409,
+         *     ``last_sign_in_method``), and the caller's session must have been started or
+         *     re-proved in the last five minutes (403, ``reauthentication_required``). The
+         *     deployment operator's password cannot be removed, because it is what keeps
+         *     master-key sign-in to the dashboard retired (409).
+         *
+         *     Every other session the account holds ends, the caller's own excepted, and
+         *     so does every personal access token, as a password change ends them. A
+         *     password can be set again with ``PUT``, or through an emailed reset link,
+         *     which is how an account that has lost its passkeys gets back in.
+         */
+        delete: operations["auth-remove_dashboard_password"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/password/reauthenticate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reauthenticate With Password
+         * @description Confirm the signed-in caller with their password.
+         *
+         *     On success the caller's session counts as recently proved for the next five
+         *     minutes. A wrong password is a 400, not a 401, so a browser client does not
+         *     read it as having been signed out; the route is throttled per client IP and
+         *     per account, so a session cannot be used to guess the password at speed,
+         *     from one address or from many.
+         */
+        post: operations["auth-reauthenticate_with_password"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1071,9 +1124,12 @@ export interface paths {
          * Delete Passkey
          * @description Remove one of the caller's passkeys.
          *
-         *     Removing the last one is allowed: an email and password is still this
-         *     deployment's login, so this is not a lockout, and refusing would strand
-         *     whoever lost the authenticator.
+         *     Needs a recent sign-in or re-authentication, like registering one (403,
+         *     ``reauthentication_required``). Refused with 409 and the code
+         *     ``last_sign_in_method`` when the passkey is the account's only way in: no
+         *     password, no other passkey this deployment can verify, and no provider it can
+         *     still sign in through. A passkey registered under a relying party this
+         *     deployment no longer serves signs nobody in, so it can always be removed.
          */
         delete: operations["auth-delete_passkey"];
         options?: never;
@@ -1086,6 +1142,57 @@ export interface paths {
          *     deleting it is not something a lost relying-party ID should prevent.
          */
         patch: operations["auth-rename_passkey"];
+        trace?: never;
+    };
+    "/api/v1/auth/webauthn/reauthenticate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reauthenticate With Passkey
+         * @description Confirm the signed-in caller with one of their own passkeys.
+         *
+         *     On success the caller's session counts as recently proved for the next five
+         *     minutes, which is what adding or removing a passkey and turning password
+         *     sign-in off ask for. A passkey that is not the caller's, or an assertion that
+         *     does not verify, is a 400 rather than a 401: the session is still valid.
+         *     Unthrottled, unlike the password route: a signature cannot be guessed.
+         */
+        post: operations["auth-reauthenticate_with_passkey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/webauthn/reauthenticate/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reauthentication Options
+         * @description Start confirming, with a passkey, that the signed-in caller is still who they were.
+         *
+         *     The options name the caller's own passkeys, so a browser offers only those.
+         *     Refused with 400 when the caller holds no passkey this deployment can verify;
+         *     such a caller re-proves with ``POST /api/v1/auth/password/reauthenticate`` or by
+         *     signing in again.
+         */
+        post: operations["auth-reauthentication_options"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/auth/webauthn/register": {
@@ -1124,6 +1231,11 @@ export interface paths {
          *     A POST rather than a GET even though it reads like one: it issues a
          *     server-side challenge and writes it, so it is not safe to repeat, cache, or
          *     prefetch.
+         *
+         *     Refused with 403 and the code ``reauthentication_required`` when the caller's
+         *     session was neither started nor re-proved in the last five minutes. Only this
+         *     half asks: the registration that follows needs a challenge issued here to the
+         *     same identity, so it cannot be reached without passing this check.
          */
         post: operations["auth-registration_options"];
         delete?: never;
@@ -21750,6 +21862,30 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * ReauthenticatePasskeyRequest
+         * @description A completed re-authentication ceremony, answered with one of the caller's own passkeys.
+         */
+        ReauthenticatePasskeyRequest: {
+            /**
+             * Credential
+             * @description The browser's PublicKeyCredential assertion, serialized.
+             */
+            credential: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * ReauthenticatePasswordRequest
+         * @description The caller's current password, to re-prove their session with.
+         */
+        ReauthenticatePasswordRequest: {
+            /**
+             * Current Password
+             * @description The account's current password.
+             */
+            current_password: string;
+        };
+        /**
          * RecommendationRefusal
          * @description The body of a recommendation request the gateway refuses.
          */
@@ -27539,6 +27675,55 @@ export interface operations {
             };
         };
     };
+    "auth-remove_dashboard_password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "auth-reauthenticate_with_password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReauthenticatePasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "auth-request_reset": {
         parameters: {
             query?: never;
@@ -28135,6 +28320,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "auth-reauthenticate_with_passkey": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReauthenticatePasskeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "auth-reauthentication_options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CeremonyOptions"];
                 };
             };
         };

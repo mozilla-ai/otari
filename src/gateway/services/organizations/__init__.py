@@ -27,6 +27,7 @@ from gateway.services.organizations._membership_listener import (
     OrganizationReach,
 )
 from gateway.services.organizations._sso_enforcement import SsoEnforcement
+from gateway.services.organizations._usable_sign_ins import UsableSignIns, UsableSignInsReader
 from gateway.services.organizations._user_access import UserAccess
 
 __all__ = [
@@ -54,5 +55,7 @@ __all__ = [
     "OrganizationReach",
     "ReleasedOrganizations",
     "SsoEnforcement",
+    "UsableSignIns",
+    "UsableSignInsReader",
     "UserAccess",
 ]

@@ -119,6 +119,37 @@ account. Each passkey is bound to a relying-party ID (a domain), taken from
 ID makes existing passkeys unusable; the dashboard keeps listing them so their
 owner can remove them.
 
+Every passkey ceremony requires user verification (the PIN or biometric that
+unlocks the authenticator), so a hardware key with no PIN set must have one
+set before it registers.
+
+Once an account holds a passkey this deployment can verify, its owner can turn
+password sign-in off (`DELETE /api/v1/auth/password`) and sign in with passkeys
+alone, or keep both. The account always keeps a way in:
+
+- password sign-in cannot be turned off without a usable passkey
+- the last usable passkey of an account with no password cannot be removed
+  while nothing else (a provider link) signs it in; a passkey the deployment
+  can no longer verify can always be removed
+- the deployment operator's password cannot be turned off, because it is what
+  keeps master-key sign-in to the dashboard retired
+
+Turning password sign-in off ends the account's other sessions. A password can
+be set again from the account, or through "Forgot your password?", which is
+how an account that has lost its passkeys gets back in.
+
+Changing how an account signs in needs a recent proof. Adding or removing a
+passkey, turning password sign-in off, setting a first password from a
+session, and deleting an account that has no password ask that the session was
+signed in, or re-proved, in the last five minutes. Otherwise they answer 403
+with the code `reauthentication_required`, and the caller re-proves with a
+passkey (`POST /api/v1/auth/webauthn/reauthenticate/options`, then
+`/reauthenticate`; the options name only the caller's own passkeys) or the
+password (`POST /api/v1/auth/password/reauthenticate`), then retries. A change
+that would leave the account no way in answers 409 with the code
+`last_sign_in_method`. A caller authenticated by the master key in a header is
+never asked.
+
 `passkeys_enabled` (`OTARI_PASSKEYS_ENABLED`, default `true`) is the only way
 to turn passkeys off while keeping `public_base_url`, which OAuth redirects and
 mail links need. With it `false`:
@@ -260,8 +291,9 @@ has signed in to yet.
   accept.
 - Where terms are published and the account accepted none, the reset page asks
   for them.
-- An address that signs in only through a provider gets no link, but the same
-  notice signup sends.
+- An address with no password, which signs in through a provider or with
+  passkeys, gets a link too: completing it sets a password, which is how an
+  account that turned password sign-in off and lost its passkeys gets back in.
 
 #### What the responses reveal
 
