@@ -477,11 +477,10 @@ export function MemberHome({
           subline={isMobile ? undefined : limitWords}
           // A half-width cell would cut the subline short, so on a phone the
           // words and the note wrap together under the figure, as far apart
-          // as the desktop cell sets them (18px, there by the graphic row
-          // centering the note).
+          // as the desktop cell sets them.
           delta={
             isMobile && limitWords ? (
-              <span className="flex flex-col gap-4.5 whitespace-normal">
+              <span className="flex flex-col gap-3.5 whitespace-normal">
                 <span>{limitWords}</span>
                 {limitNote ? <span>{limitNote}</span> : null}
               </span>
@@ -491,7 +490,8 @@ export function MemberHome({
           // sentence that must be read whole.
           graphic={
             limitNote && !isMobile ? (
-              <span className="whitespace-normal text-caption">
+              // Top-aligned, so a one-line note starts where a two-line one does.
+              <span className="self-start whitespace-normal text-caption">
                 {limitNote}
               </span>
             ) : (

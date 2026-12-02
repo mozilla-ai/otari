@@ -220,7 +220,7 @@ function LimitSummary<C extends LimitCeiling>({
           title(binding)
         ) : (
           <span className="text-emphasis">
-            {binding.origin ? `Spend limit ${binding.origin}` : "Spend limit"}
+            {binding.origin ? `Your limit ${binding.origin}` : "Your limit"}
           </span>
         )}
         <span className="text-caption">
