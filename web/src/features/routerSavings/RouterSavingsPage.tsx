@@ -64,7 +64,7 @@ const CHART_SERIES = [
  * at the models they ran on and at the models they would have started on, less
  * what the recommendations cost. The server decides whose decisions the caller
  * reads, within the view's workspace; "Just me" narrows them to the caller's
- * own. A view of Sessions, so the title above it is the layout's.
+ * own. A view of Routing, so the title above it is `RouterSavingsView`'s.
  */
 export function RouterSavingsPage() {
   // One clock for the page's life, so its window and query key hold still.
@@ -89,8 +89,7 @@ export function RouterSavingsPage() {
     workspaceId !== null && (!isMine || owner.ownerId !== ""),
   )
 
-  // A view of Sessions, under its title and tab row: what the view shows and
-  // its two controls, with no heading of its own.
+  // What the view shows and its two controls, with no heading of its own.
   const intro = (
     <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
       <p className="max-w-[38.75rem] text-sm text-muted">

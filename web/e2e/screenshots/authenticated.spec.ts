@@ -146,7 +146,7 @@ const WORKSPACE_ROUTES: ReadonlyArray<{
   {
     route: "/router-savings",
     name: "router-savings",
-    heading: /traces/i,
+    heading: /routing/i,
   },
   { route: "/tools", name: "tools", heading: /tools/i },
   // A narrowed Tools child is no longer the page above with two services
