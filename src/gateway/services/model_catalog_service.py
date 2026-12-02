@@ -18,6 +18,7 @@ not from this fetch.
 
 import asyncio
 import json
+import logging
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -286,9 +287,13 @@ async def _download_from(source: ModelsDevSource) -> ModelsDevCatalog:
     catalog = source.parse(data)
     if (reason := catalog.refusal()) is not None:
         raise ModelsDevRefusedError(f"{name} refused: {reason}")
-    if catalog.issues.count or catalog.issues.unknown_units or catalog.issues.unknown_conditions:
+    issues = catalog.issues
+    if issues.count or issues.unknown_units or issues.unknown_conditions:
+        # A name added upstream prices nothing here and damages nothing, so it
+        # stays off a default start's screen, which a new install reads for its setup link.
+        level = logging.WARNING if issues.count else logging.DEBUG
         # The line carries fetched text, so the console handler must not read it as markup.
-        logger.warning("%s read with %s", name, catalog.issues.describe(), extra={"markup": False})
+        logger.log(level, "%s read with %s", name, issues.describe(), extra={"markup": False})
     return catalog
 
 

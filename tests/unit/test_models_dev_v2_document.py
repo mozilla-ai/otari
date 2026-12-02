@@ -432,3 +432,14 @@ def test_a_default_of_a_kind_not_known_here_reads_as_unknown_and_is_not_damage()
 
     assert (model.reasoning_default_effort, model.reasoning_default_enabled) == (None, None)
     assert catalog.issues.count == 0
+
+
+def test_a_batch_price_rule_is_a_condition_models_dev_lists() -> None:
+    """models.dev's schema names ``batch`` (2026-12), so a batch discount is neither damage nor news."""
+    cost = {"text": {"input": {"price": 2}}, "multipliers": [{"when": {"batch": {"equals": True}}, "factor": 0.5}]}
+    catalog = parse_catalog_v2({"p": {"models": {"a": {"cost": cost}}}})
+
+    assert catalog.issues == ModelsDevIssues(models=1)
+    pricing = catalog.providers["p"].models["a"].pricing
+    assert pricing is not None
+    assert len(pricing.multipliers) == 1

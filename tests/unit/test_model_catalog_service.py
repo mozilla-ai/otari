@@ -526,3 +526,23 @@ async def test_a_catalog_from_another_base_url_is_served_but_never_reused(monkey
     assert not mcs.catalog_source_changed()
     assert mcs.cached_models_dev_catalog() is EMPTY
     mcs.clear_catalog_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_download_naming_only_unknown_prices_is_kept_without_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A unit or condition added upstream damages nothing, so a first start stays quiet."""
+    cost = {
+        "text": {"input": {"price": 3, "unit": "furlong"}},
+        "multipliers": [{"when": {"moon_phase": {"equals": "full"}}, "factor": 0.5}],
+    }
+    with _serving(v2={"p": {"models": {"m": {"name": "M", "cost": cost}}}}), _logs(caplog):
+        caplog.set_level(logging.DEBUG, logger=gateway_logger.name)
+        catalog = await mcs._download()
+
+    assert catalog.issues.unknown_units == ("furlong",)
+    assert catalog.issues.unknown_conditions == ("moon_phase",)
+    assert [record.levelname for record in caplog.records] == ["DEBUG"]
+    message = caplog.records[0].getMessage()
+    assert message.endswith("price units not known here: furlong; price rule conditions not known here: moon_phase")
