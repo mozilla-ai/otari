@@ -27,7 +27,6 @@ import {
   useSetWorkspaceWebSearchConfig,
   useWorkspaceWebSearchConfig,
 } from "@/shared/api/tools"
-import { useWorkspaceWebSearchKeys } from "@/shared/api/webSearchKeys"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useAutosave } from "@/shared/hooks/useAutosave"
 
@@ -115,9 +114,6 @@ export function WorkspaceWebSearchCard({
   const manages = canManageWorkspace(context.data, selected?.role)
   const workspaceId = selected && manages ? selected.workspace_id : null
   const query = useWorkspaceWebSearchConfig(workspaceId)
-  // Any member reads which key the workspace uses; a member's status card shows
-  // those rows once the listing answers, so it never shows an empty frame.
-  const keyListing = useWorkspaceWebSearchKeys(selected?.workspace_id ?? null)
   const setConfig = useSetWorkspaceWebSearchConfig()
   const clearConfig = useClearWorkspaceWebSearchConfig()
   const save = useAutosave()
@@ -166,12 +162,10 @@ export function WorkspaceWebSearchCard({
         tool="web_search"
         leading={leading}
         trailing={
-          keyListing.data || keyListing.error ? (
-            <WorkspaceWebSearchKeyChoice
-              workspaceId={selected.workspace_id}
-              canChoose={false}
-            />
-          ) : undefined
+          <WorkspaceWebSearchKeyChoice
+            workspaceId={selected.workspace_id}
+            canChoose={false}
+          />
         }
         workspace={selected}
       />

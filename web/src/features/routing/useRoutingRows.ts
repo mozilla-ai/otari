@@ -21,7 +21,7 @@ export function useRoutingRows() {
   const organization = useOrganizationContext()
   const { isOperator, isSettled: isContextSettled } = useDeploymentOperator()
   // Null only for a caller in no workspace, who has nowhere to write.
-  const { selected } = useSelectedWorkspace()
+  const { selected, isSettled: isWorkspaceSettled } = useSelectedWorkspace()
   const workspaceId = selected?.workspace_id
   const policies = useRoutingPolicies(workspaceId)
   const aliases = useAliases(workspaceId)
@@ -54,6 +54,8 @@ export function useRoutingRows() {
     error: policies.error ?? aliases.error,
     isOperator,
     canEdit,
+    /** Whether `canEdit` is the caller's answer yet, rather than a guess. */
+    isCallerKnown: isContextSettled && isWorkspaceSettled,
     writeWorkspaceId,
   }
 }
