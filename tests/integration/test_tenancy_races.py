@@ -8,6 +8,7 @@ with separate sessions rather than asserting the branch in isolation.
 """
 
 import asyncio
+import contextlib
 import functools
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Sequence
@@ -613,9 +614,12 @@ async def test_a_role_update_uses_the_membership_committed_before_its_lock(
             else:
                 await update(delayed, "member")
         finally:
+            # Reached unfinished only when the body raised, and that failure is the one to report.
             resume.set()
             if pending is not None and not pending.done():
-                await pending
+                pending.cancel()
+                with contextlib.suppress(BaseException):
+                    await pending
 
     async_db.expire_all()
     updated_membership = await OrganizationMemberRepository(async_db).get_by_id_and_organization(

@@ -1542,7 +1542,7 @@ class OrganizationService:
                     # branch also writes a role. Without it, adding an address whose
                     # membership is suspended lets an admin rewrite an owner's role,
                     # which PATCH refuses; the write is the same, so the rule is.
-                    await self._validate_membership_update(
+                    membership = await self._validate_membership_update(
                         actor_membership=actor_membership,
                         target_membership=membership,
                         update_data={"role": request.role, "status": "active"},
@@ -1973,7 +1973,7 @@ class OrganizationService:
             # Reviving a suspended or lapsed membership. The role it offered
             # last time is no longer anyone's, so it does not decide who may
             # offer a new one; the role being granted still does.
-            await self._validate_membership_update(
+            membership = await self._validate_membership_update(
                 actor_membership=actor_membership,
                 target_membership=membership,
                 update_data={"role": role, "status": "invited"},
@@ -2606,7 +2606,7 @@ class OrganizationService:
         # One that became active another way keeps its access; the stale link goes.
         suspended = membership if membership is not None and membership.status == "invited" else None
         if suspended is not None:
-            await self._validate_membership_update(
+            suspended = await self._validate_membership_update(
                 actor_membership=actor_membership,
                 target_membership=suspended,
                 update_data={"status": "suspended"},
@@ -2676,7 +2676,7 @@ class OrganizationService:
             if membership is None or membership.status != "invited":
                 raise InvitationClosedError("cancelled")
             # The role guard revoke applies: an admin may not act on an owner's invitation.
-            await self._validate_membership_update(
+            membership = await self._validate_membership_update(
                 actor_membership=actor_membership,
                 target_membership=membership,
                 update_data={},
@@ -2855,7 +2855,7 @@ class OrganizationService:
         # columns are NOT NULL, so passing it through reached the database as an
         # integrity error rather than as "leave this field alone".
         update_data = {key: value for key, value in request.model_dump(exclude_unset=True).items() if value is not None}
-        await self._validate_membership_update(
+        target = await self._validate_membership_update(
             actor_membership=actor_membership,
             target_membership=target,
             update_data=update_data,
@@ -2917,7 +2917,7 @@ class OrganizationService:
         if target is None:
             raise OrganizationMemberNotFoundError(organization_member_id)
 
-        await self._validate_membership_update(
+        target = await self._validate_membership_update(
             actor_membership=actor_membership,
             target_membership=target,
             update_data={"status": "suspended"},
@@ -2938,15 +2938,17 @@ class OrganizationService:
         update_data: dict[str, str],
         organization_id: uuid.UUID,
         target_role_counts: bool = True,
-    ) -> None:
-        """Refuse the membership changes that would break the organization.
+    ) -> OrganizationMember:
+        """Refuse the membership changes that would break the organization, returning the target as it now stands.
 
         An admin cannot act on an owner (only an owner outranks an owner), an
         admin cannot *make* an owner either, and the last active owner cannot be
         demoted or deactivated, which would leave the organization with nobody
         able to manage or delete it.
+
+        The target is re-read under the organization lock, so the caller writes to
+        the returned membership rather than the one it resolved before the lock.
         """
-        # Refresh the in-hand target under the lock for both validation and transition cleanup.
         await self.organizations.lock(organization_id)
         current = await self.members.get_by_id_and_organization(target_membership.id, organization_id, refresh=True)
         if current is None:
@@ -2973,6 +2975,7 @@ class OrganizationService:
         await self._require_an_owner_remains(
             target_membership, organization_id=organization_id, new_role=new_role, new_status=new_status
         )
+        return target_membership
 
     async def _require_an_owner_remains(
         self,
