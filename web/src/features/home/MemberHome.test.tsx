@@ -481,6 +481,19 @@ describe("MemberHome, the limit on the member", () => {
     expect(screen.queryByText("Not shown")).toBeNull()
   })
 
+  it("says the limit could not be loaded, not none, without the caller's roster row", async () => {
+    await renderMemberHome({
+      windowCost: 2,
+      periodCost: 2,
+      member: organizationMember({ organization_member_id: "om-someone" }),
+      own: [],
+    })
+    await vi.waitFor(() =>
+      expect(screen.getAllByText("Could not load").length).toBe(1),
+    )
+    expect(screen.queryByText("None set on you")).toBeNull()
+  })
+
   it("says the limit could not be loaded when its read fails", async () => {
     await renderMemberHome({ windowCost: 2, periodCost: 2, own: "error" })
     await vi.waitFor(

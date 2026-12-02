@@ -251,17 +251,20 @@ describe("switching organization", () => {
 
     await switchOrganization()
 
-    // The page's own reads are made again in the new role. The ceilings are
-    // a manager's alone, so a member is not asked for them: asking anyway once
-    // left "Not enough privileges to perform this action" on a page that was
-    // working.
+    // The page's own reads are made again in the new role. The organization's
+    // ceilings are a manager's alone, so a member is asked only for the ones
+    // on themselves: asking for all once left "Not enough privileges to
+    // perform this action" on a page that was working.
     await waitFor(() => {
       expect(
         afterSwitch(requests).some((r) => r.includes("usage/summary")),
       ).toBe(true)
     })
     expect(
-      afterSwitch(requests).some((r) => r.includes("/spend-ceilings")),
+      afterSwitch(requests).some(
+        (r) =>
+          r.includes("/spend-ceilings") && !r.includes("/spend-ceilings/mine"),
+      ),
     ).toBe(false)
     expect(screen.queryByText(/Not enough privileges/)).toBeNull()
     expect(screen.queryByText(/Change spend limit/)).toBeNull()

@@ -85,18 +85,18 @@ export function memberLimitLine(limit: MemberLimit): string {
 }
 
 /**
- * The sentence under the line, said whole: who set the limit, and how many
- * limits are on the caller when it is the tightest of several.
+ * The sentence under the line, said whole in the cell's two lines: who set
+ * the limit, or, when it is the tightest of several, how many there are.
  */
 export function memberLimitNote(
   limit: MemberLimit,
   workspace: string,
 ): string | undefined {
   if (limit.kind === "none") return undefined
-  const who = limit.isEveryone
+  if (limit.count > 1) return `The tightest of ${limit.count} limits on you.`
+  return limit.isEveryone
     ? `Everyone in ${workspace} has this limit.`
     : "Set on you by an owner or admin."
-  return limit.count > 1 ? `${who} The tightest of ${limit.count} on you.` : who
 }
 
 export function memberLimit({

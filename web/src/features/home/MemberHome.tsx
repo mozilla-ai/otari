@@ -254,15 +254,16 @@ export function MemberHome({
       ? "loading"
       : "ready"
   // The caller's roster row names their membership of this workspace, which
-  // is what a ceiling on them here is keyed on.
+  // is what a ceiling on them here is keyed on. Without it a limit here could
+  // be missed, so the cell says it could not load rather than none.
   const caller = members.data?.find(
     (one) => one.organization_member_id === callerMemberId,
   )
   const limit =
-    limitRead === "ready"
+    limitRead === "ready" && caller
       ? memberLimit({
           ceilings: ownCeilings.data ?? [],
-          member: caller ?? { organization_member_id: callerMemberId },
+          member: caller,
           workspaceId,
           defaults: defaults.data ?? [],
           now,
