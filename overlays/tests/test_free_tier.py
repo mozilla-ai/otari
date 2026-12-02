@@ -1,5 +1,6 @@
 """Free-credit lots, model rules, the free-tier listing, and evidence behavior."""
 
+import asyncio
 import hashlib
 import json
 import uuid
@@ -877,3 +878,84 @@ async def test_a_lot_is_found_through_the_account_and_expired(db: AsyncSession) 
     [listed] = account["free_credit"]["lots"]
     result = await expire_lot(org_id, uuid.UUID(listed["id"]), ExpireLotRequest(reason="Abuse"), db, "service")
     assert result["written_off"] == "5.000000"
+
+
+# PostgreSQL concurrency: the lot spend-down rests on row locks SQLite cannot run,
+# so these pin on real locks what every other lot test can only assume.
+
+
+@pytest.mark.asyncio
+async def test_pg_concurrent_charges_drain_one_lot_without_double_spend(pg_session_factory: Any) -> None:
+    """Two requests drawing one lot settle serially: the lot pays exactly what it holds, and no more."""
+    async with pg_session_factory() as setup_db:
+        org_id, org = await _org(setup_db)
+        await _rule(setup_db)
+        lot = await _lot(setup_db, org, "5")
+        await setup_db.commit()
+    lot_id, billing_org_id = lot.id, org.id
+
+    async def charge() -> None:
+        async with pg_session_factory() as session:
+            await NorthRouterBillingAdapter(session).charge(
+                organization_id=org_id, amount=Decimal("4"), billed=FREE, tools=NO_TOOLS
+            )
+            await session.commit()
+
+    # Each charge costs 4 against a lot of 5 and no general balance: the first
+    # drains 4, the second drains the last 1 and absorbs 3. A lost lock would
+    # let both read 5 remaining and drive the lot negative.
+    await asyncio.gather(charge(), charge())
+    async with pg_session_factory() as verify_db:
+        row = await verify_db.get(NrCreditLot, lot_id)
+        assert row is not None and row.remaining == Decimal("0.000000")
+        assert (await verify_db.get(NrOrg, billing_org_id)).balance == Decimal("0.000000")
+        consumes = list(
+            await verify_db.scalars(
+                select(NrLedgerEntry).where(NrLedgerEntry.type == "consume", NrLedgerEntry.org_id == billing_org_id)
+            )
+        )
+        assert sum(entry.amount for entry in consumes) == Decimal("8.000000")
+        absorbed = [entry for entry in consumes if entry.ref.endswith(":absorbed")]
+        assert len(absorbed) == 1 and absorbed[0].amount == Decimal("3.000000")
+
+
+@pytest.mark.asyncio
+async def test_pg_concurrent_grants_same_source_ref_settle_to_one_lot(pg_session_factory: Any) -> None:
+    """Two schedulers pushing one month's allotment at once, under different keys, land one lot."""
+    async with pg_session_factory() as setup_db:
+        org_id, org = await _org(setup_db)
+        await setup_db.commit()
+    billing_org_id = org.id
+
+    async def push(sender: str) -> dict[str, Any]:
+        async with pg_session_factory() as session:
+            return await grant_funds(
+                org_id,
+                GrantRequest(
+                    amount="5",
+                    idempotency_key=f"{sender}:pg-race",
+                    reason="Monthly allotment",
+                    scope="free_tier",
+                    source_ref=f"monthly:{org_id}:pg-race",
+                ),
+                session,
+                "service",
+                _settings(),
+            )
+
+    results = await asyncio.gather(push("scheduler-a"), push("scheduler-b"))
+    assert sorted(result["granted"] for result in results) == [False, True]
+    assert {result["lot_id"] for result in results} == {max(results, key=lambda r: r["granted"])["lot_id"]}
+    async with pg_session_factory() as verify_db:
+        assert (
+            await verify_db.scalar(
+                select(func.count()).select_from(NrCreditLot).where(NrCreditLot.org_id == billing_org_id)
+            )
+            == 1
+        )
+        grants = await verify_db.scalar(
+            select(func.count())
+            .select_from(NrLedgerEntry)
+            .where(NrLedgerEntry.type == "grant", NrLedgerEntry.org_id == billing_org_id)
+        )
+        assert grants == 1

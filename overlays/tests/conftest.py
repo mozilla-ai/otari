@@ -97,6 +97,7 @@ def default_billing_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "NORTHROUTER_ORG_CONCURRENCY_LIMIT",
         "NORTHROUTER_MIN_AVAILABLE_USD",
         "NORTHROUTER_MAX_GRANT_USD",
+        "NORTHROUTER_FREE_CREDIT_DEFAULT_EXPIRY_DAYS",
         "OTARI_DEPLOYMENT_PAID_JOBS",
     ):
         monkeypatch.delenv(name, raising=False)
