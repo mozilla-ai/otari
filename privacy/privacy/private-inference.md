@@ -105,7 +105,7 @@ and answers.
 | Your API key, user, workspace and organization | Prompts, messages and system prompts |
 | The model and the enclave | Completions and reasoning |
 | Request sizes, timing and status | Tool definitions, tool calls and their results |
-| The output limit, and your client's IP address and identifying headers (such as its user agent) | |
+| The output limit, the session your client names, and your client's IP address and identifying headers (such as its user agent) | |
 | The size and timing of each chunk of a streamed answer | |
 | Token counts and cost, including Tinfoil's charge for web searches | Web search queries and results |
 
