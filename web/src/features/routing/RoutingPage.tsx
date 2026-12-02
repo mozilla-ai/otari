@@ -27,6 +27,7 @@ import { CreatePolicyDialog } from "./CreatePolicyDialog"
 import { BackupsCell, MainModelCell } from "./PolicyCells"
 import type { Intent } from "./policyDraft"
 import { isEditableInForm, type RoutingRow, rowKeyOf } from "./policyModel"
+import { RoutingTabs } from "./RoutingTabs"
 import { useRoutingRows } from "./useRoutingRows"
 
 export function RoutingPage() {
@@ -180,6 +181,7 @@ export function RoutingPage() {
           ) : undefined
         }
       />
+      <RoutingTabs current="/routing" />
 
       {/* The reads only. Every delete on this page reports inside its own
           confirm dialog, which is where the operator is looking. */}

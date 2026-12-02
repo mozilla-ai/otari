@@ -23,6 +23,7 @@ import { Route as MembersRouteImport } from './routes/members'
 import { Route as ModelsRouteImport } from './routes/models'
 import { Route as OrganizationRouteImport } from './routes/organization'
 import { Route as PlaygroundRouteImport } from './routes/playground'
+import { Route as RouterSavingsRouteImport } from './routes/router-savings'
 import { Route as RoutingRouteImport } from './routes/routing'
 import { Route as SessionsRouteImport } from './routes/sessions'
 import { Route as SettingsRouteImport } from './routes/settings'
@@ -31,7 +32,6 @@ import { Route as UsageRouteImport } from './routes/usage'
 import { Route as WorkspacesRouteImport } from './routes/workspaces'
 import { Route as OverviewIndexRouteImport } from './routes/_overview.index'
 import { Route as OverviewRequestsRouteImport } from './routes/_overview.requests'
-import { Route as OverviewRouterSavingsRouteImport } from './routes/_overview.router-savings'
 import { Route as OverviewTracesRouteImport } from './routes/_overview.traces'
 import { Route as AdminAccountsRouteImport } from './routes/admin.accounts'
 import { Route as AdminBudgetsRouteImport } from './routes/admin.budgets'
@@ -144,6 +144,11 @@ const PlaygroundRoute = PlaygroundRouteImport.update({
   path: '/playground',
   getParentRoute: () => rootRouteImport,
 } as any)
+const RouterSavingsRoute = RouterSavingsRouteImport.update({
+  id: '/router-savings',
+  path: '/router-savings',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RoutingRoute = RoutingRouteImport.update({
   id: '/routing',
   path: '/routing',
@@ -182,11 +187,6 @@ const OverviewIndexRoute = OverviewIndexRouteImport.update({
 const OverviewRequestsRoute = OverviewRequestsRouteImport.update({
   id: '/requests',
   path: '/requests',
-  getParentRoute: () => OverviewRoute,
-} as any)
-const OverviewRouterSavingsRoute = OverviewRouterSavingsRouteImport.update({
-  id: '/router-savings',
-  path: '/router-savings',
   getParentRoute: () => OverviewRoute,
 } as any)
 const OverviewTracesRoute = OverviewTracesRouteImport.update({
@@ -421,6 +421,7 @@ export interface FileRoutesByFullPath {
   '/models': typeof ModelsRouteWithChildren
   '/organization': typeof OrganizationRouteWithChildren
   '/playground': typeof PlaygroundRoute
+  '/router-savings': typeof RouterSavingsRoute
   '/routing': typeof RoutingRouteWithChildren
   '/sessions': typeof SessionsRoute
   '/settings': typeof SettingsRoute
@@ -428,7 +429,6 @@ export interface FileRoutesByFullPath {
   '/usage': typeof UsageRoute
   '/workspaces': typeof WorkspacesRouteWithChildren
   '/requests': typeof OverviewRequestsRoute
-  '/router-savings': typeof OverviewRouterSavingsRoute
   '/traces': typeof OverviewTracesRoute
   '/admin/accounts': typeof AdminAccountsRoute
   '/admin/budgets': typeof AdminBudgetsRoute
@@ -483,11 +483,11 @@ export interface FileRoutesByTo {
   '/keys': typeof KeysRoute
   '/members': typeof MembersRoute
   '/playground': typeof PlaygroundRoute
+  '/router-savings': typeof RouterSavingsRoute
   '/sessions': typeof SessionsRoute
   '/settings': typeof SettingsRoute
   '/usage': typeof UsageRoute
   '/requests': typeof OverviewRequestsRoute
-  '/router-savings': typeof OverviewRouterSavingsRoute
   '/traces': typeof OverviewTracesRoute
   '/admin/accounts': typeof AdminAccountsRoute
   '/admin/budgets': typeof AdminBudgetsRoute
@@ -546,6 +546,7 @@ export interface FileRoutesById {
   '/models': typeof ModelsRouteWithChildren
   '/organization': typeof OrganizationRouteWithChildren
   '/playground': typeof PlaygroundRoute
+  '/router-savings': typeof RouterSavingsRoute
   '/routing': typeof RoutingRouteWithChildren
   '/sessions': typeof SessionsRoute
   '/settings': typeof SettingsRoute
@@ -553,7 +554,6 @@ export interface FileRoutesById {
   '/usage': typeof UsageRoute
   '/workspaces': typeof WorkspacesRouteWithChildren
   '/_overview/requests': typeof OverviewRequestsRoute
-  '/_overview/router-savings': typeof OverviewRouterSavingsRoute
   '/_overview/traces': typeof OverviewTracesRoute
   '/admin/accounts': typeof AdminAccountsRoute
   '/admin/budgets': typeof AdminBudgetsRoute
@@ -615,6 +615,7 @@ export interface FileRouteTypes {
     | '/models'
     | '/organization'
     | '/playground'
+    | '/router-savings'
     | '/routing'
     | '/sessions'
     | '/settings'
@@ -622,7 +623,6 @@ export interface FileRouteTypes {
     | '/usage'
     | '/workspaces'
     | '/requests'
-    | '/router-savings'
     | '/traces'
     | '/admin/accounts'
     | '/admin/budgets'
@@ -677,11 +677,11 @@ export interface FileRouteTypes {
     | '/keys'
     | '/members'
     | '/playground'
+    | '/router-savings'
     | '/sessions'
     | '/settings'
     | '/usage'
     | '/requests'
-    | '/router-savings'
     | '/traces'
     | '/admin/accounts'
     | '/admin/budgets'
@@ -739,6 +739,7 @@ export interface FileRouteTypes {
     | '/models'
     | '/organization'
     | '/playground'
+    | '/router-savings'
     | '/routing'
     | '/sessions'
     | '/settings'
@@ -746,7 +747,6 @@ export interface FileRouteTypes {
     | '/usage'
     | '/workspaces'
     | '/_overview/requests'
-    | '/_overview/router-savings'
     | '/_overview/traces'
     | '/admin/accounts'
     | '/admin/budgets'
@@ -807,6 +807,7 @@ export interface RootRouteChildren {
   ModelsRoute: typeof ModelsRouteWithChildren
   OrganizationRoute: typeof OrganizationRouteWithChildren
   PlaygroundRoute: typeof PlaygroundRoute
+  RouterSavingsRoute: typeof RouterSavingsRoute
   RoutingRoute: typeof RoutingRouteWithChildren
   SessionsRoute: typeof SessionsRoute
   SettingsRoute: typeof SettingsRoute
@@ -928,6 +929,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PlaygroundRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/router-savings': {
+      id: '/router-savings'
+      path: '/router-savings'
+      fullPath: '/router-savings'
+      preLoaderRoute: typeof RouterSavingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/routing': {
       id: '/routing'
       path: '/routing'
@@ -982,13 +990,6 @@ declare module '@tanstack/react-router' {
       path: '/requests'
       fullPath: '/requests'
       preLoaderRoute: typeof OverviewRequestsRouteImport
-      parentRoute: typeof OverviewRoute
-    }
-    '/_overview/router-savings': {
-      id: '/_overview/router-savings'
-      path: '/router-savings'
-      fullPath: '/router-savings'
-      preLoaderRoute: typeof OverviewRouterSavingsRouteImport
       parentRoute: typeof OverviewRoute
     }
     '/_overview/traces': {
@@ -1290,14 +1291,12 @@ declare module '@tanstack/react-router' {
 
 interface OverviewRouteChildren {
   OverviewRequestsRoute: typeof OverviewRequestsRoute
-  OverviewRouterSavingsRoute: typeof OverviewRouterSavingsRoute
   OverviewTracesRoute: typeof OverviewTracesRoute
   OverviewIndexRoute: typeof OverviewIndexRoute
 }
 
 const OverviewRouteChildren: OverviewRouteChildren = {
   OverviewRequestsRoute: OverviewRequestsRoute,
-  OverviewRouterSavingsRoute: OverviewRouterSavingsRoute,
   OverviewTracesRoute: OverviewTracesRoute,
   OverviewIndexRoute: OverviewIndexRoute,
 }
@@ -1454,6 +1453,7 @@ const rootRouteChildren: RootRouteChildren = {
   ModelsRoute: ModelsRouteWithChildren,
   OrganizationRoute: OrganizationRouteWithChildren,
   PlaygroundRoute: PlaygroundRoute,
+  RouterSavingsRoute: RouterSavingsRoute,
   RoutingRoute: RoutingRouteWithChildren,
   SessionsRoute: SessionsRoute,
   SettingsRoute: SettingsRoute,
