@@ -1455,6 +1455,15 @@ describe("OrganizationMembersPage", () => {
       members: [OWNER, ANALYST],
       users: [user({ user_id: ANALYST.attribution_user_id as string })],
       workspaces: [workspace()],
+      workspaceMembers: {
+        "44444444-4444-4444-4444-444444444444": [
+          workspaceMember({
+            id: "membership-1",
+            user_id: ANALYST.user_id as string,
+            role: "member",
+          }),
+        ],
+      },
       context: organizationContext({ deployment_operator: true }),
       budgets: [
         budget({ budget_id: "bud-deployment", name: "Team standard" }),
@@ -1472,9 +1481,7 @@ describe("OrganizationMembersPage", () => {
     await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
 
-    await actor.click(
-      await screen.findByRole("button", { name: /^Budget in / }),
-    )
+    await actor.click(selectTrigger("Budget in Default Workspace"))
     expect(
       await screen.findByRole("option", {
         name: "Team standard (deployment)",
