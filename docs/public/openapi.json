@@ -61498,7 +61498,7 @@
         ]
       },
       "patch": {
-        "description": "Persist and apply runtime setting changes.\n\nEach provided field is stored as an override (winning over config/env) and\napplied to the running gateway immediately. Operator-gated: these change\nhow the gateway meters and lists models.",
+        "description": "Persist and apply runtime setting changes.\n\nEach provided field is stored as an override (winning over config/env) and\napplied to the running gateway immediately. Operator-gated: these change\nhow the gateway meters and lists models. Turning default pricing on also\nserves the hosted models that were held off for want of a rate it now gives.",
         "operationId": "settings-update_settings",
         "requestBody": {
           "content": {
