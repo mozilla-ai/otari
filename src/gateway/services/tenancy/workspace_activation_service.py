@@ -336,10 +336,6 @@ class WorkspaceActivationService:
         issued is left as it is, and the caller gets a new one: another manager's,
         one switched off or expired, or one an operator made a service key.
 
-        The key obeys the deployment's ``max_api_key_lifetime_days`` like any other
-        mint: it arrives with an expiry at the cap, and a rotation restarts the
-        lifetime from that moment.
-
         Refuses once the workspace has activated or the guide was dismissed: a
         retired flow does not get to keep handing out credentials, and a stale
         browser tab is the caller most likely to try. Refuses, as the member key
@@ -724,6 +720,10 @@ class WorkspaceActivationService:
         operator or a revocation; a service key is the organization's. Each is left
         as it stands, except that one an earlier guide switched back on despite its
         ``disabled_reason`` is switched off again.
+
+        The deployment's ``max_api_key_lifetime_days`` binds this key as it binds a key
+        made on the Keys page: a new key expires at the cap, and a rotated one, which
+        hands out a new secret, starts a new lifetime from this moment.
         """
         # Null after someone deleted it from the Keys page, which is a legitimate thing to do:
         # ``api_key_id`` is ``SET NULL``, so the next press mints a fresh row.
@@ -739,19 +739,18 @@ class WorkspaceActivationService:
             ):
                 record = None
         now = datetime.now(UTC)
-        # The deployment's lifetime cap, if set, binds this key like any other mint: the
-        # guide must not hand a workspace manager a key the cap forbids. A rotation
-        # restarts the lifetime, so the ceiling is measured from this presentation.
-        expires_at, _ceiling = ApiKeyService.cap_key_expiry(self.config, None, created_at=now, now=now)
         if record is not None:
             record.key_hash = hash_key(plaintext)
             record.key_prefix = self.key_format.fingerprint(plaintext)
             record.key_suffix = key_suffix(plaintext)
             # Issued before the guide recorded it, or not: the caller made it.
             record.self_service = True
-            record.created_at = now
-            record.expires_at = expires_at
+            # The cap counts from ``created_at``, so the new secret's lifetime starts there.
+            if self.config.max_api_key_lifetime_days is not None:
+                record.created_at = now
+                record.expires_at, _ceiling = ApiKeyService.cap_key_expiry(self.config, None, created_at=now, now=now)
             return record, False
+        expires_at, _ceiling = ApiKeyService.cap_key_expiry(self.config, None, created_at=now, now=now)
         record = APIKey(
             id=str(uuid.uuid4()),
             workspace_id=workspace_id,

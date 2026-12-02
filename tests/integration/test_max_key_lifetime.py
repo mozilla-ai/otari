@@ -3,9 +3,10 @@
 The cap binds on both key surfaces, create and update: an ask past the cap is clamped
 to the key's creation plus the cap, a mint naming no expiry gets one at the cap, and a
 clamped write answers with ``Otari-Key-Lifetime-Capped`` so the caller learns its ask
-moved. A write that would clamp on a key the cap has already outlived is refused with
-409 rather than storing an expiry that ends the key. Unset, the default, nothing moves,
-which the last tests hold.
+moved. Only an update that lets the key live longer meets the cap, so an edit that sends
+the stored expiry back works on any key; one that would clamp on a key the cap has
+already outlived is refused with 409. Unset, the default, nothing moves, which the last
+tests hold.
 
 The pure arithmetic has its own unit tests (``tests/unit/test_key_lifetime_cap.py``);
 these exercise the routes, the header, and the member surface's ``changes`` path.
@@ -48,14 +49,21 @@ def _near(value: datetime | None, expected: datetime) -> bool:
     return value is not None and abs(value - expected) <= _TOLERANCE
 
 
-def _backdate(db_session_factory: Callable[[], Session], key_id: str, days: int) -> None:
-    """Move a key's creation back in time, as a cap lowered after its mint would leave it."""
+def _backdate(
+    db_session_factory: Callable[[], Session], key_id: str, days: int, *, clear_expiry: bool = False
+) -> datetime:
+    """Move a key's creation and expiry back ``days``, as the key stands that long after its mint; return its creation.
+
+    ``clear_expiry`` leaves it with no expiry, as a key minted before the operator set a cap.
+    """
     session = db_session_factory()
     try:
         row = session.get(APIKey, key_id)
         assert row is not None
-        row.created_at = datetime.now(UTC) - timedelta(days=days)
+        row.created_at = row.created_at - timedelta(days=days)
+        row.expires_at = None if clear_expiry or row.expires_at is None else row.expires_at - timedelta(days=days)
         session.commit()
+        return row.created_at
     finally:
         session.close()
 
@@ -109,11 +117,13 @@ def test_create_within_the_cap_is_answered_as_asked(
 
 
 def test_update_clamps_an_expiry_past_the_key_creation(
-    capped_client: TestClient, master_key_header: dict[str, str]
+    capped_client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
 ) -> None:
     created = capped_client.post(f"{API_ROOT}/keys", json={"key_name": "to-patch"}, headers=master_key_header).json()
-    created_at = _parse(created["created_at"])
-    assert created_at is not None
+    # Ten days old, so a cap counted from this request would land ten days later.
+    created_at = _backdate(db_session_factory, created["id"], days=10)
 
     response = capped_client.patch(
         f"{API_ROOT}/keys/{created['id']}",
@@ -157,9 +167,11 @@ def test_update_past_an_outlived_cap_is_refused(
 ) -> None:
     """A renewal on a key older than the cap is refused rather than stored as an expiry already past."""
     created = capped_client.post(f"{API_ROOT}/keys", json={"key_name": "outlived"}, headers=master_key_header).json()
-    minted_expiry = _parse(created["expires_at"])
-    assert minted_expiry is not None
     _backdate(db_session_factory, created["id"], days=100)
+    minted_expiry = _parse(
+        capped_client.get(f"{API_ROOT}/keys/{created['id']}", headers=master_key_header).json()["expires_at"]
+    )
+    assert minted_expiry is not None
 
     renewed = capped_client.patch(
         f"{API_ROOT}/keys/{created['id']}",
@@ -180,6 +192,37 @@ def test_update_past_an_outlived_cap_is_refused(
 
     stored = capped_client.get(f"{API_ROOT}/keys/{created['id']}", headers=master_key_header).json()
     assert _parse(stored["expires_at"]) == minted_expiry
+
+
+def test_an_edit_that_keeps_or_shortens_the_expiry_works_on_a_key_older_than_the_cap(
+    capped_client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
+    """The dashboard's edit form sends the stored expiry with every save, so a rename must not meet the cap."""
+    created = capped_client.post(
+        f"{API_ROOT}/keys", json={"key_name": "before-the-cap"}, headers=master_key_header
+    ).json()
+    _backdate(db_session_factory, created["id"], days=100, clear_expiry=True)
+
+    renamed = capped_client.patch(
+        f"{API_ROOT}/keys/{created['id']}",
+        json={"key_name": "renamed", "expires_at": None},
+        headers=master_key_header,
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert (renamed.json()["key_name"], renamed.json()["expires_at"]) == ("renamed", None)
+    assert KEY_LIFETIME_CAPPED_HEADER not in renamed.headers
+
+    sooner = datetime.now(UTC) + timedelta(days=1)
+    shortened = capped_client.patch(
+        f"{API_ROOT}/keys/{created['id']}",
+        json={"expires_at": sooner.isoformat()},
+        headers=master_key_header,
+    )
+    assert shortened.status_code == 200, shortened.text
+    assert _parse(shortened.json()["expires_at"]) == sooner
+    assert KEY_LIFETIME_CAPPED_HEADER not in shortened.headers
 
 
 # =============================================================================
@@ -241,7 +284,11 @@ def test_a_member_create_is_clamped_and_told(capped_client: TestClient, member_s
         capped_client.cookies.clear()
 
 
-def test_a_member_update_is_clamped_and_told(capped_client: TestClient, member_session: tuple[str, str]) -> None:
+def test_a_member_update_is_clamped_and_told(
+    capped_client: TestClient,
+    member_session: tuple[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
     token, _ = member_session
     _as_member(capped_client, token)
     try:
@@ -250,8 +297,7 @@ def test_a_member_update_is_clamped_and_told(capped_client: TestClient, member_s
             json={"key_name": "member-far", "expires_at": (datetime.now(UTC) + timedelta(days=365)).isoformat()},
         ).json()
         key_id: str = created["id"]
-        created_at = _parse(created["created_at"])
-        assert created_at is not None
+        created_at = _backdate(db_session_factory, key_id, days=10)
 
         response = capped_client.patch(
             f"{API_ROOT}/organizations/me/keys/{key_id}",
@@ -286,6 +332,32 @@ def test_a_member_update_past_an_outlived_cap_is_refused(
             json={"expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat()},
         )
         assert response.status_code == 409, response.text
+        assert KEY_LIFETIME_CAPPED_HEADER not in response.headers
+    finally:
+        capped_client.cookies.clear()
+
+
+def test_a_member_can_rename_a_key_the_cap_has_expired(
+    capped_client: TestClient,
+    member_session: tuple[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
+    """The member surface's ``changes`` path lets an edit that sends the stored expiry back through."""
+    token, _ = member_session
+    _as_member(capped_client, token)
+    try:
+        created = capped_client.post(f"{API_ROOT}/organizations/me/keys", json={"key_name": "member-old"}).json()
+        _backdate(db_session_factory, created["id"], days=100)
+        stored = capped_client.get(f"{API_ROOT}/organizations/me/keys").json()
+        expires_at = next(key["expires_at"] for key in stored if key["id"] == created["id"])
+
+        response = capped_client.patch(
+            f"{API_ROOT}/organizations/me/keys/{created['id']}",
+            json={"key_name": "member-renamed", "expires_at": expires_at},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["key_name"] == "member-renamed"
+        assert _parse(response.json()["expires_at"]) == _parse(expires_at)
         assert KEY_LIFETIME_CAPPED_HEADER not in response.headers
     finally:
         capped_client.cookies.clear()

@@ -209,11 +209,12 @@ class ApiKeySettings(BaseModel):
         ge=1,
         le=36500,
         description=(
-            "Longest lifetime a minted API key may be given, in days from the key's creation. A create or "
-            "update that asks for a later expiry is clamped to it, and a mint left without an expiry gets one "
-            "at the cap, so no API key outlives it. Null, the default, is no cap; a set value is between 1 and "
-            "36500 (a hundred years). Keys a deployment mints at startup or through other flows (the bootstrap "
-            "key, keys declared in config.yml, OAuth app keys) are unaffected."
+            "Longest lifetime a minted API key may be given, in days from the key's creation. A create that "
+            "asks for a later expiry, or an update that lets a key live longer, is clamped to it, and a mint "
+            "left without an expiry gets one at the cap. A key made before the cap keeps its expiry until an "
+            "update extends it. Null, the default, is no cap; a set value is between 1 and 36500 (a hundred "
+            "years). Keys a deployment mints at startup or through other flows (the bootstrap key, keys "
+            "declared in config.yml, OAuth app keys) are unaffected."
         ),
     )
 
