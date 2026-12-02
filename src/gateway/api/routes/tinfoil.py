@@ -278,6 +278,7 @@ async def tinfoil_relay(
             status_code=status_code,
             started_at=started_at,
             request_id=request_id,
+            source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
         )
         return HTTPException(status_code=status_code, detail=detail, headers=headers)
 

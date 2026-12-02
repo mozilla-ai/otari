@@ -5500,6 +5500,7 @@ async def log_gateway_rejection(
     tags: dict[str, str] | None = None,
     safety_identifier: str | None = None,
     requested_model: str | None = None,
+    source_label: str | None = None,
 ) -> None:
     """Record a request the gateway itself refused before any provider was called.
 
@@ -5574,6 +5575,7 @@ async def log_gateway_rejection(
             safety_identifier=safety_identifier,
             upstream_attempt=False,
             requested_model=requested_model,
+            source_label=source_label,
         )
     except Exception:
         # Deliberately broad, and deliberately not re-raised: see the docstring.

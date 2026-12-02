@@ -1028,3 +1028,25 @@ def test_a_request_naming_no_session_is_labeled_with_none(
     assert response.status_code == 200
     [row] = _rows(db_session_factory)
     assert row.source_label is None
+
+
+def test_a_refused_request_keeps_its_session(
+    client: TestClient, relay: FakeRelay, api_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    named = {"Otari-Conversation-Id": "pi-session-1"}
+    served = client.post(
+        f"{API_ROOT}/tinfoil/chat/completions", content=CIPHERTEXT, headers=_headers(api_key_header, **named)
+    )
+    refused = client.post(
+        f"{API_ROOT}/tinfoil/chat/completions",
+        content=CIPHERTEXT,
+        headers=_headers(api_key_header, **named, **{"X-Tinfoil-Model": "no-such-model"}),
+    )
+
+    assert served.status_code == 200
+    # Refused for having no price, through the relay's own refusal path.
+    assert refused.status_code == 402
+    rows = _rows(db_session_factory, expected=2)
+    assert {row.status for row in rows} == {"success", "error"}
+    [label] = {row.source_label for row in rows}
+    assert label is not None
