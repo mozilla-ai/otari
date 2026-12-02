@@ -534,7 +534,6 @@ ROUTE_DATABASE_IMPORT_BASELINE = (
     "gateway/api/routes/rerank.py",
     "gateway/api/routes/responses.py",
     "gateway/api/routes/routing.py",
-    "gateway/api/routes/scoped_budgets.py",
     "gateway/api/routes/settings.py",
     "gateway/api/routes/tool_settings.py",
     "gateway/api/routes/usage.py",
@@ -634,7 +633,6 @@ TRANSACTION_CONTROL_BASELINE = (
     "gateway/api/routes/organization_pricing.py",
     "gateway/api/routes/pricing.py",
     "gateway/api/routes/routing.py",
-    "gateway/api/routes/scoped_budgets.py",
     "gateway/api/routes/settings.py",
     "gateway/api/routes/tool_settings.py",
     "gateway/api/routes/users.py",
@@ -2519,7 +2517,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.budgets.ScopedBudget": {
         "repository": "gateway/repositories/budgets/scoped_budget_repository.py",
         "baseline": (
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/overview/overview_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/services/budgets/_member_policies.py",

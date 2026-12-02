@@ -7200,8 +7200,9 @@ export interface paths {
          * Create Scoped Budget
          * @description Create a scoped budget.
          *
-         *     Answers 404 when the scope names nothing, rather than creating a ceiling
-         *     that can never bind.
+         *     Answers 404 when the scope names nothing, and when the scope or the budget
+         *     sits in another organization than the one this request acts in, rather than
+         *     creating a ceiling that can never bind or that another tenant can move.
          */
         post: operations["scoped-budgets-create_scoped_budget"];
         delete?: never;
