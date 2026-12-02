@@ -102,14 +102,18 @@ Which sign-in forms the page offers is described in
    root, usually `http://localhost:8000/`, and sign in with that key.
 3. On **Welcome to Otari**, enter the **Workspace name** your API keys and
    requests live in, then **Continue**.
-4. Choose where models come from:
+4. Choose where models come from. On PostgreSQL this step needs
+   `OTARI_SECRET_KEY` set first, and is skipped without it.
    - **Connect otari.ai** shows a code to approve on otari.ai, then serves its
-     hosted open-weight models.
+     hosted open-weight models. Where `platform_url` is empty it is not
+     offered, and the page goes straight to the provider key.
    - **No, I'll bring my own keys** asks for a **Provider** and its **API key**,
-     stored by **Add provider**. On PostgreSQL, storing it needs
-     `OTARI_SECRET_KEY` set first.
-   - **I'll do this later** opens the dashboard with no provider. **Activity**
-     shows how to add one, and adding one brings the page back at step 5.
+     stored by **Add provider**, which turns default pricing on when the
+     gateway requires prices.
+     **I'll do this later**, on that screen, opens the dashboard with no
+     provider. **Activity** shows how to add one; accept **Enable default
+     pricing** when it is offered, so its models serve, and the page comes back
+     at step 5.
 5. On **What will you use Otari for?**, choose **Use Otari in my coding agent**
    or **Use Otari in my product**. The page issues an API key and a command to
    paste, or the settings for your coding tool.
@@ -119,7 +123,9 @@ Which sign-in forms the page offers is described in
 
 A provider with no model-listing endpoint needs its model IDs declared on
 **Hosted providers** before the page has a model to call. Later API keys come
-from the **API keys** page.
+from the **API keys** page. With `activation_guide: false` there is no
+first-run page: add a provider on **Hosted providers** and create a key on
+**API keys**.
 
 The [Self-hosted quickstart](self-hosted-quickstart.md) has a complete request
 example.

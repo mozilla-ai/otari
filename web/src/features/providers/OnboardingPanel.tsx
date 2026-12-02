@@ -98,9 +98,9 @@ export function OnboardingPanel({
         </Step>
         <Step n={3} title="Send your first request">
           Once a provider exists, <strong>Activity</strong> opens a page that
-          hands you an API key and the call to make, or make one on{" "}
-          <strong>API keys</strong>. Point an OpenAI client at{" "}
-          <code>{baseUrl}</code> with that key. See the{" "}
+          hands you an API key and the call to make. You can also create a key
+          on <strong>API keys</strong>. Point an OpenAI client at{" "}
+          <code>{baseUrl}</code> with the key. See the{" "}
           {/* /welcome is served by the gateway itself, not by a client route, so this
                 stays a plain path anchor: a router Link would stay inside the dashboard, whose
                 catch-all route sends it back to the overview. It leaves the SPA, so open a

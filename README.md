@@ -71,14 +71,15 @@ then walks you to a first request:
    requests live in.
 2. Choose where models come from: **Connect otari.ai** for its hosted
    open-weight models, or **No, I'll bring my own keys** to add a provider and
-   its API key. **I'll do this later** leaves the gateway with no provider, and
-   **Activity** shows how to add one.
+   its API key. **I'll do this later** on the provider key screen leaves the
+   gateway with no provider; **Activity** shows how to add one, and accepting
+   **Enable default pricing** there lets its models serve.
 3. **What will you use Otari for?** offers a coding agent or your own product,
    then hands you an API key and a command to paste. The page says **It
    worked** once the request lands.
 
 From then on, create API keys on the **API keys** page and send requests with
-them:
+them, naming a model the **Models** page lists:
 
 ```bash
 curl http://localhost:8000/api/v1/chat/completions \
