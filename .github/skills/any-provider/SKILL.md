@@ -342,9 +342,12 @@ already had for it.
   sites (`duckduckgo`, `qwant`) answer a laptop and a CI runner with CAPTCHAs, on some calls and
   not others, and an engine on a public API can refuse every caller: arXiv's answered 403 from
   2026-12-02. The live tests therefore ask four unrelated engines in one search, `google cse`,
-  `brave`, `duckduckgo` and `wikinews`, which dates its hits, since a search fails only when
-  none returns a hit. SearXNG leaves an engine without a time filter, as `wikinews`, out of a
-  search that sets one, and names an engine it suspended in each later search that asks for it.
+  `stackoverflow`, `duckduckgo` and `wikinews`, since a search fails only when none returns a
+  hit. The merged hits come grouped by engine, in an order that changes between calls, so the
+  search for dated hits asks `wikinews`, the one that dates them, alone. An engine the settings
+  mark `disabled` still answers a search that names it. SearXNG leaves an engine without a time
+  filter, as `wikinews`, out of a search that sets one, and names an engine it suspended in
+  each later search that asks for it.
 - An error inside a 200 can be partial: `unresponsive_engines` names each engine that failed,
   beside the results of those that did not. Only a search that leaves no usable hit while an
   engine failed is the search's error; with hits, the failures stay in `raw`.
