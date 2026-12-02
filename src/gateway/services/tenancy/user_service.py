@@ -336,15 +336,15 @@ async def unverified_identity_is_claimable(
     return await organizations.has_live_membership(identity.id)
 
 
-async def forget_unproven_access(db: AsyncSession, user_id: uuid.UUID) -> None:
-    """Stage the end of the sessions and passkeys set up before an address was proven.
+async def forget_unproven_access(db: AsyncSession, user_id: uuid.UUID) -> bool:
+    """Stage the end of the sessions and passkeys set up before an address was proven; whether it removed a passkey.
 
     For when a proof of the mailbox replaces an address that was unverified, or verified
     on an organization's word alone: whoever chose the password before then may not be the
     person who holds the mailbox. The caller clears the tokens it holds and commits.
     """
     await revoke_user_dashboard_sessions(db, user_id)
-    await WebAuthnCredentialRepository(db).delete_for_user(user_id)
+    return await WebAuthnCredentialRepository(db).delete_for_user(user_id) > 0
 
 
 async def report_new_account(
@@ -390,10 +390,11 @@ async def report_sign_in(growth: GrowthSignalPort, identity: User, *, background
 
 @dataclass(frozen=True, slots=True)
 class CompletedReset:
-    """The identity a password reset gave a password, and whether that was its first way in."""
+    """The identity a password reset gave a password, whether that was its first way in, and if it lost passkeys."""
 
     account: User
     first_claim: bool
+    passkeys_removed: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -812,7 +813,8 @@ async def reset_password(
 
     Returns the identity, and whether this reset is the first way in it has ever
     had (no password, unverified), which the caller reports as a signup rather
-    than tells its owner about as a change.
+    than tells its owner about as a change, and whether it removed passkeys added
+    before the address was proven, which that notice then says.
 
     A reset on an unverified identity is a claim, so it is held to
     ``unverified_identity_is_claimable`` when it completes, not only when the
@@ -879,8 +881,9 @@ async def reset_password(
         identity.terms_accepted_at = now
 
     first_claim = identity.sign_in_means is SignInMeans.NONE
+    passkeys_removed = False
     if identity.email_proven_at is None:
-        await forget_unproven_access(db, identity.id)
+        passkeys_removed = await forget_unproven_access(db, identity.id)
     else:
         await revoke_user_dashboard_sessions(db, identity.id)
     identity.hashed_password = await hash_password_async(new_password)
@@ -897,7 +900,7 @@ async def reset_password(
         identity.email_verification_token_expires_at = None
     db.add(identity)
     await db.commit()
-    return CompletedReset(account=identity, first_claim=first_claim)
+    return CompletedReset(account=identity, first_claim=first_claim, passkeys_removed=passkeys_removed)
 
 
 def _schedule_account_exists_notice(

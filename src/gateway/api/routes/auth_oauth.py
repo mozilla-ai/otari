@@ -45,6 +45,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
+    AccountSecurityServiceDep,
     GrowthSignalPortDep,
     IdentityServiceDep,
     get_config,
@@ -52,7 +53,7 @@ from gateway.api.deps import (
     record_auth_failure,
 )
 from gateway.api.routes._flow_cookies import FlowCookies
-from gateway.api.routes._helpers import database_error
+from gateway.api.routes._helpers import caller_ip, database_error
 from gateway.api.routes._public_auth import throttle_public_auth
 
 # The same refusal the password and passkey sign-ins carry, imported rather than
@@ -74,6 +75,7 @@ from gateway.services.dashboard_session_service import (
     apply_session_cookie,
     request_is_https,
 )
+from gateway.services.identity import SignInChange, SignInChangeDetails
 from gateway.services.maintenance_mode_service import is_maintenance_mode
 from gateway.services.oauth_service import (
     authorization_url,
@@ -264,6 +266,7 @@ async def callback(
     request: Request,
     response: Response,
     identities: IdentityServiceDep,
+    security: AccountSecurityServiceDep,
     growth: GrowthSignalPortDep,
     background_tasks: BackgroundTasks,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -295,6 +298,11 @@ async def callback(
     the deployment publishes terms, that sign-in is refused with
     ``terms_not_accepted`` unless the body carries ``terms_accepted``, and
     nothing it would have created is kept.
+
+    A first sign-in that links the provider account to an account that already
+    had a way in mails its owner a notice of the link, with its time, the IP
+    address it came from and what it removed, where this deployment can deliver
+    mail.
     """
     throttle_public_auth(request)
     if await is_maintenance_mode(db):
@@ -328,6 +336,17 @@ async def callback(
     logger.info("Signed in %s with %s", identity.id, provider_label(provider))
     await report_new_account(growth, identity, background_tasks=background_tasks, new_account=signed_in.new_account)
     await report_sign_in(growth, identity, background_tasks=background_tasks)
+    if (link := signed_in.new_link) is not None:
+        security.notify_sign_in_change(
+            identity,
+            SignInChange.PROVIDER_LINKED,
+            client_ip=caller_ip(request),
+            details=SignInChangeDetails(
+                provider=provider_label(link.provider),
+                password_removed=link.password_removed,
+                passkeys_removed=link.passkeys_removed,
+            ),
+        )
     _FLOWS.finish(request, response, body.state)
     apply_session_cookie(
         response, signed_in.session_token, signed_in.session_expires_at, secure=request_is_https(request)

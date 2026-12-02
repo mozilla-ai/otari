@@ -300,7 +300,7 @@ async def set_dashboard_password(
         )
     assert identity.email is not None  # guaranteed by set_password
     if warn_owner:
-        await security.notify_sign_in_change(identity, change, client_ip=caller_ip(request))
+        security.notify_sign_in_change(identity, change, client_ip=caller_ip(request))
     # Derived rather than hardcoded True: this route acts on the caller's own
     # identity, and only the operator's password retires master-key sign-in
     # (#702). A member changing theirs on an unclaimed deployment answers False,

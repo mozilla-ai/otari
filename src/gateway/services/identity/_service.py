@@ -78,12 +78,23 @@ class SignInListener(Protocol):
 
 
 @dataclass(frozen=True)
+class NewProviderLink:
+    """A provider link a sign-in added to an account that already had a way in, and what the sign-in removed."""
+
+    provider: str
+    password_removed: bool
+    passkeys_removed: bool
+
+
+@dataclass(frozen=True)
 class SignIn:
     """An account that signed in, and the dashboard session the sign-in started.
 
     ``active_organization_id`` is the organization the session acts in, or ``None`` for an account with no
     live membership. ``new_account`` is true when the sign-in created the account, or is the first way in to
     one nobody had claimed. ``password_removed`` is true when the sign-in removed a password the account held.
+    ``new_link`` is the provider link the sign-in added to an account that already had a way in, which its owner
+    is told about, and ``None`` otherwise.
     """
 
     account: User
@@ -92,6 +103,7 @@ class SignIn:
     session_token: str
     session_expires_at: datetime
     password_removed: bool = False
+    new_link: NewProviderLink | None = None
 
 
 @dataclass(frozen=True)
@@ -200,11 +212,26 @@ class IdentityService:
         async with self._uow:
             # Before ``_account_for`` locks the account row, in the order a handover takes the two locks.
             await self._blocked_emails.lock_shared()
-            resolution = await self._account_for(external, label)
+            resolution, linked = await self._account_for(external, label)
             if resolution.new_account:
                 self._record_terms(resolution.identity, terms_accepted=terms_accepted)
             signed_in = await self.sign_in(resolution.identity, asserted_email=external.email)
-        return replace(signed_in, new_account=resolution.new_account, password_removed=resolution.password_removed)
+        # A link that is an account's first way in sets it up rather than changing how it signs in.
+        new_link = (
+            NewProviderLink(
+                provider=external.provider,
+                password_removed=resolution.password_removed,
+                passkeys_removed=resolution.passkeys_removed,
+            )
+            if linked and not resolution.new_account
+            else None
+        )
+        return replace(
+            signed_in,
+            new_account=resolution.new_account,
+            password_removed=resolution.password_removed,
+            new_link=new_link,
+        )
 
     async def sign_in(self, account: User, *, asserted_email: str | None) -> SignIn:
         """Sign in an account that has proven who it is, and start its dashboard session.
@@ -592,7 +619,8 @@ class IdentityService:
             account = await self._users.get_by_verification_token_hash(hash_token(token))
         return _link_status(account, None if account is None else account.email_verification_token_expires_at)
 
-    async def _account_for(self, external: ProviderIdentity, label: str) -> IdentityResolution:
+    async def _account_for(self, external: ProviderIdentity, label: str) -> tuple[IdentityResolution, bool]:
+        """The account ``external`` signs in as, and whether this sign-in linked ``external`` to it."""
         link = await self._links.get_by_identity(provider=external.provider, subject=external.subject)
         if link is not None:
             if is_organization_connection_provider(external.provider):
@@ -601,10 +629,10 @@ class IdentityService:
             password_removed = await self._prove_unproved_address(account, external)
             self._take_display_name_from_sso(account, external)
             self._links.record_asserted_address(link, external)
-            return IdentityResolution(identity=account, new_account=False, password_removed=password_removed)
+            return IdentityResolution(identity=account, new_account=False, password_removed=password_removed), False
 
         if is_organization_connection_provider(external.provider):
-            return await self._account_for_sso(external)
+            return await self._account_for_sso(external), True
 
         resolution = await self._identity_provider.resolve(external)
         account = await self._active_account(resolution.identity.id, label)
@@ -612,14 +640,15 @@ class IdentityService:
         existing = await self._links.get_for_user(provider=external.provider, user_id=account.id)
         if existing is None:
             await self._links.add(external, user_id=account.id)
-        elif existing.subject != external.subject:
+            return replace(resolution, identity=account), True
+        if existing.subject != external.subject:
             logger.warning(
                 "Refused a %s sign-in to account %s, which is linked to another identity at that provider",
                 external.provider,
                 account.id,
             )
             raise OAuthAccountLinkedElsewhereError(label)
-        return replace(resolution, identity=account)
+        return replace(resolution, identity=account), False
 
     async def _account_for_sso(self, external: ProviderIdentity) -> IdentityResolution:
         """Resolve a first sign-in from one organization's own OIDC connection, bypassing the identity provider port.

@@ -74,7 +74,7 @@ from gateway.services.dashboard_session_service import (
     apply_session_cookie,
     request_is_https,
 )
-from gateway.services.identity import SignInChange
+from gateway.services.identity import SignInChange, SignInChangeDetails
 from gateway.services.maintenance_mode_service import is_maintenance_mode
 from gateway.services.tenancy import report_sign_in, webauthn_service
 
@@ -221,8 +221,11 @@ async def register_passkey(
     credential = await webauthn_service.finish_registration(db, config, identity, body.credential, body.name)
     await _commit(db, "store a registered passkey")
     public = webauthn_service.to_public(credential, relying_party_id=credential.rp_id)
-    await security.notify_sign_in_change(
-        identity, SignInChange.PASSKEY_ADDED, client_ip=caller_ip(request), passkey_name=credential.name
+    security.notify_sign_in_change(
+        identity,
+        SignInChange.PASSKEY_ADDED,
+        client_ip=caller_ip(request),
+        details=SignInChangeDetails(passkey_name=credential.name),
     )
     return public
 

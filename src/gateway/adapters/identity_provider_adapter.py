@@ -30,11 +30,14 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
         self,
         users: UserRepository,
         organizations: OrganizationService,
-        forget_unproven_access: Callable[[uuid.UUID], Awaitable[None]],
+        forget_unproven_access: Callable[[uuid.UUID], Awaitable[bool]],
         *,
         open_signup: bool,
     ) -> None:
-        """``forget_unproven_access`` stages the end of one identity's sessions and passkeys."""
+        """``forget_unproven_access`` stages the end of an identity's sessions and passkeys.
+
+        It answers whether the identity had a passkey.
+        """
         self._users = users
         self._organizations = organizations
         self._forget_unproven_access = forget_unproven_access
@@ -57,7 +60,8 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
           An account that already names a provider keeps it.
         - It marks an unverified address verified, which lets a deployment with no mail admit a member.
           Verifying the address also removes its password, its pending email verification and reset tokens,
-          its sessions and its passkeys, and ``password_removed`` says whether there was a password.
+          its sessions and its passkeys, and ``password_removed`` and ``passkeys_removed`` say whether there
+          was a password and a passkey.
           The provider confirms who owns the address, not who set a password on it while it was unverified.
           A password on an address that is already verified is kept.
         - It sets ``full_name`` if the account has none, and on an unverified address replaces it,
@@ -132,6 +136,7 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
         if identity.oauth_provider is None:
             identity.oauth_provider = external.provider
         password_removed = False
+        passkeys_removed = False
         if identity.email_proven_at is None:
             password_removed = identity.hashed_password is not None
             record_address(identity, now=datetime.now(UTC), authority=AddressAuthority.TRUSTED_PROVIDER)
@@ -141,12 +146,15 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
             identity.email_verification_token_expires_at = None
             identity.password_reset_token_hash = None
             identity.password_reset_token_expires_at = None
-            await self._forget_unproven_access(identity.id)
+            passkeys_removed = await self._forget_unproven_access(identity.id)
         if not identity.full_name and external.full_name:
             identity.full_name = external.full_name
         self._users.stage(identity)
         return IdentityResolution(
-            identity=identity, new_account=created or first_claim, password_removed=password_removed
+            identity=identity,
+            new_account=created or first_claim,
+            password_removed=password_removed,
+            passkeys_removed=passkeys_removed,
         )
 
 

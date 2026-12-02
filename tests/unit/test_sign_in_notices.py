@@ -5,6 +5,7 @@ Which routes send which notice is covered end to end in
 ``tests/integration/test_sign_in_change_notices.py``.
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
@@ -12,7 +13,7 @@ import pytest
 
 from _mail_support import MAIL_CONFIGURED
 from gateway.core.config import GatewayConfig
-from gateway.services.identity import SignInChange, SignInNotices
+from gateway.services.identity import SignInChange, SignInChangeDetails, SignInNotices
 from gateway.services.identity._sign_in_notices import ACCOUNT_PAGE, render_sign_in_changed_email
 from gateway.services.mail import Mailer
 
@@ -27,8 +28,72 @@ def test_every_change_says_when_and_from_where_and_links_to_the_account(change: 
         assert "2026-12-02 14:03 UTC" in body
         assert "203.0.113.7" in body
         assert LINK in body
-        assert "Forgot your password?" in body
+        assert "If this was you, there is nothing more to do." in body
     assert message.subject.startswith(("A ", "Your ", "Password "))
+
+
+@pytest.mark.parametrize("change", [change for change in SignInChange if change is not SignInChange.PROVIDER_LINKED])
+def test_a_change_a_new_password_undoes_says_to_set_one(change: SignInChange) -> None:
+    message = render_sign_in_changed_email(change, at=AT, client_ip=None, account_link=LINK, asset_root=None)
+    assert "Forgot your password?" in message.text
+
+
+def test_a_provider_link_names_the_provider_and_does_not_offer_a_new_password_as_the_remedy() -> None:
+    """A link survives a password reset and cannot be removed yet, so the advice is what does stop it."""
+    message = render_sign_in_changed_email(
+        SignInChange.PROVIDER_LINKED,
+        at=AT,
+        client_ip=None,
+        account_link=LINK,
+        asset_root=None,
+        details=SignInChangeDetails(provider="GitHub"),
+    )
+    assert message.subject == "A GitHub account was linked to your Otari account"
+    assert "with the GitHub account that confirmed your address." in message.text
+    assert "secure the GitHub account, and contact your Otari administrator" in message.text
+    assert "Forgot your password?" not in message.text
+    assert "removed" not in message.text
+
+
+@pytest.mark.parametrize(
+    ("password_removed", "passkeys_removed", "said"),
+    [
+        (True, True, "the account's password and passkeys were removed"),
+        (True, False, "the account's password was removed"),
+        (False, True, "the account's passkeys were removed"),
+    ],
+)
+def test_a_provider_link_says_what_it_removed_from_an_unconfirmed_address(
+    password_removed: bool, passkeys_removed: bool, said: str
+) -> None:
+    message = render_sign_in_changed_email(
+        SignInChange.PROVIDER_LINKED,
+        at=AT,
+        client_ip=None,
+        account_link=LINK,
+        asset_root=None,
+        details=SignInChangeDetails(
+            provider="Google", password_removed=password_removed, passkeys_removed=passkeys_removed
+        ),
+    )
+    assert f"Because your address had not been confirmed before, {said}" in message.text
+
+
+def test_a_reset_that_removed_passkeys_says_so() -> None:
+    """Otherwise the one notice the owner trusts says nothing of a passkey that vanished."""
+    kept = render_sign_in_changed_email(
+        SignInChange.PASSWORD_RESET, at=AT, client_ip=None, account_link=LINK, asset_root=None
+    )
+    removed = render_sign_in_changed_email(
+        SignInChange.PASSWORD_RESET,
+        at=AT,
+        client_ip=None,
+        account_link=LINK,
+        asset_root=None,
+        details=SignInChangeDetails(passkeys_removed=True),
+    )
+    assert "passkeys were removed" not in kept.text
+    assert "Its passkeys were removed too, because they were added before your address was confirmed." in removed.text
 
 
 def test_the_time_is_given_in_utc_whatever_zone_it_arrives_in() -> None:
@@ -50,7 +115,12 @@ def test_a_passkey_is_named_and_its_name_is_escaped_in_html() -> None:
     """The name is free text its owner chose, so it is markup only in the plain-text body."""
     name = '<b>Work "laptop"</b>'
     message = render_sign_in_changed_email(
-        SignInChange.PASSKEY_ADDED, at=AT, client_ip=None, account_link=LINK, asset_root=None, passkey_name=name
+        SignInChange.PASSKEY_ADDED,
+        at=AT,
+        client_ip=None,
+        account_link=LINK,
+        asset_root=None,
+        details=SignInChangeDetails(passkey_name=name),
     )
     assert f'named "{name}"' in message.text
     assert "<b>Work" not in message.html
@@ -70,13 +140,31 @@ def _mailer(**overrides: object) -> Mailer:
     return Mailer(config)
 
 
+class _Later:
+    """Stands in for ``BackgroundTasks``: keeps what it is handed, and runs it only when told."""
+
+    def __init__(self) -> None:
+        self.tasks: list[Callable[[], Awaitable[object]]] = []
+
+    def __call__(self, task: Callable[[], Awaitable[object]]) -> None:
+        self.tasks.append(task)
+
+    async def run(self) -> None:
+        for task in self.tasks:
+            await task()
+
+
 @pytest.mark.asyncio
-async def test_a_notice_goes_to_the_account_with_a_link_to_its_page() -> None:
+async def test_a_notice_goes_to_the_account_with_a_link_to_its_page_once_the_request_is_done() -> None:
     mailer = _mailer()
+    later = _Later()
     with patch.object(Mailer, "send", new_callable=AsyncMock) as send:
-        await SignInNotices(mailer).send(
+        SignInNotices(mailer, send_later=later).schedule(
             SignInChange.PASSWORD_TURNED_OFF, to="ada@example.com", client_ip="198.51.100.2"
         )
+        # Nothing reaches the mail server while the request that made the change is still answering.
+        send.assert_not_awaited()
+        await later.run()
     send.assert_awaited_once()
     assert send.await_args is not None
     assert send.await_args.kwargs["to"] == "ada@example.com"
@@ -86,20 +174,32 @@ async def test_a_notice_goes_to_the_account_with_a_link_to_its_page() -> None:
 
 
 @pytest.mark.asyncio
-async def test_nothing_is_sent_to_an_account_with_no_address() -> None:
+async def test_the_time_given_is_the_changes_not_the_sends() -> None:
+    later = _Later()
     with patch.object(Mailer, "send", new_callable=AsyncMock) as send:
-        await SignInNotices(_mailer()).send(SignInChange.PASSWORD_CHANGED, to=None, client_ip=None)
-    send.assert_not_awaited()
+        with patch("gateway.services.identity._sign_in_notices.datetime") as clock:
+            clock.now.return_value = AT
+            SignInNotices(_mailer(), send_later=later).schedule(
+                SignInChange.PASSWORD_CHANGED, to="ada@example.com", client_ip=None
+            )
+        await later.run()
+    assert send.await_args is not None
+    assert "2026-12-02 14:03 UTC" in send.await_args.kwargs["message"].text
 
 
-@pytest.mark.asyncio
-async def test_nothing_is_sent_where_this_deployment_cannot_deliver_a_link() -> None:
+def test_nothing_is_scheduled_for_an_account_with_no_address() -> None:
+    later = _Later()
+    SignInNotices(_mailer(), send_later=later).schedule(SignInChange.PASSWORD_CHANGED, to=None, client_ip=None)
+    assert later.tasks == []
+
+
+def test_nothing_is_scheduled_where_this_deployment_cannot_deliver_a_link() -> None:
     """A transport without a public address puts a relative link in the message, which is no link at all."""
-    with patch.object(Mailer, "send", new_callable=AsyncMock) as send:
-        await SignInNotices(_mailer(public_base_url=None)).send(
-            SignInChange.PASSWORD_CHANGED, to="ada@example.com", client_ip=None
-        )
-        await SignInNotices(Mailer(GatewayConfig())).send(
-            SignInChange.PASSWORD_CHANGED, to="ada@example.com", client_ip=None
-        )
-    send.assert_not_awaited()
+    later = _Later()
+    SignInNotices(_mailer(public_base_url=None), send_later=later).schedule(
+        SignInChange.PASSWORD_CHANGED, to="ada@example.com", client_ip=None
+    )
+    SignInNotices(Mailer(GatewayConfig()), send_later=later).schedule(
+        SignInChange.PASSWORD_CHANGED, to="ada@example.com", client_ip=None
+    )
+    assert later.tasks == []

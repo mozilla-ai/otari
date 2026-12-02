@@ -42,12 +42,14 @@ class IdentityResolution:
     first way in to one nobody had claimed. The caller reports it as a signup,
     and holds it to the terms the deployment publishes, so an adapter need not.
     ``password_removed`` is true when this sign-in removed a password the account
-    held, so the caller can tell the person.
+    held, and ``passkeys_removed`` when it removed a passkey, so the caller can
+    tell the person.
     """
 
     identity: User
     new_account: bool
     password_removed: bool = False
+    passkeys_removed: bool = False
 
 
 class IdentityProviderPort(Protocol):

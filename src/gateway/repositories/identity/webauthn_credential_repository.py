@@ -58,6 +58,7 @@ class WebAuthnCredentialRepository(BaseRepository[WebAuthnCredential, Never, Nev
         """Stage the removal of one passkey."""
         await self.db.delete(credential)
 
-    async def delete_for_user(self, user_id: uuid.UUID) -> None:
-        """Stage the removal of every passkey one identity holds, on every relying party."""
-        await self.db.execute(delete(WebAuthnCredential).where(col(WebAuthnCredential.user_id) == user_id))
+    async def delete_for_user(self, user_id: uuid.UUID) -> int:
+        """Stage the removal of every passkey one identity holds, on every relying party; how many it held."""
+        result = await self.db.execute(delete(WebAuthnCredential).where(col(WebAuthnCredential.user_id) == user_id))
+        return int(getattr(result, "rowcount", 0) or 0)

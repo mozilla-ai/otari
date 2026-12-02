@@ -8,4 +8,4 @@ IP address: {{IP_ADDRESS}}
 Review how you sign in:
 {{ACCOUNT_LINK}}
 
-If this was you, there is nothing more to do. If it wasn't, someone else may be able to sign in as you: choose "Forgot your password?" on the sign-in page to set a new password, then remove any passkey you don't recognize from Account settings.
+{{ADVICE}}

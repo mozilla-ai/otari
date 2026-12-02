@@ -571,6 +571,11 @@ export interface paths {
          *     the deployment publishes terms, that sign-in is refused with
          *     ``terms_not_accepted`` unless the body carries ``terms_accepted``, and
          *     nothing it would have created is kept.
+         *
+         *     A first sign-in that links the provider account to an account that already
+         *     had a way in mails its owner a notice of the link, with its time, the IP
+         *     address it came from and what it removed, where this deployment can deliver
+         *     mail.
          */
         post: operations["auth-callback"];
         delete?: never;
@@ -710,8 +715,9 @@ export interface paths {
          *     verification route gives: the token is the proof.
          *
          *     A reset of an account that already had a way in mails its owner a notice of
-         *     the change, with its time and the IP address it came from. Choosing a first
-         *     password sends none.
+         *     the change, with its time and the IP address it came from, and says so when
+         *     the reset also removed passkeys added before the address was confirmed.
+         *     Choosing a first password sends none.
          */
         post: operations["auth-confirm_reset"];
         delete?: never;
