@@ -97,7 +97,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.ver.outputs.tag }}
         run: |
-          draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if ! draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>&1)"; then
+            case "$draft" in
+              *"release not found"*) draft="" ;;
+              *) echo "::error::Could not read the Release for $TAG: $draft"; exit 1 ;;
+            esac
+          fi
           if [ "$draft" != "true" ]; then
             echo "::error::$TAG has no draft Release to attach to (found: '${draft:-none}')"
             exit 1

@@ -163,8 +163,12 @@ jobs:
             echo "::error::Tag $TAG already exists at $tagged, not at the merge commit $SHA"
             exit 1
           fi
-          # gh release view finds drafts, which the REST list can leave out.
-          draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if ! draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>&1)"; then
+            case "$draft" in
+              *"release not found"*) draft="" ;;
+              *) echo "::error::Could not read the Release for $TAG: $draft"; exit 1 ;;
+            esac
+          fi
           case "$draft" in
             "") gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file /tmp/notes.md ;;
             true) gh release edit "$TAG" --notes-file /tmp/notes.md ;;
