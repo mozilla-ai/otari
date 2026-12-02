@@ -68,10 +68,10 @@ const STAGE: Record<Step, Stage> = {
   landed: "send",
 }
 
-/** What the phone's Playground choice says about what it spends. */
 /** The name first boot gives the first workspace, which people are admitted to by name. */
 const DEFAULT_WORKSPACE_NAME = "Default workspace"
 
+/** What the phone's Playground choice says about what it spends. */
 const PLAYGROUND_LINE = "Chat with this gateway's models now."
 
 /** Where to go once the request has landed, by where it came from. */
