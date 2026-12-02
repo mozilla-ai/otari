@@ -435,6 +435,13 @@ class SignInDestination:
 _GRANT_REFUSALS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, TenancyNotFoundError)
 
 
+PRIVATE_INFERENCE_OFF_DETAIL = "Private inference is turned off for this organization"
+PRIVATE_INFERENCE_GUARDED_DETAIL = (
+    "This organization requires guardrails, which cannot run on requests Otari cannot read. "
+    "An owner or admin can allow private inference anyway in the organization's settings."
+)
+
+
 class OrganizationService:
     """Business logic for the organization surface."""
 
@@ -1314,6 +1321,57 @@ class OrganizationService:
             organization=updated,
             workspace_memberships=await self._caller_workspace_memberships(user=user, organization=updated),
         )
+
+    async def set_private_inference_for_user(
+        self,
+        *,
+        user: User,
+        enabled: bool | None,
+    ) -> OrganizationMembershipContextPublic:
+        """Choose whether the caller's organization lets its members use private inference.
+
+        Owners and admins only. ``None`` returns to the default, which
+        allows it unless the organization mandates guardrails.
+        """
+        async with self._require_unit_of_work():
+            organization = await self.get_active_organization_for_user(user)
+            membership = await self.require_active_organization_management_access(user=user, organization=organization)
+            # An explicit None is kept: it returns the organization to the default.
+            updated = await self.organizations.update_organization(organization, {"private_inference_enabled": enabled})
+
+        return await self._to_context(
+            user=user,
+            membership=membership,
+            organization=updated,
+            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=updated),
+        )
+
+    async def private_inference_refusal(self, *, organization_id: uuid.UUID, workspace_id: uuid.UUID) -> str | None:
+        """Why the workspace may not use private inference, or ``None`` when it may.
+
+        Otari cannot read a private request, so the organization's mandated
+        guardrails cannot run on it. Where any is in effect for the workspace,
+        private inference is off until an admin turns it on anyway. A mandate
+        whose credential will not decrypt still counts, so the answer fails
+        closed.
+        """
+        from gateway.services.secret_box import SecretBoxUnavailableError, SecretDecryptionError
+        from gateway.services.tenancy.organization_guardrail_service import resolve_organization_guardrails
+
+        enabled = await self.organizations.private_inference_enabled(organization_id)
+        if enabled is True:
+            return None
+        if enabled is False:
+            return PRIVATE_INFERENCE_OFF_DETAIL
+        try:
+            mandated = bool(
+                await resolve_organization_guardrails(
+                    self.db, organization_id=organization_id, workspace_id=workspace_id
+                )
+            )
+        except (SecretBoxUnavailableError, SecretDecryptionError):
+            mandated = True
+        return PRIVATE_INFERENCE_GUARDED_DETAIL if mandated else None
 
     async def delete_active_organization_for_user(
         self, *, user: User, sso_enforcement: SsoEnforcement

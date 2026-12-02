@@ -21450,6 +21450,17 @@
             "title": "Name",
             "type": "string"
           },
+          "private_inference_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Private Inference Enabled"
+          },
           "slug": {
             "maxLength": 255,
             "title": "Slug",
@@ -23551,6 +23562,27 @@
           "min_input_tokens"
         ],
         "title": "PricingTier",
+        "type": "object"
+      },
+      "PrivateInferenceUpdateRequest": {
+        "description": "Whether the organization's members may use private inference.\n\n``null`` returns to the default, which allows it unless the organization\nmandates guardrails: those cannot run on a request Otari cannot read.",
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "PrivateInferenceUpdateRequest",
         "type": "object"
       },
       "ProviderCapabilitiesSchema": {
@@ -51887,6 +51919,56 @@
         "summary": "Replace Organization Pricing",
         "tags": [
           "organization-pricing"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/private-inference": {
+      "put": {
+        "description": "Choose whether the caller's organization lets its members use private inference.\n\nOwners and admins only. Private inference relays requests Otari cannot read,\nso the organization's mandated guardrails cannot run on them: it is allowed\nby default unless the organization mandates guardrails, and ``enabled``\noverrides that either way. ``null`` returns to the default.",
+        "operationId": "organizations-set_private_inference",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivateInferenceUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationMembershipContextPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Private Inference",
+        "tags": [
+          "organizations"
         ]
       }
     },
