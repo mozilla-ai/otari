@@ -44,11 +44,14 @@ function mockApi({
   isOperator,
   budgets = [],
   defaults = [],
+  mintedExpiry = null,
 }: {
   role: Role
   isOperator: boolean
   budgets?: Budget[]
   defaults?: WorkspaceBudgetDefault[]
+  /** The expiry the gateway gives a new key, as a key lifetime cap would. */
+  mintedExpiry?: string | null
 }) {
   const writes: { url: string; body: Record<string, unknown> }[] = []
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -72,6 +75,7 @@ function mockApi({
             key_name: String(body.key_name),
             key_prefix: SECRET.slice(0, 10),
             key_suffix: SECRET.slice(-4),
+            expires_at: mintedExpiry,
           }),
           key: SECRET,
         })
@@ -191,6 +195,38 @@ describe("CreateKeyDialog", () => {
     expect(
       within(created).getByRole("button", { name: "Create another" }),
     ).toBeVisible()
+  })
+
+  it("says when the deployment's key lifetime cap gave the key an expiry", async () => {
+    mockApi({
+      role: "owner",
+      isOperator: false,
+      mintedExpiry: "2027-03-01T12:00:00+00:00",
+    })
+    const { user, dialog } = await openDialog()
+    await createKey(user, dialog)
+
+    const created = await screen.findByRole("dialog", {
+      name: "API key created",
+    })
+    expect(
+      within(created).getByText(
+        /This deployment limits how long a key may live, so this key expires/,
+      ),
+    ).toBeVisible()
+  })
+
+  it("says nothing of a cap when the key is minted as asked", async () => {
+    mockApi({ role: "owner", isOperator: false })
+    const { user, dialog } = await openDialog()
+    await createKey(user, dialog)
+
+    const created = await screen.findByRole("dialog", {
+      name: "API key created",
+    })
+    expect(
+      within(created).queryByText(/limits how long a key may live/),
+    ).toBeNull()
   })
 
   it("offers an existing budget to the operator under More options and caps the new key by it", async () => {
