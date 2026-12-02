@@ -4,11 +4,10 @@
  *
  * Only on the pages the dashboard opens on (Activity and Traces), only while
  * no workspace the person can read has served a request (so an organization
- * already in use opens a new, empty workspace on its dashboard, whose empty
- * states say how to send one), and only to someone the server says the guide
- * is on for (`experience_eligible`: it is on for the deployment, nobody
- * dismissed it, no request has succeeded in the workspace) who has a model to
- * call:
+ * already in use opens a new, empty workspace on its dashboard), and only to
+ * someone the server says the guide is on for (`experience_eligible`: it is on
+ * for the deployment, nobody dismissed it, no request has succeeded in the
+ * workspace) who has a model to call:
  *
  * - **The deployment's operator**, with no provider yet in a browser that has
  *   not been through it (`welcomeAnswer.ts`, which the e2e suite also writes):

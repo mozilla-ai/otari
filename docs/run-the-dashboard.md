@@ -231,9 +231,9 @@ no rate, because a request that would run it is refused. See
 The dashboard opens on a full page, in place of Activity, until the
 organization has served its first successful request. A request from code
 counts; a Playground message does not. A workspace added to an organization
-already in use opens on Activity, whose empty states say how to send its first
-request. For a member the organization is the workspaces they belong to, so
-someone added to a new workspace is still shown the page there.
+already in use opens on Activity instead. For a member the organization is the
+workspaces they belong to, so someone added to a new workspace is still shown
+the page there.
 
 - **The deployment's operator** is asked to name the workspace and to say
   where models come from (connect otari.ai, or add a provider key). Once the
