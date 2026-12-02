@@ -27,6 +27,7 @@ import {
 } from "@/app/nav/navigationHistory"
 // Seams by their `@/…` specifiers, never relatively: those are the alias keys.
 import { MobileWalletNavSlot } from "@/app/nav/overlayMobileWalletSlot"
+import { SidebarFooterSlot } from "@/app/nav/overlaySidebarFooterSlot"
 import {
   DEPLOYMENT_NAV_SECTIONS,
   DRAWER_NAV_SECTIONS,
@@ -1074,6 +1075,10 @@ function AppShellChrome() {
             {effectiveCollapsed ? null : (
               <TeamBudget onNavigate={closeMobileNav} />
             )}
+            <SidebarFooterSlot
+              isCollapsed={effectiveCollapsed}
+              onNavigate={closeMobileNav}
+            />
             {/* The rail's closing band, and the mirror of the scope band at its
               top: 56px, a rule on the section tier running the rail's full
               width, and a flat row inside it. The two ends of the rail are
