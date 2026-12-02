@@ -46,6 +46,12 @@ exempt: its operator has nothing to re-prove with yet.
 they hold a passkey this deployment can verify, after the same recent proof.
 ``POST /reauthenticate`` is how a caller re-proves a session with the password.
 
+**Checking a password from a session is throttled.** The fourth row of the table
+and ``POST /reauthenticate`` each check a password on the strength of a cookie,
+and a cookie works from any address. So each check counts against the calling IP
+*and* the account, which caps the guesses someone holding a stolen cookie gets
+however many addresses they spread them over.
+
 The master key never has to present the current one because it is the
 deployment-wide credential: a caller holding it can already do anything the
 management API can, so demanding a password they have forgotten would lock the
@@ -54,6 +60,7 @@ able to strand an operator, and it is why no separate reset endpoint is needed
 before #650 ships one for people who hold no master key.
 """
 
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, status
@@ -207,6 +214,9 @@ async def set_dashboard_password(
     Every other session this identity holds ends, the caller's own excepted, so
     a cookie stolen before the change does not outlive it.
 
+    Checking ``current_password`` is throttled per client IP and per account
+    (429), sharing the account's budget with ``POST /reauthenticate``.
+
     Setting a first password from a session needs that session to have been
     started or re-proved in the last five minutes (403,
     ``reauthentication_required``), except for the unclaimed deployment's first
@@ -253,6 +263,7 @@ async def set_dashboard_password(
     if identity.hashed_password is not None and not by_master_key:
         if body.current_password is None:
             raise CurrentPasswordRequiredError
+        _throttle_password_check(request, identity.id)
         await update_password(
             db,
             identity,
@@ -304,7 +315,8 @@ async def remove_dashboard_password(
     deployment operator's password cannot be removed, because it is what keeps
     master-key sign-in to the dashboard retired (409).
 
-    Every other session the account holds ends, the caller's own excepted. A
+    Every other session the account holds ends, the caller's own excepted, and
+    so does every personal access token, as a password change ends them. A
     password can be set again with ``PUT``, or through an emailed reset link,
     which is how an account that has lost its passkeys gets back in.
     """
@@ -323,13 +335,30 @@ async def reauthenticate_with_password(
 
     On success the caller's session counts as recently proved for the next five
     minutes. A wrong password is a 400, not a 401, so a browser client does not
-    read it as having been signed out; the route is throttled per client IP, so a
-    session cannot be used to guess the password at speed.
+    read it as having been signed out; the route is throttled per client IP and
+    per account, so a session cannot be used to guess the password at speed,
+    from one address or from many.
     """
-    throttle_public_auth(request)
+    _throttle_password_check(request, identity.id)
     await security.reauthenticate_with_password(
         identity, session_token_hash=session_hash, password=body.current_password
     )
+
+
+def _throttle_password_check(request: Request, account_id: uuid.UUID) -> None:
+    """Count a password check made from a session against the calling IP and against the account.
+
+    Both, because the session cookie that authenticates the check works from any
+    address: an IP budget alone gives whoever holds a stolen cookie a fresh one per
+    address they can send from. The account's key cannot collide with an IP's.
+
+    Raises:
+        HTTPException: 429 once either budget is spent.
+    """
+    throttle_public_auth(request)
+    limiter = getattr(request.app.state, "public_auth_rate_limiter", None)
+    if limiter is not None:
+        limiter.check(f"account:{account_id}")
 
 
 def _caller_session_hash(request: Request, *, by_master_key: bool) -> str | None:

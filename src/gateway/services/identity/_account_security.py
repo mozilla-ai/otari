@@ -128,9 +128,10 @@ class AccountSecurityService:
     async def remove_password(self, account: User, *, session_token_hash: str | None) -> None:
         """Turn password sign-in off for the caller's own account.
 
-        Every other session the account holds ends, the caller's own excepted, as a password
-        change ends them: whoever held one of those may have signed in with the password that is
-        going away. Outstanding reset and verification links are cleared for the same reason.
+        Every other session the account holds ends, the caller's own excepted, and so does every
+        personal access token, as a password change ends them: whoever held one of those may have
+        got it with the password that is going away. Outstanding reset and verification links are
+        cleared for the same reason.
         A later emailed reset link sets a password again, which is how an account that has lost
         its passkeys gets back in.
 
@@ -158,6 +159,7 @@ class AccountSecurityService:
             locked.email_verification_token_expires_at = None
             self._users.stage(locked)
             await self._sessions.delete_for_user_except(locked.id, keep_token_hash=session_token_hash)
+            await self._repositories.access_tokens.delete_all_for_users({locked.id})
 
     async def remove_passkey(self, account: User, credential_id: uuid.UUID, *, session_token_hash: str | None) -> None:
         """Remove one of the caller's own passkeys.

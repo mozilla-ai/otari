@@ -8,9 +8,10 @@ link is how a passwordless account that lost its passkeys gets back in.
 """
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -18,6 +19,7 @@ from sqlalchemy.orm import Session
 from _mail_support import RecordingTransport, configure_mail, token_in
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.error_codes import ERROR_CODE_HEADER, LAST_SIGN_IN_METHOD, REAUTHENTICATION_REQUIRED
+from gateway.rate_limit import RateLimiter
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 
 from .webauthn_helpers import SoftwareAuthenticator, challenge_of
@@ -255,6 +257,65 @@ def test_password_sign_in_stays_on_without_a_passkey(
     assert refused.status_code == 409, refused.text
     assert refused.headers[ERROR_CODE_HEADER] == LAST_SIGN_IN_METHOD
     assert client.get(f"{API_ROOT}/auth/profile").json()["has_password"] is True
+
+
+def test_turning_password_sign_in_off_ends_the_accounts_access_tokens(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    authenticator: SoftwareAuthenticator,
+    passkeys_configured: None,
+) -> None:
+    """A token minted by whoever held the password does not outlive it, as with a password change."""
+    _member_signed_in(client, master_key_header)
+    minted = client.post(f"{API_ROOT}/auth/access-tokens", json={"name": "agent"})
+    assert minted.status_code == 201, minted.text
+    bearer = {"Authorization": f"Bearer {minted.json()['token']}"}
+    assert client.get(f"{API_ROOT}/organizations/me", headers=bearer).status_code == 200
+    _register(client, authenticator)
+
+    assert client.delete(f"{API_ROOT}/auth/password").status_code == 204
+
+    assert client.get(f"{API_ROOT}/organizations/me", headers=bearer).status_code == 401
+
+
+def test_a_sessions_password_checks_are_throttled_per_account_from_any_address(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stolen cookie works from any address, so spreading guesses over addresses gains nothing.
+
+    Re-authentication and a password change share the account's budget, so one cannot be used to
+    go on guessing once the other is spent.
+    """
+    _member_signed_in(client, master_key_header)
+    cookie = client.cookies.get(SESSION_COOKIE_NAME)
+    assert cookie is not None
+    monkeypatch.setattr(cast(FastAPI, client.app).state, "public_auth_rate_limiter", RateLimiter(2))
+
+    def from_address(last_octet: int) -> TestClient:
+        elsewhere = TestClient(client.app, client=(f"203.0.113.{last_octet}", 50000))
+        # On the running app's event loop, which its database pool is bound to; a client of its
+        # own would start a loop per request.
+        elsewhere.portal = client.portal
+        elsewhere.cookies.set(SESSION_COOKIE_NAME, cookie)
+        return elsewhere
+
+    wrong = {"current_password": "not-it-at-all"}
+    for octet in (1, 2):
+        guessed = from_address(octet).post(f"{API_ROOT}/auth/password/reauthenticate", json=wrong)
+        assert guessed.status_code == 400, guessed.text
+
+    throttled = from_address(3).post(f"{API_ROOT}/auth/password/reauthenticate", json={"current_password": PASSWORD})
+    assert throttled.status_code == 429, throttled.text
+    changed = from_address(4).put(
+        f"{API_ROOT}/auth/password", json={"current_password": PASSWORD, "new_password": NEW_PASSWORD}
+    )
+    assert changed.status_code == 429, changed.text
+    # Throttled, not signed out, and the password is unchanged.
+    assert from_address(5).get(f"{API_ROOT}/auth/profile").status_code == 200
+    client.cookies.clear()
+    assert client.post(f"{API_ROOT}/auth/session", json={"email": EMAIL, "password": PASSWORD}).status_code == 200
 
 
 def test_turning_password_sign_in_off_needs_a_recent_proof(

@@ -610,6 +610,9 @@ export interface paths {
          *     Every other session this identity holds ends, the caller's own excepted, so
          *     a cookie stolen before the change does not outlive it.
          *
+         *     Checking ``current_password`` is throttled per client IP and per account
+         *     (429), sharing the account's budget with ``POST /reauthenticate``.
+         *
          *     Setting a first password from a session needs that session to have been
          *     started or re-proved in the last five minutes (403,
          *     ``reauthentication_required``), except for the unclaimed deployment's first
@@ -627,7 +630,8 @@ export interface paths {
          *     deployment operator's password cannot be removed, because it is what keeps
          *     master-key sign-in to the dashboard retired (409).
          *
-         *     Every other session the account holds ends, the caller's own excepted. A
+         *     Every other session the account holds ends, the caller's own excepted, and
+         *     so does every personal access token, as a password change ends them. A
          *     password can be set again with ``PUT``, or through an emailed reset link,
          *     which is how an account that has lost its passkeys gets back in.
          */
@@ -652,8 +656,9 @@ export interface paths {
          *
          *     On success the caller's session counts as recently proved for the next five
          *     minutes. A wrong password is a 400, not a 401, so a browser client does not
-         *     read it as having been signed out; the route is throttled per client IP, so a
-         *     session cannot be used to guess the password at speed.
+         *     read it as having been signed out; the route is throttled per client IP and
+         *     per account, so a session cannot be used to guess the password at speed,
+         *     from one address or from many.
          */
         post: operations["auth-reauthenticate_with_password"];
         delete?: never;
