@@ -939,29 +939,40 @@ async def test_a_setup_key_an_operator_made_a_service_key_is_left_as_it_is(async
     assert (record.is_active, record.is_service_key, record.self_service, record.key_hash, record.user_id) == before
 
 
-async def test_a_capped_deployment_mints_a_setup_key_that_expires_at_the_cap(async_db: AsyncSession) -> None:
-    """The guide must not hand a manager a key the deployment's lifetime cap forbids."""
-    owner, workspace = await _setup(async_db, slug="acme-capped-setup")
+async def test_a_capped_deployment_mints_setup_keys_that_expire_at_the_cap(async_db: AsyncSession) -> None:
+    """The guide must not hand a manager or a member a key the deployment's lifetime cap forbids."""
+    owner, member, workspace = await _with_member(async_db, slug="acme-capped-setup")
     config = _config().model_copy(update={"max_api_key_lifetime_days": 90})
     service = WorkspaceActivationService(async_db, config, KEY_FORMAT)
 
+    for user in (owner, member):
+        issued = await service.issue_api_key(user=user, workspace_id=workspace.id)
+        record = await async_db.get(APIKey, issued.key_id)
+        assert record is not None and record.expires_at is not None
+        assert record.expires_at == record.created_at + timedelta(days=90)
+        assert abs(record.created_at - datetime.now(UTC)) < timedelta(minutes=1)
+
+
+@pytest.mark.parametrize("cap_days", [None, 90])
+async def test_rotating_a_setup_key_changes_only_its_secret(async_db: AsyncSession, cap_days: int | None) -> None:
+    """A rotation keeps the key's creation and expiry, an expiry its owner set sooner than the cap included."""
+    owner, workspace = await _setup(async_db, slug=f"acme-rotate-dates-{cap_days or 0}")
+    config = _config().model_copy(update={"max_api_key_lifetime_days": cap_days})
+    service = WorkspaceActivationService(async_db, config, KEY_FORMAT)
     issued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
     record = await async_db.get(APIKey, issued.key_id)
     assert record is not None
-    assert record.expires_at is not None
-    assert record.expires_at > datetime.now(UTC)
-    assert record.expires_at <= datetime.now(UTC) + timedelta(days=90)
-
-    # Replacing the key restarts the lifetime rather than restoring an unexpiring one.
-    record.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    created_at = datetime.now(UTC) - timedelta(days=80)
+    expires_at = datetime.now(UTC) + timedelta(days=7)
+    record.created_at, record.expires_at = created_at, expires_at
     await async_db.commit()
-    reissued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
 
-    assert reissued.key_id == issued.key_id
+    rotated = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+
+    assert rotated.key_id == issued.key_id
     await async_db.refresh(record)
-    assert record.expires_at is not None
-    assert record.expires_at > datetime.now(UTC)
-    assert key_refusal(record, datetime.now(UTC)) is None
+    assert record.key_hash == hash_key(rotated.key)
+    assert (record.created_at, record.expires_at) == (created_at, expires_at)
 
 
 # ----------------------------------------------------------------------

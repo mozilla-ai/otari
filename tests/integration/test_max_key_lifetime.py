@@ -18,11 +18,17 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from gateway.api.deps import get_api_key_service
 from gateway.core.config import API_ROOT, KEY_LIFETIME_CAPPED_HEADER, GatewayConfig
+from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.api_keys_exceptions import KeyLifetimeCapPassedError
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace
+from gateway.repositories.tenancy import OrganizationRepository, WorkspaceRepository
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 
 from .conftest import build_test_client
@@ -395,3 +401,40 @@ def test_the_cap_appears_on_the_settings_view(capped_client: TestClient, master_
     cap_entries = [entry for entry in entries if entry["key"] == "max_api_key_lifetime_days"]
     assert len(cap_entries) == 1
     assert cap_entries[0]["value"] == _CAP_DAYS
+
+
+# =============================================================================
+# The member surface decides on the row it holds locked
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_member_update_is_capped_against_the_expiry_the_locked_row_holds(async_db: AsyncSession) -> None:
+    """An operator's shortening committed after the member's form loaded is what the cap is measured against."""
+    organization = await OrganizationRepository(async_db).create_organization(
+        name="Locked", slug="locked", created_by_user_id=None
+    )
+    workspace = await WorkspaceRepository(async_db).create_workspace(
+        name="Default", organization_id=organization.id, created_by_user_id=None
+    )
+    created_at = datetime.now(UTC) - timedelta(days=200)
+    far = datetime.now(UTC) + timedelta(days=1000)
+    key = APIKey(
+        id="sk-locked", key_hash="hash-locked", workspace_id=workspace.id, created_at=created_at, expires_at=far
+    )
+    async_db.add(key)
+    await async_db.commit()
+    # The operator shortens it to next week; the member's copy still holds the far expiry.
+    await async_db.execute(
+        update(APIKey)
+        .where(APIKey.id == key.id)
+        .values(expires_at=datetime.now(UTC) + timedelta(days=7))
+        .execution_options(synchronize_session=False)
+    )
+    await async_db.commit()
+    assert key.expires_at == far
+
+    service = get_api_key_service(UnitOfWork(async_db))
+    config = GatewayConfig(max_api_key_lifetime_days=_CAP_DAYS)
+    with pytest.raises(KeyLifetimeCapPassedError):
+        await service.update_owned(config, key, {"expires_at": far, "key_name": "renamed"}, owner_id="nobody")

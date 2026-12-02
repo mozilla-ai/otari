@@ -561,13 +561,6 @@ async def update_own_key(
     changes = request.model_dump(
         include=fields - {"is_active", "metadata", "is_service_key", "scopes"} - END_USER_SETTINGS
     )
-    if "expires_at" in changes:
-        expires_at, capped_to = ApiKeyService.cap_expiry_update(
-            config, key, changes["expires_at"], now=datetime.now(UTC)
-        )
-        changes["expires_at"] = expires_at
-        if capped_to is not None:
-            response.headers[KEY_LIFETIME_CAPPED_HEADER] = utc_iso(capped_to)
     if request.is_active is not None:
         changes["is_active"] = request.is_active
     if request.scopes is not None:
@@ -588,7 +581,7 @@ async def update_own_key(
     )
 
     try:
-        await api_keys.update_owned(
+        capped_to = await api_keys.update_owned(
             config,
             key,
             changes,
@@ -601,6 +594,8 @@ async def update_own_key(
     except DATABASE_ERRORS as exc:
         raise database_error("update own key", exc) from None
 
+    if capped_to is not None:
+        response.headers[KEY_LIFETIME_CAPPED_HEADER] = utc_iso(capped_to)
     return KeyInfo.from_model(key)
 
 

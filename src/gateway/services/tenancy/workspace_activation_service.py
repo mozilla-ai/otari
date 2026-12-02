@@ -721,9 +721,8 @@ class WorkspaceActivationService:
         as it stands, except that one an earlier guide switched back on despite its
         ``disabled_reason`` is switched off again.
 
-        The deployment's ``max_api_key_lifetime_days`` binds this key as it binds a key
-        made on the Keys page: a new key expires at the cap, and a rotated one, which
-        hands out a new secret, starts a new lifetime from this moment.
+        A new key expires at the deployment's ``max_api_key_lifetime_days`` cap. A
+        rotation changes only the secret, so the key keeps its creation and expiry.
         """
         # Null after someone deleted it from the Keys page, which is a legitimate thing to do:
         # ``api_key_id`` is ``SET NULL``, so the next press mints a fresh row.
@@ -738,18 +737,14 @@ class WorkspaceActivationService:
                 or key_refusal(record, datetime.now(UTC)) is not None
             ):
                 record = None
-        now = datetime.now(UTC)
         if record is not None:
             record.key_hash = hash_key(plaintext)
             record.key_prefix = self.key_format.fingerprint(plaintext)
             record.key_suffix = key_suffix(plaintext)
             # Issued before the guide recorded it, or not: the caller made it.
             record.self_service = True
-            # The cap counts from ``created_at``, so the new secret's lifetime starts there.
-            if self.config.max_api_key_lifetime_days is not None:
-                record.created_at = now
-                record.expires_at, _ceiling = ApiKeyService.cap_key_expiry(self.config, None, created_at=now, now=now)
             return record, False
+        now = datetime.now(UTC)
         expires_at, _ceiling = ApiKeyService.cap_key_expiry(self.config, None, created_at=now, now=now)
         record = APIKey(
             id=str(uuid.uuid4()),

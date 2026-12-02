@@ -1329,6 +1329,54 @@ describe("KeysPage", () => {
         ).toBeVisible()
       })
 
+      it("drops the note once its key is deleted", async () => {
+        mockApi({
+          keys: [
+            ownedKey({
+              id: "key-1",
+              key_name: "ci-bot",
+              is_active: false,
+              expires_at: inDays(30),
+            }),
+          ],
+          expiryCap: inDays(60),
+        })
+        const user = userEvent.setup()
+        await renderPage({ url: "/?state=all" })
+
+        const dialog = await editKey(user)
+        fireEvent.change(within(dialog).getByLabelText("Expires"), {
+          target: { value: inDays(365).slice(0, 10) },
+        })
+        await user.click(within(dialog).getByRole("button", { name: "Save" }))
+        expect(
+          await screen.findByText(
+            /This deployment limits how long a key may live/,
+          ),
+        ).toBeVisible()
+
+        // The note names the key too, so the row is the match inside one.
+        const row = screen
+          .getAllByText("ci-bot")
+          .map((match) => match.closest("tr"))
+          .find((tr) => tr !== null) as HTMLElement
+        await choose(user, row, "Delete")
+        await user.click(
+          within(await screen.findByRole("alertdialog")).getByRole("button", {
+            name: "Delete permanently",
+          }),
+        )
+
+        await waitFor(() =>
+          expect(
+            screen.queryByText(
+              /This deployment limits how long a key may live/,
+            ),
+          ).toBeNull(),
+        )
+        expect(screen.queryAllByText("ci-bot")).toHaveLength(0)
+      })
+
       it("says nothing of it when a save keeps the key's expiry", async () => {
         capped()
         const user = userEvent.setup()

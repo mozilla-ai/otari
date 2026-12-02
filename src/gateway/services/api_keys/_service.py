@@ -42,7 +42,7 @@ from gateway.types.key_scope import KeyScope, KeyScopeSet
 
 
 def _as_utc(moment: datetime) -> datetime:
-    """``moment`` as an aware instant: an offset-less timestamp is read as UTC, as the admission check reads one."""
+    """``moment`` as an aware instant, an offset-less one read as UTC, the zone expiries are written in."""
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
@@ -97,10 +97,10 @@ class ApiKeyService:
 
         ``max_api_key_lifetime_days`` bounds a minted API key's lifetime: the ceiling is
         ``created_at`` plus that many days. An ask past the ceiling is clamped to it, an
-        ask naming no expiry gets the ceiling (an unbounded key would outlive every cap),
-        and an ask within it is stored as the instant it names, at UTC, with no ceiling
-        reported back. Unset, the default, nothing moves. The cap governs writes: lowering
-        it leaves already-issued keys on the expiry they were given.
+        ask naming no expiry gets the ceiling, and an ask within it is stored as the
+        instant it names, at UTC, with no ceiling reported back. Unset, the default,
+        nothing moves. The cap governs writes: lowering it leaves already-issued keys on
+        the expiry they were given.
 
         The second element is the ceiling that was applied, or None: the caller echoes
         it in the ``Otari-Key-Lifetime-Capped`` response header.
@@ -135,8 +135,8 @@ class ApiKeyService:
         the stored one, or none on a key that has one. It is capped as
         :meth:`cap_key_expiry` caps it, from the key's creation. An update that keeps or
         shortens the key's life is stored as asked, so a client that sends a key's stored
-        expiry back with an edit to another field, as the dashboard's edit form does,
-        changes nothing, even on a key older than the cap.
+        expiry back with an edit to another field changes nothing, even on a key older
+        than the cap.
 
         Raises:
             KeyLifetimeCapPassedError: as :meth:`cap_key_expiry` does.
@@ -343,25 +343,37 @@ class ApiKeyService:
         owner_id: str,
         organization_id: uuid.UUID | None = None,
         key_slugs: Collection[str] = (),
-    ) -> None:
+    ) -> datetime | None:
         """Apply the owner's ``changes`` (column to new value; a column left out keeps its value) to their ``key``.
 
         Re-reads the key under its row lock first, so a switch-off or a narrowing an
         operator committed after the caller loaded it is decided on and kept rather
-        than written over. A changed access list must fit the owner's own, and new
-        ``scopes`` may keep an operator-only scope only if the key still holds it.
+        than written over. A changed access list must fit the owner's own, new
+        ``scopes`` may keep an operator-only scope only if the key still holds it, and a
+        changed expiry is capped by :meth:`cap_expiry_update` against the expiry the
+        locked row holds.
+
+        Returns the expiry the deployment's lifetime cap stored in place of the one
+        asked, or None.
 
         Raises:
             KeyEnableRefusedError: the changes enable a key disabled for a reason the owner cannot clear.
+            KeyLifetimeCapPassedError: the changed expiry would let a key older than the cap live longer.
             ValueError: a changed access list names something unknown, or grants more than the owner's, or
                 ``scopes`` adds an operator-only scope.
         """
+        capped_to = None
         async with self._uow:
             await self._keys.reload_locked(key)
             if changes.get("is_active") is True and key.disabled_reason is not None:
                 raise KeyEnableRefusedError(key.disabled_reason)
             if "scopes" in changes:
                 changes["scopes"].member_grantable(key.scopes)
+            if "expires_at" in changes:
+                expires_at, capped_to = self.cap_expiry_update(
+                    config, key, changes["expires_at"], now=datetime.now(UTC)
+                )
+                changes = {**changes, "expires_at": expires_at}
             stored = AccessLists(key.allowed_models, key.allowed_tools)
             access = await self.check_access_lists(
                 config,
@@ -376,6 +388,7 @@ class ApiKeyService:
                 setattr(key, column, value)
             key.allowed_models = access.models
             key.allowed_tools = access.tools
+        return capped_to
 
     async def check_access_lists(
         self,
