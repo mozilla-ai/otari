@@ -107,9 +107,9 @@ class ApiKeyService:
 
         Raises:
             KeyLifetimeCapPassedError: the write would become the ceiling and the ceiling
-                is already past at ``now``, so storing it would end the key rather than
-                renew it. An ask already within the ceiling is the caller's own expiry,
-                stands as it arrived, and cannot raise this.
+                is already past at ``now``, so storing it would end the key on what the
+                caller sent as a renewal. An ask already within the ceiling is the
+                caller's own expiry, stands as it arrived, and cannot raise this.
         """
         days = config.max_api_key_lifetime_days
         if days is None:

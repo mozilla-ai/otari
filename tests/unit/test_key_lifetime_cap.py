@@ -84,7 +84,7 @@ def test_a_naive_created_at_is_read_as_utc() -> None:
 
 
 def test_a_cap_already_outlived_refuses_a_write_that_becomes_the_cap() -> None:
-    """A cap the key has outlived refuses the write rather than storing an expiry that ends the key."""
+    """A cap the key has outlived refuses a write that would store that past cap as the expiry."""
     now = datetime.now(UTC)
     created = now - timedelta(days=100)
     with pytest.raises(KeyLifetimeCapPassedError):
