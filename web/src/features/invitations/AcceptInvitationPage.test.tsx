@@ -340,7 +340,7 @@ describe("AcceptInvitationPage", () => {
     expect(accepted).toEqual([])
   })
 
-  it("requires the terms where the deployment publishes them", async () => {
+  it("accepts the published terms with the press, under the notice", async () => {
     const accepted = mockApi({ nextStep: "set_password" })
     const user = userEvent.setup()
     renderPage("/accept-invitation?token=abc123", {
@@ -349,13 +349,13 @@ describe("AcceptInvitationPage", () => {
 
     await user.type(await screen.findByLabelText("Password"), "correct-horse")
     await user.type(screen.getByLabelText("Confirm password"), "correct-horse")
-    const submit = screen.getByRole("button", {
-      name: "Accept and set password",
-    })
-    expect(submit).toBeDisabled()
-
-    await user.click(screen.getByLabelText("I accept the Terms of Service"))
-    await user.click(submit)
+    expect(screen.queryByRole("checkbox")).toBeNull()
+    expect(
+      screen.getByText(/By accepting, you agree to the/),
+    ).toBeInTheDocument()
+    await user.click(
+      screen.getByRole("button", { name: "Accept and set password" }),
+    )
 
     await screen.findByText(/Your password is set/)
     expect(accepted).toEqual([
@@ -408,22 +408,16 @@ describe("AcceptInvitationPage", () => {
       })
     })
 
-    it("holds the provider way in until the terms are accepted", async () => {
+    it("sends the acceptance with the provider way in", async () => {
       const accepted = mockApi({ nextStep: "set_password" })
       const user = userEvent.setup()
       renderPage("/accept-invitation?token=abc123", terms)
 
-      const instead = await screen.findByRole("button", {
-        name: "Accept and sign in with a provider instead",
-      })
-      expect(instead).toBeDisabled()
-      await user.click(instead)
-      expect(accepted).toEqual([])
-
       await user.click(
-        screen.getByRole("checkbox", { name: "I accept the Terms of Service" }),
+        await screen.findByRole("button", {
+          name: "Accept and sign in with a provider instead",
+        }),
       )
-      await user.click(instead)
 
       await screen.findByRole("button", { name: "Sign in with Google" })
       expect(accepted).toEqual([{ token: "abc123", terms_accepted: true }])
@@ -453,12 +447,7 @@ describe("AcceptInvitationPage", () => {
       renderPage("/accept-invitation?token=abc123", terms)
 
       await user.click(
-        await screen.findByRole("checkbox", {
-          name: "I accept the Terms of Service",
-        }),
-      )
-      await user.click(
-        screen.getByRole("button", {
+        await screen.findByRole("button", {
           name: "Accept and sign in with a provider instead",
         }),
       )
