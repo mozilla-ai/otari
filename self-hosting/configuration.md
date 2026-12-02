@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/3c8149a6e659f1bdf30e62f0542abe627bc25289/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/6346176ed16b3bf058edfca4da5e27f80315efaa/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -118,6 +118,11 @@ the corresponding startup value after the database is available.
 | `streaming_first_chunk_hold_ms` | How long the gateway holds a streaming response's status line for the provider's first chunk, so a provider failure before any output gets its own HTTP status, and falls over in a routing policy, rather than ending a `200` in an error event. A slower provider still streams. Defaults to 15000; `0` commits the response as soon as the stream opens. See [Error codes](https://docs.otari.ai/reference#error-codes). |
 | `idempotency_retention_sec` | How long a completion sent with an `Idempotency-Key` is kept for a retry to replay. Defaults to a day; `0` ignores the header. Needs `OTARI_SECRET_KEY`, which encrypts the stored response. See [Retrying safely](https://docs.otari.ai/reference#retrying-safely). |
 | `provider_request_timeout_seconds` | How long a non-streaming provider call may take, in seconds. Defaults to 600. Connecting stays capped at 5 seconds for providers whose SDK separates the two (Anthropic, OpenAI and OpenAI-compatible, Groq, Cerebras, Together); Bedrock, Gemini, Vertex AI, Mistral and Cohere apply the value as a whole. Without it, Anthropic's SDK refuses a non-streaming request with a large `max_tokens`. Providers with no per-request timeout, and a provider whose `client_args` sets its own `timeout`, keep their client's timeout. |
+| `tinfoil_max_output_tokens` | The most a request through the [Tinfoil relay](https://docs.otari.ai/guides/build/private-inference-with-tinfoil) may generate, which the enclave enforces and Otari holds budget for. Defaults to 16384. A client may ask for less with `X-Tinfoil-Max-Output-Tokens`. |
+| `tinfoil_max_request_bytes` | The largest encrypted request body the Tinfoil relay accepts, in bytes. Defaults to 8 MiB. Otari holds a token of budget per byte, so this also bounds one request's hold. |
+| `tinfoil_connect_timeout_seconds` | How long the Tinfoil relay waits to connect to an enclave. Defaults to 10. |
+| `tinfoil_read_timeout_seconds` | How long the Tinfoil relay waits for an enclave's next bytes before treating its answer as cut off. Defaults to 600; a model that thinks before answering sends nothing for a while. |
+| `tinfoil_usage_grace_seconds` | How long the Tinfoil relay keeps reading an answer its client stopped reading, so a usage report about to arrive settles the request on what it used rather than its whole hold. Defaults to 2. |
 | `enable_metrics` | Serve Prometheus metrics at `/metrics`. Needs the `metrics` extra (`pip install gateway[metrics]`), which the Docker image installs; setting this without it refuses to start. |
 | `trace_content_enabled` | Keep what an agent session's spans were about: prompts, commands, file paths, tool call arguments. Defaults to `false`. See [Keeping what a span was about](https://docs.otari.ai/guides/observe/sessions#keep-what-a-session-was-about). |
 | `trace_content_tool_output` | Also keep what each tool returned, on a request routed through Otari that keeps content. A workspace can still turn it off for itself. Defaults to `false`. |
@@ -905,7 +910,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/3c8149a6e659f1bdf30e62f0542abe627bc25289/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/6346176ed16b3bf058edfca4da5e27f80315efaa/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -2013,7 +2018,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/3c8149a6e659f1bdf30e62f0542abe627bc25289/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/6346176ed16b3bf058edfca4da5e27f80315efaa/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team

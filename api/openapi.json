@@ -9183,6 +9183,80 @@
         "title": "EmbeddingUsage",
         "type": "object"
       },
+      "EnclaveAttestationRecord": {
+        "description": "The attestation of the Tinfoil enclave a private request was relayed to, as its row recorded it.\n\nOtari verified it with Tinfoil's SDK, and checked that the TLS key the\nenclave presented is the one it names, before sending the request.",
+        "properties": {
+          "config_repo": {
+            "description": "The repository whose code the measurement was checked against.",
+            "title": "Config Repo",
+            "type": "string"
+          },
+          "host": {
+            "description": "The enclave's host.",
+            "title": "Host",
+            "type": "string"
+          },
+          "hpke_public_key": {
+            "description": "The key the enclave holds for clients to encrypt requests to.",
+            "title": "Hpke Public Key",
+            "type": "string"
+          },
+          "measurement": {
+            "description": "The enclave's measurement, which matched the code's.",
+            "title": "Measurement",
+            "type": "string"
+          },
+          "measurement_type": {
+            "description": "Tinfoil's predicate type for the hardware report, naming the platform (AMD SEV-SNP or Intel TDX).",
+            "title": "Measurement Type",
+            "type": "string"
+          },
+          "release_digest": {
+            "description": "The digest of the release Sigstore attests the code repository built, searchable on Sigstore.",
+            "title": "Release Digest",
+            "type": "string"
+          },
+          "release_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Tag"
+          },
+          "tls_public_key": {
+            "description": "SHA-256 of the enclave's TLS public key, which the attestation binds and the connection presented.",
+            "title": "Tls Public Key",
+            "type": "string"
+          },
+          "verified_at": {
+            "description": "When Otari verified the attestation (ISO 8601, UTC).",
+            "title": "Verified At",
+            "type": "string"
+          },
+          "verifier": {
+            "description": "The software that verified it, and its version.",
+            "title": "Verifier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "tls_public_key",
+          "hpke_public_key",
+          "measurement_type",
+          "measurement",
+          "release_digest",
+          "config_repo",
+          "verified_at",
+          "verifier"
+        ],
+        "title": "EnclaveAttestationRecord",
+        "type": "object"
+      },
       "EndUserBudgetPublic": {
         "description": "A budget a service key may put its end users on, and how many of them are on it.",
         "properties": {
@@ -21450,6 +21524,17 @@
             "title": "Name",
             "type": "string"
           },
+          "private_inference_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Private Inference Enabled"
+          },
           "slug": {
             "maxLength": 255,
             "title": "Slug",
@@ -23551,6 +23636,27 @@
           "min_input_tokens"
         ],
         "title": "PricingTier",
+        "type": "object"
+      },
+      "PrivateInferenceUpdateRequest": {
+        "description": "Whether the organization's members may use private inference.\n\n``null`` returns to the default, which allows it unless the organization\nmandates guardrails: those cannot run on a request Otari cannot read.",
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "PrivateInferenceUpdateRequest",
         "type": "object"
       },
       "ProviderCapabilitiesSchema": {
@@ -31295,6 +31401,16 @@
             "default": false,
             "title": "Deployment Paid",
             "type": "boolean"
+          },
+          "enclave_attestation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnclaveAttestationRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "endpoint": {
             "title": "Endpoint",
@@ -51890,6 +52006,56 @@
         ]
       }
     },
+    "/api/v1/organizations/me/private-inference": {
+      "put": {
+        "description": "Choose whether the caller's organization lets its members use private inference.\n\nOwners and admins only. Private inference relays requests Otari cannot read,\nso the organization's mandated guardrails cannot run on them: it is allowed\nby default unless the organization mandates guardrails, and ``enabled``\noverrides that either way. ``null`` returns to the default.",
+        "operationId": "organizations-set_private_inference",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivateInferenceUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationMembershipContextPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Private Inference",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
     "/api/v1/organizations/me/provider-keys": {
       "get": {
         "description": "List the caller's organization's provider keys. Organization owners and admins only.",
@@ -61747,6 +61913,112 @@
         "summary": "Create Systemone Decision",
         "tags": [
           "decisions"
+        ],
+        "x-otari-key-scopes": [
+          "inference:run"
+        ]
+      }
+    },
+    "/api/v1/tinfoil/attestation": {
+      "get": {
+        "description": "Relay Tinfoil's attestation bundle to a client, which verifies it against AMD's root and Sigstore.\n\nUnauthenticated, as Tinfoil's SDKs fetch it without a credential, and it is\npublic: the only upstream it reaches is Tinfoil's bundle service.",
+        "operationId": "tinfoil-tinfoil_attestation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Tinfoil Attestation",
+        "tags": [
+          "tinfoil"
+        ]
+      },
+      "post": {
+        "description": "Relay the attestation bundle of the enclave or repository a client names, as the GET does for the default.",
+        "operationId": "tinfoil-tinfoil_enclave_attestation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Tinfoil Enclave Attestation",
+        "tags": [
+          "tinfoil"
+        ]
+      }
+    },
+    "/api/v1/tinfoil/{path}": {
+      "post": {
+        "description": "Relay one encrypted request to a Tinfoil enclave and stream its encrypted answer back.",
+        "operationId": "tinfoil-tinfoil_relay",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "title": "Path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Tinfoil Relay",
+        "tags": [
+          "tinfoil"
         ],
         "x-otari-key-scopes": [
           "inference:run"
