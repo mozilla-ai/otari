@@ -29,6 +29,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated
 
@@ -59,8 +60,10 @@ from gateway.api.routes._pipeline import (
     HOSTED_CREDENTIAL_UNUSABLE_DETAIL,
     _discard_failed_funding_check,
     _elapsed_ms,
+    _session_trace_id,
     log_gateway_rejection,
 )
+from gateway.api.trace_capture import begin_request_trace
 from gateway.core.config import REQUEST_ID_HEADER, GatewayConfig
 from gateway.core.database import release_session
 from gateway.core.error_codes import (
@@ -118,6 +121,7 @@ from gateway.services.providers import (
     ensure_provider_country,
     serve_on_hosted_provider,
 )
+from gateway.services.traces import RequestClient, RequestTrace, is_subagent, resolve_session
 from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
 from gateway.types.key_scope import KeyScope
 
@@ -250,6 +254,9 @@ async def tinfoil_relay(
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
     user_id = resolve_passthrough_user_id(auth_result, None, reject_mismatch=config.reject_user_mismatch)
+    # The session a client names travels in plaintext headers, beside the model, so a sealed
+    # request groups with the rest of its session as any other request does.
+    session = resolve_session(raw_request.headers, session_label=None, tags=None)
     rate_limit_info = await check_rate_limit(raw_request, user_id)
     country_gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
 
@@ -271,6 +278,7 @@ async def tinfoil_relay(
             status_code=status_code,
             started_at=started_at,
             request_id=request_id,
+            source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
         )
         return HTTPException(status_code=status_code, detail=detail, headers=headers)
 
@@ -498,6 +506,7 @@ async def tinfoil_relay(
             counts_toward_budget=not budget_exempt,
             request_group_id=request_id,
             deployment_paid=deployment_paid,
+            source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
             **outcome,
         )
 
@@ -547,6 +556,26 @@ async def tinfoil_relay(
         user_id=user_id,
         api_key_id=api_key_id,
     )
+    if config.trace_capture_enabled:
+        # Its spans come from the usage rows, and it never holds content: the relay has none to give it.
+        sender = RequestClient.of(raw_request.headers)
+        begin_request_trace(
+            raw_request,
+            RequestTrace(
+                session=session,
+                harness=sender.harness,
+                client_language=sender.language,
+                client_version=sender.version,
+                subagent=is_subagent(raw_request.headers),
+                request_id=request_id,
+                workspace_id=workspace_id,
+                user_id=user_id,
+                api_key_id=api_key_id,
+                endpoint=endpoint,
+                started_at=datetime.now(UTC) - timedelta(seconds=time.monotonic() - started_at),
+                max_spans=config.trace_max_spans_per_request,
+            ),
+        )
 
     forwarded = [
         (name, raw_request.headers[name]) for name in _FORWARDED_REQUEST_HEADERS if name in raw_request.headers

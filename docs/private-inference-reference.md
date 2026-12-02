@@ -29,6 +29,7 @@ for 10 seconds.
 | `X-Tinfoil-Model` | Yes | The model, which Otari prices and allow-lists. The enclave refuses a request whose body names another model. |
 | `X-Tinfoil-Enclave-Url` | Yes | The enclave the client verified: `https://inference.tinfoil.sh` or `https://router-<n>.tinfoil.sh`. The client's SDK sets it, and Otari does not send it on. |
 | `X-Tinfoil-Max-Output-Tokens` | No | The output limit, a positive integer. Otari sends the lower of this and `tinfoil_max_output_tokens` (16,384 by default), or that setting when it is absent. |
+| `Otari-Conversation-Id` | No | The session the request belongs to, as on Otari's other endpoints. Otari writes it on the request's usage row, so **Activity** can show a session's requests together. Where `trace_capture_enabled` is on, the session also appears in **Sessions**, and its trace records each request's timing, tokens and cost, never its content. |
 
 The enclave enforces `X-Tinfoil-Max-Output-Tokens` in place of the `max_tokens`
 inside the body, so a lower limit set only in the body does not apply. Otari also
