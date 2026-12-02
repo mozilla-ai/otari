@@ -26662,7 +26662,7 @@
                 "type": "null"
               }
             ],
-            "description": "Maximum number of results to return; 10 when unset. Lowered to the workspace's ceiling when it sets one, and to the provider's own maximum.",
+            "description": "Maximum number of results to return; when unset, the max_results of the tool or of the organization key serving the call, else an Exa tool's numResults, else 10. Lowered to that max_results and to the workspace's ceiling when either is set, and to the provider's own maximum.",
             "title": "Max Results"
           },
           "max_tokens_per_page": {
@@ -35816,7 +35816,7 @@
                 "type": "null"
               }
             ],
-            "description": "Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the provider's own maximum is the only limit.",
+            "description": "Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the max_results of the tool or the organization key is the limit, or else the provider's own maximum.",
             "title": "Max Results"
           },
           "provider_options": {

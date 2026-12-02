@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/aaaa2a24f7019bede54d252ec6cfcb63790ea923/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/0210637941d7be4d45f9d6cb43537716e9984f2b/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -905,7 +905,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/aaaa2a24f7019bede54d252ec6cfcb63790ea923/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/0210637941d7be4d45f9d6cb43537716e9984f2b/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -1565,15 +1565,18 @@ Rules for instances:
   (`None` and `BUILTIN_FETCH` are reserved too), and is unique across both maps.
 - `options` are checked against the provider's options. A search instance may also
   set `max_results` and `time_range`, and a fetch instance `max_chars`, which every
-  provider of that tool takes. In the loop, a search instance's `max_results` can
-  only lower the request's count, and on a direct call it is the count when the
-  request names none. A fetch instance's `max_chars` cuts what each fetch tool call
-  returns, and what an enrichment fetch asks for when it is below the 1,500
-  characters a search result shows.
+  provider of that tool takes. A search instance's `max_results` is the most
+  results a search on it returns, on a direct call and in the loop: a request or
+  a workspace's `provider_options` can lower the count, never raise it. It is
+  also the count of a direct call that names none. A fetch instance's
+  `max_chars` cuts what each fetch tool call returns, and what an enrichment
+  fetch asks for when it is below the 1,500 characters a search result shows.
 - A `search_tools` entry that breaks the name rules, or whose `options` carry a key
   the provider does not know or a value it refuses, still loads, with a warning
   that names the entry and the problem. Fix it: a later release refuses it, and
   once the instances serve requests, the options named are left out of every call.
+  A search instance whose own `max_results` has such a value does not run, since
+  that count is its ceiling (see [Search providers](https://docs.otari.ai/reference/gateway/tools#search-providers)).
   A `fetch_tools` entry that breaks the name rules, or reuses a configured search
   instance's name, stops startup; a stored one is left out, with an error.
 
@@ -2010,7 +2013,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/aaaa2a24f7019bede54d252ec6cfcb63790ea923/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/0210637941d7be4d45f9d6cb43537716e9984f2b/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team
