@@ -42,8 +42,9 @@ pi
 
 An otari.ai workspace needs no `OTARI_BASE_URL`: pick its region at login and the
 extension keeps it with the key ([Base URL](https://docs.otari.ai/reference#base-url)). For CI
-and containers, set `OTARI_API_KEY`, and `OTARI_BASE_URL` too when the workspace
-is not in the United States.
+and containers, set `OTARI_API_KEY`, and `OTARI_BASE_URL` too unless the
+deployment is otari.ai in the United States: the EU region's URL, or the one
+your gateway serves.
 
 ## What else it does
 
