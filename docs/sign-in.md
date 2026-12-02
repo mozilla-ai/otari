@@ -389,7 +389,8 @@ send it a password link.
 Adding an entry ends the dashboard sessions of every matching account; the
 response says how many. Their API keys stop working too, refused with 401 for
 as long as the entry stands. The accounts and their keys are kept, so removing
-the entry lets them sign in again and their keys work again. Keys owned by a
+the entry lets them sign in again and their keys work again, unless another
+entry, such as their domain, still matches them. Keys owned by a
 user the API created, rather than by a signed-in account, are not matched.
 
 An operator cannot block their own address or the bootstrap operator's, just as
