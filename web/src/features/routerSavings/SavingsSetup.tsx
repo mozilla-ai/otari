@@ -9,10 +9,11 @@ import { docsSourceHref } from "@/shared/helpers/docs"
 const WHAT_IT_IS =
   "The subagent router picks a cheaper model for each new subagent your coding agent starts, and this page adds up what that saved."
 
-const CLAUDE_CODE_INSTALL = [
+// One block each: Claude Code takes a multi-line paste as a single message.
+const CLAUDE_CODE_STEPS = [
   "/plugin marketplace add mozilla-ai/otari",
   "/plugin install otari-router@otari",
-].join("\n")
+]
 
 /**
  * No router is switched on, so nothing answers a recommendation. The operator
@@ -20,20 +21,21 @@ const CLAUDE_CODE_INSTALL = [
  */
 export function NoRouterSetup() {
   const navigate = useNavigate()
-  const { isOperator } = useDeploymentOperator()
+  const { isOperator, isSettled } = useDeploymentOperator()
+  // Who can act is said once it is known, so the copy does not flip under them.
+  const next = !isSettled
+    ? ""
+    : isOperator
+      ? " Set one up to start."
+      : " A deployment operator sets one up."
+  const canSetUp = isSettled && isOperator
   return (
     <EmptyState
       title="No subagent router yet"
-      description={
-        isOperator
-          ? `${WHAT_IT_IS} Set one up to start.`
-          : `${WHAT_IT_IS} A deployment operator sets one up.`
-      }
-      actionLabel={isOperator ? "Set up a subagent router" : undefined}
+      description={`${WHAT_IT_IS}${next}`}
+      actionLabel={canSetUp ? "Set up a subagent router" : undefined}
       onAction={
-        isOperator
-          ? () => void navigate({ to: "/admin/recommender" })
-          : undefined
+        canSetUp ? () => void navigate({ to: "/admin/recommender" }) : undefined
       }
     >
       <p className="max-w-prose text-caption">
@@ -57,10 +59,13 @@ export function InstallPluginSetup({ window }: { window: string }) {
       description={`${WHAT_IT_IS} Install the plugin and each subagent it starts shows up here.`}
     >
       <div className="flex max-w-prose flex-col gap-3">
-        <p className="text-sm">In a Claude Code session, run:</p>
-        <CodeBlock label="Claude Code" value={CLAUDE_CODE_INSTALL} />
+        <p className="text-sm">In a Claude Code session, run each in turn:</p>
+        {CLAUDE_CODE_STEPS.map((step) => (
+          <CodeBlock key={step} label="Claude Code" value={step} />
+        ))}
         <p className="text-caption">
-          It asks for this gateway's URL and an API key.{" "}
+          It asks for this gateway's URL and an API key with Coding agent
+          access.{" "}
           <DocsLink
             href={docsSourceHref(
               "claude-code.md",
