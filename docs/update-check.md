@@ -35,8 +35,9 @@ budgets, providers, models or traffic. It is a `POST` rather than a `GET` so the
 install id is not part of the URL, and so not in URL access logs on the way. A
 proxy that logs request bodies would still see it.
 
-The check goes through the proxy `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`
-names, unless `NO_PROXY` lists the host, as **Connect otari.ai** does
+The check goes through the proxy `HTTPS_PROXY` or `ALL_PROXY` names
+(`HTTP_PROXY` for an `http` address), unless `NO_PROXY` lists the host, as
+**Connect otari.ai** does
 ([Connecting otari.ai](hosted-providers.md#connecting-otariai)).
 
 otari.ai keeps, for each install id, the days it checked and the version it ran

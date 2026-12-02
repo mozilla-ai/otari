@@ -44,12 +44,29 @@ def proxy() -> Iterator[tuple[str, list[str]]]:
                     if not chunk:
                         break
                     data += chunk
-                seen.append(data.split(b"\r\n", 1)[0].decode())
+                head, _, body = data.partition(b"\r\n\r\n")
+                # Read the whole body first: closing on unread bytes resets the connection before the 502 is read.
+                length = next(
+                    (
+                        int(line.split(b":", 1)[1])
+                        for line in head.split(b"\r\n")
+                        if line.lower().startswith(b"content-length:")
+                    ),
+                    0,
+                )
+                while len(body) < length and (chunk := connection.recv(4096)):
+                    body += chunk
+                seen.append(head.split(b"\r\n", 1)[0].decode())
                 connection.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.getsockname()[1]}", seen
+    # On Linux, close() alone does not wake the accept() blocked in the thread.
+    try:
+        server.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
     server.close()
     thread.join(timeout=5)
 
@@ -93,6 +110,25 @@ def proxy() -> Iterator[tuple[str, list[str]]]:
             "http://p:3128",
             id="no-proxy-suffix-is-not-a-domain",
         ),
+        pytest.param(
+            {"HTTPS_PROXY": "http://p:3128", "NO_PROXY": "10.0.0.0/8"}, "https://10.1.2.3/x", None, id="no-proxy-cidr"
+        ),
+        pytest.param(
+            {"HTTPS_PROXY": "http://p:3128", "NO_PROXY": "10.0.0.0/8"},
+            "https://192.168.1.1/x",
+            "http://p:3128",
+            id="no-proxy-cidr-other-network",
+        ),
+        pytest.param(
+            {"HTTP_PROXY": "http://p:3128", "NO_PROXY": "[::1]:8000"}, "http://[::1]:8000/x", None, id="no-proxy-ipv6"
+        ),
+        pytest.param(
+            {"HTTPS_PROXY": "proxy.corp:3128"}, "https://api.otari.ai/x", "http://proxy.corp:3128", id="no-scheme"
+        ),
+        pytest.param(
+            {"HTTPS_PROXY": "10.0.0.1:3128"}, "https://api.otari.ai/x", "http://10.0.0.1:3128", id="no-scheme-ip"
+        ),
+        pytest.param({"HTTPS_PROXY": "http://p:abc"}, "https://api.otari.ai/x", None, id="malformed"),
         pytest.param({"HTTPS_PROXY": "socks5://p:1080"}, "https://api.otari.ai/x", None, id="socks-ignored"),
     ],
 )
@@ -118,6 +154,34 @@ def test_a_socks_proxy_is_named_by_its_scheme_alone(
     assert [record.getMessage() for record in caplog.records] == [
         "Ignoring a socks5 proxy for an outbound request: only HTTP proxies are supported"
     ]
+
+
+def test_a_malformed_proxy_is_ignored_without_its_value(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://user:hunter2@p:abc")
+    logger.addHandler(caplog.handler)
+    try:
+        assert environment_proxy("https://api.otari.ai/x") is None
+    finally:
+        logger.removeHandler(caplog.handler)
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "Ignoring a proxy setting for an outbound request that is not a URL"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_proxy_leaves_connect_otari_ai_unreachable_not_broken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HTTP_PROXY", "http://p:abc")
+    unused = socket.create_server(("127.0.0.1", 0))
+    port = unused.getsockname()[1]
+    unused.close()
+
+    with pytest.raises(PlatformProtocolError):
+        await PlatformClient(f"http://127.0.0.1:{port}").request_code("gateway")
 
 
 @pytest.mark.asyncio
