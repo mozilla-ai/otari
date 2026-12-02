@@ -1,6 +1,7 @@
 """OpenAI-compatible models listing endpoint with auto-discovery."""
 
 import uuid
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -11,6 +12,7 @@ from gateway.api.deps import (
     HostedProviderServiceDep,
     OrganizationServiceDep,
     OrgProviderKeyServiceDep,
+    RequestSessionBillingPortDep,
     RequestSessionModelProviderPortDep,
     UnitOfWorkDep,
     get_config,
@@ -23,10 +25,13 @@ from gateway.api.key_scopes import key_scope
 from gateway.core.config import GatewayConfig
 from gateway.core.surface import Surface
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import User as TenancyUser
+from gateway.ports.billing_port import BillingPort
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.services.catalog import ModelType, apply_model_metadata, load_catalog_metadata
+from gateway.services.inference import describe_port_error
 from gateway.services.merged_catalog_service import (
     CatalogScope,
     ModelObject,
@@ -203,6 +208,7 @@ async def list_models(
     auth: Annotated[tuple[APIKey | None, bool], Depends(verify_catalog_reader)],
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
     model_provider: RequestSessionModelProviderPortDep,
+    billing: RequestSessionBillingPortDep,
     org_provider_keys: OrgProviderKeyServiceDep,
     organization_service: OrganizationServiceDep,
     provider: Annotated[
@@ -216,6 +222,15 @@ async def list_models(
             )
         ),
     ] = None,
+    free_tier: Annotated[
+        bool,
+        Query(
+            description=(
+                "Only the models free credit can pay for on at least one provider serving them. "
+                "A deployment that grants no free credit lists none."
+            )
+        ),
+    ] = False,
     workspace_id: Annotated[
         uuid.UUID | None,
         Query(description="For a signed-in caller, only the models a request billed to this workspace may call."),
@@ -251,6 +266,7 @@ async def list_models(
             organization_service,
             provider=provider,
             residency=residency,
+            free_tier_from=billing if free_tier else None,
             workspace_id=workspace_id,
         )
     )
@@ -268,6 +284,7 @@ async def _listing(
     *,
     provider: str | None = None,
     residency: str | None = None,
+    free_tier_from: BillingPort | None = None,
     workspace_id: uuid.UUID | None = None,
 ) -> list[ModelObject]:
     # Alias targets are kept so a model's row is chosen among the offerings a
@@ -289,19 +306,24 @@ async def _listing(
         required_level, _ = SovereigntyService.combine_bars(residency, org_floor)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    dynamic_reachable = {
+        name: [normalize_pricing_key(config, selector) for selector in spec.static_selectors()]
+        for name, spec in catalog.dynamic_policies.items()
+    }
+
+    def _candidates(model_id: str) -> list[str]:
+        """The ``instance:model`` selectors a request for ``model_id`` may be served on."""
+        candidates = dynamic_reachable.get(model_id)
+        if candidates is None:
+            target = catalog.aliases.get(model_id, model_id)
+            candidates = [normalize_pricing_key(config, target)]
+        return candidates
+
     if required_level > 1:
         rows = await SovereigntyService.attestations(uow, organization_id=organization_id)
         sovereignty_map = SovereigntyService.map_for(config, rows)
-        dynamic_reachable = {
-            name: [normalize_pricing_key(config, selector) for selector in spec.static_selectors()]
-            for name, spec in catalog.dynamic_policies.items()
-        }
 
         def _clears_bar(model_id: str) -> bool:
-            candidates = dynamic_reachable.get(model_id)
-            if candidates is None:
-                target = catalog.aliases.get(model_id, model_id)
-                candidates = [normalize_pricing_key(config, target)]
             return any(
                 SovereigntyService.is_enough(
                     sovereignty_map,
@@ -309,10 +331,12 @@ async def _listing(
                     parts[2] if parts[1] else None,
                     required_level,
                 )[0]
-                for candidate in candidates
+                for candidate in _candidates(model_id)
             )
 
         models = [model for model in models if _clears_bar(model.id)]
+    if free_tier_from is not None:
+        models = await _free_tier_only(models, free_tier_from, _candidates)
     await apply_organization_pricing(db, config, models, catalog.aliases, organization_id)
     slug_providers = await org_provider_keys.slug_providers(organization_id) if organization_id is not None else {}
     return models_by_identity(
@@ -323,6 +347,29 @@ async def _listing(
         alias_targets=catalog.alias_targets,
         slug_providers=slug_providers,
     )
+
+
+async def _free_tier_only(
+    models: list[ModelObject], billing: BillingPort, candidates: Callable[[str], list[str]]
+) -> list[ModelObject]:
+    """The models free credit can pay for on at least one of the offerings a request for them may reach.
+
+    A port that fails to answer is logged and covers nothing, so the filter
+    never lists a model as free that the funding gate would bill.
+    """
+    offerings: dict[str, list[tuple[str, str]]] = {}
+    for model in models:
+        split = (candidate.partition(":") for candidate in candidates(model.id))
+        offerings[model.id] = [(instance, name) for instance, sep, name in split if sep]
+    asked = frozenset(pair for pairs in offerings.values() for pair in pairs)
+    if not asked:
+        return []
+    try:
+        covered = await billing.free_tier_offerings(asked)
+    except Exception as exc:
+        logger.error("BillingPort failed to name its free-tier offerings: %s", describe_port_error(exc))
+        return []
+    return [model for model in models if any(pair in covered for pair in offerings[model.id])]
 
 
 # Served before GET /models/{model_id:path}, which FastAPI would otherwise match

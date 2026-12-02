@@ -11,6 +11,9 @@ MIN_SERVICE_TOKEN_LENGTH = 32
 DEFAULT_CONCURRENCY_LIMIT = 8
 DEFAULT_MIN_AVAILABLE_USD = Decimal("1.00")
 DEFAULT_MAX_GRANT_USD = Decimal("10000")
+DEFAULT_FREE_CREDIT_EXPIRY_DAYS = 365
+# Keeps a defaulted expiry within the one year an explicit one is allowed.
+MAX_FREE_CREDIT_EXPIRY_DAYS = 365
 
 SERVICE = "service"
 SERVICE_PREVIOUS = "service_previous"
@@ -28,13 +31,15 @@ class BillingSettings:
     concurrency_limit: int
     min_available_usd: Decimal
     max_grant_usd: Decimal
+    free_credit_default_expiry_days: int
 
     def __repr__(self) -> str:
         # Never render the tokens, wherever a settings object ends up printed.
         return (
             f"BillingSettings(service_tokens=<{len(self.service_tokens)} hidden>, "
             f"oauth_client_id={self.oauth_client_id!r}, concurrency_limit={self.concurrency_limit}, "
-            f"min_available_usd={self.min_available_usd}, max_grant_usd={self.max_grant_usd})"
+            f"min_available_usd={self.min_available_usd}, max_grant_usd={self.max_grant_usd}, "
+            f"free_credit_default_expiry_days={self.free_credit_default_expiry_days})"
         )
 
 
@@ -93,6 +98,15 @@ def load_settings(environ: Mapping[str, str] | None = None) -> BillingSettings:
     if max_grant <= 0 or max_grant > MONEY_MAX:
         raise ValueError(f"NORTHROUTER_MAX_GRANT_USD must be positive and at most {MONEY_MAX}")
 
+    expiry_error = f"NORTHROUTER_FREE_CREDIT_DEFAULT_EXPIRY_DAYS must be between 1 and {MAX_FREE_CREDIT_EXPIRY_DAYS}"
+    raw_expiry_days = env.get("NORTHROUTER_FREE_CREDIT_DEFAULT_EXPIRY_DAYS", "").strip()
+    try:
+        expiry_days = int(raw_expiry_days) if raw_expiry_days else DEFAULT_FREE_CREDIT_EXPIRY_DAYS
+    except ValueError as exc:
+        raise ValueError(expiry_error) from exc
+    if not 1 <= expiry_days <= MAX_FREE_CREDIT_EXPIRY_DAYS:
+        raise ValueError(expiry_error)
+
     client_id = env.get("NORTHROUTER_BILLING_OAUTH_CLIENT_ID", "").strip() or None
     return BillingSettings(
         service_tokens=tokens,
@@ -100,6 +114,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> BillingSettings:
         concurrency_limit=limit,
         min_available_usd=minimum,
         max_grant_usd=max_grant,
+        free_credit_default_expiry_days=expiry_days,
     )
 
 

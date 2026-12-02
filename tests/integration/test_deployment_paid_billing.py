@@ -389,7 +389,7 @@ def test_a_deployment_paid_completion_is_gated_then_charged_its_settled_cost(
     assert [gate for gate, _ in probe.GATES] == ["apply_due_credit", "require_funds_on_deposit"]
     # Landed with the settlement's commit, once, on the organization that was gated.
     assert probe.LEDGER == [("charge", organization, COST, "openai:gpt-4o", key["id"])]
-    served = BilledModel(provider="openai", model="gpt-4o", open_weights=False)
+    served = BilledModel(provider="openai", model="gpt-4o", open_weights=False, instance="openai")
     assert probe.BILLED == [("gate", served), ("charge", served)]
     user = _user(client)
     assert user["spend"] == pytest.approx(float(COST))
@@ -909,6 +909,34 @@ def test_embeddings_are_served_when_jobs_are_off(billed_without_jobs: tuple[Test
     assert response.status_code == status.HTTP_200_OK, response.text
     call.assert_awaited_once()
     assert len(probe.LEDGER) == 1
+
+
+def test_a_video_gate_is_judged_without_an_instance_because_the_job_settles_later(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    """A deferred job's gate sees no instance, because its charge lands through ``deferred_charge``, which records none.
+
+    A free-tier rule that covers the instance a video would settle under must
+    not make the deferred job free: the gate is judged as paid, exactly as the
+    charge will be. This pins the ``instance=None`` the pass-through hands the
+    gate for ``deferred_job=True`` — without it, the gate and the eventual
+    charge could drift apart silently.
+    """
+    client, probe = billed
+    key = _key(client)
+    probe.FUNDS["available"] = Decimal(0)  # Refuse at the gate; what matters is what the gate was told.
+
+    with patch("gateway.api.routes.videos.avideo_generation", new=AsyncMock()) as generate:
+        response = client.post(
+            f"{API_ROOT}/videos", json={"model": "openai:sora-2", "prompt": "a lighthouse"}, headers=_auth(key)
+        )
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    generate.assert_not_called()
+    gates = [billed_model for kind, billed_model in probe.BILLED if kind == "gate"]
+    assert gates, "the deployment-paid gate never ran"
+    assert gates[0].instance is None
+    assert gates[0].model == "sora-2"
 
 
 # A gateway-run tool is charged by whose account ran it, whoever paid for the model call.

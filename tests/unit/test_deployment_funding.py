@@ -319,6 +319,13 @@ def test_a_model_is_open_weight_unless_it_is_closed(
     )
 
 
+def test_a_billed_model_carries_the_instance_it_settles_under() -> None:
+    """The implementation says what the model is; the instance says which deployment of it served the call."""
+    billed = billed_model("openai", "google/gemma-4-12b", instance="lan_sovereign@ca")
+    assert (billed.provider, billed.instance) == ("openai", "lan_sovereign@ca")
+    assert billed_model("openai", "gpt-4o").instance is None
+
+
 def test_a_deferred_job_is_charged_to_its_creator_on_the_model_it_requested() -> None:
     """A batch or video settled later bills its creator, its requested model and its implementation."""
     billing = cast(BillingPort, _Billing())

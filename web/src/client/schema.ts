@@ -32544,6 +32544,8 @@ export interface operations {
                 provider?: string | null;
                 /** @description Filter models by residency: domestic (level 2+), sovereign (level 3+), or sovereign_model (level 4). */
                 residency?: string | null;
+                /** @description Only the models free credit can pay for on at least one provider serving them. A deployment that grants no free credit lists none. */
+                free_tier?: boolean;
                 /** @description For a signed-in caller, only the models a request billed to this workspace may call. */
                 workspace_id?: string | null;
             };
