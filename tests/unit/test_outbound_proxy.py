@@ -7,6 +7,7 @@ from collections.abc import Iterator
 
 import pytest
 
+from gateway.adapters import feedback_delivery_adapter
 from gateway.adapters.feedback_delivery_adapter import ReceiverFeedbackDeliveryAdapter
 from gateway.core.outbound_proxy import environment_proxy
 from gateway.exceptions.feedback_exceptions import FeedbackDeliveryError
@@ -130,11 +131,15 @@ async def test_feedback_tunnels_through_the_proxy(
 ) -> None:
     address, seen = proxy
     monkeypatch.setenv("HTTPS_PROXY", address)
+    # Never the real intake: were the proxy ignored, this would post to it.
+    monkeypatch.setattr(
+        feedback_delivery_adapter, "FEEDBACK_RECEIVER", "https://otari.test/api/v1/feedback/submissions"
+    )
 
     with pytest.raises(FeedbackDeliveryError):
         await ReceiverFeedbackDeliveryAdapter().deliver(message="hi", reply_to=None, sender_id=None)
 
-    assert seen == ["CONNECT api.otari.ai:443 HTTP/1.1"]
+    assert seen == ["CONNECT otari.test:443 HTTP/1.1"]
 
 
 @pytest.mark.asyncio
