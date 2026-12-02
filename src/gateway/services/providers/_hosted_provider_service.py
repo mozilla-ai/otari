@@ -822,6 +822,31 @@ class HostedProviderService:
             region_rates=regional.get(model.model),
         )
 
+    async def serve_models_defaults_price(self) -> dict[str, list[str]]:
+        """Serve every offered model held off for want of a rate that the default rates now price.
+
+        For default pricing switched on after a provider was added: its models
+        were held then, and nothing else lifts the hold short of a catalog
+        update. Seeds each such model's default rate, as an offer made now
+        would. Returns the models switched on, keyed by provider.
+        """
+        async with self.uow:
+            held = {
+                source.name: (source.implementation, await self.offers.held_for_a_price(source.name))
+                for source in await self.sources.all()
+            }
+        served: dict[str, list[str]] = {}
+        for provider, (implementation, models) in held.items():
+            if not models:
+                continue
+            defaults = await self.offers.defaults_for(provider, models, implementation=implementation)
+            if not defaults:
+                continue
+            async with self.uow:
+                if names := await self.offers.serve_now_priced(provider, defaults):
+                    served[provider] = names
+        return served
+
     async def switch_off_models(self, models: Mapping[str, Collection[str]]) -> int:
         """Stop serving each named model under its provider, keyed by provider name. Prices and rows stay.
 
