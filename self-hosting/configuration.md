@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/62d7f3f010c0d3c6b7026d2f276ee1652b58656c/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/a75f4e9cf54ccf311eb493264a02019c675d65e6/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -910,7 +910,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/62d7f3f010c0d3c6b7026d2f276ee1652b58656c/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/a75f4e9cf54ccf311eb493264a02019c675d65e6/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -1338,6 +1338,7 @@ which is how an `HH:MM` time or an ISO date compares. Otari answers these keys:
 | `input_video` | Whether a video request names `reference_videos`. Unknown for an imported event or a video job started before Otari kept it, so a rule on it is skipped |
 | `generate_audio` | A video request's `generate_audio`. Unknown when the request leaves it to the provider's default, so a rule on it is skipped |
 | `websocket` | False: Otari sends nothing over a websocket. Unknown for an imported event, so a rule on it is skipped |
+| `batch` | True for a line of a batch sent through `/v1/batches`, false for every other request. Unknown for an imported event, so a rule on it is skipped |
 
 A rule whose condition names any other key, such as `mode` or `thinking`, is
 skipped, as models.dev's schema says, and the base price applies. A key Otari
@@ -2021,7 +2022,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/62d7f3f010c0d3c6b7026d2f276ee1652b58656c/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/a75f4e9cf54ccf311eb493264a02019c675d65e6/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team

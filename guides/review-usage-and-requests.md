@@ -43,7 +43,9 @@ before a provider was picked, share one **Unknown provider** row, so the rows
 still add up to the total.
 
 Anyone else sees only their own requests in the selected workspace: what they
-spent, the spend limit on them there, their tokens and their sessions.
+spent, their tokens and their sessions, and the spend limit on them there with
+how much of it is left. Where several limits are on them, it is the one closest
+to its cap.
 **Where it went** breaks their spend down by **API keys**, **Models** or
 **Providers**, and a row opens its sessions, or a provider's row its requests.
 Someone with no active key and no session yet is offered

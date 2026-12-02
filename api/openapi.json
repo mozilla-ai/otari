@@ -22127,6 +22127,182 @@
         "title": "OverviewSummaryResponse",
         "type": "object"
       },
+      "OwnSpendCeilingPublic": {
+        "description": "A ceiling on the caller themselves, as they may read it whatever their role.\n\nThe figures an owner's list carries, less the ceiling's label, which is written for the\npeople who manage limits, and less ``manageable``, which answers a question only they ask.\n``budget_id`` stays so a member can tell their own ceiling from their workspace's default,\nas the roster already lets them.",
+        "properties": {
+          "budget_duration_sec": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Duration Sec"
+          },
+          "budget_id": {
+            "title": "Budget Id",
+            "type": "string"
+          },
+          "current_requests": {
+            "title": "Current Requests",
+            "type": "integer"
+          },
+          "current_spend": {
+            "title": "Current Spend",
+            "type": "number"
+          },
+          "current_tokens": {
+            "title": "Current Tokens",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "max_budget": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Budget"
+          },
+          "period_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period End"
+          },
+          "period_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Start"
+          },
+          "provider_key_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Key Id"
+          },
+          "request_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Limit"
+          },
+          "reserved_requests": {
+            "title": "Reserved Requests",
+            "type": "integer"
+          },
+          "reserved_spend": {
+            "title": "Reserved Spend",
+            "type": "number"
+          },
+          "reserved_tokens": {
+            "title": "Reserved Tokens",
+            "type": "integer"
+          },
+          "reset_alignment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset Alignment"
+          },
+          "scope_id": {
+            "title": "Scope Id",
+            "type": "string"
+          },
+          "scope_type": {
+            "title": "Scope Type",
+            "type": "string"
+          },
+          "token_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Limit"
+          }
+        },
+        "required": [
+          "id",
+          "scope_type",
+          "scope_id",
+          "provider_key_id",
+          "budget_id",
+          "max_budget",
+          "current_spend",
+          "reserved_spend",
+          "token_limit",
+          "current_tokens",
+          "reserved_tokens",
+          "request_limit",
+          "current_requests",
+          "reserved_requests",
+          "budget_duration_sec",
+          "reset_alignment",
+          "period_start",
+          "period_end"
+        ],
+        "title": "OwnSpendCeilingPublic",
+        "type": "object"
+      },
+      "OwnSpendCeilingsPublic": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/OwnSpendCeilingPublic"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "OwnSpendCeilingsPublic",
+        "type": "object"
+      },
       "PasskeySessionResponse": {
         "description": "A dashboard session minted by a passkey (the token travels only in the cookie).\n\nThe same three fields ``POST /api/v1/auth/session`` answers, deliberately: the\ndashboard's sign-in path does not care which credential got it here.",
         "properties": {
@@ -53354,6 +53530,36 @@
           }
         ],
         "summary": "Create Organization Spend Ceiling",
+        "tags": [
+          "organization-budgets"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/spend-ceilings/mine": {
+      "get": {
+        "description": "List the ceilings on the caller themselves in this organization. Any role.\n\nTheir membership of the organization and of each of its workspaces they are in, which are the\nperson limits a request of theirs must pass. A workspace's, the organization's or a key's ceiling\nis not listed, because its spend is not the caller's alone.",
+        "operationId": "organization-budgets-list_own_spend_ceilings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnSpendCeilingsPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Own Spend Ceilings",
         "tags": [
           "organization-budgets"
         ]
