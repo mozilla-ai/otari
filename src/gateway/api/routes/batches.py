@@ -935,7 +935,7 @@ async def retrieve_batch_results(
                 line_completion = line.completion_tokens or 0
                 line_cache_read = line.cache_read_tokens or 0
                 line_costs[index] = calculate_token_cost(
-                    apply_rules(pricing, PriceFacts(context=line_prompt, at=started)).rate,
+                    apply_rules(pricing, PriceFacts(context=line_prompt, at=started, batch=True)).rate,
                     input_tokens=line_prompt,
                     output_tokens=line_completion,
                     cache_read_tokens=line_cache_read,
