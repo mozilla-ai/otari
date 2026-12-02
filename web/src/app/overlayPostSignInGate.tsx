@@ -91,8 +91,8 @@ import { OWN_KEYS, writeWelcomeAnswer } from "@/features/welcome/welcomeAnswer"
  *
  * **There is no sheet.** The page is this gateway's only first-request
  * onboarding. Someone it is not offered to (a viewer, anyone who cannot make an
- * API key, anyone whose workspace has served a request, anyone who left it
- * for good) is shown nothing over the dashboard. `features/onboarding/SetupGuide`
+ * API key, anyone in an organization that has served a request, anyone who
+ * left it for good) is shown nothing over the dashboard. `features/onboarding/SetupGuide`
  * is the seam a superset build replaces for its own guide, and renders nothing
  * here.
  *

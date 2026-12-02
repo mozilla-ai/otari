@@ -120,6 +120,14 @@ describe("PostSignInGate, the operator", () => {
       { options: { hosted: ["openai"], models: [] } },
     ],
     ["the page is not Activity or Traces", { url: "/keys" }],
+    [
+      "another workspace in the organization has served a request",
+      { options: { hosted: ["openai"], otherRequests: 3 } },
+    ],
+    [
+      "the organization's request count cannot be read",
+      { options: { hosted: ["openai"], usageCountStatus: 500 } },
+    ],
   ])("keeps the dashboard when %s", async (_case, setup) => {
     const { answered, options, url } = setup as {
       answered?: boolean
@@ -219,6 +227,10 @@ describe("PostSignInGate, an owner or admin who is not the operator", () => {
       },
     ],
     ["the workspace has no model", { ...owner, models: [] }],
+    [
+      "another workspace in the organization has served a request",
+      { ...owner, otherRequests: 3 },
+    ],
   ])("keeps the dashboard when %s", async (_case, options) => {
     const gateway = await renderGate(options)
 
@@ -234,6 +246,18 @@ describe("PostSignInGate, an owner or admin who is not the operator", () => {
 
 describe("PostSignInGate, someone added to a workspace", () => {
   const member: GatewayOptions = { role: "member", operator: false }
+
+  it("keeps the dashboard when another of their workspaces has served a request", async () => {
+    const gateway = await renderGate({ ...member, otherRequests: 3 })
+
+    await waitFor(() =>
+      expect(gateway.calls).toContain("GET /organizations/me"),
+    )
+    await settle()
+
+    expect(screen.getByText("DASHBOARD")).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: JOINING })).toBeNull()
+  })
 
   it("opens on whose workspace it is", async () => {
     await renderGate(member)

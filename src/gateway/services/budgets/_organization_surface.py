@@ -5,6 +5,7 @@ A ceiling names a budget and caps one identity inside the organization at that f
 Three rules hold across every use case here.
 The caller's organization comes from their identity, never from the request.
 Only a management role may read or write, because a cap says what colleagues may spend.
+The one exception is a caller reading the ceilings on themselves, which binds them whatever their role.
 Every scope must resolve into the caller's organization and every budget must be owned by it,
 and both refusals are 404, so another tenant's row cannot be told from one that was never created.
 A budget with no organization belongs to the deployment: nothing here lists, offers or repoints one,
@@ -30,7 +31,7 @@ from gateway.exceptions.budget_exceptions import (
 from gateway.models.budgets import SCOPE_TYPES, Budget, ScopedBudget
 from gateway.models.money import to_usd_or_none
 from gateway.models.tenancy import Organization, User
-from gateway.repositories.budgets import BudgetRepositories
+from gateway.repositories.budgets import BudgetRepositories, ScopeIdSets
 from gateway.schemas.budgets import (
     OrganizationBudgetCreate,
     OrganizationBudgetPublic,
@@ -40,6 +41,8 @@ from gateway.schemas.budgets import (
     OrganizationScopedBudgetPublic,
     OrganizationScopedBudgetsPublic,
     OrganizationScopedBudgetUpdate,
+    OwnSpendCeilingPublic,
+    OwnSpendCeilingsPublic,
 )
 from gateway.services.budgets._periods import period_window
 from gateway.services.budgets._retiming import cadence_of
@@ -243,6 +246,31 @@ class _OrganizationSurface:
                 OrganizationScopedBudgetPublic.from_model(ceiling, budget, organization_id=organization.id)
                 for ceiling, budget in rows
             ],
+            count=count,
+        )
+
+    async def list_own_ceilings(self, *, user: User) -> OwnSpendCeilingsPublic:
+        """Return the ceilings on the caller's own memberships in their active organization.
+
+        These are the person scopes enforcement resolves for the caller: their organization membership and
+        their membership of the workspace a request bills to. Workspace, organization and key ceilings are
+        left out, because their counters are everyone's spend.
+        """
+        organization = await self._organizations.get_active_organization_for_user(user)
+        organization_member_id, workspace_member_ids = await self._organizations.get_own_membership_ids(
+            user=user, organization=organization
+        )
+        scopes = ScopeIdSets(
+            organization_ids=(),
+            workspace_ids=(),
+            organization_member_ids=(str(organization_member_id),),
+            workspace_member_ids=tuple(str(value) for value in workspace_member_ids),
+            api_key_ids=(),
+        )
+        count = await self._repositories.ceilings.count_in_scopes(scopes)
+        rows = await self._repositories.ceilings.list_in_scopes(scopes, skip=0, limit=_MAX_LIST_LIMIT)
+        return OwnSpendCeilingsPublic(
+            data=[OwnSpendCeilingPublic.from_model(ceiling, budget) for ceiling, budget in rows],
             count=count,
         )
 

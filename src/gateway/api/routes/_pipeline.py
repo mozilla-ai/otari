@@ -342,6 +342,7 @@ from gateway.services.provider_kwargs import (
     provider_key,
     require_declared_credential,
     resolve_provider_selector,
+    tinfoil_relay_only_detail,
     with_failover_retries,
     with_request_fields,
 )
@@ -349,6 +350,7 @@ from gateway.services.providers import (
     CountryGate,
     CountryNotServedError,
     HostedRegionIndex,
+    TinfoilOutsideRelayError,
     UnknownHostedUpstreamError,
     dispatch_on_hosted_credential,
     ensure_hosted_country,
@@ -1792,6 +1794,25 @@ async def _serve_from_hosted_credential(
 
     try:
         served = dispatch_on_hosted_credential(credential, model=resolved.model, alias=resolved.alias)
+    except TinfoilOutsideRelayError as exc:
+        detail = tinfoil_relay_only_detail(ctx.requested_model or f"{resolved.instance}:{resolved.model}")
+        await release_reservation(ctx)
+        await log_gateway_rejection(
+            db=ctx.db,
+            log_writer=ctx.log_writer,
+            api_key_id=ctx.api_key_id,
+            user_id=ctx.user_id,
+            model=resolved.model,
+            requested_model=ctx.requested_model,
+            provider=resolved.instance,
+            endpoint=adapter.endpoint,
+            detail=detail,
+            status_code=status.HTTP_400_BAD_REQUEST,
+            started_at=ctx.started_at,
+            request_id=ctx.request_id,
+            tags=ctx.tags,
+        )
+        raise adapter.error(400, detail, ErrorKind.INVALID_REQUEST) from exc
     except UnknownHostedUpstreamError as exc:
         # The adapter named an upstream any-llm does not implement, so nothing
         # can be dispatched. That is a defect in this build rather than caller

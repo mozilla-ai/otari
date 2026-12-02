@@ -32,6 +32,8 @@ export interface GatewayOptions {
   hosted?: string[]
   /** Served requests already in the workspace, as the usage count reads them. */
   requests?: number
+  /** Served requests in the organization's other workspaces, which only its own count reads. */
+  otherRequests?: number
   settings?: { require_pricing: boolean; default_pricing: boolean }
   /** Each connect status read takes the next, the last one repeating. */
   connectStatuses?: PlatformConnectStatus[]
@@ -45,6 +47,8 @@ export interface GatewayOptions {
   requiresApiKey?: boolean
   /** Makes reading the settings answer this status. */
   settingsStatus?: number
+  /** Makes the organization's usage count answer this status. */
+  usageCountStatus?: number
   /** Makes creating a hosted provider answer this status. */
   createProviderStatus?: number
   /** Makes switching a minted key to accept any user answer this status. */
@@ -66,6 +70,8 @@ export function mockGateway(options: GatewayOptions = {}) {
     activation = workspaceActivation(),
     models = ["openai/gpt-4o-mini"],
     requests = 0,
+    otherRequests = 0,
+    usageCountStatus = 200,
     connectedModels = [],
     renameStatus = 200,
     connectStartStatus = 200,
@@ -235,8 +241,14 @@ export function mockGateway(options: GatewayOptions = {}) {
       if (route === "/organizations/me/keys") return Response.json([])
       if (route === "/organizations/me/usage/count") {
         // The Playground's count is asked beside the total, and is none here.
+        if (usageCountStatus !== 200) {
+          return Response.json({ detail: "Down" }, { status: usageCountStatus })
+        }
+        if (url.includes("endpoint=")) return Response.json({ total: 0 })
         return Response.json({
-          total: url.includes("endpoint=") ? 0 : requests,
+          total: url.includes("workspace_id=")
+            ? requests
+            : requests + otherRequests,
         })
       }
       return Response.json({})

@@ -16,8 +16,8 @@ import { leaveForOAuthProvider } from "./oauthRoundTrip"
  * Provider rows that leave for the provider straight away, for a page that
  * already holds what the round trip has to carry back.
  *
- * `termsAccepted` is that: the person ticked the published terms on this page
- * (or the one before it), so the callback sends the acceptance a sign-in that
+ * `termsAccepted` is that: this page (or the one before it) showed the terms
+ * notice the press accepts, so the callback sends the acceptance a sign-in that
  * creates their account needs. Failures to start are recorded the way the
  * sign-in screen records them; the callback page records the outcome.
  */

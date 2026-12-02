@@ -1068,7 +1068,10 @@ prices stays unpriced rather than guessing, so set a price for it or name the
 provider.
 
 Default pricing is off by default because provider catalogs and reseller rates
-change.
+change. Turning it on, from Settings or the dashboard's **Enable default
+pricing**, or in YAML or the environment followed by a restart, switches on the
+hosted providers' models that were offered switched off for want of a price and
+that it prices ([Hosted providers](hosted-providers.md)).
 
 With `require_pricing: true`, a budgeted request with no effective price is
 refused with a 402 instead of bypassing the budget. With `default_pricing` on,
@@ -1335,6 +1338,7 @@ which is how an `HH:MM` time or an ISO date compares. Otari answers these keys:
 | `input_video` | Whether a video request names `reference_videos`. Unknown for an imported event or a video job started before Otari kept it, so a rule on it is skipped |
 | `generate_audio` | A video request's `generate_audio`. Unknown when the request leaves it to the provider's default, so a rule on it is skipped |
 | `websocket` | False: Otari sends nothing over a websocket. Unknown for an imported event, so a rule on it is skipped |
+| `batch` | True for a line of a batch sent through `/v1/batches`, false for every other request. Unknown for an imported event, so a rule on it is skipped |
 
 A rule whose condition names any other key, such as `mode` or `thinking`, is
 skipped, as models.dev's schema says, and the base price applies. A key Otari
@@ -2041,7 +2045,8 @@ What is sent:
 On a self-hosted deployment, the gateway forwards the message and that address
 to `https://api.otari.ai/api/v1/feedback/submissions`. It does not forward the
 browser's cookies, authorization, referrer, or IP headers, or the account's
-identifier. Network peers still see connection metadata, so this is private,
+identifier. It goes through the proxy `HTTPS_PROXY` or `ALL_PROXY` names,
+unless `NO_PROXY` lists the host. Network peers still see connection metadata, so this is private,
 not anonymous. Keep request-body capture disabled for the feedback endpoint in
 any additional logging or tracing you configure. On otari.ai, the message is
 emailed to the support team with the account's email as the address to reply

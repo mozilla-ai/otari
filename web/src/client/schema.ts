@@ -5448,6 +5448,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/spend-ceilings/mine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Own Spend Ceilings
+         * @description List the ceilings on the caller themselves in this organization. Any role.
+         *
+         *     Their membership of the organization and of each of its workspaces they are in, which are the
+         *     person limits a request of theirs must pass. A workspace's, the organization's or a key's ceiling
+         *     is not listed, because its spend is not the caller's alone.
+         */
+        get: operations["organization-budgets-list_own_spend_ceilings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/spend-ceilings/{ceiling_id}": {
         parameters: {
             query?: never;
@@ -7531,7 +7555,8 @@ export interface paths {
          *
          *     Each provided field is stored as an override (winning over config/env) and
          *     applied to the running gateway immediately. Operator-gated: these change
-         *     how the gateway meters and lists models.
+         *     how the gateway meters and lists models. Turning default pricing on also
+         *     serves the hosted models that were held off for want of a rate it now gives.
          */
         patch: operations["settings-update_settings"];
         trace?: never;
@@ -18140,6 +18165,10 @@ export interface components {
             } | null;
             /** Prompt Cache Key */
             prompt_cache_key?: string | null;
+            /** Safeguards */
+            safeguards?: {
+                [key: string]: unknown;
+            }[] | null;
             /** Service Tier */
             service_tier?: string | null;
             /**
@@ -20506,6 +20535,60 @@ export interface components {
             active_members: number;
             budgets: components["schemas"]["AllocationHealthResponse"] | null;
             ceilings: components["schemas"]["AllocationHealthResponse"] | null;
+        };
+        /**
+         * OwnSpendCeilingPublic
+         * @description A ceiling on the caller themselves, as they may read it whatever their role.
+         *
+         *     The figures an owner's list carries, less the ceiling's label, which is written for the
+         *     people who manage limits, and less ``manageable``, which answers a question only they ask.
+         *     ``budget_id`` stays so a member can tell their own ceiling from their workspace's default,
+         *     as the roster already lets them.
+         */
+        OwnSpendCeilingPublic: {
+            /** Budget Duration Sec */
+            budget_duration_sec: number | null;
+            /** Budget Id */
+            budget_id: string;
+            /** Current Requests */
+            current_requests: number;
+            /** Current Spend */
+            current_spend: number;
+            /** Current Tokens */
+            current_tokens: number;
+            /** Id */
+            id: string;
+            /** Max Budget */
+            max_budget: number | null;
+            /** Period End */
+            period_end: string | null;
+            /** Period Start */
+            period_start: string | null;
+            /** Provider Key Id */
+            provider_key_id: string | null;
+            /** Request Limit */
+            request_limit: number | null;
+            /** Reserved Requests */
+            reserved_requests: number;
+            /** Reserved Spend */
+            reserved_spend: number;
+            /** Reserved Tokens */
+            reserved_tokens: number;
+            /** Reset Alignment */
+            reset_alignment: string | null;
+            /** Scope Id */
+            scope_id: string;
+            /** Scope Type */
+            scope_type: string;
+            /** Token Limit */
+            token_limit: number | null;
+        };
+        /** OwnSpendCeilingsPublic */
+        OwnSpendCeilingsPublic: {
+            /** Count */
+            count: number;
+            /** Data */
+            data: components["schemas"]["OwnSpendCeilingPublic"][];
         };
         /**
          * PasskeySessionResponse
@@ -35934,6 +36017,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "organization-budgets-list_own_spend_ceilings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnSpendCeilingsPublic"];
                 };
             };
         };

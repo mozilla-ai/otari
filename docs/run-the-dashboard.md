@@ -100,13 +100,33 @@ Which sign-in forms the page offers is described in
 2. Open the setup link from the log and choose an email address and password.
    If you set `OTARI_MASTER_KEY` yourself, no link is printed: open the gateway
    root, usually `http://localhost:8000/`, and sign in with that key.
-3. Add a provider. On PostgreSQL, storing its credential in the dashboard needs
-   `OTARI_SECRET_KEY` set first.
-4. Test the provider connection, or declare model IDs for a backend with no
-   model-listing endpoint.
-5. Create an API key from the first-request page or the **Keys** page.
-6. Send a request and check that it appears in **Traces**, in its
-   **Requests** view.
+3. On **Welcome to Otari**, enter the **Workspace name** your API keys and
+   requests live in, then **Continue**.
+4. Choose where models come from. On PostgreSQL the first run needs
+   `OTARI_SECRET_KEY` set first: without it, a gateway with no provider opens
+   on the dashboard instead.
+   - **Connect otari.ai** shows a code to approve on otari.ai, then serves its
+     hosted open-weight models. Where `platform_url` is empty it is not
+     offered, and the page goes straight to the provider key.
+   - **No, I'll bring my own keys** asks for a **Provider** and its **API key**,
+     stored by **Add provider**, which turns default pricing on when the
+     gateway requires prices.
+     **I'll do this later**, on that screen, opens the dashboard with no
+     provider. **Activity** shows how to add one; accept **Enable default
+     pricing** when it is offered, so its models serve, and the page comes back
+     at step 5.
+5. On **What will you use Otari for?**, choose **Use Otari in my coding agent**
+   or **Use Otari in my product**. The page issues an API key and a command to
+   paste, or the settings for your coding tool.
+6. Run it. The page says **It worked**, with the model, latency and cost, once
+   the request lands, and the request is in **Traces**, in its **Requests**
+   view.
+
+A provider with no model-listing endpoint needs its model IDs declared on
+**Hosted providers** before the page has a model to call. Later API keys come
+from the **API keys** page. With `activation_guide: false` there is no
+first-run page: add a provider on **Hosted providers** and create a key on
+**API keys**.
 
 The [Self-hosted quickstart](self-hosted-quickstart.md) has a complete request
 example.
@@ -228,9 +248,12 @@ no rate, because a request that would run it is refused. See
 
 ## The first-request page
 
-The dashboard opens on a full page, in place of Activity, until a workspace has
-served its first successful request. A request from code counts; a Playground
-message does not.
+The dashboard opens on a full page, in place of Activity, until the
+organization has served its first successful request. A request from code
+counts; a Playground message does not. A workspace added to an organization
+already in use opens on Activity instead. For a member the organization is the
+workspaces they belong to, so someone added to a new workspace is still shown
+the page there.
 
 - **The deployment's operator** is asked to name the workspace and to say
   where models come from (connect otari.ai, or add a provider key). Once the
@@ -241,8 +264,8 @@ message does not.
   provider; adding one on Activity opens it at the first request.
 - **An owner or admin of an organization who is not the operator** gets the
   first request on its own, in their workspace.
-- **A member who may make an API key** in a workspace that has served no
-  request gets whose workspace it is, then their own API key and first request.
+- **A member who may make an API key** gets whose workspace it is, then their
+  own API key and first request.
 - **A viewer**, and anyone who cannot make an API key, is shown nothing.
 
 The key belongs to whoever asked for it, as a key they made on the

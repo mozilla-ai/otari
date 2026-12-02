@@ -791,6 +791,19 @@ class OrganizationService:
             None if organization_member is None else organization_member.id,
         )
 
+    async def get_own_membership_ids(
+        self, *, user: User, organization: Organization
+    ) -> tuple[uuid.UUID, list[uuid.UUID]]:
+        """The caller's active membership of an organization and of each of its workspaces they are active in.
+
+        Refuses a caller with no active membership of the organization, whatever their role.
+        """
+        membership = await self._require_active_membership(user, organization)
+        workspace_memberships, _ = await self.workspaces.get_workspaces_for_user(
+            user_id=user.id, organization_id=organization.id, limit=CALLER_WORKSPACE_LIMIT
+        )
+        return membership.id, [one.id for one in workspace_memberships]
+
     async def get_workspace_ids_in_organization(self, organization_id: uuid.UUID) -> list[uuid.UUID]:
         """Return the ID of every workspace in an organization."""
         return await self.workspace_rows.get_ids_by_organization(organization_id)

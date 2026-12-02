@@ -22,8 +22,8 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
  *   limit, and where it went;
  * - anyone else: the owner's Home for one person (`MemberHome.tsx`).
  *
- * A workspace that has never served a request gets the first-request page
- * in place of it, mounted by the post-sign-in gate
+ * An organization that has never served a request gets the first-request
+ * page in place of it, mounted by the post-sign-in gate
  * (`app/overlayPostSignInGate.tsx`).
  */
 export function Home() {
