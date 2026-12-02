@@ -86,8 +86,7 @@ fails the check is not sent.
 
 `GET /api/v1/usage` returns the attestation as `enclave_attestation`, on each
 request whose answer came back encrypted to the client, since only that proves
-the enclave received an encrypted request. **Activity** marks those requests
-**TEE**.
+the enclave received an encrypted request.
 
 | Field | Meaning |
 | --- | --- |
@@ -108,7 +107,7 @@ the enclave received an encrypted request. **Activity** marks those requests
 | --- | --- |
 | `400` | The body is not encrypted for the enclave, a required header is missing or invalid, or the model is not one the deployment serves on Tinfoil. The `detail` says which. |
 | `401` | The Otari API key is missing or not valid. |
-| `402 pricing_required` | The model has no rate. |
+| `402 pricing_required` | The model has no rate. A budget-exempt key is spared on the deployment's own Tinfoil key, never on a hosted provider. |
 | `402 insufficient_funds` | The request is served on a hosted provider and the organization has no funds. |
 | `403 private_inference_not_allowed` | The organization has private inference off. |
 | `403 model_not_allowed` | The API key's allow-list does not include `tinfoil:<model>`. |

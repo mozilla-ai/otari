@@ -78,7 +78,7 @@ SDK:
 | --- | --- | --- |
 | Protects | Your request: only the checked enclave can decrypt it | The deployment's Tinfoil key: only a server that proves it is the checked enclave receives it |
 | Binds | The enclave's encryption key | The TLS key of the connection Otari opened |
-| Record | In your client, while it runs | On each request, in **Activity** and in `GET /api/v1/usage` |
+| Record | In your client, while it runs | On each request, in `GET /api/v1/usage` |
 
 Your privacy rests on your client's check alone; Otari's record is Otari's word.
 Both records name the same keys, measurement and code release, so you can

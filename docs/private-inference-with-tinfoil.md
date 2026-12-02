@@ -31,7 +31,8 @@ Give each Tinfoil model your members will use a rate, such as
 `tinfoil:gpt-oss-120b`, as in [Pricing](configuration.md#pricing). Otari refuses
 an unpriced Tinfoil model with `402 pricing_required`, even where
 `require_pricing` is off: it cannot read the request, so the budget hold is the
-only bound on what one spends.
+only bound on what one spends. A budget-exempt key may still use an unpriced
+model on the deployment's own Tinfoil key, but never on a hosted provider.
 
 ## 3. Send a request
 
@@ -102,10 +103,8 @@ With Tinfoil's SDK, call `client.get_verification_document()`. The SDK verifies
 again when the enclave's key changes, so read the record again rather than
 keeping an old copy.
 
-Otari verifies the enclave too, and records it on each request. **Activity**
-marks those requests **TEE**, and their detail shows the enclave, the code
-release and when Otari verified it. To compare with your client's record, read
-`enclave_attestation` from `GET /api/v1/usage`: its `hpke_public_key`,
+Otari verifies the enclave too, and records it on each request. To compare
+with your client's record, read `enclave_attestation` from `GET /api/v1/usage`: its `hpke_public_key`,
 `measurement` and `release_digest` match the record of a client that verified
 the same enclave.
 
