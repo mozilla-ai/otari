@@ -13,6 +13,7 @@ import smtplib
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
+from datetime import UTC, datetime
 from email import message_from_string, policy
 from email.utils import parseaddr
 from pathlib import Path
@@ -25,6 +26,8 @@ from gateway.core.addresses import MAX_STORED_ADDRESS_LENGTH, stored_address
 from gateway.core.config import MAIL_TRANSPORT_SETTINGS, GatewayConfig
 from gateway.log_config import logger as gateway_logger
 from gateway.services import mail as mail_package
+from gateway.services.identity import SignInChange
+from gateway.services.identity._sign_in_notices import render_sign_in_changed_email
 from gateway.services.mail import (
     MailDelivery,
     MailDeliveryError,
@@ -735,8 +738,15 @@ def test_every_body_template_is_a_run_of_card_rows() -> None:
         lambda root: render_account_exists_email(
             sign_in_link="https://otari.example.com/", has_password=True, provider=None, asset_root=root
         ),
+        lambda root: render_sign_in_changed_email(
+            SignInChange.PASSKEY_ADDED,
+            at=datetime(2026, 12, 2, tzinfo=UTC),
+            client_ip="203.0.113.7",
+            account_link="https://otari.example.com/account",
+            asset_root=root,
+        ),
     ],
-    ids=["invitation", "verify_email", "password_reset", "account_exists"],
+    ids=["invitation", "verify_email", "password_reset", "account_exists", "sign_in_changed"],
 )
 def test_every_message_loads_its_mark_and_fonts_from_the_asset_root(render: Callable[[str], MailMessage]) -> None:
     html = render("https://otari.example.com/ui").html

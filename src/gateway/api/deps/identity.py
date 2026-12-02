@@ -63,6 +63,7 @@ from gateway.services.identity import (
     OAuthAppService,
     OIDCConnectionService,
     PersonalAccessTokenService,
+    SignInNotices,
 )
 from gateway.services.mail import Mailer
 from gateway.services.oauth_service import redirect_uri
@@ -234,6 +235,7 @@ def get_account_security_service(
         offered_providers=frozenset(
             provider for provider in OAUTH_PROVIDERS if config.oauth_client_credentials(provider) is not None
         ),
+        notices=SignInNotices(Mailer(config)),
     )
 
 

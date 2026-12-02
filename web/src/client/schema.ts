@@ -608,7 +608,10 @@ export interface paths {
          *     ``POST /api/v1/admin/users/{user_id}/password-link``.
          *
          *     Every other session this identity holds ends, the caller's own excepted, so
-         *     a cookie stolen before the change does not outlive it.
+         *     a cookie stolen before the change does not outlive it. The account's owner
+         *     is mailed a notice of the change, with its time and the IP address it came
+         *     from, where this deployment can deliver mail; claiming the deployment is
+         *     setup rather than a change, and sends none.
          *
          *     Checking ``current_password`` is throttled per client IP and per account
          *     (429), sharing the account's budget with ``POST /reauthenticate``.
@@ -634,6 +637,9 @@ export interface paths {
          *     so does every personal access token, as a password change ends them. A
          *     password can be set again with ``PUT``, or through an emailed reset link,
          *     which is how an account that has lost its passkeys gets back in.
+         *
+         *     The account's owner is mailed a notice of the change, with its time and the
+         *     IP address it came from, where this deployment can deliver mail.
          */
         delete: operations["auth-remove_dashboard_password"];
         options?: never;
@@ -702,6 +708,10 @@ export interface paths {
          *
          *     Not throttled with the address-bearing routes, for the reason the
          *     verification route gives: the token is the proof.
+         *
+         *     A reset of an account that already had a way in mails its owner a notice of
+         *     the change, with its time and the IP address it came from. Choosing a first
+         *     password sends none.
          */
         post: operations["auth-confirm_reset"];
         delete?: never;
@@ -1130,6 +1140,9 @@ export interface paths {
          *     password, no other passkey this deployment can verify, and no provider it can
          *     still sign in through. A passkey registered under a relying party this
          *     deployment no longer serves signs nobody in, so it can always be removed.
+         *
+         *     The account's owner is mailed a notice of the removal, with its time and the
+         *     IP address it came from, where this deployment can deliver mail.
          */
         delete: operations["auth-delete_passkey"];
         options?: never;
@@ -1207,6 +1220,9 @@ export interface paths {
         /**
          * Register Passkey
          * @description Verify a registration ceremony and store the passkey it produced.
+         *
+         *     The account's owner is mailed a notice of the new passkey, with its time and
+         *     the IP address it came from, where this deployment can deliver mail.
          */
         post: operations["auth-register_passkey"];
         delete?: never;

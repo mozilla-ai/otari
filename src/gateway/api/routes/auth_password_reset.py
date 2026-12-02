@@ -23,9 +23,11 @@ from gateway.api.deps import (
     get_config,
     get_db,
 )
+from gateway.api.routes._helpers import caller_ip
 from gateway.api.routes._public_auth import mail_unavailable, throttle_public_auth
 from gateway.core.addresses import MAX_STORED_ADDRESS_LENGTH
 from gateway.core.config import GatewayConfig
+from gateway.services.identity import SignInChange
 from gateway.services.mail import MailNotConfiguredError
 from gateway.services.tenancy import report_new_account
 from gateway.services.tenancy.user_service import request_password_reset, reset_password
@@ -102,6 +104,7 @@ async def request_reset(
 @router.post("/reset/confirm", status_code=status.HTTP_204_NO_CONTENT)
 async def confirm_reset(
     body: ResetPasswordRequest,
+    request: Request,
     background_tasks: BackgroundTasks,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
@@ -109,13 +112,18 @@ async def confirm_reset(
     organizations: MembershipOrganizationServiceDep,
     identities: IdentityServiceDep,
     connections: OIDCConnectionServiceDep,
+    security: AccountSecurityServiceDep,
 ) -> None:
     """Complete a password reset, or choose a first password. Single-use: the token stops working after this.
 
     Not throttled with the address-bearing routes, for the reason the
     verification route gives: the token is the proof.
+
+    A reset of an account that already had a way in mails its owner a notice of
+    the change, with its time and the IP address it came from. Choosing a first
+    password sends none.
     """
-    claimed = await reset_password(
+    reset = await reset_password(
         db,
         config,
         organizations=organizations,
@@ -125,7 +133,10 @@ async def confirm_reset(
         new_password=body.new_password,
         terms_accepted=body.terms_accepted,
     )
-    await report_new_account(growth, claimed, background_tasks=background_tasks)
+    if reset.first_claim:
+        await report_new_account(growth, reset.account, background_tasks=background_tasks)
+    else:
+        await security.notify_sign_in_change(reset.account, SignInChange.PASSWORD_RESET, client_ip=caller_ip(request))
 
 
 __all__ = ["router"]

@@ -18,6 +18,8 @@ check the pair of them would fail.
 
 **The deployment operator keeps a password.** The operator's password is what retires
 master-key sign-in to the dashboard, so removing it would quietly bring that sign-in back.
+
+Each change it makes is mailed to the account's owner once it has committed (``SignInNotices``).
 """
 
 import uuid
@@ -35,6 +37,7 @@ from gateway.exceptions.identity_exceptions import (
 from gateway.models.tenancy import User
 from gateway.repositories.identity import IdentityRepositories
 from gateway.services.identity._enforcement import has_route_without, provider_signs_in
+from gateway.services.identity._sign_in_notices import SignInChange, SignInNotices
 from gateway.services.organizations import BootstrapOperatorMarker, UsableSignIns
 from gateway.services.password_service import verify_password_async
 
@@ -62,11 +65,12 @@ class AccountSecurityService:
         bootstrap_operator: BootstrapOperatorMarker,
         passkey_rp_id: str | None,
         offered_providers: frozenset[str],
+        notices: SignInNotices,
     ) -> None:
         """``passkey_rp_id`` is the relying party this deployment serves, or ``None`` where it serves none.
 
         ``offered_providers`` are the built-in providers somebody can sign in through here, so a
-        link to one counts as a way in.
+        link to one counts as a way in. ``notices`` mails the owner each change.
         """
         self._uow = uow
         self._repositories = repositories
@@ -76,6 +80,17 @@ class AccountSecurityService:
         self._bootstrap_operator = bootstrap_operator
         self._passkey_rp_id = passkey_rp_id
         self._offered_providers = offered_providers
+        self._notices = notices
+
+    async def notify_sign_in_change(
+        self, account: User, change: SignInChange, *, client_ip: str | None, passkey_name: str | None = None
+    ) -> None:
+        """Mail the account's owner a change made outside this service, once it has committed.
+
+        For the changes still made by the routes themselves: registering a passkey, and setting,
+        changing or resetting a password. Never raises.
+        """
+        await self._notices.send(change, to=account.email, client_ip=client_ip, passkey_name=passkey_name)
 
     async def require_recent_authentication(self, account: User, *, session_token_hash: str | None) -> None:
         """Refuse a change unless the caller's session was started or re-proved recently.
@@ -125,8 +140,8 @@ class AccountSecurityService:
             raise CurrentPasswordIncorrectError
         await self.record_reauthentication(account, session_token_hash=session_token_hash)
 
-    async def remove_password(self, account: User, *, session_token_hash: str | None) -> None:
-        """Turn password sign-in off for the caller's own account.
+    async def remove_password(self, account: User, *, session_token_hash: str | None, client_ip: str | None) -> None:
+        """Turn password sign-in off for the caller's own account, and mail its owner that it was.
 
         Every other session the account holds ends, the caller's own excepted, and so does every
         personal access token, as a password change ends them: whoever held one of those may have
@@ -160,9 +175,12 @@ class AccountSecurityService:
             self._users.stage(locked)
             await self._sessions.delete_for_user_except(locked.id, keep_token_hash=session_token_hash)
             await self._repositories.access_tokens.delete_all_for_users({locked.id})
+        await self._notices.send(SignInChange.PASSWORD_TURNED_OFF, to=account.email, client_ip=client_ip)
 
-    async def remove_passkey(self, account: User, credential_id: uuid.UUID, *, session_token_hash: str | None) -> None:
-        """Remove one of the caller's own passkeys.
+    async def remove_passkey(
+        self, account: User, credential_id: uuid.UUID, *, session_token_hash: str | None, client_ip: str | None
+    ) -> None:
+        """Remove one of the caller's own passkeys, and mail its owner that it was.
 
         A passkey registered under a relying party this deployment no longer serves signs nobody
         in, so it can always be removed. A usable one is refused when it is the account's last way
@@ -183,7 +201,11 @@ class AccountSecurityService:
             usable = self._passkey_rp_id is not None and credential.rp_id == self._passkey_rp_id
             if usable and not await self._has_way_in_besides(locked, credential_id):
                 raise LastSignInMethodError.for_passkey()
+            passkey_name = credential.name
             await self._passkeys.remove(credential)
+        await self._notices.send(
+            SignInChange.PASSKEY_REMOVED, to=account.email, client_ip=client_ip, passkey_name=passkey_name
+        )
 
     async def usable_sign_ins(self, *, user: User) -> UsableSignIns:
         """Which of the account's provider links and passkeys still sign it in here.

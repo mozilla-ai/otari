@@ -53,7 +53,7 @@ from gateway.api.deps import (
     get_db,
     record_auth_failure,
 )
-from gateway.api.routes._helpers import database_error
+from gateway.api.routes._helpers import caller_ip, database_error
 from gateway.api.routes._public_auth import throttle_public_auth
 
 # The refusal is the same refusal, so it is imported rather than restated: the
@@ -74,6 +74,7 @@ from gateway.services.dashboard_session_service import (
     apply_session_cookie,
     request_is_https,
 )
+from gateway.services.identity import SignInChange
 from gateway.services.maintenance_mode_service import is_maintenance_mode
 from gateway.services.tenancy import report_sign_in, webauthn_service
 
@@ -206,14 +207,24 @@ async def registration_options(
 )
 async def register_passkey(
     body: RegisterPasskeyRequest,
+    request: Request,
     identity: CurrentIdentity,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    security: AccountSecurityServiceDep,
 ) -> Any:
-    """Verify a registration ceremony and store the passkey it produced."""
+    """Verify a registration ceremony and store the passkey it produced.
+
+    The account's owner is mailed a notice of the new passkey, with its time and
+    the IP address it came from, where this deployment can deliver mail.
+    """
     credential = await webauthn_service.finish_registration(db, config, identity, body.credential, body.name)
     await _commit(db, "store a registered passkey")
-    return webauthn_service.to_public(credential, relying_party_id=credential.rp_id)
+    public = webauthn_service.to_public(credential, relying_party_id=credential.rp_id)
+    await security.notify_sign_in_change(
+        identity, SignInChange.PASSKEY_ADDED, client_ip=caller_ip(request), passkey_name=credential.name
+    )
+    return public
 
 
 @router.post("/authenticate/options", response_model=CeremonyOptions, dependencies=[Depends(require_passkey_support)])
@@ -385,6 +396,7 @@ async def rename_passkey(
 @router.delete("/credentials/{credential_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_passkey(
     credential_id: uuid.UUID,
+    request: Request,
     identity: CurrentIdentity,
     security: AccountSecurityServiceDep,
     session_hash: CallerSessionHash,
@@ -397,5 +409,10 @@ async def delete_passkey(
     password, no other passkey this deployment can verify, and no provider it can
     still sign in through. A passkey registered under a relying party this
     deployment no longer serves signs nobody in, so it can always be removed.
+
+    The account's owner is mailed a notice of the removal, with its time and the
+    IP address it came from, where this deployment can deliver mail.
     """
-    await security.remove_passkey(identity, credential_id, session_token_hash=session_hash)
+    await security.remove_passkey(
+        identity, credential_id, session_token_hash=session_hash, client_ip=caller_ip(request)
+    )

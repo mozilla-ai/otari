@@ -161,6 +161,26 @@ mail links need. With it `false`:
 - registered passkeys stay in the database and work again if it is turned back
   on
 
+### Sign-in change notices
+
+Where [mail](configuration.md#mail) can deliver a link, the account's address
+is mailed a notice each time the ways it signs in change: a passkey added or
+removed, password sign-in turned off or on, the password changed, or the
+password reset through a link. Each notice says what changed, when (in UTC) and
+the IP address the request came from, links to the account page, and says what
+to do if the change was not the owner's. A passkey someone else adds outlives a
+password change or reset of a verified account, so the notice is how the owner
+finds out.
+
+Setting an account up sends none: claiming the deployment, or choosing a first
+password through a reset link. A refused change sends none either, and a notice
+that does not go out never fails the change. The notice is sent from the request
+that made the change, after it is saved.
+
+The IP address is the one this deployment sees. Behind a reverse proxy, that is
+the proxy's own unless `forwarded_allow_ips` trusts it; see
+[Behind a reverse proxy](deployment.md#behind-a-reverse-proxy).
+
 ### OAuth sign-in (Google and GitHub)
 
 #### How provider accounts are linked

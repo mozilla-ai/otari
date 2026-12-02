@@ -75,11 +75,13 @@ from gateway.api.deps import (
     get_db,
     verify_master_key,
 )
+from gateway.api.routes._helpers import caller_ip
 from gateway.api.routes._public_auth import throttle_public_auth
 from gateway.core.addresses import MAX_STORED_ADDRESS_LENGTH
 from gateway.exceptions.identity_exceptions import CurrentPasswordRequiredError, EmailChangeNotSupportedError
 from gateway.models.identity import AddressAuthority
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
+from gateway.services.identity import SignInChange
 from gateway.services.password_service import MAX_PASSWORD_BYTES, MIN_PASSWORD_LENGTH
 from gateway.services.tenancy.email_address import validated_email
 from gateway.services.tenancy.provisioning_service import load_bootstrap_identity
@@ -212,7 +214,10 @@ async def set_dashboard_password(
     ``POST /api/v1/admin/users/{user_id}/password-link``.
 
     Every other session this identity holds ends, the caller's own excepted, so
-    a cookie stolen before the change does not outlive it.
+    a cookie stolen before the change does not outlive it. The account's owner
+    is mailed a notice of the change, with its time and the IP address it came
+    from, where this deployment can deliver mail; claiming the deployment is
+    setup rather than a change, and sends none.
 
     Checking ``current_password`` is throttled per client IP and per account
     (429), sharing the account's budget with ``POST /reauthenticate``.
@@ -259,6 +264,10 @@ async def set_dashboard_password(
     operator = await load_bootstrap_identity(db)
     claims_the_deployment = operator is not None and operator.id == identity.id
     was_already_claimed = operator is not None and operator.hashed_password is not None
+    # Read before the write changes them. The first claim, and an account given its
+    # address by this very call, are being set up rather than changed: nobody to warn.
+    change = SignInChange.PASSWORD_CHANGED if identity.hashed_password is not None else SignInChange.PASSWORD_TURNED_ON
+    warn_owner = identity.email is not None and not (claims_the_deployment and not was_already_claimed)
 
     if identity.hashed_password is not None and not by_master_key:
         if body.current_password is None:
@@ -290,6 +299,8 @@ async def set_dashboard_password(
             keep_session_token_hash=keep_session,
         )
     assert identity.email is not None  # guaranteed by set_password
+    if warn_owner:
+        await security.notify_sign_in_change(identity, change, client_ip=caller_ip(request))
     # Derived rather than hardcoded True: this route acts on the caller's own
     # identity, and only the operator's password retires master-key sign-in
     # (#702). A member changing theirs on an unclaimed deployment answers False,
@@ -303,6 +314,7 @@ async def set_dashboard_password(
 
 @router.delete("", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_dashboard_password(
+    request: Request,
     identity: CurrentIdentity,
     security: AccountSecurityServiceDep,
     session_hash: CallerSessionHash,
@@ -319,8 +331,11 @@ async def remove_dashboard_password(
     so does every personal access token, as a password change ends them. A
     password can be set again with ``PUT``, or through an emailed reset link,
     which is how an account that has lost its passkeys gets back in.
+
+    The account's owner is mailed a notice of the change, with its time and the
+    IP address it came from, where this deployment can deliver mail.
     """
-    await security.remove_password(identity, session_token_hash=session_hash)
+    await security.remove_password(identity, session_token_hash=session_hash, client_ip=caller_ip(request))
 
 
 @router.post("/reauthenticate", status_code=status.HTTP_204_NO_CONTENT)

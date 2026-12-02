@@ -389,6 +389,14 @@ async def report_sign_in(growth: GrowthSignalPort, identity: User, *, background
 
 
 @dataclass(frozen=True, slots=True)
+class CompletedReset:
+    """The identity a password reset gave a password, and whether that was its first way in."""
+
+    account: User
+    first_claim: bool
+
+
+@dataclass(frozen=True, slots=True)
 class SignupSubmission:
     """The fields one signup submits."""
 
@@ -799,12 +807,12 @@ async def reset_password(
     token: str,
     new_password: str,
     terms_accepted: bool = False,
-) -> User | None:
+) -> CompletedReset:
     """Complete a password reset. Single-use, the same way ``verify_email`` is.
 
-    Returns the identity when this reset is the first way in it has ever had
-    (no password, unverified), which the caller reports as a signup, and
-    ``None`` for an ordinary reset.
+    Returns the identity, and whether this reset is the first way in it has ever
+    had (no password, unverified), which the caller reports as a signup rather
+    than tells its owner about as a change.
 
     A reset on an unverified identity is a claim, so it is held to
     ``unverified_identity_is_claimable`` when it completes, not only when the
@@ -889,7 +897,7 @@ async def reset_password(
         identity.email_verification_token_expires_at = None
     db.add(identity)
     await db.commit()
-    return identity if first_claim else None
+    return CompletedReset(account=identity, first_claim=first_claim)
 
 
 def _schedule_account_exists_notice(
@@ -1022,6 +1030,7 @@ async def _claimable_email(db: AsyncSession, identity: User, email: str) -> str:
 
 
 __all__ = [
+    "CompletedReset",
     "SignupSubmission",
     "authenticate",
     "create_user_for_signup",
