@@ -228,9 +228,12 @@ no rate, because a request that would run it is refused. See
 
 ## The first-request page
 
-The dashboard opens on a full page, in place of Activity, until a workspace has
-served its first successful request. A request from code counts; a Playground
-message does not.
+The dashboard opens on a full page, in place of Activity, until the
+organization has served its first successful request. A request from code
+counts; a Playground message does not. A workspace added to an organization
+already in use opens on Activity, whose empty states say how to send its first
+request. For a member the organization is the workspaces they belong to, so
+someone added to a new workspace is still shown the page there.
 
 - **The deployment's operator** is asked to name the workspace and to say
   where models come from (connect otari.ai, or add a provider key). Once the
@@ -241,8 +244,8 @@ message does not.
   provider; adding one on Activity opens it at the first request.
 - **An owner or admin of an organization who is not the operator** gets the
   first request on its own, in their workspace.
-- **A member who may make an API key** in a workspace that has served no
-  request gets whose workspace it is, then their own API key and first request.
+- **A member who may make an API key** gets whose workspace it is, then their
+  own API key and first request.
 - **A viewer**, and anyone who cannot make an API key, is shown nothing.
 
 The key belongs to whoever asked for it, as a key they made on the

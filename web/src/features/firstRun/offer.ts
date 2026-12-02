@@ -2,19 +2,21 @@
  * Who is offered the full-page first request, and which journey. It is the
  * gateway's only first-request onboarding: nothing else opens over the dashboard.
  *
- * Only on the pages the dashboard opens on (Activity and Traces), and only to
- * someone the server says the guide is on for (`experience_eligible`: it is on
- * for the deployment, nobody dismissed it, no request has succeeded) who has a
- * model to call:
+ * Only on the pages the dashboard opens on (Activity and Traces), only while
+ * no workspace the person can read has served a request (so an organization
+ * already in use opens a new, empty workspace on its dashboard, whose empty
+ * states say how to send one), and only to someone the server says the guide
+ * is on for (`experience_eligible`: it is on for the deployment, nobody
+ * dismissed it, no request has succeeded in the workspace) who has a model to
+ * call:
  *
  * - **The deployment's operator**, with no provider yet in a browser that has
  *   not been through it (`welcomeAnswer.ts`, which the e2e suite also writes):
  *   the welcome, then where the models come from. With a provider, in any
  *   browser: the fork, so someone who left the provider key for later and
  *   added one lands on the first request.
- * - **Anyone else who may make an API key** while the workspace has served no
- *   request: an owner or admin starts at the fork, someone added to the
- *   workspace at whose workspace it is.
+ * - **Anyone else who may make an API key**: an owner or admin starts at the
+ *   fork, someone added to the workspace at whose workspace it is.
  *
  * A viewer, and anyone who cannot make a key, is offered nothing.
  */
@@ -31,7 +33,7 @@ import {
   useProviderKeyEncryption,
 } from "@/shared/api/organizations"
 import { useProviders } from "@/shared/api/providers"
-import { useWorkspaceHasRequests } from "@/shared/api/usage"
+import { useOrganizationHasRequests } from "@/shared/api/usage"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { remembers } from "./phoneHandoff"
 import { useIsPhone } from "./useIsPhone"
@@ -107,7 +109,9 @@ export function useFirstRunOffer(pathname: string): {
     activation.data?.experience_eligible === true &&
     activation.data.status !== "activated"
   const mightSend = makesKeys && isEligible && hasModels
-  const { hasRequests } = useWorkspaceHasRequests(workspaceId, mightSend)
+  const { hasRequests } = useOrganizationHasRequests(
+    (isOperator || makesKeys) && isEligible,
+  )
 
   // A failed read leaves the state unknown, and an unknown gateway is not
   // greeted: the dashboard's own band says what is wrong.
@@ -119,6 +123,7 @@ export function useFirstRunOffer(pathname: string): {
     isOperator &&
     providersKnown &&
     isEligible &&
+    hasRequests === false &&
     (hasProvider ? hasModels : isNewBrowser && canStoreKey)
   const otherOffered = mightSend && hasRequests === false
   const isManager = canManageWorkspace(context, selected?.role)
