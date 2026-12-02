@@ -182,7 +182,7 @@ def _hosted_openai(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _create_openai(client: TestClient, headers: dict[str, str]) -> None:
     created = client.post(
-        f"{API_ROOT}/hosted-providers", json={"provider": "openai", "api_key": "sk-1234"}, headers=headers
+        f"{API_ROOT}/hosted-providers", json={"provider": "openai", "api_key": "sk-live-1234"}, headers=headers
     )
     assert created.status_code == 201, created.text
 
@@ -200,12 +200,7 @@ def test_turning_default_pricing_on_serves_a_provider_added_before_it(
     client_gen = _make_client(_config(postgres_url))
     client = next(client_gen)
     try:
-        created = client.post(
-            f"{API_ROOT}/hosted-providers",
-            json={"provider": "openai", "api_key": "sk-live-1234"},
-            headers=master_header,
-        )
-        assert created.status_code == 201, created.text
+        _create_openai(client, master_header)
         assert _serving(client, master_header) == {"gpt-4o": False}
 
         resp = client.patch(f"{API_ROOT}/settings", json={"default_pricing": True}, headers=master_header)
@@ -218,20 +213,19 @@ def test_turning_default_pricing_on_serves_a_provider_added_before_it(
 
 
 @pytest.mark.usefixtures("_hosted_openai")
+@pytest.mark.parametrize(
+    "failure", [SQLAlchemyError("connection lost"), RuntimeError("rolled back")], ids=["database", "other"]
+)
 def test_default_pricing_stays_on_when_the_held_models_cannot_be_served(
-    postgres_url: str, master_header: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    postgres_url: str, master_header: dict[str, str], monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
     async def _down(self: object) -> dict[str, list[str]]:
-        raise SQLAlchemyError("connection lost")
+        raise failure
 
     client_gen = _make_client(_config(postgres_url))
     client = next(client_gen)
     try:
-        client.post(
-            f"{API_ROOT}/hosted-providers",
-            json={"provider": "openai", "api_key": "sk-live-1234"},
-            headers=master_header,
-        )
+        _create_openai(client, master_header)
         monkeypatch.setattr(HostedProviderService, "serve_models_defaults_price", _down)
 
         resp = client.patch(f"{API_ROOT}/settings", json={"default_pricing": True}, headers=master_header)

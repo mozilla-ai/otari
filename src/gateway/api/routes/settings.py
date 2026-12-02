@@ -31,7 +31,7 @@ from gateway.api.deps import (
 )
 from gateway.api.routes._helpers import database_error
 from gateway.core.config import GatewayConfig
-from gateway.core.database import DATABASE_ERRORS
+from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.settings_view import derive_view
 from gateway.core.surface import Surface
 from gateway.log_config import logger
@@ -287,9 +287,12 @@ async def update_settings(
         if normalized.get(DEFAULT_PRICING) is True:
             try:
                 await hosted.serve_models_defaults_price()
-            except DATABASE_ERRORS:
-                # The setting stands; the next catalog update serves them instead.
-                logger.warning("Default pricing is on, but the hosted models it prices could not be switched on yet")
+            except Exception as exc:
+                # The setting is committed and applied, so the change stands; the next start serves them instead.
+                logger.warning(
+                    "Default pricing is on, but the hosted models it prices could not be switched on yet: %s",
+                    describe_database_error(exc),
+                )
 
     return _current_settings(config)
 
