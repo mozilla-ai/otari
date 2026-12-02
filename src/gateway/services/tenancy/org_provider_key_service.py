@@ -646,6 +646,15 @@ def _check_client_args(provider: str, client_args: dict[str, Any] | None) -> Non
         raise OrgProviderKeyClientArgsRefusedError(provider, refused, sorted(tenant_client_args_allowed(provider)))
 
 
+def _check_api_base_move(key: OrgProviderKey, api_base: str | None) -> None:
+    if key.slug is not None and not api_base:
+        raise OrgProviderKeyInvalidSlugError(f"'{key.slug}' names a key with its own endpoint, so it keeps a base URL")
+    if key.slug is None and not key.api_base and api_base:
+        raise OrgProviderKeyInvalidSlugError(
+            "A key for the provider's own endpoint cannot move to another; add a key for that endpoint"
+        )
+
+
 class OrgProviderKeyService:
     """Business logic for the organization provider key surface."""
 
@@ -866,16 +875,12 @@ class OrgProviderKeyService:
         # gaining one would move its rates and its requests to a new name, and
         # one losing it would leave a name nothing but the provider's default serves.
         if "api_base" in update_data:
-            if key.slug is not None and not update_data["api_base"]:
-                raise OrgProviderKeyInvalidSlugError(
-                    f"'{key.slug}' names a key with its own endpoint, so it keeps a base URL"
-                )
-            if key.slug is None and not key.api_base and update_data["api_base"]:
-                raise OrgProviderKeyInvalidSlugError(
-                    "A key for the provider's own endpoint cannot move to another; add a key for that endpoint"
-                )
-        if "api_base" in update_data:
+            _check_api_base_move(key, update_data["api_base"])
             await _gate_api_base(key.provider, update_data["api_base"])
+            await self.keys.reload_locked(key)
+            if key.archived_at is not None:
+                raise OrgProviderKeyArchivedError(key_id)
+            _check_api_base_move(key, update_data["api_base"])
             if update_data["api_base"] and update_data["api_base"] != key.api_base:
                 stored_args_follow = stored_secrets_survive(
                     readable_mapping(key.encrypted_client_args),

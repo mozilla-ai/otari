@@ -164,6 +164,10 @@ class OrgProviderKeyRepository(
         )
         return result.scalars().first()
 
+    async def reload_locked(self, key: OrgProviderKey) -> None:
+        """Re-read ``key`` from the database and lock its row until the commit."""
+        await self.db.refresh(key, with_for_update=True)
+
     async def get_by_org_provider_name(
         self,
         *,
