@@ -953,43 +953,26 @@ async def test_a_capped_deployment_mints_setup_keys_that_expire_at_the_cap(async
         assert abs(record.created_at - datetime.now(UTC)) < timedelta(minutes=1)
 
 
-async def test_rotating_a_capped_setup_key_starts_a_new_lifetime(async_db: AsyncSession) -> None:
-    """A rotation hands out a new secret, so the cap counts again from the rotation, not from the first mint."""
-    owner, workspace = await _setup(async_db, slug="acme-capped-rotate")
-    config = _config().model_copy(update={"max_api_key_lifetime_days": 90})
+@pytest.mark.parametrize("cap_days", [None, 90])
+async def test_rotating_a_setup_key_changes_only_its_secret(async_db: AsyncSession, cap_days: int | None) -> None:
+    """A rotation keeps the key's creation and expiry, an expiry its owner set sooner than the cap included."""
+    owner, workspace = await _setup(async_db, slug=f"acme-rotate-dates-{cap_days or 0}")
+    config = _config().model_copy(update={"max_api_key_lifetime_days": cap_days})
     service = WorkspaceActivationService(async_db, config, KEY_FORMAT)
     issued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
     record = await async_db.get(APIKey, issued.key_id)
     assert record is not None
-    # Minted 80 days ago, so ten days of its lifetime are left.
-    record.created_at = datetime.now(UTC) - timedelta(days=80)
-    record.expires_at = record.created_at + timedelta(days=90)
-    await async_db.commit()
-
-    rotated = await service.issue_api_key(user=owner, workspace_id=workspace.id)
-
-    assert rotated.key_id == issued.key_id
-    await async_db.refresh(record)
-    assert record.expires_at is not None
-    assert abs(record.created_at - datetime.now(UTC)) < timedelta(minutes=1)
-    assert record.expires_at == record.created_at + timedelta(days=90)
-
-
-async def test_rotating_a_setup_key_without_a_cap_keeps_its_dates(async_db: AsyncSession) -> None:
-    owner, workspace = await _setup(async_db, slug="acme-uncapped-rotate")
-    service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
-    issued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
-    record = await async_db.get(APIKey, issued.key_id)
-    assert record is not None and record.expires_at is None
     created_at = datetime.now(UTC) - timedelta(days=80)
-    record.created_at = created_at
+    expires_at = datetime.now(UTC) + timedelta(days=7)
+    record.created_at, record.expires_at = created_at, expires_at
     await async_db.commit()
 
     rotated = await service.issue_api_key(user=owner, workspace_id=workspace.id)
 
     assert rotated.key_id == issued.key_id
     await async_db.refresh(record)
-    assert (record.created_at, record.expires_at) == (created_at, None)
+    assert record.key_hash == hash_key(rotated.key)
+    assert (record.created_at, record.expires_at) == (created_at, expires_at)
 
 
 # ----------------------------------------------------------------------

@@ -74,7 +74,7 @@ providers:
 
 # Longest lifetime a minted API key may be given, in days from the key's creation. A later
 # expiry is clamped to the cap, and a key minted without an expiry gets one at it. Unset
-# is no cap; keys declared above are unaffected.
+# is no cap; keys declared above are created without it.
 # max_api_key_lifetime_days: 90
 
 # Optional server controls.

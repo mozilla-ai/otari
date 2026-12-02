@@ -258,7 +258,7 @@ issued to someone whose user an operator deleted.
 Where the deployment sets `max_api_key_lifetime_days` (see
 [Configuration](configuration.md)), the key expires at that cap, as a key
 made on the **API keys** page does. Asking again for a key that still works
-gives it a new secret and a new lifetime, counted from that moment.
+gives it a new secret and keeps its expiry.
 
 **I'll do this later** retires the page for that workspace (for a member, for
 that member) and lands on the dashboard; it does not come back. Reloading in

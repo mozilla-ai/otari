@@ -342,8 +342,10 @@ export function KeysPage() {
   const deleteKey = useDeleteKey()
 
   const [editing, setEditing] = useState<ApiKey>()
-  // The last edit whose expiry the deployment's key lifetime cap moved earlier.
-  const [capped, setCapped] = useState<ApiKey>()
+  // The last key whose edit the deployment's key lifetime cap moved earlier. It is
+  // read back from the list, so the note leaves with the key and shows its expiry now.
+  const [cappedId, setCappedId] = useState("")
+  const capped = keys.data?.find((key) => key.id === cappedId)
   const [pendingRegenerate, setPendingRegenerate] = useState<ApiKey>()
   const [regenerated, setRegenerated] = useState<{
     title: string
@@ -428,7 +430,7 @@ export function KeysPage() {
 
   const run = (key: ApiKey, id: KeyMenuId) => {
     if (id === "edit") {
-      setCapped(undefined)
+      setCappedId("")
       setEditing(key)
     }
     if (id === "disable" || id === "enable") {
@@ -684,7 +686,7 @@ export function KeysPage() {
           isDeploymentWide={isOperator}
           apiKey={editing}
           onClose={() => setEditing(undefined)}
-          onExpiryCapped={setCapped}
+          onExpiryCapped={(saved) => setCappedId(saved.id)}
         />
       ) : null}
 
