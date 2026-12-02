@@ -1,4 +1,5 @@
 import { type ReactNode, useState } from "react"
+import { FiChevronRight } from "react-icons/fi"
 
 import type { ManagedTool } from "@/client"
 import { CopyableValue } from "@/design-system/actions/CopyField"
@@ -85,6 +86,42 @@ function statusOf(
   return inWorkspace.enabled
     ? { label: "Available", isOn: true }
     : { label: `Off in ${inWorkspace.workspace}`, isOn: false }
+}
+
+/**
+ * A tool's row before the tool list answers: its id and help, which the page
+ * knows up front, and the status still being read. Laid out as
+ * `DisclosureRow`'s button is, without one, since there is no panel to open.
+ */
+export function PendingToolStatusRow({
+  toolId,
+  help,
+}: {
+  toolId: string
+  help?: ReactNode
+}) {
+  return (
+    <div className="flex min-h-11 w-full items-center gap-x-6 px-4 py-3 max-sm:flex-wrap max-sm:gap-y-1">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-emphasis">
+          <code className="text-mono-caption">{toolId}</code>
+        </span>
+        {help ? <span className="text-caption text-subtle">{help}</span> : null}
+      </span>
+      <span className="flex shrink-0 items-center gap-3 max-sm:contents">
+        <span className="flex items-center max-sm:order-last max-sm:basis-full">
+          <span className="flex items-center gap-2.5 text-mono-overline text-subtle">
+            <Dot className="bg-text-subtle" />
+            <span>…</span>
+          </span>
+        </span>
+        <FiChevronRight
+          aria-hidden="true"
+          className="h-4 w-4 shrink-0 text-subtle"
+        />
+      </span>
+    </div>
+  )
 }
 
 /** The status row alone, for a group that carries more rows under it. */

@@ -27,7 +27,10 @@ export function AccountBadge() {
   const avatar = useOwnAvatar()
   if (avatar === null) return <Avatar initials="··" />
   // The monogram's own 26px box, so the control does not move when it swaps.
-  return <AvatarFace id={avatar} className="h-[1.625rem] w-[1.625rem]" />
+  // `m-0!` because the trigger is a HeroUI Button, whose icon rule gives every
+  // descendant svg a -2px inline margin the monogram's span never had: without
+  // it the name beside the face slides 4px left when the identity loads.
+  return <AvatarFace id={avatar} className="m-0! h-[1.625rem] w-[1.625rem]" />
 }
 
 export function useAccountBadgeLabel(): string {

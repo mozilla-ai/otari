@@ -3,14 +3,17 @@ import { type ReactNode, useEffect, useRef, useState } from "react"
 import { FiPlus } from "react-icons/fi"
 import type { ApiKey, CreateKeyResponse } from "@/client"
 import { Button } from "@/design-system/actions/Button"
-import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
+import {
+  CellPlaceholder,
+  DataTable,
+  type DataTableColumn,
+} from "@/design-system/data/DataTable"
 import {
   PAGE_SIZE_OPTIONS,
   TablePagination,
 } from "@/design-system/data/TablePagination"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
-import { Skeleton } from "@/design-system/feedback/Skeleton"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { DismissChip } from "@/design-system/indicators/DismissChip"
 import { PageIntro } from "@/design-system/layout/PageIntro"
@@ -106,9 +109,7 @@ const URL_DEFAULTS = {
   size: String(PAGE_SIZE_OPTIONS[0]),
 } as const
 
-const placeholder = (width: string) => (
-  <Skeleton className={`h-2.5 max-w-full ${width}`} />
-)
+const placeholder = (width: string) => <CellPlaceholder barClassName={width} />
 
 const UNKNOWN = <span className="text-mono-caption text-subtle">—</span>
 
@@ -307,7 +308,7 @@ export function KeysPage() {
   const isMobile = useIsMobile()
   const navigate = useNavigate()
 
-  const { isOperator } = useDeploymentOperator()
+  const { isOperator, isSettled: isCallerKnown } = useDeploymentOperator()
   const context = useOrganizationContext().data
   const me = useCurrentOwnerId()
   const deployment = useDeployment()
@@ -392,7 +393,12 @@ export function KeysPage() {
   const isViewer = context?.role === "viewer" || workspace?.role === "viewer"
 
   const allKeys = keys.data ?? []
-  const isLoading = keys.isPending && !keys.data
+  const usageRead = readOf(usage)
+  // The rows hold their placeholders until their order is known: a key's
+  // spend sorts it, so rows drawn before the usage read would jump when it
+  // landed.
+  const isLoading =
+    (keys.isPending && !keys.data) || !isCallerKnown || usageRead === "pending"
   // Decided while loading too, so the lanes do not move when the rows land:
   // only the operator is listed other people's keys.
   const showOwner = isLoading ? isOperator : listsOtherPeoplesKeys(allKeys, me)
@@ -503,7 +509,7 @@ export function KeysPage() {
     showOwner,
     budgetOf: canCap ? budgetOf : undefined,
     budgetRead,
-    usageRead: readOf(usage),
+    usageRead,
     renderMenu,
   })
 
@@ -618,20 +624,25 @@ export function KeysPage() {
         <ErrorBanner error={updateKey.error} />
 
         <TableScrollFrame className="otari-keys-table">
-          <DataTable
-            ariaLabel="API keys"
-            columns={columns}
-            rows={
-              isLoading
-                ? LOADING_ROWS
-                : ownerHidden
-                  ? []
-                  : pageRows.map((row) => ({ id: row.key.id, row }))
-            }
-            getRowKey={(row) => row.id}
-            emptyContent={keys.isError && !keys.data ? "" : emptyContent}
-            mobileLayout="cards"
-          />
+          {/* Which lanes there are (Owner, Budget) is the caller's answer, so the
+              table waits for it: placeholder rows under guessed lanes would
+              re-flow every column when the answer lands. */}
+          {isCallerKnown ? (
+            <DataTable
+              ariaLabel="API keys"
+              columns={columns}
+              rows={
+                isLoading
+                  ? LOADING_ROWS
+                  : ownerHidden
+                    ? []
+                    : pageRows.map((row) => ({ id: row.key.id, row }))
+              }
+              getRowKey={(row) => row.id}
+              emptyContent={keys.isError && !keys.data ? "" : emptyContent}
+              mobileLayout="cards"
+            />
+          ) : null}
         </TableScrollFrame>
 
         {listed.length > PAGE_SIZE_OPTIONS[0] && !ownerHidden ? (

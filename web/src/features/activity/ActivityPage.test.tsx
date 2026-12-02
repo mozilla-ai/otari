@@ -77,6 +77,25 @@ describe("ActivityPage", () => {
     expect(within(plainRow).queryByText("TEE")).toBeNull()
   })
 
+  it("draws the rows the count promises while the page loads", async () => {
+    mockApi({ total: 3 })
+    const served = vi.mocked(globalThis.fetch).getMockImplementation()!
+    // The page itself never answers, so the table stays loading.
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input)
+      const isPage =
+        url.includes(`${API_ROOT}/usage`) &&
+        !/\/usage\/(count|summary|in-flight)/.test(url)
+      return isPage ? new Promise(() => {}) : served(input, init)
+    })
+    renderPage(<ActivityPage />)
+
+    expect(await screen.findByText("1–3 of 3")).toBeInTheDocument()
+    const table = screen.getByRole("grid", { name: "Activity log" })
+    // A header row and a loading row per request the count reports.
+    expect(within(table).getAllByRole("row")).toHaveLength(4)
+  })
+
   it("shows a skipped candidate's status as Skipped, not Absorbed", async () => {
     mockApi({
       rows: [

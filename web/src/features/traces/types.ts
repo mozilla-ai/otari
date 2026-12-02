@@ -104,6 +104,13 @@ export interface Trace {
   clientVersion?: string | null
   timestamp: string
   observations: Observation[]
+  /** The list row's own totals, which the panel shows until the spans arrive. */
+  listed?: {
+    latencyMs: number
+    cost: number
+    promptTokens: number
+    completionTokens: number
+  }
   /** Absent until the session's spans have loaded. */
   gateway?: {
     events: GatewayEvent[]

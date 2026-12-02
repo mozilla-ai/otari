@@ -29,7 +29,15 @@ import {
   useHostedProviders,
   useReencryptHostedProviders,
 } from "@/shared/api/hostedProviders"
-import { useSettings, useUpdateSettings } from "@/shared/api/settings"
+import {
+  useCountryDatabase,
+  useMailSettings,
+  useMaintenanceMode,
+  useSettings,
+  useUpdateSettings,
+} from "@/shared/api/settings"
+import { useUpdateCheck } from "@/shared/api/updateCheck"
+import { useSurfaces } from "@/shared/hooks/useDeployment"
 
 // A single settable field maps onto one key of UpdateSettingsRequest. The keys
 // come from the backend's `settable` marking, so cast at this one boundary.
@@ -648,6 +656,14 @@ export function SettingsPage() {
 
   const data = settings.data
   const isPending = updateSettings.isPending
+  // The cards below the config groups wait for the groups to answer, since no
+  // placeholder can reserve a list whose length only the server knows. Their
+  // reads start here, beside the settings read, so waiting costs no round trip.
+  const isSettingsPending = settings.isPending && !data
+  useMailSettings()
+  useMaintenanceMode()
+  useCountryDatabase()
+  useUpdateCheck(useSurfaces()("update_check"))
 
   const [search, setSearch] = useState("")
   const [settableOnly, setSettableOnly] = useState(false)
@@ -728,7 +744,7 @@ export function SettingsPage() {
         <p className="text-sm text-muted">No settings match your search.</p>
       ) : null}
 
-      {settings.isLoading ? <PageLoading /> : null}
+      {isSettingsPending ? <PageLoading /> : null}
 
       {showRules && rulesAfter === -1 ? <RateLimitsCard /> : null}
 
@@ -752,12 +768,14 @@ export function SettingsPage() {
         <SecurityKeysSection masterKeySource={data.master_key_source} />
       ) : null}
 
-      <MailDeliveryCard />
-
-      <MaintenanceModeCard />
-
-      <CountryDatabaseCard />
-      <UpdateCheckCard />
+      {isSettingsPending ? null : (
+        <>
+          <MailDeliveryCard />
+          <MaintenanceModeCard />
+          <CountryDatabaseCard />
+          <UpdateCheckCard />
+        </>
+      )}
 
       {data ? (
         <p className="pt-6 text-xs text-subtle">

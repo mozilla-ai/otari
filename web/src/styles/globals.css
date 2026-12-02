@@ -90,6 +90,30 @@
   font-display: swap;
 }
 
+/* Local Arial scaled to Inter's and Mozilla Headline's advance widths and
+ * vertical metrics, so text painted before a face arrives takes the same room
+ * as after it. `swap` alone re-wraps every line and moves every right-aligned
+ * control when the face lands, which on a slow connection is seconds into the
+ * page. Measured from the woff2 files against Arial (fontTools, weighted over
+ * UI copy); recompute if a face is replaced. Fira Code needs none: every
+ * monospace fallback already advances 0.6em. */
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial"), local("ArialMT");
+  size-adjust: 106.97%;
+  ascent-override: 90.56%;
+  descent-override: 22.55%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Mozilla Headline Fallback";
+  src: local("Arial"), local("ArialMT");
+  size-adjust: 106.04%;
+  ascent-override: 89.12%;
+  descent-override: 24.05%;
+  line-gap-override: 0%;
+}
+
 /* =============================================================
  * DESIGN TOKENS — single source of truth for the entire UI.
  *
@@ -749,9 +773,11 @@
 @theme {
   /* Brand font stacks — generate font-sans / font-mono / font-display
    * utilities and back the typography roles + base resets below. */
-  --font-sans: "Inter", "Mozilla Text", Arial, sans-serif;
+  --font-sans: "Inter", "Inter Fallback", "Mozilla Text", Arial, sans-serif;
   --font-mono: "Fira Code", "SF Mono", Menlo, Consolas, monospace;
-  --font-display: "Mozilla Headline", "Mozilla Text", Arial, sans-serif;
+  --font-display:
+    "Mozilla Headline", "Mozilla Headline Fallback", "Mozilla Text", Arial,
+    sans-serif;
   --color-background-alt: var(--color-background-muted);
   --color-surface-alt: var(--color-surface-muted);
   /* The deepest surface step, which HeroUI only exposes under its own
@@ -2738,9 +2764,11 @@ body {
   width: 6rem;
   min-width: 6rem;
 }
+/* Wide enough for a session in the hundreds of thousands of tokens on one
+   line, so the lane is the same width before its rows arrive as after. */
 .otari-sessions-table .table__column[data-key="tokens"] {
-  width: 11rem;
-  min-width: 11rem;
+  width: 17.75rem;
+  min-width: 17.75rem;
 }
 .otari-sessions-table .table__column[data-key="cost"] {
   width: 6.5rem;

@@ -6,6 +6,7 @@ import { RefreshButton } from "@/design-system/actions/RefreshButton"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import {
   PAGE_SIZE_OPTIONS,
+  rowsOnPageOf,
   TablePagination,
 } from "@/design-system/data/TablePagination"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -134,6 +135,8 @@ export function ActivityPage({
     <PageLoading />
   )
 }
+
+const MAX_LOADING_ROWS = 12
 
 function ActivityPageContent({
   embedded = false,
@@ -506,6 +509,11 @@ function ActivityPageContent({
 
   const totalIsExact = count.isSuccess && !count.isPlaceholderData
   const total = totalIsExact ? (count.data?.total ?? 0) : null
+  // The count usually lands before the page, so the page is drawn at its size;
+  // before the count, at a full page, with nothing under it but the pager.
+  const expectedRows = usage.isLoading
+    ? rowsOnPageOf(total, page, pageSize)
+    : undefined
 
   // Rows that have landed since this page was drawn, as the gap between the polled
   // count and the pinned one. Clamped at zero because the gap can close from the
@@ -991,6 +999,9 @@ function ActivityPageContent({
               rows={rows}
               getRowKey={getActivityRowKey}
               isLoading={usage.isLoading}
+              // Capped at what fills the screen below the table: rows past
+              // the fold move nothing anyone sees, and each one costs a render.
+              loadingRows={Math.min(expectedRows ?? pageSize, MAX_LOADING_ROWS)}
               emptyContent={
                 anyFilter
                   ? "No requests match these filters."
@@ -1005,7 +1016,7 @@ function ActivityPageContent({
             page={page}
             pageSize={pageSize}
             total={total}
-            rowsOnPage={rows.length}
+            rowsOnPage={expectedRows ?? rows.length}
             // Paging re-reads the count as well as the rows. The total is a property of
             // the filters, not of the page, so it is not in the count's key and a frozen
             // page would carry whichever value it loaded with. That understates a table

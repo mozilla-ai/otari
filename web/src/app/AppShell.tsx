@@ -53,6 +53,7 @@ import type { NavItem, NavPath, NavSection } from "@/app/nav/types"
 import {
   routeAccess,
   useCaller,
+  useHeldNavRow,
   useNavVisibility,
   useRouteAccess,
   useRouteVisibility,
@@ -515,6 +516,7 @@ function AppShellChrome() {
   // decides visibility from the deployment and the entitlements,
   // rather than each page asking what it is running against.
   const isVisible = useNavVisibility()
+  const isHeld = useHeldNavRow()
   const recordNavigation = useRecordNavigation()
   const { pathname } = useLocation()
   const navigate = useNavigate()
@@ -675,7 +677,7 @@ function AppShellChrome() {
     isMobile && railContext === "workspace"
       ? DRAWER_NAV_SECTIONS
       : RAIL_SECTIONS[railContext],
-    isVisible,
+    (item) => isVisible(item) || isHeld(item),
   )
 
   // Track the mobile breakpoint so the sidebar can render as an off-canvas
@@ -1024,7 +1026,13 @@ function AppShellChrome() {
                     ) : null}
                     <div className="flex flex-col gap-0.5">
                       {items.map((item) =>
-                        item.children ? (
+                        isHeld(item) ? (
+                          <div
+                            key={item.to}
+                            aria-hidden
+                            className={`${navRowClass({ isCollapsed: effectiveCollapsed })} invisible`}
+                          />
+                        ) : item.children ? (
                           <NavGroup
                             key={item.to}
                             item={item}
