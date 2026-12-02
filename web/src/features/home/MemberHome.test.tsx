@@ -159,9 +159,13 @@ async function renderMemberHome({
   /**
    * Wei in Platform with no key and no session yet, and what the setup guide's
    * reads answer: the server's offer (`"pending"` never answers) and the
-   * models Wei may call.
+   * models Wei may call, and the requests Wei's other workspaces have served.
    */
-  firstRun?: { activation: WorkspaceActivation | "pending"; models: string[] }
+  firstRun?: {
+    activation: WorkspaceActivation | "pending"
+    models: string[]
+    elsewhere?: number
+  }
 }): Promise<URL[]> {
   const asked: URL[] = []
   const refusal: Partial<UsageEntry> = {
@@ -186,6 +190,10 @@ async function renderMemberHome({
               }
             : AS_WEI,
         )
+      case "/organizations/me/usage/count":
+        return Response.json({
+          total: query.has("endpoint") ? 0 : (firstRun?.elsewhere ?? 0),
+        })
       case `/workspaces/${PLATFORM}/activation`:
         return firstRun?.activation === "pending"
           ? new Promise<Response>(() => {})
@@ -353,6 +361,14 @@ describe("MemberHome, on a first run", () => {
     [
       "there is no model to call, so the guide holds back",
       { activation: workspaceActivation(), models: [] },
+    ],
+    [
+      "another of the member's workspaces has served a request, so the guide holds back",
+      {
+        activation: workspaceActivation(),
+        models: ["openai:gpt-4o-mini"],
+        elsewhere: 3,
+      },
     ],
   ])("shows its first-run band when %s", async (_case, firstRun) => {
     await renderMemberHome({ windowCost: 0, periodCost: 0, firstRun })

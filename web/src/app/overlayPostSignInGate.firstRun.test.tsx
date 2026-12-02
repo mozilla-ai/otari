@@ -247,6 +247,18 @@ describe("PostSignInGate, an owner or admin who is not the operator", () => {
 describe("PostSignInGate, someone added to a workspace", () => {
   const member: GatewayOptions = { role: "member", operator: false }
 
+  it("keeps the dashboard when another of their workspaces has served a request", async () => {
+    const gateway = await renderGate({ ...member, otherRequests: 3 })
+
+    await waitFor(() =>
+      expect(gateway.calls).toContain("GET /organizations/me"),
+    )
+    await settle()
+
+    expect(screen.getByText("DASHBOARD")).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: JOINING })).toBeNull()
+  })
+
   it("opens on whose workspace it is", async () => {
     await renderGate(member)
 

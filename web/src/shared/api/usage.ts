@@ -574,12 +574,18 @@ function countPath(workspaceId: string | undefined, endpoint?: string): string {
 /**
  * Whether any workspace the caller can read has served a request: every
  * workspace for an owner or admin, the caller's own for anyone else.
+ *
+ * Keyed by the selected workspace although the count spans them all, so each
+ * workspace, and so each organization, decides on a read of its own rather
+ * than on one taken before a request landed somewhere else.
  */
-export function useOrganizationHasRequests(enabled: boolean): {
-  hasRequests: boolean | undefined
-} {
+export function useOrganizationHasRequests(
+  workspaceId: string | undefined,
+  enabled: boolean,
+): { hasRequests: boolean | undefined } {
   const query = useQuery({
-    queryKey: [USAGE, "first-request", "organization"],
+    queryKey: [USAGE, "first-request", "organization", workspaceId],
+    meta: workspaceMeta(workspaceId),
     queryFn: async () => {
       const [served, playground] = await Promise.all([
         apiFetch<UsageCount>(countPath(undefined)),
@@ -587,7 +593,7 @@ export function useOrganizationHasRequests(enabled: boolean): {
       ])
       return served.total - playground.total > 0
     },
-    enabled,
+    enabled: enabled && workspaceId !== undefined,
     retry: false,
     staleTime: 60_000,
   })

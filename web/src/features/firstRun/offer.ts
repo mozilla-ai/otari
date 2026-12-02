@@ -109,7 +109,8 @@ export function useFirstRunOffer(pathname: string): {
     activation.data.status !== "activated"
   const mightSend = makesKeys && isEligible && hasModels
   const { hasRequests } = useOrganizationHasRequests(
-    (isOperator || makesKeys) && isEligible,
+    workspaceId,
+    isOperator || makesKeys,
   )
 
   // A failed read leaves the state unknown, and an unknown gateway is not
