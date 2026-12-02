@@ -36,6 +36,7 @@ from gateway.services.providers._hosted_provider_service import (
 from gateway.services.providers._hosted_runtime import (
     HostedServing,
     HostedServingBuilder,
+    TinfoilOutsideRelayError,
     UnknownHostedUpstreamError,
     dispatch_on_hosted_credential,
     hosted_credential_for,
@@ -139,6 +140,7 @@ __all__ = [
     "TinfoilRelay",
     "TinfoilRelayError",
     "TinfoilUsage",
+    "TinfoilOutsideRelayError",
     "UnknownHostedUpstreamError",
     "WorkspaceHostedAccessDeniedError",
     "WorkspaceHostedAccessService",

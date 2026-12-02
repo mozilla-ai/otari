@@ -44,6 +44,8 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
+from any_llm import LLMProvider
+
 from gateway.services.catalog._dated import undated_spellings
 from gateway.services.model_identity import own_providers_for_vendor_slug
 
@@ -378,6 +380,8 @@ def _ranked(
 def _build_maps(
     offerings: Sequence[OfferingRow], identities: Identities, *, own: frozenset[str] = frozenset()
 ) -> _Maps:
+    # Tinfoil is served only through its relay, to a client that encrypts, so no catalog ID reaches it.
+    offerings = [row for row in offerings if row.provider_type.lower() != LLMProvider.TINFOIL.value]
     full = frozenset(row.selector for row in offerings)
     rates = {row.selector: row.input_rate for row in offerings}
     serves = {row.selector: {row.instance.lower(), row.provider_type.lower()} for row in offerings}

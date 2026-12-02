@@ -338,6 +338,7 @@ async def tinfoil_relay(
             organization_id=organization_id,
             workspace_id=workspace_id,
             country_gate=country_gate,
+            tinfoil_relay=True,
         )
     except HostedAccessDeniedError as exc:
         raise await refuse(
