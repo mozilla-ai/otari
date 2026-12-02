@@ -1,5 +1,5 @@
 import { Outlet } from "@tanstack/react-router"
-import { act, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -82,6 +82,11 @@ interface Api {
   refuseMembers?: boolean
   /** Holds the deployment's ceiling list until it settles. */
   holdCeilings?: Promise<void>
+  /**
+   * The expiry a deployment's key lifetime cap stores for an edit that would
+   * let a key live past it: a later expiry, or none on a key that has one.
+   */
+  expiryCap?: string
 }
 
 /** The gateway as a caller sees it, with keys a write changes. */
@@ -134,6 +139,19 @@ function mockApi(opts: Api = {}) {
         }
         if (method === "PATCH") {
           const body = JSON.parse(String(init?.body)) as Partial<ApiKey>
+          const stored = list.find((k) => k.id === id)?.expires_at ?? null
+          const sent = body.expires_at ?? null
+          const lengthens =
+            stored !== null &&
+            (sent === null || Date.parse(sent) > Date.parse(stored))
+          if (
+            opts.expiryCap &&
+            "expires_at" in body &&
+            lengthens &&
+            (sent === null || Date.parse(sent) > Date.parse(opts.expiryCap))
+          ) {
+            body.expires_at = opts.expiryCap
+          }
           list = list.map((k) => (k.id === id ? { ...k, ...body } : k))
           return json(list.find((k) => k.id === id))
         }
@@ -1276,6 +1294,55 @@ describe("KeysPage", () => {
 
       const bravo = await editKey(user, "bravo")
       expect(within(bravo).getByLabelText("Name")).toHaveValue("bravo")
+    })
+
+    describe("under the deployment's key lifetime cap", () => {
+      const DAY = 24 * 60 * 60 * 1000
+      const inDays = (days: number) =>
+        new Date(Date.now() + days * DAY).toISOString()
+      const capped = () =>
+        mockApi({
+          keys: [
+            ownedKey({
+              id: "key-1",
+              key_name: "ci-bot",
+              expires_at: inDays(30),
+            }),
+          ],
+          expiryCap: inDays(60),
+        })
+
+      it("says on the page that a later expiry was moved back to the cap", async () => {
+        capped()
+        const user = userEvent.setup()
+        await renderPage()
+
+        const dialog = await editKey(user)
+        fireEvent.change(within(dialog).getByLabelText("Expires"), {
+          target: { value: inDays(365).slice(0, 10) },
+        })
+        await user.click(within(dialog).getByRole("button", { name: "Save" }))
+
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(
+          screen.getByText(/This deployment limits how long a key may live/),
+        ).toBeVisible()
+      })
+
+      it("says nothing of it when a save keeps the key's expiry", async () => {
+        capped()
+        const user = userEvent.setup()
+        await renderPage()
+
+        const dialog = await editKey(user)
+        await user.type(within(dialog).getByLabelText("Name"), "-2")
+        await user.click(within(dialog).getByRole("button", { name: "Save" }))
+
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(
+          screen.queryByText(/This deployment limits how long a key may live/),
+        ).toBeNull()
+      })
     })
 
     it("narrows an existing key's scopes via PATCH", async () => {

@@ -13,6 +13,7 @@ import {
   OWN_LIMIT,
 } from "@/features/keys/ExistingBudgetSelect"
 import { ExpiryFields } from "@/features/keys/ExpiryFields"
+import { EXPIRY_CAPPED_NOTE, expiryWasCapped } from "@/features/keys/expiryCap"
 import { EMPTY_KEY_BUDGET, useKeyBudgets } from "@/features/keys/KeyBudgetField"
 import {
   DEFAULT_KEY_SCOPES,
@@ -50,6 +51,7 @@ import { UserComboBox } from "@/features/users/UserComboBox"
 import { useCreateKey, useKeys } from "@/shared/api/apiKeys"
 import { useDeploymentOperator } from "@/shared/api/organizations"
 import { useUsers } from "@/shared/api/users"
+import { formatDateTimeMinutes } from "@/shared/helpers/format"
 import {
   useNarrowingWorkspace,
   useSelectedWorkspace,
@@ -71,6 +73,7 @@ function defaultName(): string {
  */
 function KeyCreated({
   created,
+  isExpiryCapped,
   limitError,
   budgetApplied,
   memberLabels,
@@ -80,6 +83,8 @@ function KeyCreated({
   returnFocusRef,
 }: {
   created: CreateKeyResponse
+  /** Whether the deployment's key lifetime cap gave the key an earlier expiry than asked. */
+  isExpiryCapped: boolean
   /** Set when the key exists but its limit could not be saved. */
   limitError?: unknown
   /** Set when the key exists but the budget picked for it could not be applied. */
@@ -121,6 +126,12 @@ function KeyCreated({
         memberLabels={memberLabels}
         secretRef={secretRef}
       />
+      {isExpiryCapped ? (
+        <p className="text-caption">
+          {EXPIRY_CAPPED_NOTE}, so this key expires{" "}
+          {formatDateTimeMinutes(created.expires_at)}.
+        </p>
+      ) : null}
       {limitError ? (
         <div className="flex flex-col gap-1">
           <ErrorBanner error={limitError} />
@@ -218,6 +229,7 @@ export function CreateKeyDialog({
   ])
   const [excludeFromBudget, setExcludeFromBudget] = useState(false)
   const [created, setCreated] = useState<CreateKeyResponse>()
+  const [isExpiryCapped, setExpiryCapped] = useState(false)
   const limitErrorId = useId()
   // Held across the await: a second press lands before `isPending` renders.
   const isSubmitting = useRef(false)
@@ -243,6 +255,7 @@ export function CreateKeyDialog({
     setExcludeFromBudget(false)
     setBudgetChoice(OWN_LIMIT)
     setCreated(undefined)
+    setExpiryCapped(false)
     create.reset()
     limits.clearError()
     keyBudgets.reset()
@@ -258,6 +271,7 @@ export function CreateKeyDialog({
     return (
       <KeyCreated
         created={created}
+        isExpiryCapped={isExpiryCapped}
         limitError={limits.error}
         budgetApplied={{
           error: keyBudgets.applyError ?? undefined,
@@ -339,6 +353,7 @@ export function CreateKeyDialog({
         period,
       )
     }
+    setExpiryCapped(expiryWasCapped(shared.expires_at, key.expires_at))
     setCreated(key)
   }
 
