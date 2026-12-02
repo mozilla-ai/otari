@@ -30,11 +30,19 @@ const WELCOME = "Welcome to Otari"
 const FORK = "What will you use Otari for?"
 const JOINING = "You're joining Default workspace"
 
+const dashboardMounted = vi.fn()
+
+/** Records that the gate rendered its children, however briefly. */
+function Dashboard() {
+  dashboardMounted()
+  return <p>DASHBOARD</p>
+}
+
 async function renderGate(options: GatewayOptions = {}, url = "/") {
   const gateway = mockGateway(options)
   const rendered = await renderWithGateway(
     <PostSignInGate>
-      <p>DASHBOARD</p>
+      <Dashboard />
     </PostSignInGate>,
     { url },
   )
@@ -49,6 +57,7 @@ async function settle() {
 }
 
 beforeEach(() => {
+  dashboardMounted.mockClear()
   setNarrowWindow(false)
 })
 
@@ -63,7 +72,7 @@ describe("PostSignInGate, the operator", () => {
   it("renders the dashboard while it decides, then the welcome in its place", async () => {
     await renderGate()
 
-    expect(screen.getByText("DASHBOARD")).toBeInTheDocument()
+    expect(dashboardMounted).toHaveBeenCalled()
     expect(
       await screen.findByRole("heading", { name: WELCOME }),
     ).toBeInTheDocument()
