@@ -58,7 +58,11 @@ import { useKeys } from "@/shared/api/apiKeys"
 import { useModels } from "@/shared/api/models"
 import { useOrganizationMembers } from "@/shared/api/organizations"
 import { useTraceCount } from "@/shared/api/traces"
-import { useRefusedUsage, useUsageSummary } from "@/shared/api/usage"
+import {
+  useOrganizationHasRequests,
+  useRefusedUsage,
+  useUsageSummary,
+} from "@/shared/api/usage"
 import { useWorkspaceBudgetDefaults } from "@/shared/api/workspaces"
 import {
   deltaFraction,
@@ -220,18 +224,21 @@ export function MemberHome({
     !keys.isLoading && !hasActiveKey(keys.data ?? [], now) && sessionCount === 0
   // While the first-request page is offered to this member it is their first
   // run, so the band below stays away: the same reads the page opens on, a
-  // model to call and the server's offer.
+  // model to call, the server's offer and no request in their workspaces.
   const asksGuide = isFirstRun && canCreateKey
   const activation = useWorkspaceActivation(workspaceId, asksGuide, {
     poll: false,
   })
   const models = useModels(asksGuide, workspaceId)
+  const { hasRequests } = useOrganizationHasRequests(workspaceId, asksGuide)
   const isGuideOffered =
     activation.data?.experience_eligible === true &&
-    (models.data?.data.length ?? 0) > 0
-  // Until both answer, the band could flash in and out under the guide.
+    (models.data?.data.length ?? 0) > 0 &&
+    hasRequests === false
+  // Until all three answer, the band could flash in and out under the guide.
   const isGuideSettled =
-    !asksGuide || (!activation.isPending && !models.isPending)
+    !asksGuide ||
+    (!activation.isPending && !models.isPending && hasRequests !== undefined)
   const mySessions = {
     ...sessionsSearchFor(window),
     ...(me ? { user_id: me } : {}),

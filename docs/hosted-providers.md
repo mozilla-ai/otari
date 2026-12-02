@@ -207,7 +207,7 @@ dashboard. It asks for the workspace's name, then offers otari.ai or a provider
 key of your own, and goes on to the first request: a command to paste (or a
 coding agent to point at the gateway), and a receipt once the request lands.
 Someone an admin adds to a workspace gets the same last steps, after a screen
-saying whose workspace it is, while the workspace has served no request. A
+saying whose workspace it is, while their workspaces have served no request. A
 window narrower than 768 pixels is asked to continue on a computer instead,
 since a terminal command has nowhere to run there.
 
@@ -215,7 +215,7 @@ For the operator the first run is remembered per browser, not per account:
 finish it or leave it and that browser does not open it again on a gateway with
 no provider. A gateway that has a provider and no first request opens it at the
 first request in any browser, until it is finished or skipped, which is per
-workspace. Choosing **I'll do this later** on the provider key screen leaves
+workspace, and never once the organization has served a request. Choosing **I'll do this later** on the provider key screen leaves
 the gateway with no provider, and Activity shows how to add one; adding one there
 opens the first request, in the same visit. Adding a provider from the first-run
 page turns `default_pricing` on when pricing is required and nothing sets it,
