@@ -165,7 +165,7 @@ def test_update_past_an_outlived_cap_is_refused(
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
 ) -> None:
-    """A renewal on a key older than the cap is refused rather than stored as an expiry already past."""
+    """A renewal on a key older than the cap is refused, and the key keeps the expiry it had."""
     created = capped_client.post(f"{API_ROOT}/keys", json={"key_name": "outlived"}, headers=master_key_header).json()
     _backdate(db_session_factory, created["id"], days=100)
     minted_expiry = _parse(
