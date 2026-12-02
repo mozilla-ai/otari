@@ -163,8 +163,8 @@ jobs:
             echo "::error::Tag $TAG already exists at $tagged, not at the merge commit $SHA"
             exit 1
           fi
-          # Listed rather than looked up by tag: the by-tag endpoint skips drafts.
-          draft="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .draft")"
+          # gh release view finds drafts, which the REST list can leave out.
+          draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
           case "$draft" in
             "") gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file /tmp/notes.md ;;
             true) gh release edit "$TAG" --notes-file /tmp/notes.md ;;
