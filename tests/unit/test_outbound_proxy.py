@@ -1,0 +1,155 @@
+"""The calls to otari.ai go through the proxy the standard environment variables name."""
+
+import socket
+import threading
+import uuid
+from collections.abc import Iterator
+
+import pytest
+
+from gateway.adapters.feedback_delivery_adapter import ReceiverFeedbackDeliveryAdapter
+from gateway.core.outbound_proxy import environment_proxy
+from gateway.exceptions.feedback_exceptions import FeedbackDeliveryError
+from gateway.log_config import logger
+from gateway.services.providers._platform_connect import PlatformClient, PlatformProtocolError
+from gateway.services.update_check._client import UpdateCheckFailedError, send_check
+
+_PROXY_VARIABLES = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
+
+
+@pytest.fixture(autouse=True)
+def _no_proxy_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+
+
+@pytest.fixture
+def proxy() -> Iterator[tuple[str, list[str]]]:
+    """A proxy on loopback that records each request line and answers 502, so nothing leaves the machine."""
+    server = socket.create_server(("127.0.0.1", 0))
+    seen: list[str] = []
+
+    def serve() -> None:
+        while True:
+            try:
+                connection, _ = server.accept()
+            except OSError:
+                return
+            with connection:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = connection.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                seen.append(data.split(b"\r\n", 1)[0].decode())
+                connection.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.getsockname()[1]}", seen
+    server.close()
+    thread.join(timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("environment", "url", "expected"),
+    [
+        pytest.param({}, "https://api.otari.ai/x", None, id="none-set"),
+        pytest.param({"HTTPS_PROXY": "http://p:3128"}, "https://api.otari.ai/x", "http://p:3128", id="https"),
+        pytest.param({"https_proxy": "http://p:3128"}, "https://api.otari.ai/x", "http://p:3128", id="lowercase"),
+        pytest.param({"HTTP_PROXY": "http://p:3128"}, "https://api.otari.ai/x", None, id="http-only-for-https"),
+        pytest.param({"HTTP_PROXY": "http://p:3128"}, "http://otari.test/x", "http://p:3128", id="http"),
+        pytest.param({"ALL_PROXY": "http://p:3128"}, "https://api.otari.ai/x", "http://p:3128", id="all"),
+        pytest.param(
+            {"HTTPS_PROXY": "http://p:3128", "NO_PROXY": "otari.ai"}, "https://api.otari.ai/x", None, id="no-proxy"
+        ),
+        pytest.param(
+            {"HTTPS_PROXY": "http://p:3128", "NO_PROXY": "example.com"},
+            "https://api.otari.ai/x",
+            "http://p:3128",
+            id="no-proxy-other-host",
+        ),
+        pytest.param({"HTTPS_PROXY": "socks5://p:1080"}, "https://api.otari.ai/x", None, id="socks-ignored"),
+    ],
+)
+def test_the_proxy_is_read_from_the_standard_variables(
+    monkeypatch: pytest.MonkeyPatch, environment: dict[str, str], url: str, expected: str | None
+) -> None:
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+
+    assert environment_proxy(url) == expected
+
+
+def test_a_socks_proxy_is_named_by_its_scheme_alone(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "socks5://user:hunter2@p:1080")
+    logger.addHandler(caplog.handler)
+    try:
+        assert environment_proxy("https://api.otari.ai/x") is None
+    finally:
+        logger.removeHandler(caplog.handler)
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "Ignoring a socks5 proxy for an outbound request: only HTTP proxies are supported"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_connect_otari_ai_goes_through_the_proxy(
+    monkeypatch: pytest.MonkeyPatch, proxy: tuple[str, list[str]]
+) -> None:
+    address, seen = proxy
+    monkeypatch.setenv("HTTP_PROXY", address)
+
+    with pytest.raises(PlatformProtocolError):
+        await PlatformClient("http://otari.test").request_code("gateway")
+
+    assert seen == ["POST http://otari.test/api/v1/connect/device HTTP/1.1"]
+
+
+@pytest.mark.asyncio
+async def test_the_update_check_goes_through_the_proxy(
+    monkeypatch: pytest.MonkeyPatch, proxy: tuple[str, list[str]]
+) -> None:
+    address, seen = proxy
+    monkeypatch.setenv("HTTP_PROXY", address)
+
+    with pytest.raises(UpdateCheckFailedError, match="status 502"):
+        await send_check("http://otari.test/api/v1/updates/check", version="0.0.0", install_id=uuid.uuid4())
+
+    assert seen == ["POST http://otari.test/api/v1/updates/check HTTP/1.1"]
+
+
+@pytest.mark.asyncio
+async def test_feedback_tunnels_through_the_proxy(
+    monkeypatch: pytest.MonkeyPatch, proxy: tuple[str, list[str]]
+) -> None:
+    address, seen = proxy
+    monkeypatch.setenv("HTTPS_PROXY", address)
+
+    with pytest.raises(FeedbackDeliveryError):
+        await ReceiverFeedbackDeliveryAdapter().deliver(message="hi", reply_to=None, sender_id=None)
+
+    assert seen == ["CONNECT api.otari.ai:443 HTTP/1.1"]
+
+
+@pytest.mark.asyncio
+async def test_no_proxy_sends_connect_otari_ai_direct(
+    monkeypatch: pytest.MonkeyPatch, proxy: tuple[str, list[str]]
+) -> None:
+    address, seen = proxy
+    monkeypatch.setenv("HTTP_PROXY", address)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    # Nothing listens on the port the address names, so a direct call fails without reaching the proxy.
+    unused = socket.create_server(("127.0.0.1", 0))
+    port = unused.getsockname()[1]
+    unused.close()
+
+    with pytest.raises(PlatformProtocolError):
+        await PlatformClient(f"http://127.0.0.1:{port}").request_code("gateway")
+
+    assert seen == []
