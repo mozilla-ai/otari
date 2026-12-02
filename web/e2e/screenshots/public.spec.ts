@@ -280,7 +280,7 @@ test("OAuth callback that did not complete", async ({ page }) => {
 })
 
 test("signup offering OAuth behind published terms", async ({ page }) => {
-  // The one box gating every way in on the card, above the provider rows.
+  // The one notice covering every way in on the card, under the last of them.
   await page.route("**/v1/bootstrap", async (route) => {
     const response = await route.fetch()
     const bootstrap = await response.json()
@@ -297,11 +297,7 @@ test("signup offering OAuth behind published terms", async ({ page }) => {
     })
   })
   await page.goto("/signup")
-  await expect(
-    page.getByRole("checkbox", {
-      name: "I accept the Terms of Service and the Privacy Policy",
-    }),
-  ).toBeVisible()
+  await expect(page.getByText(/By signing up, you agree to the/)).toBeVisible()
   await captureScreenshot(page, "signup-oauth-terms")
 })
 
