@@ -2946,10 +2946,21 @@ class OrganizationService:
         demoted or deactivated, which would leave the organization with nobody
         able to manage or delete it.
 
-        The target is re-read under the organization lock, so the caller writes to
-        the returned membership rather than the one it resolved before the lock.
+        Both memberships are re-read under the organization lock. The actor must still
+        be an active manager there, and the caller writes to the returned target rather
+        than the one it resolved before the lock.
+
+        Raises:
+            NotAuthorizedError: the actor stopped being an active owner or admin before the lock.
         """
         await self.organizations.lock(organization_id)
+        actor = await self.members.get_by_id_and_organization(actor_membership.id, organization_id, refresh=True)
+        if actor is None or actor.status != "active":
+            raise NotAuthorizedError(
+                f"Identity {actor_membership.user_id} has no active membership in this organization"
+            )
+        self._enforce_management_role(actor)
+        actor_membership = actor
         current = await self.members.get_by_id_and_organization(target_membership.id, organization_id, refresh=True)
         if current is None:
             raise OrganizationMemberNotFoundError(target_membership.id)
