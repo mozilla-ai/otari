@@ -22,6 +22,7 @@ from gateway.exceptions.identity_exceptions import (
     BootstrapOperatorProtectedError,
     CurrentPasswordIncorrectError,
 )
+from gateway.exceptions.organizations_exceptions import AccountDeletionMembershipsChangedError
 from gateway.log_config import logger
 from gateway.models.tenancy import User
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
@@ -33,8 +34,7 @@ from gateway.services.password_service import verify_password_async
 from gateway.services.traces import TraceService, TraceWriter
 from gateway.services.usage_and_telemetry import UsageService
 
-# How many times an end user a service key names while the account's records are erased sends the erasure round
-# again before the deletion gives up and can be retried.
+# Bound retries when end users or organization memberships appear during deletion.
 _ERASURE_ATTEMPTS = 3
 
 
@@ -131,7 +131,7 @@ class AccountDeletionService:
             await self._organizations.ensure_releasable(account_id)
             pending = await self._users.lock_with_end_users(str(account_id))
         erased: set[str] = set()
-        for _ in range(_ERASURE_ATTEMPTS):
+        for attempt in range(_ERASURE_ATTEMPTS):
             # Erased first and outside the transaction, as an operator's deletion of a user does: telemetry
             # may be stored out of process, so the two cannot be atomic. Failing this way, or being refused
             # by a change to an organization meanwhile, leaves the account to retry on, where the other order
@@ -142,6 +142,10 @@ class AccountDeletionService:
                 released = await self._delete_rows(account_id, email, erased)
             except _LateEndUsersError as late:
                 pending = late.user_ids
+                continue
+            except AccountDeletionMembershipsChangedError:
+                if attempt == _ERASURE_ATTEMPTS - 1:
+                    raise
                 continue
             break
         else:
@@ -154,7 +158,7 @@ class AccountDeletionService:
         return DeletedAccount(id=account_id, email=email)
 
     async def _delete_rows(self, identity_id: uuid.UUID, email: str, erased: set[str]) -> ReleasedOrganizations:
-        """Delete the account's rows, rolling back with ``_LateEndUsersError`` if it has users not yet ``erased``.
+        """Delete the rows, rolling back if the account gained organizations or end users.
 
         Holding the account's billing user locked keeps its service keys from adding an end user meanwhile.
         """

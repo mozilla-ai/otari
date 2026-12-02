@@ -4,7 +4,10 @@ import uuid
 from collections.abc import Collection
 from dataclasses import dataclass
 
-from gateway.exceptions.organizations_exceptions import AccountDeletionLastOwnerError
+from gateway.exceptions.organizations_exceptions import (
+    AccountDeletionLastOwnerError,
+    AccountDeletionMembershipsChangedError,
+)
 from gateway.repositories.organizations import OrganizationRepositories
 
 
@@ -82,8 +85,10 @@ class AccountRelease:
         abandoned: list[uuid.UUID] = []
         orphaned: list[str] = []
         memberships = await self._members.get_by_user(identity_id, refresh=locked_organization_ids is not None)
-        if locked_organization_ids is not None:
-            memberships = [row for row in memberships if row.organization_id in locked_organization_ids]
+        if locked_organization_ids is not None and not set(locked_organization_ids).issuperset(
+            row.organization_id for row in memberships
+        ):
+            raise AccountDeletionMembershipsChangedError
         for membership in memberships:
             organization_id = membership.organization_id
             active = membership.status == "active"
