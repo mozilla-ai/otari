@@ -207,7 +207,7 @@ dashboard. It asks for the workspace's name, then offers otari.ai or a provider
 key of your own, and goes on to the first request: a command to paste (or a
 coding agent to point at the gateway), and a receipt once the request lands.
 Someone an admin adds to a workspace gets the same last steps, after a screen
-saying whose workspace it is, while the workspace has served no request. A
+saying whose workspace it is, while their workspaces have served no request. A
 window narrower than 768 pixels is asked to continue on a computer instead,
 since a terminal command has nowhere to run there.
 
@@ -215,7 +215,7 @@ For the operator the first run is remembered per browser, not per account:
 finish it or leave it and that browser does not open it again on a gateway with
 no provider. A gateway that has a provider and no first request opens it at the
 first request in any browser, until it is finished or skipped, which is per
-workspace. Choosing **I'll do this later** on the provider key screen leaves
+workspace, and never once the organization has served a request. Choosing **I'll do this later** on the provider key screen leaves
 the gateway with no provider, and Activity shows how to add one; adding one there
 opens the first request, in the same visit. Adding a provider from the first-run
 page turns `default_pricing` on when pricing is required and nothing sets it,
@@ -286,6 +286,11 @@ every mention of it and its routes (`/api/v1/platform/connect`) are gone. The
 exchange itself is specified in the
 [Platform connect protocol](https://docs.otari.ai/reference/protocols/platform-connect-protocol).
 
+A gateway that reaches the internet through a proxy sends this exchange
+through the one `HTTPS_PROXY` names (or `HTTP_PROXY` for an `http` address,
+or `ALL_PROXY`, in either case), unless `NO_PROXY` lists the host. Only an
+HTTP proxy is used; a SOCKS one is ignored with a warning in the log.
+
 ## Roster and serving
 
 A hosted provider carries a roster: the models offered on it, each with a
@@ -317,8 +322,10 @@ Adding a provider offers every model its key lists:
   priced whatever `default_pricing` says, at the price its own listing names
   where it names one; see [Connecting otari.ai](#connecting-otariai).
 - Where `default_pricing` is off, or models.dev does not price the model, it is
-  offered switched off until it is priced, by the operator or by a later
-  refresh once models.dev prices it.
+  offered switched off until it is priced: by the operator, by a later refresh
+  once models.dev prices it, or by turning `default_pricing` on, which seeds
+  and switches on every model held this way that models.dev prices. A model
+  switched off for any other reason stays off.
 
 Refreshing a provider's models:
 
