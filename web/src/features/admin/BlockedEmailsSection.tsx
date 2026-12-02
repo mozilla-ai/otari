@@ -136,8 +136,8 @@ export function BlockedEmailsSection() {
           organization, or sign in, and is sent no signup or reset mail. A
           domain also blocks its subdomains. Blocking ends the matching
           accounts' sessions and stops their API keys until the entry is
-          removed; unblocking lets them sign in and use their keys again,
-          unless another entry, such as their domain, still matches them.
+          removed; unblocking lets them sign in and use their keys again, unless
+          another entry, such as their domain, still matches them.
         </p>
       </div>
 
