@@ -8,6 +8,7 @@ with separate sessions rather than asserting the branch in isolation.
 """
 
 import asyncio
+import contextlib
 import functools
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Sequence
@@ -66,6 +67,7 @@ from gateway.models.tenancy import (
     Organization,
     OrganizationCreateRequest,
     OrganizationMember,
+    OrganizationMemberRole,
     User,
     Workspace,
     WorkspaceActivationState,
@@ -78,6 +80,7 @@ from gateway.models.tenancy import (
 from gateway.models.usage import UsageLog
 from gateway.models.users import User as BillingUser
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
+from gateway.repositories.api_keys import ApiKeyRepositories
 from gateway.repositories.budgets import BudgetRepositories, EndUserRepository
 from gateway.repositories.identity import IdentityRepositories
 from gateway.repositories.organizations import OrganizationRepositories, WorkspaceMemberActivationRepository
@@ -97,6 +100,7 @@ from gateway.schemas.budgets import (
     OrganizationScopedBudgetPublic,
     WorkspaceMemberBudgetPolicyCreate,
 )
+from gateway.services.api_keys import ApiKeyMembershipListener
 from gateway.services.budgets import BudgetService
 from gateway.services.identity import AccountDeletionService
 from gateway.services.organizations import AccountRelease, MembershipListener, ReleasedOrganizations, UserAccess
@@ -537,6 +541,175 @@ async def test_concurrent_demotions_cannot_strip_the_last_owner(
     refused = [outcome for outcome in outcomes if isinstance(outcome, MembershipUpdateError | NotAuthorizedError)]
     assert len(refused) == 1
     assert await OrganizationMemberRepository(async_db).count_active_owners(organization.id) == 1
+
+
+@pytest.mark.parametrize("stale_snapshot", [False, True], ids=["fresh-read", "concurrent-promotion"])
+@pytest.mark.parametrize("initial_role", ["viewer", "member"])
+async def test_a_role_update_uses_the_membership_committed_before_its_lock(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    stale_snapshot: bool,
+    initial_role: OrganizationMemberRole,
+) -> None:
+    """A promotion while an update waits must not hide the resulting loss of inherited workspaces."""
+    organization, owner = await _seed_owner(async_db)
+    organization_id, owner_id = organization.id, owner.id
+    workspace = await WorkspaceRepository(async_db).create_workspace(
+        name="Inherited only", organization_id=organization_id, created_by_user_id=owner_id
+    )
+    workspace_id = workspace.id
+    target = await UserRepository(async_db).create_local_identity(
+        full_name="Target", active_organization_id=organization_id
+    )
+    target_id = target.id
+    membership = await OrganizationMemberRepository(async_db).create_membership(
+        organization_id=organization_id, user_id=target_id, role=initial_role
+    )
+    membership_id = membership.id
+    await async_db.commit()
+    target_read, resume = asyncio.Event(), asyncio.Event()
+    original_lock = OrganizationRepository.lock
+
+    async def update(db: AsyncSession, role: OrganizationMemberRole) -> object:
+        actor = await UserRepository(db).get(owner_id)
+        assert actor is not None
+        uow = UnitOfWork(db)
+        service = OrganizationService(
+            db, uow=uow, membership_listener=ApiKeyMembershipListener(ApiKeyRepositories.on(uow))
+        )
+        return await service.update_active_organization_member_for_user(
+            user=actor,
+            organization_member_id=membership_id,
+            request=ActiveOrganizationMemberUpdateRequest(role=role),
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+            open_signup=False,
+        )
+
+    async with sessions() as delayed:
+
+        async def hold_before_lock(repository: OrganizationRepository, organization_id: uuid.UUID) -> None:
+            if repository.db is delayed:
+                target_read.set()
+                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                    await resume.wait()
+            await original_lock(repository, organization_id)
+
+        monkeypatch.setattr(OrganizationRepository, "lock", hold_before_lock)
+        pending = asyncio.create_task(update(delayed, "member")) if stale_snapshot else None
+        try:
+            if pending is not None:
+                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                    await target_read.wait()
+            async with sessions() as promoter:
+                await update(promoter, "admin")
+                user = await UserRepository(promoter).get(target_id)
+                assert user is not None
+                issued = await WorkspaceActivationService(promoter, GatewayConfig(), KEY_FORMAT).issue_api_key(
+                    user=user, workspace_id=workspace_id
+                )
+            resume.set()
+            if pending is not None:
+                await pending
+            else:
+                await update(delayed, "member")
+        finally:
+            # Reached unfinished only when the body raised, and that failure is the one to report.
+            resume.set()
+            if pending is not None and not pending.done():
+                pending.cancel()
+                with contextlib.suppress(BaseException):
+                    await pending
+
+    async_db.expire_all()
+    updated_membership = await OrganizationMemberRepository(async_db).get_by_id_and_organization(
+        membership_id, organization_id
+    )
+    assert updated_membership is not None
+    assert updated_membership.role == "member"
+    key = await async_db.get(APIKey, issued.key_id)
+    assert key is not None
+    assert key.is_active is False
+    assert key.disabled_reason == DisabledReason.OPERATOR
+
+
+@pytest.mark.parametrize(
+    ("actor_role", "revocation", "change"),
+    [
+        ("owner", {"role": "member"}, {"role": "owner"}),
+        ("owner", {"status": "suspended"}, {"role": "owner"}),
+        ("admin", {"role": "member"}, {"role": "admin"}),
+        ("admin", {"role": "viewer"}, {"status": "suspended"}),
+    ],
+    ids=["demoted-owner", "suspended-owner", "demoted-admin", "admin-made-viewer"],
+)
+async def test_a_member_update_is_refused_once_its_actor_stops_managing_before_the_lock(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    actor_role: OrganizationMemberRole,
+    revocation: dict[str, str],
+    change: dict[str, str],
+) -> None:
+    """A manager who loses the role while their update waits must not act on the authority they held."""
+    organization, owner = await _seed_owner(async_db)
+    organization_id, owner_id = organization.id, owner.id
+    users, members = UserRepository(async_db), OrganizationMemberRepository(async_db)
+    actor = await users.create_local_identity(full_name="Actor", active_organization_id=organization_id)
+    actor_id = actor.id
+    actor_membership_id = (
+        await members.create_membership(organization_id=organization_id, user_id=actor_id, role=actor_role)
+    ).id
+    target = await users.create_local_identity(full_name="Target", active_organization_id=organization_id)
+    target_membership_id = (
+        await members.create_membership(organization_id=organization_id, user_id=target.id, role="member")
+    ).id
+    await async_db.commit()
+    actor_read, resume = asyncio.Event(), asyncio.Event()
+    original_lock = OrganizationRepository.lock
+
+    async def update(db: AsyncSession, by: uuid.UUID, membership_id: uuid.UUID, data: dict[str, str]) -> object:
+        user = await UserRepository(db).get(by)
+        assert user is not None
+        return await OrganizationService(db, **membership_writes(db)).update_active_organization_member_for_user(
+            user=user,
+            organization_member_id=membership_id,
+            request=ActiveOrganizationMemberUpdateRequest.model_validate(data),
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+            open_signup=False,
+        )
+
+    async with sessions() as delayed:
+
+        async def hold_before_lock(repository: OrganizationRepository, organization_id: uuid.UUID) -> None:
+            if repository.db is delayed:
+                actor_read.set()
+                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                    await resume.wait()
+            await original_lock(repository, organization_id)
+
+        monkeypatch.setattr(OrganizationRepository, "lock", hold_before_lock)
+        pending = asyncio.create_task(update(delayed, actor_id, target_membership_id, change))
+        try:
+            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                await actor_read.wait()
+            async with sessions() as revoker:
+                await update(revoker, owner_id, actor_membership_id, revocation)
+            resume.set()
+            with pytest.raises(NotAuthorizedError):
+                await pending
+        finally:
+            # Reached unfinished only when the body raised, and that failure is the one to report.
+            resume.set()
+            if not pending.done():
+                pending.cancel()
+                with contextlib.suppress(BaseException):
+                    await pending
+
+    async_db.expire_all()
+    unchanged = await members.get_by_id_and_organization(target_membership_id, organization_id)
+    assert unchanged is not None
+    assert (unchanged.role, unchanged.status) == ("member", "active")
 
 
 async def test_concurrent_deletes_cannot_remove_the_last_workspace(

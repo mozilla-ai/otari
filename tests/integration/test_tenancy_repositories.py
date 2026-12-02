@@ -19,6 +19,7 @@ from sqlmodel import col
 from gateway.models.tenancy import (
     Organization,
     OrganizationCreate,
+    OrganizationMember,
     OrganizationUpdate,
     User,
     WorkspaceMemberUpdate,
@@ -341,7 +342,8 @@ async def test_active_membership_lookup_ignores_suspended_rows(async_db: AsyncSe
     assert await repository.get_active_by_organization_and_user(organization.id, user.id) is not None
 
 
-async def test_member_lookup_by_id_is_scoped_to_its_organization(async_db: AsyncSession) -> None:
+@pytest.mark.parametrize("refresh", [False, True])
+async def test_member_lookup_by_id_is_scoped_to_its_organization(async_db: AsyncSession, refresh: bool) -> None:
     """The cross-tenant boundary: another organization's member id resolves to nothing."""
     organization = await _organization(async_db, slug="acme")
     other_organization = await _organization(async_db, slug="globex")
@@ -353,8 +355,30 @@ async def test_member_lookup_by_id_is_scoped_to_its_organization(async_db: Async
         role="owner",
     )
 
-    assert await repository.get_by_id_and_organization(membership.id, organization.id) is not None
-    assert await repository.get_by_id_and_organization(membership.id, other_organization.id) is None
+    assert await repository.get_by_id_and_organization(membership.id, organization.id, refresh=refresh) is not None
+    assert await repository.get_by_id_and_organization(membership.id, other_organization.id, refresh=refresh) is None
+
+
+async def test_member_lookup_can_refresh_an_already_loaded_membership(async_db: AsyncSession) -> None:
+    organization = await _organization(async_db)
+    user = await _identity(async_db, organization)
+    repository = OrganizationMemberRepository(async_db)
+    membership = await repository.create_membership(organization_id=organization.id, user_id=user.id, role="viewer")
+    await async_db.execute(
+        update(OrganizationMember)
+        .where(col(OrganizationMember.id) == membership.id)
+        .values(role="admin", status="suspended")
+        .execution_options(synchronize_session=False)
+    )
+    cached = await repository.get_by_id_and_organization(membership.id, organization.id)
+    assert cached is membership
+    assert cached.role == "viewer"
+    assert cached.status == "active"
+
+    fresh = await repository.get_by_id_and_organization(membership.id, organization.id, refresh=True)
+    assert fresh is membership
+    assert fresh.role == "admin"
+    assert fresh.status == "suspended"
 
 
 async def test_active_owner_is_the_earliest_one(async_db: AsyncSession) -> None:
