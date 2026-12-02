@@ -4,6 +4,24 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.61.0](https://github.com/mozilla-ai/otari/releases/tag/v0.61.0) - 2026-12-02
+
+
+
+### Bug Fixes
+
+- **deps:** Force glob 14.0.6 in web in [#3678](https://github.com/mozilla-ai/otari/pull/3678) by [@mgauz01](https://github.com/mgauz01) ([`aacf01f`](https://github.com/mozilla-ai/otari/commit/aacf01ff6d81e36c75cfc8d2f1ff1729fb3773f7))
+- **tenancy:** Stop membership and member requests from reviving a revoked spend identity in [#3680](https://github.com/mozilla-ai/otari/pull/3680) by [@HareeshBahuleyan](https://github.com/HareeshBahuleyan) ([`b8a02e5`](https://github.com/mozilla-ai/otari/commit/b8a02e5d4fb15cb711c57575dbacfdb126608acd))
+- **tenancy:** Grant an organization's only workspace when none has the default name in [#3677](https://github.com/mozilla-ai/otari/pull/3677) by [@jigjigjig](https://github.com/jigjigjig) ([`2d0f4c7`](https://github.com/mozilla-ai/otari/commit/2d0f4c705cacfa8533503cb0885531df5a72e0b5))
+
+
+### Features
+
+- **routing:** Say a candidate left out of the plan is cooling down in [#3692](https://github.com/mozilla-ai/otari/pull/3692) by [@daavoo](https://github.com/daavoo) ([`8bac328`](https://github.com/mozilla-ai/otari/commit/8bac3281ab7b0a69166f3fe2815f819d2b1f0c89))
+- **web:** Full-page first run for a self-hosted gateway in [#3693](https://github.com/mozilla-ai/otari/pull/3693) by [@jigjigjig](https://github.com/jigjigjig) ([`aaaa2a2`](https://github.com/mozilla-ai/otari/commit/aaaa2a24f7019bede54d252ec6cfcb63790ea923))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.60.0...v0.61.0
 ## [0.60.0](https://github.com/mozilla-ai/otari/releases/tag/v0.60.0) - 2026-12-01
 
 
