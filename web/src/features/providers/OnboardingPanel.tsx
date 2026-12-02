@@ -5,7 +5,9 @@ import { Dot } from "@/design-system/indicators/Dot"
 import { Section } from "@/design-system/layout/Section"
 import { PlatformConnect } from "@/features/providers/PlatformConnect"
 import { OWN_KEYS, useWelcomeAnswer } from "@/features/welcome/welcomeAnswer"
+import { API_ROOT } from "@/shared/api/client"
 import { welcomeGuideLink } from "@/shared/helpers/docs"
+import { resolveSnippetBaseUrl } from "@/shared/helpers/requestSnippets"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 
 function Step({
@@ -53,6 +55,7 @@ export function OnboardingPanel({
   const deployment = useDeployment()
   const { href } = welcomeGuideLink(deployment)
   const answeredOwnKeys = useWelcomeAnswer() === OWN_KEYS
+  const baseUrl = `${resolveSnippetBaseUrl()}${API_ROOT}`
   const offersConnect = deployment.platform_connect && !answeredOwnKeys
   const addProvider = (
     // Disabled at 0.4 rather than hidden. Blocked is not the same as
@@ -95,9 +98,9 @@ export function OnboardingPanel({
         </Step>
         <Step n={3} title="Send your first request">
           Once a provider exists, <strong>Activity</strong> opens a page that
-          hands you an API key and the call to make. Either way, point your app
-          at <code>/v1</code> on this gateway with an API key (the one printed
-          in the server logs on first start will do). See the{" "}
+          hands you an API key and the call to make, or make one on{" "}
+          <strong>API keys</strong>. Point an OpenAI client at{" "}
+          <code>{baseUrl}</code> with that key. See the{" "}
           {/* /welcome is served by the gateway itself, not by a client route, so this
                 stays a plain path anchor: a router Link would stay inside the dashboard, whose
                 catch-all route sends it back to the overview. It leaves the SPA, so open a
