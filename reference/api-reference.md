@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.60.0/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.61.0/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -38,7 +38,14 @@ Leaving `/api` off is the most common mistake:
   the same path under `/api/v1`.
 
 An otari.ai key belongs to one region. Sent to the other region's URL, it
-answers `421` naming the host it belongs to.
+answers `421` naming the host it belongs to, before the request reaches a model.
+Each region is a separate account, so signing up on both hosts gives two accounts
+with separate keys and separate wallets: a key from one region never spends the
+other region's balance.
+
+A client that can log in should choose the region there rather than setting the
+URL by hand, so the region travels with the stored key. [pi](https://docs.otari.ai/guides/integrations/pi) asks for it
+at `/login otari`, and [oh-my-pi](https://docs.otari.ai/guides/integrations/oh-my-pi) from omp 19.2.0.
 
 OTLP ingest is a sibling of the API at `/otlp`: point
 `OTEL_EXPORTER_OTLP_ENDPOINT` at `http://localhost:8000/otlp` and the exporter

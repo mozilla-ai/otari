@@ -34,6 +34,35 @@ Codex can use Otari as a custom model provider over the Responses API.
 The [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference)
 lists every custom-provider option.
 
+## Keep your own Codex setup
+
+To use Otari only when you ask for it, put the provider in a profile file of
+its own instead of `config.toml`. Started with `--profile <name>`, Codex layers
+`<name>.config.toml` from its home directory (`~/.codex` by default) over your
+user config:
+
+1. Save this as `~/.codex/otari.config.toml`:
+
+   ```toml
+   model_provider = "otari"
+   model = "openai:gpt-5.4"
+
+   [model_providers.otari]
+   name = "Otari"
+   base_url = "https://api.otari.ai/api/v1"
+   wire_api = "responses"
+   env_key = "OTARI_API_KEY"
+   ```
+
+2. Export the key and start Codex with the profile:
+
+   ```bash
+   export OTARI_API_KEY="<your-otari-key>"
+   codex --profile otari
+   ```
+
+A plain `codex` keeps your own provider.
+
 ## Choosing a model
 
 Codex sends `model` unchanged, so write it as Otari spells it, such as

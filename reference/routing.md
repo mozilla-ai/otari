@@ -402,7 +402,7 @@ totals; the final row represents the caller-visible request.
 
 Each row also records why the plan looked the way it did, in `routing_plan`: the
 candidates left out before dispatch, each with a reason (`not_allowed`,
-`unresolvable`, `country_not_supported`, `duplicate`, `over_cap`) and a sentence
+`unresolvable`, `country_not_supported`, `duplicate`, `over_cap`, `cooling`) and a sentence
 for an operator, and the router's own words when it was asked and declined. A
 candidate left out never became an attempt, so no row exists for it, which makes
 this the only record that a policy compiled down for that caller. The reasons

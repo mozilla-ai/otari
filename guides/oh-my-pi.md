@@ -18,6 +18,9 @@ serves [pi](pi.md) is also an omp plugin.
    omp login otari
    ```
 
+   From omp 19.2.0, the login asks which region your workspace is in and keeps
+   the answer with the key. Older versions take the URL from `OTARI_BASE_URL`.
+
 3. Pick an `otari` model with `/model` and prompt as usual. Every model your key
    can use is listed; there is no `/scoped-models` step.
 
