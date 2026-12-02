@@ -102,8 +102,9 @@ Which sign-in forms the page offers is described in
    root, usually `http://localhost:8000/`, and sign in with that key.
 3. On **Welcome to Otari**, enter the **Workspace name** your API keys and
    requests live in, then **Continue**.
-4. Choose where models come from. On PostgreSQL this step needs
-   `OTARI_SECRET_KEY` set first, and is skipped without it.
+4. Choose where models come from. On PostgreSQL the first run needs
+   `OTARI_SECRET_KEY` set first: without it, a gateway with no provider opens
+   on the dashboard instead.
    - **Connect otari.ai** shows a code to approve on otari.ai, then serves its
      hosted open-weight models. Where `platform_url` is empty it is not
      offered, and the page goes straight to the provider key.
