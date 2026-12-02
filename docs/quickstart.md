@@ -24,11 +24,13 @@ the dashboard and takes you to a first request:
   agent, pick OpenCode, Pi, Hermes, Claude Code or Codex and paste the setup
   it shows.
 - The page waits for the request, then shows **It worked** with the model,
-  the latency, the cost and the credit left.
+  the latency and the cost, and the credit left when the request ran on the
+  welcome credit.
 
-**I'll do this later** leaves the page for the dashboard, and it does not open
-again; the credit offers it too if making the key fails. On a phone, the page asks you to continue on a computer, since the
-command needs a terminal. Someone who joins an existing organization is
+**I'll do this later** leaves the page for the dashboard, and on a computer it
+does not open again; the credit offers it too if making the key fails. On a
+phone, the page asks you to continue on a computer, since the command needs a
+terminal, and leaving it there only hides it until you next sign in. Someone who joins an existing organization is
 offered the same steps while their workspace has served no request, after a
 short joining screen if they are new there; a viewer is not offered a key.
 

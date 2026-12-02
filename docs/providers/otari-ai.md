@@ -20,8 +20,8 @@ stores and how its models are priced, see
 3. Sign in to otari.ai, or create an account; the approval page keeps the code
    while you do. Check that the code matches the one your gateway shows.
 4. The page says which organization is billed and what the key can use: models
-   always, and web search and code execution, each priced per call, which you
-   can leave unchecked. If you belong to more than one workspace, choose where
+   always, and web search and code execution, priced per search and per run,
+   which start checked and which you can uncheck. If you belong to more than one workspace, choose where
    the key is created. Then press **Approve and connect**.
 5. The page waits for your gateway to collect its key, then for the first
    request the gateway sends.
