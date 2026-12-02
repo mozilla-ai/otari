@@ -119,8 +119,8 @@ ALL_SEARCH_TOOLS = "*"
 RESERVED_INSTANCE_NAMES = frozenset({BUILTIN_FETCH, NO_SEARCH_DEFAULT, ALL_SEARCH_TOOLS})
 
 DEFAULT_WEB_SEARCH_MAX_CALLS = 10
-# The engines the old in-loop backend asks a SearXNG service for when
-# ``web_search_engines`` is unset; why these four is said where it uses them.
+# The engines a SearXNG search on the legacy settings asks for when
+# ``web_search_engines`` is unset.
 DEFAULT_SEARXNG_ENGINES = ("duckduckgo", "mojeek", "qwant", "wikipedia")
 # The options a search on the legacy settings sends its provider: page text from
 # Tavily, so its hits need no page fetches.
@@ -162,8 +162,8 @@ def _requires_api_key(kind: ToolKind, provider: str) -> bool:
 def _option_enums(kind: ToolKind, provider: str) -> dict[str, list[str] | None] | None:
     """The provider's option names, each with the values it is limited to, if any.
 
-    ``None`` when the provider has no schema to check against: one any-search
-    has no adapter for yet.
+    ``None`` when the provider has no schema to check against: one its library
+    does not serve, as a stored row can name.
     """
     if kind == "fetch":
         if provider not in any_fetch.AnyFetch.get_supported_providers():
@@ -947,8 +947,8 @@ def dangling_reference_warnings(settings: ToolSettings) -> dict[str, tuple[str, 
         elif not search[named].library_backed:
             warnings["web_search_default_tool"] = (
                 named,
-                "web_search_default_tool names a search instance (%s) whose provider the in-loop tool cannot "
-                "use yet, so it is treated as unset.",
+                "web_search_default_tool names a search instance (%s) whose provider Otari cannot search "
+                "with, so it is treated as unset.",
             )
     fetch_named = configured_fetch_default(settings)
     if fetch_named not in fetch:
@@ -979,8 +979,8 @@ def validate_default_tool(settings: ToolSettings, key: str, value: object) -> No
             raise ValueError(msg)
         if not instance.library_backed:
             msg = (
-                f"web_search_default_tool cannot name '{value}': the in-loop tool cannot search with "
-                f"provider '{instance.provider}' yet."
+                f"web_search_default_tool cannot name '{value}': Otari cannot search with "
+                f"provider '{instance.provider}'."
             )
             raise ValueError(msg)
     elif key == "web_fetch_default_tool" and value not in effective_fetch_instances(settings):

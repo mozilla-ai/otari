@@ -17,11 +17,7 @@ import {
   pricingResponse,
 } from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
-import {
-  findRowMenuItem,
-  getRowMenuItem,
-  pressRowAction,
-} from "@/tests/rowMenu"
+import { findRowMenuItem, pressRowAction } from "@/tests/rowMenu"
 import { pickOption, selectTrigger } from "@/tests/select"
 
 import { WebSearchPage } from "./WebSearchPage"
@@ -133,8 +129,8 @@ const SEARCH_CATALOG: SearchProviderInfo[] = [
     requires_api_key: false,
     requires_api_base: true,
     reports_cost: false,
-    tier: null,
-    options: null,
+    tier: "production",
+    options: [],
   },
 ]
 
@@ -392,7 +388,6 @@ describe("WebSearchPage", () => {
     expect(await within(local).findByText("Unpriced")).toBeInTheDocument()
     expect(within(local).queryByText("$0.01")).not.toBeInTheDocument()
     expect(within(local).getByText("config.yml")).toBeInTheDocument()
-    expect(within(local).getByText(/Search API only/)).toBeInTheDocument()
 
     // The kind's otari: rate prices only a call on an organization's own key.
     const organization = await findRow(
@@ -443,14 +438,6 @@ describe("WebSearchPage", () => {
     expect(writes(requests, "PATCH", "/tool-settings")[0].body).toEqual({
       web_search_default_tool: null,
     })
-
-    // The model cannot search with searxng, so it cannot be the default.
-    const local = await findRow("Search tools", "local")
-    expect(await getRowMenuItem(user, /^Make default/, local)).toHaveAttribute(
-      "aria-disabled",
-      "true",
-    )
-    await user.keyboard("{Escape}")
 
     await pressRowAction(user, "Make tabstack the default")
     await waitFor(() =>

@@ -877,8 +877,7 @@ class _Writer:
 async def test_a_reported_zero_settles_at_zero_beside_an_unreported_call_at_the_rate(async_db: AsyncSession) -> None:
     """Both halves of a zero-hit search: a provider that reports 0 is billed 0, one that reports nothing the rate.
 
-    The old backend never reports a cost, so the tally is filled here as an
-    instance-backed search would fill it.
+    The tally is filled here directly, each call as a search records it.
     """
     for model_key in ("exa:exa-search", "otari:web_search"):
         async_db.add(

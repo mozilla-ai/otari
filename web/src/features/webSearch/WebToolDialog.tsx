@@ -34,7 +34,6 @@ import {
   buildOptions,
   nameProblem,
   sameOptions,
-  servesTheModel,
   splitOptions,
   storedToolRow,
   suggestName,
@@ -404,10 +403,7 @@ export function WebToolDialog({
           placeholder="Choose a provider"
           options={providers.map((entry) => ({
             value: entry.id,
-            label:
-              kind === "search" && !servesTheModel(entry)
-                ? `${entry.id} (search API only)`
-                : entry.id,
+            label: entry.id,
           }))}
           description={
             provider?.doc_url ? (
@@ -430,12 +426,6 @@ export function WebToolDialog({
           {kind === "fetch" && provider.reports_final_url === false ? (
             <InfoBanner tone="warning">
               {provider.id} {REDIRECT_WARNING}
-            </InfoBanner>
-          ) : null}
-          {kind === "search" && !servesTheModel(provider) ? (
-            <InfoBanner tone="warning">
-              The model cannot search with {provider.id} yet; a tool on it
-              serves the search API only.
             </InfoBanner>
           ) : null}
           {isEdit ? null : (

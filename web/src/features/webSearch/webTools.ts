@@ -363,16 +363,6 @@ export function jsonOnlyOptions(
     .map((option) => option.name)
 }
 
-/**
- * Whether the model can search with a tool on this provider. The catalog gives
- * a provider no tier when the search library has no adapter for it, such as
- * `searxng`: the search API serves it through its own client, while the
- * model's search needs the library.
- */
-export function servesTheModel(provider: SearchProviderInfo | undefined) {
-  return provider === undefined || Boolean(provider.tier)
-}
-
 /** A value with its object keys sorted and its unset (null) members dropped. */
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`
