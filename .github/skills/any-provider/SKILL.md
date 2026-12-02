@@ -86,7 +86,10 @@ certain, as otari's domain policy, checks the results itself.
    Review each native option against the provider's pricing and add the ones a tenant may set on a
    deployment-paid tool to `services/tools/_web_search/_tenant_options.py`. An unlisted option is
    refused when the provider reports no cost; an option that only the deployment may set for a
-   reason other than cost stays out and takes `operator_only` in the library instead. Add the
+   reason other than cost stays out and takes `operator_only` in the library instead. A search
+   option that can add a charge for each result goes in that module's `_CHARGED_PER_RESULT`
+   instead: the startup log then names a tool that sets it and no `max_results`, and a test fails
+   for an option that is neither on a list, configuration-only nor there. Add the
    provider's pricing note to `docs/tools.md`, under "Search providers" or "Fetch providers", and
    a compose or `.env.example` line where a key is expected. Then smoke-test it on a local gateway:
    a direct search and an in-loop search or fetch on an instance, the price each bills (the
@@ -337,9 +340,14 @@ already had for it.
   SearXNG does not know is not an error: with no name it knows, it searches its default engines
   (`mojeek` is not among its engines). `wikipedia` answers an infobox and no results. The engines that scrape search
   sites (`duckduckgo`, `qwant`) answer a laptop and a CI runner with CAPTCHAs, on some calls and
-  not others. The live tests therefore pin two engines that call public APIs, `wikinews` and
-  `arxiv`, which date their hits; neither has a time filter, and SearXNG leaves an engine
-  without one out of a search that sets it, so that search comes back empty without an error.
+  not others, and an engine on a public API can refuse every caller: arXiv's answered 403 from
+  2026-12-02. The live tests therefore ask four unrelated engines in one search, `google cse`,
+  `stackoverflow`, `duckduckgo` and `wikinews`, since a search fails only when none returns a
+  hit. The merged hits come grouped by engine, in an order that changes between calls, so the
+  search for dated hits asks `wikinews`, the one that dates them, alone. An engine the settings
+  mark `disabled` still answers a search that names it. SearXNG leaves an engine without a time
+  filter, as `wikinews`, out of a search that sets one, and names an engine it suspended in
+  each later search that asks for it.
 - An error inside a 200 can be partial: `unresponsive_engines` names each engine that failed,
   beside the results of those that did not. Only a search that leaves no usable hit while an
   engine failed is the search's error; with hits, the failures stay in `raw`.
@@ -636,6 +644,17 @@ The first fetch provider that reports where it found the page.
   result at 1 credit each, plus whatever its own options cost, so it is `operator_only`. Its
   `formats` always include `markdown`, and missing or empty `formats` become `["markdown"]`, since
   Firecrawl scrapes nothing without one.
+- An option passed through whole carries every charge the provider hangs on it. `scrapeOptions`
+  takes paid formats and checks (JSON, question, highlights, audio, video, `redactPII`,
+  `checkPromptInjection`) at 4 credits a page each, which add up, and a PDF at 1 credit a page, so
+  one search can cost hundreds of times a plain one. Keep the whole option from a tenant rather
+  than refuse its paid keys one by one, so a key the provider adds is covered too.
+- A ceiling the adapter sets on one endpoint is owed wherever the same charge is reached. Search
+  scrapes a PDF through `scrapeOptions` as the scrape endpoint does, so the search adapter gives a
+  `scrapeOptions` that passes no `parsers` the same `[{"type": "pdf", "maxPages": 100}, "image"]`.
+  Checked live on 2026-11-30: a search that scraped one 47-page PDF with `maxPages: 2` parsed 2
+  pages and cost 4 credits, 2 for the search and 2 for the pages. On 2026-12-01 a scraped search
+  that passed no `parsers` went out with that list and cost 3 credits for one web page.
 - A flag the envelope trusts is required: an answer without `success` raises
   `unexpected_response` rather than passing as a success.
 - An error inside a 200 can cover some failures only. Firecrawl answers a host that does not
