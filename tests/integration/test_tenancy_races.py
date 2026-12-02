@@ -10,9 +10,10 @@ with separate sessions rather than asserting the branch in isolation.
 import asyncio
 import functools
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException, status
@@ -27,6 +28,7 @@ from gateway.adapters.api_key_format_adapter import DefaultApiKeyFormatAdapter
 from gateway.adapters.identity_provider_adapter import DeploymentIdentityProviderAdapter
 from gateway.adapters.signup_invite_adapter import NullSignupInviteAdapter
 from gateway.api.deps import get_api_key_service, get_user_access
+from gateway.api.deps.usage_and_telemetry import get_usage_service
 from gateway.api.routes.scoped_budgets import create_scoped_budget
 from gateway.auth.models import hash_key
 from gateway.core.config import GatewayConfig
@@ -62,6 +64,7 @@ from gateway.models.tenancy import (
     ActiveOrganizationMemberUpdateRequest,  # noqa: E402
     InviteOrganizationMemberRequest,
     Organization,
+    OrganizationCreateRequest,
     OrganizationMember,
     User,
     Workspace,
@@ -72,9 +75,12 @@ from gateway.models.tenancy import (
     WorkspaceMemberActivationState,
     WorkspacePublic,
 )
+from gateway.models.usage import UsageLog
 from gateway.models.users import User as BillingUser
+from gateway.ports.telemetry_storage_port import TelemetryStoragePort
 from gateway.repositories.budgets import BudgetRepositories, EndUserRepository
-from gateway.repositories.organizations import WorkspaceMemberActivationRepository
+from gateway.repositories.identity import IdentityRepositories
+from gateway.repositories.organizations import OrganizationRepositories, WorkspaceMemberActivationRepository
 from gateway.repositories.tenancy import (
     InvitationRepository,
     OrganizationMemberRepository,
@@ -92,7 +98,8 @@ from gateway.schemas.budgets import (
     WorkspaceMemberBudgetPolicyCreate,
 )
 from gateway.services.budgets import BudgetService
-from gateway.services.organizations import MembershipListener
+from gateway.services.identity import AccountDeletionService
+from gateway.services.organizations import AccountRelease, MembershipListener, ReleasedOrganizations, UserAccess
 from gateway.services.password_service import (
     hash_password_async,
     verify_absent_password_async,
@@ -108,8 +115,10 @@ from gateway.services.tenancy.provisioning_service import (
 from gateway.services.tenancy.user_service import set_password
 from gateway.services.tenancy.workspace_activation_service import (
     ACTIVATION_KEY_NAME,
+    ActivationApiKeyPublic,
     WorkspaceActivationService,
 )
+from gateway.services.traces import TraceService
 
 from .tenancy_helpers import (
     NO_BLOCKED_ADDRESSES,
@@ -2025,6 +2034,464 @@ async def test_a_dismissal_meanwhile_does_not_deadlock_with_the_guide(
     )
     assert state is not None
     assert state.dismissed_at is not None
+
+
+def _account_deletion_on(db: AsyncSession, user_access_type: type[UserAccess] = UserAccess) -> AccountDeletionService:
+    """Use real deletion writes, with only the out-of-process erasure mocked."""
+    uow = UnitOfWork(db)
+    return AccountDeletionService(
+        uow,
+        IdentityRepositories.on(uow),
+        bootstrap_operator_id=None,
+        organizations=AccountRelease(OrganizationRepositories.on(uow)),
+        users=user_access_type(OrganizationRepositories.on(uow)),
+        keys=get_api_key_service(uow),
+        usage=get_usage_service(uow),
+        files=None,
+        traces=AsyncMock(spec=TraceService),
+        trace_writer=None,
+        telemetry=AsyncMock(spec=TelemetryStoragePort),
+        secrets=(),
+    )
+
+
+async def _wait_for_blocker(sessions: async_sessionmaker[AsyncSession], *, blocker: int) -> None:
+    """Wait for the competing transaction, whose PID may change after preflight, to block."""
+    async with sessions() as observer, asyncio.timeout(_CHECKPOINT_TIMEOUT):
+        while not (
+            await observer.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND :blocker = ANY(pg_blocking_pids(pid)))"
+                ),
+                {"blocker": blocker},
+            )
+        ).scalar_one():
+            await observer.rollback()
+            await asyncio.sleep(0.02)
+
+
+@pytest.mark.parametrize("workspace_role", ["admin", "member"])
+@pytest.mark.parametrize("existing_key", [False, True], ids=["first-key", "rotation"])
+@pytest.mark.parametrize("same_person", [True, False], ids=["same-person", "another-person"])
+async def test_account_deletion_does_not_deadlock_with_setup_key_issuance(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    workspace_role: str,
+    existing_key: bool,
+    same_person: bool,
+) -> None:
+    """Deletion and issuance must agree on identity, billing and guide-state lock order."""
+    organization_id, workspace_id, holder_id = await _workspace_held_by(
+        async_db, organization_role="member", workspace_role=workspace_role
+    )
+    holder = await UserRepository(async_db).get(holder_id)
+    assert holder is not None
+    holder.email = "leaving@example.com"
+    async_db.add(holder)
+    async_db.add(BillingUser(user_id=str(holder_id)))
+    await async_db.commit()
+    if existing_key:
+        await WorkspaceActivationService(async_db, GatewayConfig(), KEY_FORMAT).issue_api_key(
+            user=holder, workspace_id=workspace_id
+        )
+
+    guide_user_id = holder_id
+    if not same_person:
+        other = await UserRepository(async_db).create_local_identity(
+            full_name="Another holder", active_organization_id=organization_id
+        )
+        guide_user_id = other.id
+        await OrganizationMemberRepository(async_db).create_membership(
+            organization_id=organization_id, user_id=guide_user_id, role="member"
+        )
+        await WorkspaceMemberRepository(async_db).create(
+            workspace_id=workspace_id, user_id=guide_user_id, role=workspace_role
+        )
+        await async_db.commit()
+
+    billing_held, resume_deletion = asyncio.Event(), asyncio.Event()
+    guide_started = asyncio.Event()
+    deletion_pid = 0
+
+    class HeldUserAccess(UserAccess):
+        calls = 0
+
+        async def lock_with_end_users(self, user_id: str) -> list[str]:
+            nonlocal deletion_pid
+            locked = await super().lock_with_end_users(user_id)
+            self.calls += 1
+            if self.calls == 2:
+                deletion_pid = (await self._users.db.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+                billing_held.set()
+                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                    await resume_deletion.wait()
+            return locked
+
+    async def delete() -> object:
+        async with sessions() as session:
+            user = await UserRepository(session).get(holder_id)
+            assert user is not None
+            service = _account_deletion_on(session, HeldUserAccess)
+            return await service.delete(user, confirm_email="leaving@example.com", current_password=None)
+
+    async def issue() -> object:
+        async with sessions() as session:
+            user = await UserRepository(session).get(guide_user_id)
+            assert user is not None
+            guide_started.set()
+            return await WorkspaceActivationService(session, GatewayConfig(), KEY_FORMAT).issue_api_key(
+                user=user, workspace_id=workspace_id
+            )
+
+    deletion = asyncio.create_task(delete())
+    guide: asyncio.Task[object] | None = None
+    try:
+        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+            await billing_held.wait()
+        guide = asyncio.create_task(issue())
+        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+            await guide_started.wait()
+        await _wait_for_blocker(sessions, blocker=deletion_pid)
+    finally:
+        resume_deletion.set()
+        tasks = [deletion] if guide is None else [deletion, guide]
+        async with asyncio.timeout(15):
+            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert not isinstance(outcomes[0], BaseException), str(outcomes[0])
+    if same_person:
+        assert isinstance(outcomes[1], NotAuthorizedError), outcomes[1]
+    else:
+        assert isinstance(outcomes[1], ActivationApiKeyPublic), outcomes[1]
+    async_db.expire_all()
+    assert await UserRepository(async_db).get(holder_id) is None
+
+
+async def test_account_deletion_waits_for_another_managers_setup_guide(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """A key's SET NULL cascade must not invert the guide's state-before-key lock order."""
+    organization_id, workspace_id, holder_id = await _workspace_held_by(
+        async_db, organization_role="member", workspace_role="admin"
+    )
+    holder = await UserRepository(async_db).get(holder_id)
+    assert holder is not None
+    holder.email = "leaving@example.com"
+    async_db.add(holder)
+    await async_db.commit()
+    await WorkspaceActivationService(async_db, GatewayConfig(), KEY_FORMAT).issue_api_key(
+        user=holder, workspace_id=workspace_id
+    )
+    other = await UserRepository(async_db).create_local_identity(
+        full_name="Another manager", active_organization_id=organization_id
+    )
+    other_id = other.id
+    await OrganizationMemberRepository(async_db).create_membership(
+        organization_id=organization_id, user_id=other_id, role="member"
+    )
+    await WorkspaceMemberRepository(async_db).create(workspace_id=workspace_id, user_id=other_id, role="admin")
+    await async_db.commit()
+    guide_held, resume_guide, deletion_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    guide_pid = 0
+
+    class HeldGuide(WorkspaceActivationService):
+        async def _live_spend_identity(self, user: User) -> str:
+            owner_id = await super()._live_spend_identity(user)
+            guide_held.set()
+            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                await resume_guide.wait()
+            return owner_id
+
+    async def issue() -> object:
+        nonlocal guide_pid
+        async with sessions() as session:
+            guide_pid = (await session.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+            user = await UserRepository(session).get(other_id)
+            assert user is not None
+            return await HeldGuide(session, GatewayConfig(), KEY_FORMAT).issue_api_key(
+                user=user, workspace_id=workspace_id
+            )
+
+    async def delete() -> object:
+        async with sessions() as session:
+            user = await UserRepository(session).get(holder_id)
+            assert user is not None
+            deletion_started.set()
+            return await _account_deletion_on(session).delete(
+                user, confirm_email="leaving@example.com", current_password=None
+            )
+
+    guide = asyncio.create_task(issue())
+    deletion: asyncio.Task[object] | None = None
+    try:
+        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+            await guide_held.wait()
+        deletion = asyncio.create_task(delete())
+        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+            await deletion_started.wait()
+        await _wait_for_blocker(sessions, blocker=guide_pid)
+    finally:
+        resume_guide.set()
+        tasks = [guide] if deletion is None else [guide, deletion]
+        async with asyncio.timeout(15):
+            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert not isinstance(outcomes[0], BaseException), str(outcomes[0])
+    assert not isinstance(outcomes[1], BaseException), str(outcomes[1])
+    async_db.expire_all()
+    assert await UserRepository(async_db).get(holder_id) is None
+    assert await UserRepository(async_db).get(other_id) is not None
+    state = await async_db.get(WorkspaceActivationState, workspace_id)
+    assert state is not None
+    key = await async_db.get(APIKey, state.api_key_id)
+    assert key is not None
+    assert key.user_id == str(other_id)
+    assert key.is_active
+
+
+async def test_account_deletion_does_not_deadlock_with_membership_admission(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An admission holding the organization may finish before deletion takes the identity."""
+    organization_id, _, holder_id = await _workspace_held_by(
+        async_db, organization_role="member", workspace_role="member"
+    )
+    holder = await UserRepository(async_db).get(holder_id)
+    assert holder is not None
+    holder.email = "leaving@example.com"
+    async_db.add(holder)
+    async_db.add(BillingUser(user_id=str(holder_id)))
+    await async_db.commit()
+    organization_held, resume_admission, deletion_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    admission_pid = 0
+    original_lock = OrganizationRepository.lock
+
+    async with sessions() as admission_session:
+
+        async def hold_organization(repository: OrganizationRepository, organization_id: uuid.UUID) -> None:
+            await original_lock(repository, organization_id)
+            if repository.db is admission_session:
+                organization_held.set()
+                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                    await resume_admission.wait()
+
+        monkeypatch.setattr(OrganizationRepository, "lock", hold_organization)
+
+        async def admit() -> object:
+            nonlocal admission_pid
+            admission_pid = (await admission_session.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+            service = OrganizationService(admission_session, **membership_writes(admission_session))
+            return await service.admit(organization_id=organization_id, role="member", user_id=holder_id, workspaces=[])
+
+        async def delete() -> object:
+            async with sessions() as session:
+                user = await UserRepository(session).get(holder_id)
+                assert user is not None
+                deletion_started.set()
+                return await _account_deletion_on(session).delete(
+                    user, confirm_email="leaving@example.com", current_password=None
+                )
+
+        admission = asyncio.create_task(admit())
+        deletion: asyncio.Task[object] | None = None
+        try:
+            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                await organization_held.wait()
+            deletion = asyncio.create_task(delete())
+            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                await deletion_started.wait()
+            await _wait_for_blocker(sessions, blocker=admission_pid)
+        finally:
+            resume_admission.set()
+            tasks = [admission] if deletion is None else [admission, deletion]
+            async with asyncio.timeout(15):
+                outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+
+    failures = [outcome for outcome in outcomes if isinstance(outcome, BaseException)]
+    assert not failures, failures
+    async_db.expire_all()
+    assert await UserRepository(async_db).get(holder_id) is None
+
+
+@pytest.mark.parametrize("open_signup", [True, False], ids=["open-signup", "closed-signup"])
+@pytest.mark.parametrize("create_first", [True, False], ids=["retry-discovery", "wait-for-deletion"])
+async def test_account_deletion_races_with_organization_creation(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    create_first: bool,
+    open_signup: bool,
+) -> None:
+    """A concurrently created organization must be released or its creation refused."""
+    organization_id, _, holder_id = await _workspace_held_by(
+        async_db, organization_role="member", workspace_role="member"
+    )
+    holder = await UserRepository(async_db).get(holder_id)
+    assert holder is not None
+    holder.email = "leaving@example.com"
+    async_db.add(holder)
+    await async_db.commit()
+
+    checkpoint, resume_deletion = asyncio.Event(), asyncio.Event()
+    new_name = "Created during account deletion"
+
+    async def create() -> uuid.UUID:
+        async with sessions() as session:
+            user = await UserRepository(session).get(holder_id)
+            assert user is not None
+            service = OrganizationService(session, **membership_writes(session))
+            organization = await service.create_organization_for_user(
+                user=user,
+                request=OrganizationCreateRequest(name=new_name),
+                config=GatewayConfig(open_signup=open_signup),
+            )
+            return organization.id
+
+    async with sessions() as deletion_session:
+        original_lock = OrganizationRepository.lock
+        original_release = AccountRelease.release
+        deletion_pid = 0
+
+        async def hold_after_discovery(repository: OrganizationRepository, target_id: uuid.UUID) -> None:
+            if target_id == organization_id and not checkpoint.is_set():
+                checkpoint.set()
+                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                    await resume_deletion.wait()
+            await original_lock(repository, target_id)
+
+        async def hold_after_release(
+            release: AccountRelease, identity_id: uuid.UUID, *, locked_organization_ids: Collection[uuid.UUID]
+        ) -> ReleasedOrganizations:
+            nonlocal deletion_pid
+            released = await original_release(release, identity_id, locked_organization_ids=locked_organization_ids)
+            deletion_pid = (await deletion_session.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+            checkpoint.set()
+            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                await resume_deletion.wait()
+            return released
+
+        if create_first:
+            monkeypatch.setattr(OrganizationRepository, "lock", hold_after_discovery)
+        else:
+            monkeypatch.setattr(AccountRelease, "release", hold_after_release)
+
+        user = await UserRepository(deletion_session).get(holder_id)
+        assert user is not None
+        deletion = asyncio.create_task(
+            _account_deletion_on(deletion_session).delete(
+                user, confirm_email="leaving@example.com", current_password=None
+            )
+        )
+        creation: asyncio.Task[uuid.UUID] | None = None
+        try:
+            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                await checkpoint.wait()
+                creation = asyncio.create_task(create())
+                if create_first:
+                    await asyncio.shield(creation)
+                else:
+                    await _wait_for_blocker(sessions, blocker=deletion_pid)
+        finally:
+            resume_deletion.set()
+            tasks = [deletion] if creation is None else [deletion, creation]
+            async with asyncio.timeout(15):
+                outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert not isinstance(outcomes[0], BaseException), outcomes[0]
+    async_db.expire_all()
+    assert await UserRepository(async_db).get(holder_id) is None
+    if create_first:
+        created_id = outcomes[1]
+        assert isinstance(created_id, uuid.UUID), created_id
+        organization = await OrganizationRepository(async_db).get(created_id)
+        assert organization is not None
+        assert organization.name == "Deleted organization"
+    else:
+        assert isinstance(outcomes[1], NotAuthorizedError), outcomes[1]
+        assert (
+            await async_db.execute(select(col(Organization.id)).where(col(Organization.name) == new_name))
+        ).first() is None
+
+
+@pytest.mark.parametrize("row", ["usage", "api_key"])
+async def test_a_row_written_for_the_account_does_not_wait_for_its_deletion(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    row: str,
+) -> None:
+    """A row referencing the billing user and a workspace must not block on the deletion's workspace locks.
+
+    Its insert takes the billing user's row first, which the deletion locks after the workspaces.
+    """
+    _, workspace_id, holder_id = await _workspace_held_by(async_db, organization_role="member", workspace_role="member")
+    holder = await UserRepository(async_db).get(holder_id)
+    assert holder is not None
+    holder.email = "leaving@example.com"
+    async_db.add(holder)
+    async_db.add(BillingUser(user_id=str(holder_id)))
+    await async_db.commit()
+    workspaces_held, resume_deletion = asyncio.Event(), asyncio.Event()
+    original_lock = AccountRelease.lock_workspaces
+
+    async def hold_workspaces(release: AccountRelease, organization_ids: Collection[uuid.UUID]) -> None:
+        await original_lock(release, organization_ids)
+        workspaces_held.set()
+        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+            await resume_deletion.wait()
+
+    monkeypatch.setattr(AccountRelease, "lock_workspaces", hold_workspaces)
+
+    async def delete() -> object:
+        async with sessions() as session:
+            user = await UserRepository(session).get(holder_id)
+            assert user is not None
+            return await _account_deletion_on(session).delete(
+                user, confirm_email="leaving@example.com", current_password=None
+            )
+
+    async def write() -> None:
+        async with sessions() as session:
+            if row == "usage":
+                session.add(
+                    UsageLog(
+                        workspace_id=workspace_id,
+                        user_id=str(holder_id),
+                        model="gpt-4o",
+                        endpoint="/chat/completions",
+                        status="success",
+                    )
+                )
+            else:
+                session.add(
+                    APIKey(
+                        id=str(uuid.uuid4()),
+                        key_hash=hash_key(uuid.uuid4().hex),
+                        workspace_id=workspace_id,
+                        user_id=str(holder_id),
+                    )
+                )
+            await session.commit()
+
+    deletion = asyncio.create_task(delete())
+    try:
+        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+            await workspaces_held.wait()
+        # Bounded well inside the hold, so a writer that waits for the deletion fails here.
+        async with asyncio.timeout(_CHECKPOINT_TIMEOUT / 2):
+            await write()
+    finally:
+        resume_deletion.set()
+        async with asyncio.timeout(15):
+            outcome = (await asyncio.gather(deletion, return_exceptions=True))[0]
+
+    assert not isinstance(outcome, BaseException), str(outcome)
+    async_db.expire_all()
+    assert await UserRepository(async_db).get(holder_id) is None
 
 
 @pytest.mark.parametrize("entrypoint", ["resolve", "put"])

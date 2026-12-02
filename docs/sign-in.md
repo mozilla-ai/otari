@@ -69,7 +69,8 @@ Invitations to your address are withdrawn in every organization.
 
 Deletion is refused while you are the last active owner of an organization
 other people are active in; make one of them an owner first. The bootstrap
-operator cannot delete its own account.
+operator cannot delete its own account. If concurrent membership changes
+prevent deletion from finishing, try again.
 
 The `erased_account` table keeps each deleted account's old id and when it was
 deleted, and nothing else, so an operator restoring a backup taken before a

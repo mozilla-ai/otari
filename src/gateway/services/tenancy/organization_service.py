@@ -961,6 +961,10 @@ class OrganizationService:
         name = _validated_organization_name(request.name)
         try:
             async with self._require_unit_of_work():
+                # Serialize with account deletion before taking the closed-signup membership lock.
+                identity = await self.users.get_locked(user.id)
+                if identity is None or not identity.is_active:
+                    raise NotAuthorizedError("This account has been deactivated")
                 if not config.open_signup and await self.members.get_first_active_for_user(user.id, lock=True) is None:
                     raise NotAuthorizedError("Only a member of an organization can create another one")
                 organization = await self.organizations.create_organization(
