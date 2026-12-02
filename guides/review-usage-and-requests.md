@@ -71,10 +71,6 @@ them on the workspace Activity showed instead, or on all workspaces, and a
 **Workspace** control beside the title says which and changes it. Picking a
 workspace in the dashboard's switcher goes back to following it.
 
-The **Router savings** tab beside them has its own period control and none of
-these filters; it is covered under
-[Agent model recommendations](https://docs.otari.ai/reference/gateway/routing#agent-model-recommendations).
-
 ## Find one request
 
 To find one request, open `/requests?request=<id>` with the `Otari-Request-ID`

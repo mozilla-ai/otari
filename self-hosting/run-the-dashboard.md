@@ -304,4 +304,4 @@ service and privacy notice. The account menu links each one set; see
 The dashboard source is under `web/`, and the Docker image includes the
 bundle. From a source checkout, run `make dashboard` for the gateway to serve
 it, or `pnpm --dir web dev` for frontend development. See
-[web/README.md](https://github.com/mozilla-ai/otari/blob/f715ee51b8ad06c50bc20739d97e9499856458f3/web/README.md).
+[web/README.md](https://github.com/mozilla-ai/otari/blob/3c8149a6e659f1bdf30e62f0542abe627bc25289/web/README.md).
