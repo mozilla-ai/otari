@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
+    AccountSecurityServiceDep,
     GrowthSignalPortDep,
     IdentityServiceDep,
     MembershipOrganizationServiceDep,
@@ -78,6 +79,7 @@ async def request_reset(
     organizations: OrganizationServiceDep,
     identities: IdentityServiceDep,
     connections: OIDCConnectionServiceDep,
+    security: AccountSecurityServiceDep,
 ) -> RequestPasswordResetResponse:
     """Mail a password-reset link, or do nothing: the response never says which."""
     throttle_public_auth(request)
@@ -88,6 +90,7 @@ async def request_reset(
             organizations=organizations,
             blocked_addresses=identities,
             sso_enforcement=connections,
+            usable_sign_ins=security,
             background_tasks=background_tasks,
             email=body.email,
         )

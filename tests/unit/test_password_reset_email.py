@@ -7,7 +7,11 @@ message's own values and the wording it produces.
 
 import pytest
 
-from gateway.services.tenancy.password_reset_email import render_account_exists_email, render_password_reset_email
+from gateway.services.tenancy.password_reset_email import (
+    passwordless_sign_in_hint,
+    render_account_exists_email,
+    render_password_reset_email,
+)
 
 RESET_LINK = "https://gw.example.com/reset-password#token=abc"
 
@@ -43,6 +47,62 @@ def test_render_password_reset_email_never_overstates_the_expiry() -> None:
 
     _, exact_two_days_html, _ = _render(expiry_hours=48)
     assert "2 days" in exact_two_days_html
+
+
+def test_render_password_reset_email_carries_no_hint_unless_given_one() -> None:
+    _, html, text = _render()
+
+    assert "has no password" not in text
+    assert "{{SIGN_IN_HINT}}" not in html
+
+
+def test_render_password_reset_email_says_how_a_passwordless_account_signs_in() -> None:
+    hint = passwordless_sign_in_hint(["GitHub"], passkey=False)
+    assert hint is not None
+
+    subject, html, text = _render(sign_in_hint=hint)
+
+    assert subject == "Set or reset your Otari password"
+    for rendered in (html, text):
+        assert "This account signs in with GitHub and has no password." in rendered
+        assert RESET_LINK in rendered
+    assert "{{" not in html
+
+
+@pytest.mark.parametrize(
+    ("providers", "passkey", "expected"),
+    [
+        (
+            ["GitHub"],
+            False,
+            "This account signs in with GitHub and has no password. Sign in with GitHub; once signed in, "
+            "you can add a password from Account settings.",
+        ),
+        (["Google", "GitHub", "GitHub"], True, "This account signs in with GitHub or Google and has no password."),
+        (
+            ["Google", "company sign-in", "GitHub"],
+            False,
+            "Sign in with GitHub, Google or company sign-in;",
+        ),
+        (
+            [],
+            True,
+            "This account has no password. Sign in the way you did before, with a provider or a passkey; once "
+            "signed in, you can add a password from Account settings.",
+        ),
+    ],
+)
+def test_passwordless_sign_in_hint_uses_the_account_exists_wording(
+    providers: list[str], passkey: bool, expected: str
+) -> None:
+    hint = passwordless_sign_in_hint(providers, passkey=passkey)
+
+    assert hint is not None
+    assert expected in hint
+
+
+def test_passwordless_sign_in_hint_names_nothing_that_does_not_sign_in() -> None:
+    assert passwordless_sign_in_hint([], passkey=False) is None
 
 
 @pytest.mark.parametrize(

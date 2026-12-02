@@ -84,7 +84,7 @@ from gateway.repositories.tenancy import UserRepository
 from gateway.services.dashboard_session_service import revoke_user_dashboard_sessions
 from gateway.services.mail import Mailer
 from gateway.services.oauth_service import provider_label
-from gateway.services.organizations import BlockedAddresses, SsoEnforcement
+from gateway.services.organizations import BlockedAddresses, SsoEnforcement, UsableSignInsReader
 from gateway.services.password_service import (
     hash_password_async,
     verify_absent_password_async,
@@ -93,7 +93,11 @@ from gateway.services.password_service import (
 from gateway.services.tenancy.email_address import validated_email
 from gateway.services.tenancy.organization_service import OrganizationService
 from gateway.services.tenancy.password_policy import validate_new_password
-from gateway.services.tenancy.password_reset_email import render_account_exists_email, render_password_reset_email
+from gateway.services.tenancy.password_reset_email import (
+    passwordless_sign_in_hint,
+    render_account_exists_email,
+    render_password_reset_email,
+)
 from gateway.services.tenancy.provisioning_service import load_bootstrap_identity, password_claims_deployment
 from gateway.services.tenancy.verification_email import render_verification_email
 
@@ -714,6 +718,7 @@ async def request_password_reset(
     organizations: OrganizationService,
     blocked_addresses: BlockedAddresses,
     sso_enforcement: SsoEnforcement,
+    usable_sign_ins: UsableSignInsReader,
     background_tasks: BackgroundTasks,
     email: str,
 ) -> None:
@@ -735,7 +740,10 @@ async def request_password_reset(
     provider or a passkey, and a passkey can be lost along with the device it
     lived on: password sign-in may have been turned off on the strength of
     one, so this link is that account's way back in, and the same mailbox proof
-    that resets anybody else's password is what it rests on.
+    that resets anybody else's password is what it rests on. Its message also
+    says how the account signs in, naming only what still does
+    (``passwordless_sign_in_hint``), so somebody who forgot that is not led to
+    add a password they do not need.
     An identity some organization's own SSO enforcement refuses gets the same silent
     no-op, rather than a refusal that would confirm which address that is.
     """
@@ -755,6 +763,14 @@ async def request_password_reset(
         await verify_absent_password_async(_TIMING_EQUALIZER)
         return
 
+    # Read before the token is staged: the reader goes through the request's Unit of Work.
+    sign_in_hint = None
+    if identity.sign_in_means is SignInMeans.WITHOUT_PASSWORD:
+        usable = await usable_sign_ins.usable_sign_ins(user=identity)
+        sign_in_hint = passwordless_sign_in_hint(
+            [provider_label(provider) for provider in usable.providers], passkey=usable.passkey
+        )
+
     token = generate_token()
     identity.password_reset_token_hash = hash_token(token)
     identity.password_reset_token_expires_at = datetime.now(UTC) + timedelta(hours=config.password_reset_expiry_hours)
@@ -768,6 +784,7 @@ async def request_password_reset(
             reset_link=mailer.link(f"/reset-password#token={token}"),
             expiry_hours=config.password_reset_expiry_hours,
             asset_root=mailer.asset_root,
+            sign_in_hint=sign_in_hint,
         ),
     )
 

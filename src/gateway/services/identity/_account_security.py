@@ -34,8 +34,8 @@ from gateway.exceptions.identity_exceptions import (
 )
 from gateway.models.tenancy import User
 from gateway.repositories.identity import IdentityRepositories
-from gateway.services.identity._enforcement import has_route_without
-from gateway.services.organizations import BootstrapOperatorMarker
+from gateway.services.identity._enforcement import has_route_without, provider_signs_in
+from gateway.services.organizations import BootstrapOperatorMarker, UsableSignIns
 from gateway.services.password_service import verify_password_async
 
 # How long a sign-in or a re-authentication counts as recent. Long enough to add a passkey
@@ -184,6 +184,28 @@ class AccountSecurityService:
             if usable and not await self._has_way_in_besides(locked, credential_id):
                 raise LastSignInMethodError.for_passkey()
             await self._passkeys.remove(credential)
+
+    async def usable_sign_ins(self, *, user: User) -> UsableSignIns:
+        """Which of the account's provider links and passkeys still sign it in here.
+
+        For a message naming how the account signs in, so it never names a provider this
+        deployment no longer offers, or a passkey registered under a relying party it no longer serves.
+        """
+        async with self._uow:
+            linked = await self._repositories.links.get_other_providers_for_user(provider=_NO_PROVIDER, user_id=user.id)
+            providers = frozenset(
+                [
+                    provider
+                    for provider in linked
+                    if await provider_signs_in(
+                        provider, offered_providers=self._offered_providers, repositories=self._repositories
+                    )
+                ]
+            )
+            passkey = self._passkey_rp_id is not None and await self._passkeys.exists_for_user(
+                user.id, rp_id=self._passkey_rp_id
+            )
+        return UsableSignIns(providers=providers, passkey=passkey)
 
     async def _has_way_in_besides(self, account: User, credential_id: uuid.UUID) -> bool:
         """Whether ``account`` can still sign in once the passkey ``credential_id`` is gone."""

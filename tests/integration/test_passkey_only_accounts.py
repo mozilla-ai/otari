@@ -411,6 +411,8 @@ def test_an_emailed_reset_link_restores_a_passwordless_account(
 
     requested = client.post(f"{API_ROOT}/auth/password/reset", json={"email": EMAIL})
     assert requested.status_code == 200, requested.text
+    # The message says how the account signs in, so somebody who still holds the passkey uses it.
+    assert "Sign in the way you did before, with a provider or a passkey" in recorded_mail.last.message.text
     confirmed = client.post(
         f"{API_ROOT}/auth/password/reset/confirm",
         json={"token": token_in(recorded_mail.last), "new_password": NEW_PASSWORD},
