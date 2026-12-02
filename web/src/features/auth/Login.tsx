@@ -636,8 +636,6 @@ export function Login() {
       }
       // The sign-in screen renders in place of whatever page was asked for,
       // so this route is the link the person followed.
-      // A provider sign-in can create the account, and the notice under the
-      // ways in says this press accepts the terms, so the acceptance travels.
       rememberOAuthState(started.state, {
         returnRoute: currentRoute(),
         termsAccepted: terms_url !== null,

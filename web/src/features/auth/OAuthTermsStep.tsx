@@ -34,13 +34,15 @@ export function OAuthTermsStep({
     >
       <div className="flex flex-col gap-3">
         {isOAuthProvider(provider) ? (
-          <OAuthContinueRows
-            providers={[provider]}
-            termsAccepted
-            returnRoute={returnRoute}
-          />
+          <>
+            <OAuthContinueRows
+              providers={[provider]}
+              termsAccepted
+              returnRoute={returnRoute}
+            />
+            <TermsNotice termsUrl={termsUrl} action="continuing" />
+          </>
         ) : null}
-        <TermsNotice termsUrl={termsUrl} action="continuing" />
       </div>
     </PublicAuthLayout>
   )

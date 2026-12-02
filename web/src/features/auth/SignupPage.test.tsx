@@ -210,7 +210,7 @@ describe("SignupPage", () => {
     expect(screen.queryByRole("link", { name: "Privacy Policy" })).toBeNull()
   })
 
-  it("records the acceptance with the press, with no box to tick", async () => {
+  it("records the acceptance with the press", async () => {
     vi.mocked(apiFetch).mockResolvedValue({ message: "…" } as never)
     const user = userEvent.setup()
     renderPage("/signup", { termsUrl: "https://otari.example.com/terms" })
@@ -552,7 +552,7 @@ describe("OAuth first", () => {
 
   it("puts the notice under the last way in, providers enabled", async () => {
     // A provider sign-up creates the account just as the form does, so the
-    // notice covers the providers too; nothing waits on a box.
+    // notice covers the providers too.
     const user = userEvent.setup()
     renderPage("/signup", {
       ...open,
