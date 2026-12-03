@@ -4,6 +4,23 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.64.0](https://github.com/mozilla-ai/otari/releases/tag/v0.64.0) - 2026-12-03
+
+
+
+### Bug Fixes
+
+- **inference:** Omit prompt_cache_key for providers without support in [#3750](https://github.com/mozilla-ai/otari/pull/3750) by [@daavoo](https://github.com/daavoo) ([`d935553`](https://github.com/mozilla-ai/otari/commit/d935553affc54c356a9a83e57ec4a3703f6abb58))
+- **tinfoil:** Bill usage that arrives after the client hangs up, and wait longer to connect in [#3751](https://github.com/mozilla-ai/otari/pull/3751) by [@agpituk](https://github.com/agpituk) ([`33ed72f`](https://github.com/mozilla-ai/otari/commit/33ed72fab5ab42b7b5f9c8932e66f6be308151b5))
+- **auth:** Stop the API keys of accounts the email blocklist matches in [#3691](https://github.com/mozilla-ai/otari/pull/3691) by [@hasangzl](https://github.com/hasangzl) ([`c46a9e9`](https://github.com/mozilla-ai/otari/commit/c46a9e9d8c48e80d1c2736679180b88a9b3486c4))
+
+
+### Features
+
+- **files:** Stage uploads in OpenAI Code Interpreter in [#3733](https://github.com/mozilla-ai/otari/pull/3733) by [@HareeshBahuleyan](https://github.com/HareeshBahuleyan) ([`8892655`](https://github.com/mozilla-ai/otari/commit/8892655b5ee04f8b38ac6e4f1283a4fc5fbf2589))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.63.0...v0.64.0
 ## [0.63.0](https://github.com/mozilla-ai/otari/releases/tag/v0.63.0) - 2026-12-03
 
 
