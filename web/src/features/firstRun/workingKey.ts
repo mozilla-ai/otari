@@ -12,11 +12,6 @@ import type { ApiKey } from "@/client"
 import { keyState } from "@/features/keys/keyList"
 import { useOwnKeys } from "@/shared/api/apiKeys"
 
-/** Shown where a secret would be, when a working key is reused instead. */
-export function workingKeyLine(keySuffix: string): string {
-  return `Your key already works, the one ending ••${keySuffix}.`
-}
-
 export function pickWorkingKey(
   keys: readonly ApiKey[],
   now: number,
