@@ -38,6 +38,7 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.budget_exceptions import OrganizationScopeNotFoundError
 from gateway.exceptions.identity_exceptions import (
     EmailAlreadyInUseError,
+    OAuthAccountSignsInAnotherWayError,
     ResetTokenInvalidError,
     VerificationTokenInvalidError,
 )
@@ -1637,6 +1638,105 @@ async def test_concurrent_oauth_claims_of_an_unwanted_identity_found_one_organiz
 
     assert outcomes == [identity_id] * _RACERS
     assert await _organization_count(async_db) == organizations_before + 1
+
+
+async def _claimable_member(db: AsyncSession) -> uuid.UUID:
+    """An account an organization still wants, holding an address nobody has verified and no way in."""
+    organization, _ = await _seed_owner(db)
+    account = await UserRepository(db).create_local_identity(
+        email="ada@example.com", full_name=None, active_organization_id=organization.id
+    )
+    await OrganizationMemberRepository(db).create_membership(
+        organization_id=organization.id, user_id=account.id, role="member"
+    )
+    await db.commit()
+    return account.id
+
+
+async def test_a_first_password_and_a_provider_sign_in_leave_one_way_in(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first password set while a provider sign-in runs leaves one credential and one usable-from date.
+
+    ``record_address`` records the first verification and never moves it, and ``mark_address_usable``
+    stamps one only where the account carries none. Read without a lock, the password path saw no
+    verification, stamped its own, and its ``UPDATE`` waited behind the sign-in's row lock and landed
+    anyway, so the sign-in's date was overwritten and the account came out holding both a password and
+    a provider. Taking the same lock before the read is what orders the two.
+
+    This pins the order in which the password path reads first. The order in which the sign-in commits
+    first still leaves both kinds on the account, because what refuses the second one is the password
+    door rather than this lock.
+    """
+    account_id = await _claimable_member(async_db)
+    hashing = asyncio.Event()
+    may_finish = asyncio.Event()
+
+    async def hold_then_hash(password: str) -> str:
+        hashing.set()
+        await may_finish.wait()
+        return await hash_password_async(password)
+
+    monkeypatch.setattr(user_service, "hash_password_async", hold_then_hash)
+
+    async def set_first_password() -> object:
+        async with sessions() as session:
+            identity = await UserRepository(session).get(account_id)
+            assert identity is not None
+            try:
+                await set_password(
+                    session,
+                    identity,
+                    new_password="a-first-password",  # noqa: S106 - the password under test
+                    sso_enforcement=NO_SSO_ENFORCEMENT,
+                    authority=AddressAuthority.SESSION,
+                )
+            except Exception as exc:  # noqa: BLE001 - the outcome is the assertion
+                return exc
+            return identity.email_verified_at
+
+    async def sign_in() -> object:
+        async with sessions() as session:
+            try:
+                resolution = await DeploymentIdentityProviderAdapter(
+                    UserRepository(session),
+                    OrganizationService(session, **membership_writes(session)),
+                    functools.partial(user_service.forget_unproven_access, session),
+                    open_signup=False,
+                ).resolve(
+                    ProviderIdentity(
+                        provider="google",
+                        subject="ada-subject",
+                        email="ada@example.com",
+                        full_name=None,
+                        email_verified=EmailAssertion.VERIFIED,
+                    )
+                )
+                await session.commit()
+            except Exception as exc:  # noqa: BLE001 - the outcome is the assertion
+                return exc
+            return resolution
+
+    setting = asyncio.create_task(set_first_password())
+    await asyncio.wait_for(hashing.wait(), timeout=_CHECKPOINT_TIMEOUT)
+    signing_in = asyncio.create_task(sign_in())
+    try:
+        done, _ = await asyncio.wait({signing_in}, timeout=_WRITER_WINDOW)
+        assert not done, "the sign-in must wait on the account the password path holds"
+    finally:
+        may_finish.set()
+    stamped, signed_in = await setting, await signing_in
+
+    assert isinstance(stamped, datetime), stamped
+    assert isinstance(signed_in, OAuthAccountSignsInAnotherWayError), signed_in
+    async_db.expire_all()
+    account = await UserRepository(async_db).get(account_id)
+    assert account is not None
+    assert account.hashed_password is not None
+    assert account.oauth_provider is None
+    assert account.email_verified_at == stamped
 
 
 async def test_a_lost_registration_whose_winner_cannot_be_read_is_unresolved(
