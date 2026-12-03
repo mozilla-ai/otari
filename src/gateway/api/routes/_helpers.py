@@ -78,6 +78,15 @@ KEY_LIFETIME_CAPPED_HEADERS: dict[str, Any] = {
 }
 
 
+# How the OpenAPI spec describes a key update's answers under max_api_key_lifetime_days.
+KEY_UPDATE_RESPONSES: dict[int | str, dict[str, Any]] = {
+    status.HTTP_200_OK: {"headers": KEY_LIFETIME_CAPPED_HEADERS},
+    status.HTTP_409_CONFLICT: {
+        "description": "The change would let a key older than max_api_key_lifetime_days live longer.",
+    },
+}
+
+
 # How the OpenAPI spec describes the inline-cost headers a served direct tool call answers with.
 DIRECT_TOOL_COST_HEADERS: dict[str, Any] = {
     COST_USD_HEADER: {

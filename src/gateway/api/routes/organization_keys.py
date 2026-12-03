@@ -67,7 +67,7 @@ from gateway.api.deps import (
     get_db,
     verify_master_key,
 )
-from gateway.api.routes._helpers import KEY_LIFETIME_CAPPED_HEADERS, database_error
+from gateway.api.routes._helpers import KEY_LIFETIME_CAPPED_HEADERS, KEY_UPDATE_RESPONSES, database_error
 from gateway.api.routes.keys import (
     CREATE_SCOPES_DESCRIPTION,
     UPDATE_SCOPES_DESCRIPTION,
@@ -533,7 +533,7 @@ async def list_own_keys(
     return [KeyInfo.from_model(key) for key in keys]
 
 
-@router.patch("/{key_id}", responses={200: {"headers": KEY_LIFETIME_CAPPED_HEADERS}})
+@router.patch("/{key_id}", responses=KEY_UPDATE_RESPONSES)
 async def update_own_key(
     key_id: str,
     request: UpdateOwnKeyRequest,

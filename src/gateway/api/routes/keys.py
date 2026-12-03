@@ -18,7 +18,7 @@ from gateway.api.deps import (
     get_db,
     require_deployment_operator,
 )
-from gateway.api.routes._helpers import KEY_LIFETIME_CAPPED_HEADERS, database_error
+from gateway.api.routes._helpers import KEY_LIFETIME_CAPPED_HEADERS, KEY_UPDATE_RESPONSES, database_error
 from gateway.api.routes.users import TOTAL_COUNT_HEADER
 from gateway.auth.models import hash_key, key_suffix
 from gateway.core.config import KEY_LIFETIME_CAPPED_HEADER, GatewayConfig
@@ -572,7 +572,7 @@ async def get_key(
     return KeyInfo.from_model(key)
 
 
-@router.patch("/{key_id}", responses={200: {"headers": KEY_LIFETIME_CAPPED_HEADERS}})
+@router.patch("/{key_id}", responses=KEY_UPDATE_RESPONSES)
 async def update_key(
     key_id: str,
     request: UpdateKeyRequest,

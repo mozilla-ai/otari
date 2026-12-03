@@ -31494,6 +31494,13 @@ export interface operations {
                     "application/json": components["schemas"]["KeyInfo"];
                 };
             };
+            /** @description The change would let a key older than max_api_key_lifetime_days live longer. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -34076,6 +34083,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["KeyInfo"];
                 };
+            };
+            /** @description The change would let a key older than max_api_key_lifetime_days live longer. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
