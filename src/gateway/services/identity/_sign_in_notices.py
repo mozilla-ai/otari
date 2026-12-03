@@ -6,11 +6,13 @@ reset of a verified account leaves an added passkey or link in place. Nothing el
 owner, so every change to how an account signs in is mailed to its address, with when it
 happened and the IP address the request came from.
 
-A notice is rendered when the change has committed and sent once the response is on its way, so
-a slow mail server never holds up the request that made the change. It never fails that request:
-``Mailer.send`` does not raise, and a send that does not go out is logged there.
+A notice is timed when the change has committed, and rendered and sent once the response is on
+its way, so a slow mail server never holds up the request that made the change. It never fails
+that request: nothing about it runs in the request but the scheduling, ``Mailer.send`` does not
+raise, and a send that does not go out, or a notice that does not render, is logged.
 """
 
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,6 +20,8 @@ from enum import StrEnum
 from typing import Final
 
 from gateway.services.mail import Mailer, MailMessage, render_email
+
+logger = logging.getLogger(__name__)
 
 # A page both the bundled dashboard and a separately hosted one serve, which sends a
 # signed-out reader to sign in first.
@@ -89,33 +93,33 @@ def _wording(change: SignInChange, details: SignInChangeDetails) -> _Wording:
             return _Wording(
                 "Password sign-in was turned off for your Otari account",
                 "Password sign-in was turned off",
-                "Your account no longer signs in with a password, only with a passkey. Its other "
-                "signed-in sessions and its personal access tokens were ended.",
+                "You can no longer sign in with a password. You have been signed out of other existing sessions. "
+                "Your personal access tokens have been revoked.",
             )
         case SignInChange.PASSWORD_TURNED_ON:
             return _Wording(
                 "A password was added to your Otari account",
                 "A password was added",
-                "Your account can now sign in with a password as well. Its other signed-in sessions were ended.",
+                "You can now sign in with a password as well. You have been signed out of other existing sessions.",
             )
         case SignInChange.PASSWORD_CHANGED:
             return _Wording(
                 "Your Otari password was changed",
                 "Your password was changed",
-                "The password for your account was changed. Its other signed-in sessions were ended.",
+                "Your password was changed. You have been signed out of other existing sessions.",
             )
         case SignInChange.PASSWORD_RESET:
             passkeys = (
-                " Its passkeys were removed too, because they were added before your address was confirmed. "
-                "You can add them again from Account settings."
+                " Your passkeys have also been removed, because they were added before your email address was "
+                "confirmed. You can add them again from Account settings."
                 if details.passkeys_removed
                 else ""
             )
             return _Wording(
                 "Your Otari password was reset",
                 "Your password was reset",
-                "The password for your account was set with a password reset link. Its other signed-in "
-                f"sessions were ended.{passkeys}",
+                "Your password was reset with a password reset link. You have been signed out of existing "
+                f"sessions.{passkeys}",
             )
         case SignInChange.PROVIDER_LINKED:
             return _provider_linked(details.provider or "another provider", details)
@@ -127,8 +131,8 @@ def _provider_linked(provider: str, details: SignInChangeDetails) -> _Wording:
         what for what, gone in (("password", details.password_removed), ("passkeys", details.passkeys_removed)) if gone
     )
     taken = (
-        f" Because your address had not been confirmed before, the account's {removed} "
-        f"{'were' if details.passkeys_removed else 'was'} removed and its other signed-in sessions were ended."
+        f" Because your email address had not been confirmed before, your {removed} "
+        f"{'have' if details.passkeys_removed else 'has'} been removed. You have been signed out of existing sessions."
         if removed
         else ""
     )
@@ -191,25 +195,32 @@ class SignInNotices:
         client_ip: str | None,
         details: SignInChangeDetails | None = None,
     ) -> None:
-        """Render the notice for ``change`` now, and hand ``send_later`` its delivery to ``to``, the account's address.
+        """Hand ``send_later`` the notice of ``change`` to ``to``, the account's address.
 
-        Rendered here rather than when it goes out, so the time it gives is the change's.
-        Nothing is sent to an account with no address, or where this deployment cannot deliver
-        a link: the notice's one action is a link back to the account page.
+        The time is taken here, so the notice gives the change's rather than the send's. It is
+        rendered with the send, so a notice that cannot be rendered fails no request: it is
+        logged, like a send that does not go out. Nothing is sent to an account with no address,
+        or where this deployment cannot deliver a link: the notice's one action is a link back to
+        the account page.
         """
         if to is None or not self._mailer.can_deliver_links:
             return
         mailer = self._mailer
-        message = render_sign_in_changed_email(
-            change,
-            at=datetime.now(UTC),
-            client_ip=client_ip,
-            account_link=mailer.link(ACCOUNT_PAGE),
-            asset_root=mailer.asset_root,
-            details=details,
-        )
+        at = datetime.now(UTC)
 
         async def deliver() -> None:
+            try:
+                message = render_sign_in_changed_email(
+                    change,
+                    at=at,
+                    client_ip=client_ip,
+                    account_link=mailer.link(ACCOUNT_PAGE),
+                    asset_root=mailer.asset_root,
+                    details=details,
+                )
+            except Exception:
+                logger.exception("Could not render the %s sign-in change notice", change.value)
+                return
             await mailer.send(to=to, message=message)
 
         self._send_later(deliver)

@@ -1701,7 +1701,7 @@ def test_a_link_that_removes_an_unproved_password_and_passkeys_says_so(
     assert signed_in.status_code == 200, signed_in.text
     assert notice.message.subject == LINKED
     assert (
-        "Because your address had not been confirmed before, the account's password and passkeys were removed"
+        "Because your email address had not been confirmed before, your password and passkeys have been removed."
         in notice.message.text
     )
 

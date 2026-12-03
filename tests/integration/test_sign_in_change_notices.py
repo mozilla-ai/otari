@@ -10,10 +10,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail, token_in
 from gateway.core.config import API_ROOT, GatewayConfig
-from gateway.models.tenancy import WebAuthnCredential
+from gateway.models.tenancy import User, WebAuthnCredential
 from gateway.services.mail import MailDeliveryError, MailEnvelope
 
 from .test_passkey_only_accounts import (
@@ -95,7 +96,9 @@ def test_each_change_to_how_an_account_signs_in_mails_its_owner(
     _assert_notice(removal_notice, "A passkey was removed from your Otari account", 'named "Work laptop"')
 
 
-REMOVED_PASSKEYS = "Its passkeys were removed too, because they were added before your address was confirmed."
+REMOVED_PASSKEYS = (
+    "Your passkeys have also been removed, because they were added before your email address was confirmed."
+)
 
 
 def _reset(client: TestClient, recorded_mail: RecordingTransport, new_password: str = NEW_PASSWORD) -> MailEnvelope:
@@ -146,7 +149,7 @@ def test_a_password_reset_mails_its_owner_after_the_link_that_made_it(
         assert _passkey_count(db_session) == 0
     else:
         _assert_notice(notice, "Your Otari password was reset")
-        assert "passkeys were removed" not in notice.message.text
+        assert "passkeys have also been removed" not in notice.message.text
 
 
 def test_a_reset_of_a_proven_address_keeps_its_passkeys_and_claims_no_removal(
@@ -166,8 +169,80 @@ def test_a_reset_of_a_proven_address_keeps_its_passkeys_and_claims_no_removal(
     notice = _reset(client, recorded_mail, new_password=PASSWORD)
 
     _assert_notice(notice, "Your Otari password was reset")
-    assert "passkeys were removed" not in notice.message.text
+    assert "passkeys have also been removed" not in notice.message.text
     assert _passkey_count(db_session) == 1
+
+
+def test_a_reset_of_a_password_an_unverified_address_cannot_sign_in_with_mails_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    recorded_mail: RecordingTransport,
+    mail_ready: None,
+) -> None:
+    """A password on an address nobody verified opens no session, so the reset sets the account up.
+
+    The person told "if it wasn't you" would be the one who just used the link.
+    """
+    added = client.post(
+        f"{API_ROOT}/organizations/me/members", json={"email": EMAIL, "role": "member"}, headers=master_key_header
+    )
+    assert added.status_code == 201, added.text
+    assert client.post(f"{API_ROOT}/auth/signup", json={"email": EMAIL, "password": PASSWORD}).status_code == 200
+    refused = client.post(f"{API_ROOT}/auth/session", json={"email": EMAIL, "password": PASSWORD})
+    assert refused.status_code != 200, refused.text
+
+    requested, link = recorded_mail.sent_during(
+        lambda: client.post(f"{API_ROOT}/auth/password/reset", json={"email": EMAIL})
+    )
+    assert requested.status_code == 200, requested.text
+    before = len(recorded_mail.sent)
+    confirmed = client.post(
+        f"{API_ROOT}/auth/password/reset/confirm", json={"token": token_in(link), "new_password": NEW_PASSWORD}
+    )
+
+    assert confirmed.status_code == 204, confirmed.text
+    assert len(recorded_mail.sent) == before
+    signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": EMAIL, "password": NEW_PASSWORD})
+    assert signed_in.status_code == 200, signed_in.text
+
+
+def test_a_password_link_an_administrator_passed_on_mails_the_owner_once_redeemed(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+    recorded_mail: RecordingTransport,
+    monkeypatch: pytest.MonkeyPatch,
+    mail_ready: None,
+) -> None:
+    """Where mailing the link fails, the administrator is handed it to pass on.
+
+    Whoever redeems that link need not be the owner, which makes this the reset its owner most
+    needs to hear about.
+    """
+    _member_signed_in(client, master_key_header, mail=recorded_mail)
+    client.cookies.clear()
+    account_id = db_session.execute(select(User).where(col(User.email) == EMAIL)).scalar_one().id
+
+    deliver = recorded_mail.deliver
+
+    def refuse(envelope: MailEnvelope) -> None:
+        raise MailDeliveryError("the mail server is down")
+
+    monkeypatch.setattr(recorded_mail, "deliver", refuse)
+    issued = client.post(f"{API_ROOT}/admin/users/{account_id}/password-link", headers=master_key_header)
+    monkeypatch.setattr(recorded_mail, "deliver", deliver)
+    assert issued.status_code == 201, issued.text
+    assert issued.json()["mail_sent"] is False
+    token = issued.json()["link"].rsplit("token=", 1)[-1]
+
+    confirmed, notice = recorded_mail.sent_during(
+        lambda: client.post(
+            f"{API_ROOT}/auth/password/reset/confirm", json={"token": token, "new_password": NEW_PASSWORD}
+        )
+    )
+
+    assert confirmed.status_code == 204, confirmed.text
+    _assert_notice(notice, "Your Otari password was reset", "You have been signed out of existing sessions.")
 
 
 def test_a_refused_change_mails_nothing(

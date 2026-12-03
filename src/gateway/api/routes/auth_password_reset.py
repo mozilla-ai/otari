@@ -119,10 +119,11 @@ async def confirm_reset(
     Not throttled with the address-bearing routes, for the reason the
     verification route gives: the token is the proof.
 
-    A reset of an account that already had a way in mails its owner a notice of
+    A reset of an account that could already sign in mails its owner a notice of
     the change, with its time and the IP address it came from, and says so when
     the reset also removed passkeys added before the address was confirmed.
-    Choosing a first password sends none.
+    Choosing a first password sends none, and neither does a reset of a password
+    account whose address was never verified, which could not sign in with it.
     """
     reset = await reset_password(
         db,
@@ -136,7 +137,7 @@ async def confirm_reset(
     )
     if reset.first_claim:
         await report_new_account(growth, reset.account, background_tasks=background_tasks)
-    else:
+    if reset.could_sign_in:
         security.notify_sign_in_change(
             reset.account,
             SignInChange.PASSWORD_RESET,

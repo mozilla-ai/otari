@@ -180,12 +180,17 @@ for one tells the owner to secure the provider account and contact their
 administrator rather than to set a new password.
 
 Setting an account up sends none: claiming the deployment, choosing a first
-password through a reset link, or a first provider sign-in that is the
-account's first way in. A refused change sends none either, and a notice that
-does not go out never fails the change. The notice is sent once the change is
-saved and the response is on its way, so a slow mail server does not hold up the
-request. It is not retried, and a notice the process is stopped before sending
-is lost.
+password through a reset link, a reset of a password whose address was never
+verified (which could not sign in with it), or a first provider sign-in that is
+the account's first way in. A refused change sends none either, and neither
+does a later sign-in through a link that already exists. Such a sign-in can
+still remove a password, passkeys, sessions and personal access tokens, where
+the address it confirms had stopped being proven since the link was made (a
+password set through a link an administrator passed on does that); it is not
+noticed yet. A notice that does not go out never fails the change. The notice
+is written and sent once the change is saved and the response is on its way, so
+a slow mail server does not hold up the request. It is not retried, and a
+notice the process is stopped before sending is lost.
 
 The IP address is the one this deployment sees. Behind a reverse proxy, that is
 the proxy's own unless `forwarded_allow_ips` trusts it; see

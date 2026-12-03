@@ -38219,7 +38219,7 @@
     },
     "/api/v1/auth/password/reset/confirm": {
       "post": {
-        "description": "Complete a password reset, or choose a first password. Single-use: the token stops working after this.\n\nNot throttled with the address-bearing routes, for the reason the\nverification route gives: the token is the proof.\n\nA reset of an account that already had a way in mails its owner a notice of\nthe change, with its time and the IP address it came from, and says so when\nthe reset also removed passkeys added before the address was confirmed.\nChoosing a first password sends none.",
+        "description": "Complete a password reset, or choose a first password. Single-use: the token stops working after this.\n\nNot throttled with the address-bearing routes, for the reason the\nverification route gives: the token is the proof.\n\nA reset of an account that could already sign in mails its owner a notice of\nthe change, with its time and the IP address it came from, and says so when\nthe reset also removed passkeys added before the address was confirmed.\nChoosing a first password sends none, and neither does a reset of a password\naccount whose address was never verified, which could not sign in with it.",
         "operationId": "auth-confirm_reset",
         "requestBody": {
           "content": {

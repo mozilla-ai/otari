@@ -390,10 +390,17 @@ async def report_sign_in(growth: GrowthSignalPort, identity: User, *, background
 
 @dataclass(frozen=True, slots=True)
 class CompletedReset:
-    """The identity a password reset gave a password, whether that was its first way in, and if it lost passkeys."""
+    """The identity a password reset gave a password, and what the reset was to it.
+
+    ``first_claim`` is whether the identity carried no credentials before, which makes the reset a
+    signup. ``could_sign_in`` is whether its credentials could already open a session, which makes
+    the reset a change to how it signs in rather than setting it up: a password on an address
+    nobody has verified cannot. ``passkeys_removed`` is whether it lost passkeys.
+    """
 
     account: User
     first_claim: bool
+    could_sign_in: bool
     passkeys_removed: bool
 
 
@@ -881,6 +888,7 @@ async def reset_password(
         identity.terms_accepted_at = now
 
     first_claim = identity.sign_in_means is SignInMeans.NONE
+    could_sign_in = identity.sign_in_means.completes_sign_in
     passkeys_removed = False
     if identity.email_proven_at is None:
         passkeys_removed = await forget_unproven_access(db, identity.id)
@@ -900,7 +908,9 @@ async def reset_password(
         identity.email_verification_token_expires_at = None
     db.add(identity)
     await db.commit()
-    return CompletedReset(account=identity, first_claim=first_claim, passkeys_removed=passkeys_removed)
+    return CompletedReset(
+        account=identity, first_claim=first_claim, could_sign_in=could_sign_in, passkeys_removed=passkeys_removed
+    )
 
 
 def _schedule_account_exists_notice(

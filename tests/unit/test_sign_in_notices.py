@@ -58,9 +58,9 @@ def test_a_provider_link_names_the_provider_and_does_not_offer_a_new_password_as
 @pytest.mark.parametrize(
     ("password_removed", "passkeys_removed", "said"),
     [
-        (True, True, "the account's password and passkeys were removed"),
-        (True, False, "the account's password was removed"),
-        (False, True, "the account's passkeys were removed"),
+        (True, True, "your password and passkeys have been removed."),
+        (True, False, "your password has been removed."),
+        (False, True, "your passkeys have been removed."),
     ],
 )
 def test_a_provider_link_says_what_it_removed_from_an_unconfirmed_address(
@@ -76,7 +76,8 @@ def test_a_provider_link_says_what_it_removed_from_an_unconfirmed_address(
             provider="Google", password_removed=password_removed, passkeys_removed=passkeys_removed
         ),
     )
-    assert f"Because your address had not been confirmed before, {said}" in message.text
+    assert f"Because your email address had not been confirmed before, {said}" in message.text
+    assert "You have been signed out of existing sessions." in message.text
 
 
 def test_a_reset_that_removed_passkeys_says_so() -> None:
@@ -92,8 +93,47 @@ def test_a_reset_that_removed_passkeys_says_so() -> None:
         asset_root=None,
         details=SignInChangeDetails(passkeys_removed=True),
     )
-    assert "passkeys were removed" not in kept.text
-    assert "Its passkeys were removed too, because they were added before your address was confirmed." in removed.text
+    assert "passkeys have also been removed" not in kept.text
+    assert (
+        "Your passkeys have also been removed, because they were added before your email address was confirmed."
+        in removed.text
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (SignInChange.PASSWORD_RESET, "You have been signed out of existing sessions."),
+        (SignInChange.PASSWORD_CHANGED, "You have been signed out of other existing sessions."),
+        (SignInChange.PASSWORD_TURNED_ON, "You have been signed out of other existing sessions."),
+        (SignInChange.PASSWORD_TURNED_OFF, "You have been signed out of other existing sessions."),
+    ],
+)
+def test_a_change_that_ends_sessions_says_which(change: SignInChange, said: str) -> None:
+    """A reset ends every session and starts none; the others keep the session that made the change."""
+    message = render_sign_in_changed_email(change, at=AT, client_ip=None, account_link=LINK, asset_root=None)
+    assert said in message.text
+
+
+def test_turning_password_sign_in_off_does_not_say_how_the_account_signs_in_now() -> None:
+    """A passkey is not the only way left: a linked provider account still signs it in."""
+    message = render_sign_in_changed_email(
+        SignInChange.PASSWORD_TURNED_OFF, at=AT, client_ip=None, account_link=LINK, asset_root=None
+    )
+    assert "You can no longer sign in with a password." in message.text
+    assert "only with a passkey" not in message.text
+    assert "Your personal access tokens have been revoked." in message.text
+
+
+@pytest.mark.parametrize("change", list(SignInChange))
+def test_no_notice_says_its_of_the_account(change: SignInChange) -> None:
+    """Said to the owner, "its" sessions or passkeys read as belonging to the password just named."""
+    details = SignInChangeDetails(provider="Google", password_removed=True, passkeys_removed=True)
+    message = render_sign_in_changed_email(
+        change, at=AT, client_ip=None, account_link=LINK, asset_root=None, details=details
+    )
+    assert "Its " not in message.text
+    assert " its " not in message.text
 
 
 def test_the_time_is_given_in_utc_whatever_zone_it_arrives_in() -> None:
@@ -185,6 +225,25 @@ async def test_the_time_given_is_the_changes_not_the_sends() -> None:
         await later.run()
     assert send.await_args is not None
     assert "2026-12-02 14:03 UTC" in send.await_args.kwargs["message"].text
+
+
+@pytest.mark.asyncio
+async def test_a_notice_that_cannot_be_rendered_fails_nothing_and_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """The change has committed by now, so neither scheduling nor sending may raise for it."""
+    later = _Later()
+    with (
+        patch.object(Mailer, "send", new_callable=AsyncMock) as send,
+        patch(
+            "gateway.services.identity._sign_in_notices.render_sign_in_changed_email",
+            side_effect=KeyError("HEADLINE"),
+        ),
+    ):
+        SignInNotices(_mailer(), send_later=later).schedule(
+            SignInChange.PASSWORD_CHANGED, to="ada@example.com", client_ip=None
+        )
+        await later.run()
+    send.assert_not_awaited()
+    assert "Could not render the password_changed sign-in change notice" in caplog.text
 
 
 def test_nothing_is_scheduled_for_an_account_with_no_address() -> None:
