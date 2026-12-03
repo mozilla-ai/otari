@@ -2,20 +2,26 @@
 
 The route behavior lives with the routes (``tests/integration/test_max_key_lifetime.py``);
 this pins the pure arithmetic: what is stored, when the answer counts as clamped, the
-refusal when the ceiling has already passed, and which updates meet the cap at all.
+refusal when the ceiling has already passed, and which updates meet the cap at all. One
+test runs the routes on SQLite, which the integration suite does not use, for an expiry
+sent with an offset.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from gateway.core.config import GatewayConfig
+from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.exceptions.api_keys_exceptions import KeyLifetimeCapPassedError
+from gateway.main import create_app
 from gateway.models.api_keys import APIKey
 from gateway.services.api_keys import ApiKeyService
 
 _CREATED = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
+_PLUS_TWO = timezone(timedelta(hours=2))
 
 
 def _config(days: int | None) -> GatewayConfig:
@@ -174,3 +180,38 @@ def test_no_cap_leaves_an_update_untouched() -> None:
         _config(None), _key(_CREATED + timedelta(days=1)), requested, now=_OUTLIVED
     )
     assert (stored, capped_to) == (requested, None)
+
+
+def test_an_expiry_with_an_offset_is_returned_on_the_utc_clock() -> None:
+    """SQLite stores a datetime's wall clock and drops its offset, so only a UTC one keeps its instant."""
+    asked = (_CREATED + timedelta(days=3)).astimezone(_PLUS_TWO)
+    answers = (
+        ApiKeyService.cap_key_expiry(_config(None), asked, created_at=_CREATED, now=_CREATED),
+        ApiKeyService.cap_key_expiry(_config(30), asked, created_at=_CREATED, now=_CREATED),
+        ApiKeyService.cap_expiry_update(_config(30), _key(_CREATED + timedelta(days=20)), asked, now=_CREATED),
+        ApiKeyService.cap_expiry_update(_config(None), _key(_CREATED + timedelta(days=1)), asked, now=_CREATED),
+    )
+    for stored, capped_to in answers:
+        assert stored == asked
+        assert stored is not None and stored.utcoffset() == timedelta(0)
+        assert capped_to is None
+
+
+def test_an_update_sent_with_an_offset_keeps_its_instant_on_sqlite(tmp_path: Path) -> None:
+    config = GatewayConfig(
+        database_url=f"sqlite:///{tmp_path / 'key-expiry.db'}",
+        master_key="sk-test-master",
+        require_pricing=False,
+        max_api_key_lifetime_days=30,
+    )
+    headers = {API_KEY_HEADER: "Bearer sk-test-master"}
+    sooner = (datetime.now(UTC) + timedelta(days=10)).replace(microsecond=0).astimezone(_PLUS_TWO)
+    with TestClient(create_app(config)) as client:
+        created = client.post(f"{API_ROOT}/keys", json={"key_name": "offset"}, headers=headers)
+        assert created.status_code == 200, created.text
+        key_id = created.json()["id"]
+        updated = client.patch(f"{API_ROOT}/keys/{key_id}", json={"expires_at": sooner.isoformat()}, headers=headers)
+        assert updated.status_code == 200, updated.text
+        read = client.get(f"{API_ROOT}/keys/{key_id}", headers=headers)
+    assert read.status_code == 200, read.text
+    assert datetime.fromisoformat(read.json()["expires_at"]) == sooner
