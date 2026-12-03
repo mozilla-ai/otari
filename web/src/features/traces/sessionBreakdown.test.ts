@@ -30,6 +30,7 @@ function stats(overrides: Partial<SessionStats> = {}): SessionStats {
     cost: null,
     cacheSaved: null,
     pricedRequests: 0,
+    privateRequests: 0,
     models: [],
     ...overrides,
   }

@@ -63,6 +63,8 @@ class LlmCall:
     attempt_position: int | None = None
     # How long the gateway took before its first provider attempt, so the span starts at the dispatch.
     dispatch_ms: int | None = None
+    # Served inside an attested enclave, encrypted for it by the client.
+    private_inference: bool = False
 
 
 def identifier_or_none(value: object) -> str | None:
@@ -221,6 +223,8 @@ class RequestTrace:
             attributes["otari.routing.attempt_position"] = call.attempt_position
         if call.status_code is not None:
             attributes["http.response.status_code"] = call.status_code
+        if call.private_inference:
+            attributes["otari.private_inference"] = True
         # Every attempt sent the same request, so each carries the same weights.
         if self.context is not None:
             attributes.update(self.context.attributes())

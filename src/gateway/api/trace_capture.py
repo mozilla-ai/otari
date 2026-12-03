@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 
 # Namespaced ASGI scope key holding the request id whose trace is open.
 TRACE_SCOPE_KEY = "otari.trace_request_id"
+# Set by a route whose client received the whole answer, though it hung up before the response ended.
+ANSWER_DELIVERED_SCOPE_KEY = "otari.answer_delivered"
 
 
 def _state(scope: MutableMapping[str, Any]) -> Any:
@@ -35,6 +37,16 @@ def begin_request_trace(request: Request, trace: RequestTrace) -> None:
         return
     traces.begin(trace)
     request.scope[TRACE_SCOPE_KEY] = trace.request_id
+
+
+def mark_answer_delivered(request: Request) -> None:
+    """Record that ``request``'s client received the whole answer, so its trace counts the response complete.
+
+    For a route that knows more than the transport does: a client may hang up
+    once it has the last chunk, before a response still waiting on its upstream
+    has ended, and the answer it was sent is no less whole for that.
+    """
+    request.scope[ANSWER_DELIVERED_SCOPE_KEY] = True
 
 
 class TraceCaptureMiddleware:
@@ -68,6 +80,7 @@ class TraceCaptureMiddleware:
             if trace is not None and writer is not None:
                 # The response is already sent: nothing about its trace may raise out of here.
                 try:
-                    writer.submit(trace.finish(status_code=status_code, completed=completed), truncated=trace.dropped)
+                    delivered = completed or bool(mapping.get(ANSWER_DELIVERED_SCOPE_KEY))
+                    writer.submit(trace.finish(status_code=status_code, completed=delivered), truncated=trace.dropped)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Request trace not submitted (%s)", type(exc).__name__)

@@ -329,6 +329,8 @@ def _llm_call(log: UsageLog) -> LlmCall:
         selection_reason=log.selection_reason,
         attempt_position=log.attempt_position,
         dispatch_ms=log.dispatch_ms,
+        # Recorded only on an answer encrypted to the client, so the mark never claims a privacy that did not hold.
+        private_inference=log.enclave_attestation is not None,
     )
 
 

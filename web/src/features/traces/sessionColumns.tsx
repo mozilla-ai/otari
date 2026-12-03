@@ -8,6 +8,7 @@ import type { TraceSummary } from "@/client"
 import type { DataTableColumn } from "@/design-system/data/DataTable"
 import { Chip } from "@/design-system/indicators/Chip"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
+import { TeeMarker } from "@/features/activity/TeeMarker"
 import { memberLabel } from "@/features/organization/roles"
 import {
   formatDuration,
@@ -89,6 +90,7 @@ export function columns(
           <span className="shrink-0 text-mono-caption whitespace-nowrap text-subtle">
             {shortId(session.trace_id)}
           </span>
+          {session.private ? <TeeMarker /> : null}
           {session.trace_id === peekId ? (
             <span className="sr-only">, open</span>
           ) : null}

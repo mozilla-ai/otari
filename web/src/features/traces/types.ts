@@ -48,6 +48,8 @@ export interface Observation {
   cost?: number
   /** A gateway LLM call's request group: every attempt the request made. */
   requestGroupId?: string
+  /** A gateway request served inside an attested enclave, encrypted for it by the client. */
+  isPrivate?: boolean
   input?: unknown
   output?: unknown
   /** Why there is no input, for a span or turn that has none. */

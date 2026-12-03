@@ -65,7 +65,7 @@ from gateway.api.routes._pipeline import (
     _session_trace_id,
     log_gateway_rejection,
 )
-from gateway.api.trace_capture import begin_request_trace
+from gateway.api.trace_capture import begin_request_trace, mark_answer_delivered
 from gateway.core.config import REQUEST_ID_HEADER, GatewayConfig
 from gateway.core.database import release_session
 from gateway.core.error_codes import (
@@ -669,9 +669,11 @@ async def tinfoil_relay(
         if finished:
             return
         finished = True
-        await _finish(
+        delivered = await _finish(
             upstream, pump, deadline=deadline, grace=config.tinfoil_usage_grace_seconds, settle=settle, label=label
         )
+        if delivered:
+            mark_answer_delivered(raw_request)
 
     headers = {name: value for name, value in upstream.headers if name in _RETURNED_RESPONSE_HEADERS}
     headers.update(rate_limit_headers(rate_limit_info) if rate_limit_info else {})
@@ -766,16 +768,22 @@ async def _finish(
     grace: float,
     settle: Callable[[], Awaitable[None]],
     label: str,
-) -> None:
-    """End a relayed answer however its response ended: wait briefly for usage still on its way, close, settle."""
+) -> bool:
+    """End a relayed answer however its response ended: wait briefly for usage still on its way, close, settle.
+
+    Returns whether the client received the whole answer: the enclave finished it, and every chunk of it
+    reached the client before the client hung up, if it did.
+    """
     if not upstream.complete:
         await pump.drain(min(grace, deadline - time.monotonic()))
+    delivered = upstream.complete and pump.delivered_everything
     await pump.stop()
     try:
         await upstream.aclose()
     except Exception as exc:
         logger.warning("Could not close the Tinfoil connection for %s: %s", label, type(exc).__name__)
     await settle()
+    return delivered
 
 
 class _UpstreamPump:
@@ -797,6 +805,8 @@ class _UpstreamPump:
         self._task: asyncio.Task[None] | None = None
         self._discard = False
         self._discarded = 0
+        self._undelivered = 0
+        self._queued = 0
 
     def _start(self) -> asyncio.Task[None]:
         if self._task is None:
@@ -808,6 +818,7 @@ class _UpstreamPump:
             async for chunk in self._upstream.body:
                 if not self._discard:
                     await self._queue.put(chunk)
+                    self._queued += 1
                     continue
                 self._discarded += len(chunk)
                 if self._discarded > _TRAILER_GRACE_BYTES:
@@ -825,6 +836,8 @@ class _UpstreamPump:
         self._start()
         while (chunk := await self._queue.get()) is not None:
             yield chunk
+            # Counted delivered only once the response asks for the next one, so after it was sent.
+            self._queued -= 1
 
     async def drain(self, timeout: float) -> None:
         """Read on for at most ``timeout`` with nobody taking the chunks, so a usage trailer can arrive."""
@@ -832,11 +845,18 @@ class _UpstreamPump:
             return
         self._discard = True
         task = self._start()
+        self._undelivered += self._queued
+        self._queued = 0
         while not self._queue.empty():
             self._queue.get_nowait()
         # Whatever ends the reading, the answer settles on what it got.
         with contextlib.suppress(TimeoutError, asyncio.CancelledError, Exception):
             await asyncio.wait_for(asyncio.shield(task), timeout)
+
+    @property
+    def delivered_everything(self) -> bool:
+        """Whether every chunk read from the enclave was taken by the response, none left queued or discarded."""
+        return self._undelivered == 0 and self._discarded == 0 and self._queued == 0
 
     async def stop(self) -> None:
         """Stop reading, and wait until the reading task has let go of the connection."""

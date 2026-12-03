@@ -280,7 +280,15 @@ class TraceService:
         """Return one page of the scope's traces in ``sort`` order, newest activity first by default."""
         async with self._uow:
             rows = await self._traces.page(_workspace_ids(scope), filters, limit=limit + 1, offset=offset, sort=sort)
-            return TracePage(items=tuple(_summary(row) for row in rows[:limit]), has_more=len(rows) > limit)
+            shown = rows[:limit]
+            private = await self._spans.private_traces([(row.workspace_id, row.trace_id) for row in shown])
+            return TracePage(
+                items=tuple(
+                    dataclasses.replace(_summary(row), private=(row.workspace_id, row.trace_id) in private)
+                    for row in shown
+                ),
+                has_more=len(rows) > limit,
+            )
 
     async def count(self, scope: TraceScope, filters: TraceFilter) -> int:
         """Return how many of the scope's traces match."""
