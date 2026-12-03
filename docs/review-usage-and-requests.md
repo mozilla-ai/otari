@@ -80,3 +80,10 @@ its response carried. Routed requests share a request group, so the log shows
 each model tried and the one that served the response. Imported usage is labeled
 by its source and does not use a budget (see
 [Import usage from outside Otari](external-usage.md)).
+
+## Ask your agent instead
+
+The same spend, requests and traces are readable from Claude Code, pi or any
+other MCP client, so you can ask "what did we spend on each model last week?"
+or "why did this request fail?" without leaving your editor. Connect it with an
+access token: see [Read Otari from your agent](read-otari-from-your-agent.md).
