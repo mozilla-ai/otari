@@ -797,8 +797,10 @@ async def test_member_free_credit_returns_404_when_billing_is_not_provisioned(db
 
 
 @pytest.mark.asyncio
-async def test_member_free_credit_refuses_user_without_active_membership(db: AsyncSession) -> None:
-    _org_id, user, _workspace, _key = await seed_tenancy_org(db, member_status="none")
+@pytest.mark.parametrize("member_status", ["none", "invited", "suspended"])
+async def test_member_free_credit_refuses_non_active_membership(db: AsyncSession, member_status: str) -> None:
+    """Only a live membership reads the pool: no row, an invitation, or a suspension all get 403."""
+    _org_id, user, _workspace, _key = await seed_tenancy_org(db, member_status=member_status)
 
     with pytest.raises(NotAuthorizedError) as raised:
         await get_my_free_credit(user, db)
@@ -830,6 +832,14 @@ async def test_member_free_credit_route_requires_session_and_returns_aggregate(d
 
     async with _client(db) as client:
         assert (await client.get("/api/v1/nr/billing/me/free-credit")).status_code == 401
+        # An API key in the header is refused too: this route authenticates dashboard
+        # sessions and the master key only, so a non-master bearer never reads it.
+        assert (
+            await client.get(
+                "/api/v1/nr/billing/me/free-credit",
+                headers={"Authorization": "Bearer not-a-master-key"},
+            )
+        ).status_code == 401
         client.cookies.set(SESSION_COOKIE_NAME, session_token)
         response = await client.get("/api/v1/nr/billing/me/free-credit")
         assert response.status_code == 200
