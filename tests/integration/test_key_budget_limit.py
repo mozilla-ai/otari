@@ -1,0 +1,257 @@
+"""A key lowers its own spending limit, and cannot raise or remove it."""
+
+from collections.abc import Callable
+from decimal import Decimal
+from typing import Any
+
+from fastapi.testclient import TestClient
+from sqlalchemy import update
+from sqlalchemy.orm import Session
+
+from gateway.core.config import API_KEY_HEADER, API_ROOT
+from gateway.models.api_keys import APIKey
+from gateway.models.budgets import Budget, ScopedBudget
+
+from .conftest import ALL_KEY_SCOPES
+
+
+def _key(client: TestClient, master_key_header: dict[str, str], name: str) -> dict[str, Any]:
+    response = client.post(
+        f"{API_ROOT}/keys", json={"scopes": ALL_KEY_SCOPES, "key_name": name}, headers=master_key_header
+    )
+    assert response.status_code == 200, response.text
+    created: dict[str, Any] = response.json()
+    return created
+
+
+def _auth(key: dict[str, Any]) -> dict[str, str]:
+    return {API_KEY_HEADER: f"Bearer {key['key']}"}
+
+
+def _cap(
+    client: TestClient, master_key_header: dict[str, str], key: dict[str, Any], usd: float, budget_id: str | None = None
+) -> str:
+    """Cap ``key`` at ``usd`` through the operator's surface, on its own budget unless ``budget_id`` shares one."""
+    if budget_id is None:
+        created = client.post(f"{API_ROOT}/budgets", json={"max_budget": usd}, headers=master_key_header)
+        assert created.status_code == 200, created.text
+        budget_id = str(created.json()["budget_id"])
+    response = client.post(
+        f"{API_ROOT}/scoped-budgets",
+        json={"scope_type": "api_token", "scope_id": key["id"], "budget_id": budget_id},
+        headers=master_key_header,
+    )
+    assert response.status_code in (200, 201), response.text
+    return budget_id
+
+
+def _limit(client: TestClient, key: dict[str, Any]) -> float | None:
+    body = client.get(f"{API_ROOT}/key/budget", headers=_auth(key)).json()
+    own = [limit for limit in body["limits"] if limit["scope"] == "api_token"]
+    return own[0]["limit_usd"] if own else None
+
+
+def _put(client: TestClient, key: dict[str, Any], value: float | None) -> Any:
+    return client.put(f"{API_ROOT}/key/budget/limit", json={"limit_usd": value}, headers=_auth(key))
+
+
+def test_a_key_with_no_limit_may_give_itself_one(client: TestClient, master_key_header: dict[str, str]) -> None:
+    key = _key(client, master_key_header, "uncapped")
+    assert _limit(client, key) is None
+
+    response = _put(client, key, 5)
+
+    assert response.status_code == 200, response.text
+    own = next(limit for limit in response.json()["limits"] if limit["scope"] == "api_token")
+    assert (own["limit_usd"], own["remaining_usd"]) == (5.0, 5.0)
+    assert _limit(client, key) == 5.0
+
+
+def test_a_key_may_lower_its_limit_and_keeps_what_it_spent(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    key = _key(client, master_key_header, "lowering")
+    _cap(client, master_key_header, key, 10)
+    with db_session_factory() as db:
+        db.execute(update(ScopedBudget).where(ScopedBudget.scope_id == key["id"]).values(current_spend=Decimal("1.5")))
+        db.commit()
+
+    response = _put(client, key, 4)
+
+    assert response.status_code == 200, response.text
+    own = next(limit for limit in response.json()["limits"] if limit["scope"] == "api_token")
+    assert (own["limit_usd"], own["used_usd"], own["remaining_usd"]) == (4.0, 1.5, 2.5)
+
+
+def test_keeping_the_same_limit_is_not_a_raise(client: TestClient, master_key_header: dict[str, str]) -> None:
+    key = _key(client, master_key_header, "same")
+    _cap(client, master_key_header, key, 3)
+
+    assert _put(client, key, 3).status_code == 200
+
+
+def test_a_key_cannot_raise_its_limit(client: TestClient, master_key_header: dict[str, str]) -> None:
+    key = _key(client, master_key_header, "raising")
+    _cap(client, master_key_header, key, 3)
+
+    response = _put(client, key, 3.01)
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "key_limit_needs_approval"
+    assert "otari limit <usd>" in response.json()["detail"]
+    assert "otari setup --limit <usd>" in response.json()["detail"]
+    assert _limit(client, key) == 3.0
+
+
+def test_a_key_cannot_remove_its_limit(client: TestClient, master_key_header: dict[str, str]) -> None:
+    capped = _key(client, master_key_header, "removing")
+    _cap(client, master_key_header, capped, 3)
+    uncapped = _key(client, master_key_header, "never-capped")
+
+    for key in (capped, uncapped):
+        response = _put(client, key, None)
+        assert response.status_code == 403, response.text
+        assert response.json()["code"] == "key_limit_needs_approval"
+    assert _limit(client, capped) == 3.0
+    assert _limit(client, uncapped) is None
+
+
+def test_a_limit_must_be_a_positive_amount(client: TestClient, master_key_header: dict[str, str]) -> None:
+    key = _key(client, master_key_header, "bad-values")
+    for value in (0, -1):
+        assert _put(client, key, value).status_code == 422
+
+
+def test_a_key_lowering_its_limit_leaves_every_other_key_alone(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """Two keys that share one budget each get their own copy of the change, not a change to the other."""
+    first = _key(client, master_key_header, "first")
+    second = _key(client, master_key_header, "second")
+    shared = _cap(client, master_key_header, first, 10)
+    _cap(client, master_key_header, second, 10, budget_id=shared)
+
+    assert _put(client, first, 2).status_code == 200
+
+    assert _limit(client, first) == 2.0
+    assert _limit(client, second) == 10.0
+    with db_session_factory() as db:
+        assert db.get(Budget, shared).max_budget == Decimal("10")  # type: ignore[union-attr]
+
+
+def test_a_key_cannot_name_another_key_to_change(client: TestClient, master_key_header: dict[str, str]) -> None:
+    mine = _key(client, master_key_header, "mine")
+    theirs = _key(client, master_key_header, "theirs")
+    _cap(client, master_key_header, theirs, 7)
+
+    body = {"limit_usd": 1, "key_id": theirs["id"], "scope_id": theirs["id"]}
+    assert client.put(f"{API_ROOT}/key/budget/limit", json=body, headers=_auth(mine)).status_code == 422
+    assert _put(client, mine, 1).status_code == 200
+
+    assert _limit(client, theirs) == 7.0
+    assert _limit(client, mine) == 1.0
+
+
+def test_a_key_without_the_usage_scope_cannot_touch_its_limit(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    response = client.post(
+        f"{API_ROOT}/keys",
+        json={"scopes": ["inference:run"], "key_name": "inference-only"},
+        headers=master_key_header,
+    )
+    key = response.json()
+
+    assert _put(client, key, 1).status_code == 403
+
+
+def test_the_master_key_has_no_limit_to_set(client: TestClient, master_key_header: dict[str, str]) -> None:
+    response = client.put(f"{API_ROOT}/key/budget/limit", json={"limit_usd": 1}, headers=master_key_header)
+
+    assert response.status_code == 401
+
+
+def _spent_key(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session], name: str
+) -> dict[str, Any]:
+    key = _key(client, master_key_header, name)
+    _cap(client, master_key_header, key, 5)
+    client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": "openai:gpt-4o", "input_price_per_million": 2.5, "output_price_per_million": 10.0},
+        headers=master_key_header,
+    )
+    with db_session_factory() as db:
+        db.execute(update(ScopedBudget).where(ScopedBudget.scope_id == key["id"]).values(current_spend=Decimal("5")))
+        db.commit()
+    return key
+
+
+def _refusals(client: TestClient, key: dict[str, Any], test_messages: list[dict[str, str]]) -> tuple[Any, Any]:
+    chat = client.post(
+        f"{API_ROOT}/chat/completions", json={"model": "openai:gpt-4o", "messages": test_messages}, headers=_auth(key)
+    )
+    messages = client.post(
+        f"{API_ROOT}/messages",
+        json={"model": "openai:gpt-4o", "max_tokens": 16, "messages": test_messages},
+        headers=_auth(key),
+    )
+    return chat, messages
+
+
+def test_a_spent_key_limit_says_so_on_both_wire_shapes(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    test_messages: list[dict[str, str]],
+) -> None:
+    key = _spent_key(client, master_key_header, db_session_factory, "spent")
+    chat, messages = _refusals(client, key, test_messages)
+
+    assert chat.status_code == messages.status_code == 403
+    expected = "This API key reached its $5.00 spending limit. Raise or remove the limit in the dashboard."
+    assert chat.json()["detail"] == expected
+    assert messages.json()["error"]["message"] == expected
+    assert chat.headers["Otari-Error-Code"] == messages.headers["Otari-Error-Code"] == "budget_exceeded"
+
+
+def test_a_spent_cli_key_says_how_to_raise_its_limit_on_both_wire_shapes(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    test_messages: list[dict[str, str]],
+) -> None:
+    key = _spent_key(client, master_key_header, db_session_factory, "from-the-cli")
+    with db_session_factory() as db:
+        db.execute(update(APIKey).where(APIKey.id == key["id"]).values(metadata_={"oauth_client_id": "otari-cli"}))
+        db.commit()
+    chat, messages = _refusals(client, key, test_messages)
+
+    expected = (
+        "This API key reached its $5.00 spending limit. "
+        "Run `otari limit <usd>` to raise it, or raise it in the dashboard."
+    )
+    assert chat.json()["detail"] == expected
+    assert messages.json()["error"]["message"] == expected
+
+
+def test_the_refusal_names_the_limit_the_key_has_after_lowering_it(
+    client: TestClient, master_key_header: dict[str, str], test_messages: list[dict[str, str]]
+) -> None:
+    key = _key(client, master_key_header, "lowered-then-spent")
+    client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": "openai:gpt-4o", "input_price_per_million": 2.5, "output_price_per_million": 10.0},
+        headers=master_key_header,
+    )
+    assert _put(client, key, 0.000001).status_code == 200
+
+    chat, messages = _refusals(client, key, test_messages)
+
+    assert chat.status_code == messages.status_code == 403
+    prefix = (
+        "This API key has $0.000001 of its $0.000001 spending limit left, less than this request's estimated cost of "
+    )
+    assert chat.json()["detail"].startswith(prefix)
+    assert messages.json()["error"]["message"].startswith(prefix)
+    assert chat.json()["detail"].endswith(" Raise or remove the limit in the dashboard.")

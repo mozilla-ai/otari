@@ -38,7 +38,8 @@ from gateway.api.routes.usage import (
 from gateway.core.config import GatewayConfig
 from gateway.core.sql import MAX_FILTER_VALUES
 from gateway.models.api_keys import APIKey
-from gateway.schemas.budgets import KeyBudgetPublic
+from gateway.models.money import to_usd_or_none
+from gateway.schemas.budgets import KeyBudgetPublic, KeyLimitUpdate
 from gateway.schemas.usage_and_telemetry import (
     Bucket,
     SeriesGroupBy,
@@ -86,6 +87,24 @@ async def get_key_budget(
     the rest of the workspace or organization report only what they leave. On a
     service key, ``end_users`` counts its end users against its ``max_end_users``.
     """
+    return await budgets.key_budget(api_key, strategy=config.budget_strategy)
+
+
+@router.put("/budget/limit", openapi_extra=key_scope(KeyScope.USAGE_READ))
+async def put_key_budget_limit(
+    api_key: CallingKey,
+    body: KeyLimitUpdate,
+    budgets: BudgetServiceDep,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+) -> KeyBudgetPublic:
+    """Lower the calling key's own lifetime spending limit, or set one where it has none.
+
+    A key may only tighten itself: a limit that would be higher than the key's current one, or no limit at all
+    (``limit_usd`` null), is refused with 403 ``key_limit_needs_approval``. That change is its holder's, made
+    in a browser with ``otari limit <usd>``, so a key that leaks, or an agent that holds one, cannot widen
+    what it may spend. Answers with what ``GET /key/budget`` then reports.
+    """
+    await budgets.tighten_key_cap(api_key, to_usd_or_none(body.limit_usd))
     return await budgets.key_budget(api_key, strategy=config.budget_strategy)
 
 

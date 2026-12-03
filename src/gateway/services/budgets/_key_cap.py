@@ -1,0 +1,74 @@
+"""A key tightens its own cap, and never loosens it."""
+
+import uuid
+from decimal import Decimal
+
+from gateway.exceptions.budget_exceptions import KeyLimitNeedsApprovalError
+from gateway.models.api_keys import APIKey
+from gateway.models.budgets import SCOPE_API_TOKEN, Budget
+from gateway.repositories.budgets import BudgetRepositories
+
+_COPIED = ("token_limit", "request_limit", "rpm_limit", "tpm_limit", "budget_duration_sec", "reset_alignment")
+
+
+class _KeyCap:
+    """The lifetime dollar cap on one key, which the key itself may only lower."""
+
+    def __init__(self, repositories: BudgetRepositories) -> None:
+        self._repositories = repositories
+
+    async def tighten(self, api_key: APIKey, limit: Decimal | None, *, organization_id: uuid.UUID | None) -> None:
+        """Set the key's own dollar cap to ``limit`` when that leaves it no looser than it is.
+
+        A key with no cap may be given one, and a cap may be lowered or kept. Raising it, or removing it
+        (``limit`` None), is the key holder's decision made in a browser, not something the key may do.
+        A cap the key did not have belongs to ``organization_id``, as an approved key's does.
+
+        Raises:
+            KeyLimitNeedsApprovalError: the change would raise or remove the cap.
+        """
+        ceilings = self._repositories.ceilings
+        ceiling = await ceilings.scope_ceiling(SCOPE_API_TOKEN, api_key.id)
+        if limit is None:
+            raise KeyLimitNeedsApprovalError
+        if ceiling is None:
+            budget_id = await self._repositories.budgets.add_lifetime_cap(
+                organization_id=organization_id, name=f"{api_key.key_name or 'API key'} (limit)", max_budget=limit
+            )
+            await ceilings.add_scope_ceiling_if_absent(
+                scope_type=SCOPE_API_TOKEN, scope_id=api_key.id, budget_id=budget_id, period_start=None, period_end=None
+            )
+            return
+        await ceilings.lock([ceiling.id])
+        current = await self._repositories.budgets.get(ceiling.budget_id)
+        if current is None:
+            raise KeyLimitNeedsApprovalError
+        if current.max_budget is not None:
+            if limit > current.max_budget:
+                raise KeyLimitNeedsApprovalError
+            if limit == current.max_budget:
+                return
+        if await self._owned_by(ceiling.id, current):
+            await self._repositories.budgets.update(current, {"max_budget": limit})
+            return
+        # A budget others share is never edited from here: it would move their cap too.
+        copy = await self._repositories.budgets.add(
+            Budget(
+                organization_id=current.organization_id,
+                name=current.name,
+                max_budget=limit,
+                **{field: getattr(current, field) for field in _COPIED},
+            )
+        )
+        await ceilings.update(ceiling, {"budget_id": copy.budget_id})
+
+    async def _owned_by(self, ceiling_id: str, budget: Budget) -> bool:
+        """Whether this key's ceiling is the only thing the budget caps."""
+        if budget.origin is not None or budget.organization_id is None:
+            return False
+        repositories = self._repositories
+        return (
+            await repositories.ceilings.count_for_budget(budget.budget_id) == 1
+            and await repositories.member_policies.count_for_budget(budget.budget_id) == 0
+            and await repositories.budgets.count_users_for_budget(budget.budget_id) == 0
+        )
