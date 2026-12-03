@@ -220,7 +220,7 @@ describe("connecting models", () => {
       const lanes = screen.getByRole("region", {
         name: "Models on this gateway",
       })
-      expect(within(lanes).getByText("Alibaba")).toBeInTheDocument()
+      expect(await within(lanes).findByText("Alibaba")).toBeInTheDocument()
       expect(within(lanes).getByText("qwen3-30b-a3b")).toBeInTheDocument()
       expect(within(lanes).queryByText("Moonshot AI")).toBeNull()
       expect(lanes).toHaveTextContent("Ready on this gateway")
