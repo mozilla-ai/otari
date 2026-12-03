@@ -11,8 +11,8 @@ from gateway.core.config import MAX_AGENT_MODEL_CANDIDATES
 Harness = Literal["claude-code", "pi"]
 """The agent harnesses Otari recommends a subagent's model for."""
 
-OtariModelId = Annotated[str, StringConstraints(max_length=256, pattern=r"^[^:\s]+:\S+$")]
-"""A model as Otari names it, ``<provider>:<model>``."""
+OtariModelId = Annotated[str, StringConstraints(max_length=256, pattern=r"^[^:/\s]+[:/]\S+$")]
+"""A model as a request names it: a catalog id, ``<vendor>/<model>``, or a pinned ``<provider>:<model>``."""
 
 
 class AgentModelRecommendationRequest(BaseModel):
@@ -50,8 +50,10 @@ class AgentModelRecommendationRequest(BaseModel):
         min_length=2,
         max_length=MAX_AGENT_MODEL_CANDIDATES,
         description=(
-            "The models the subagent may be sent to, as Otari model ids (`<provider>:<model>`), each with what "
-            "it is for (or null when the name says enough). Required for `pi`, refused for `claude-code`."
+            "The models the subagent may be sent to, each named as a request names it (a catalog id, "
+            "`<vendor>/<model>`, or a pinned `<provider>:<model>`), with what it is for (or null when the name "
+            "says enough). A bare name with neither separator is refused, also where the catalog lists a "
+            "model under one. Required for `pi`, refused for `claude-code`."
         ),
     )
     session_id: str = Field(

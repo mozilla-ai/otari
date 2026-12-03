@@ -1004,7 +1004,7 @@
                 "maxProperties": 255,
                 "minProperties": 2,
                 "patternProperties": {
-                  "^[^:\\s]+:\\S+$": {
+                  "^[^:/\\s]+[:/]\\S+$": {
                     "anyOf": [
                       {
                         "maxLength": 1024,
@@ -1025,7 +1025,7 @@
                 "type": "null"
               }
             ],
-            "description": "The models the subagent may be sent to, as Otari model ids (`<provider>:<model>`), each with what it is for (or null when the name says enough). Required for `pi`, refused for `claude-code`.",
+            "description": "The models the subagent may be sent to, each named as a request names it (a catalog id, `<vendor>/<model>`, or a pinned `<provider>:<model>`), with what it is for (or null when the name says enough). A bare name with neither separator is refused, also where the catalog lists a model under one. Required for `pi`, refused for `claude-code`.",
             "title": "Candidates"
           },
           "description": {
