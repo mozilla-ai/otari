@@ -269,6 +269,39 @@ describe("SessionsPage", () => {
     expect(within(peek).getAllByText("gpt-5").length).toBeGreaterThan(0)
   })
 
+  it("lists the models each session used beside its name", async () => {
+    mockApi({
+      traces: [
+        traceSummary({
+          models: [
+            { model: "kimi-k2.6", name: "Kimi K2.6", maker: "moonshotai" },
+            {
+              model: "deepseek/deepseek-v4.1-flash",
+              name: "DeepSeek V4.1 Flash",
+              maker: "deepseek",
+            },
+          ],
+        }),
+      ],
+    })
+
+    renderPage(<SessionsPage />, "/traces")
+    const sessions = await screen.findByRole("grid", { name: "Sessions" })
+
+    const headers = within(sessions)
+      .getAllByRole("columnheader")
+      .map((header) => header.textContent)
+    expect(headers.indexOf("Model")).toBe(headers.indexOf("Name") + 1)
+    const row = await within(sessions).findByRole("row", {
+      name: /claude-code/,
+    })
+    expect(
+      within(row).getByRole("gridcell", {
+        name: "Kimi K2.6, and 1 other model: DeepSeek V4.1 Flash",
+      }),
+    ).toBeInTheDocument()
+  })
+
   it("says why a span has no input, and links how to keep it where it could be kept", async () => {
     const user = userEvent.setup()
     const summary = traceSummary()
