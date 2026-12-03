@@ -298,3 +298,35 @@ async def test_a_settlement_settles_once() -> None:
     await refunded.charge(Decimal(1), tokens=1)
 
     assert calls == ["charge", "reconcile", "refund"]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_ends_while_the_queue_is_full_still_ends() -> None:
+    from gateway.api.routes.tinfoil import _UpstreamPump
+    from gateway.services.providers import RelayedResponse
+
+    # One the client takes, then enough to fill the queue: the answer ends with the queue full.
+    sent = [f"chunk-{index}".encode() for index in range(_UpstreamPump._QUEUED_CHUNKS + 1)]
+    ended = asyncio.Event()
+
+    async def body() -> AsyncGenerator[bytes, None]:
+        for chunk in sent:
+            yield chunk
+        ended.set()
+
+    response = RelayedResponse(status_code=200, headers=[], body=body(), enclave=EVIDENCE)
+    pump = _UpstreamPump(response, "tinfoil:gpt-oss-120b")
+    chunks = pump.chunks()
+    received = [await chunks.__anext__()]
+    # The client pauses until the enclave's answer has ended, with the queue full behind it.
+    await asyncio.wait_for(ended.wait(), 2.0)
+
+    async def rest() -> None:
+        received.extend([chunk async for chunk in chunks])
+
+    try:
+        await asyncio.wait_for(rest(), 2.0)
+    finally:
+        await pump.stop()
+
+    assert received == sent

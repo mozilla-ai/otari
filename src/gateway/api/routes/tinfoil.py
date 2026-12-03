@@ -812,11 +812,13 @@ class _UpstreamPump:
                 self._discarded += len(chunk)
                 if self._discarded > _TRAILER_GRACE_BYTES:
                     return
-        except TinfoilRelayError as exc:
+        except Exception as exc:
             logger.warning("Tinfoil relay for %s ended early: %s", self._label, exc)
-        finally:
-            with contextlib.suppress(asyncio.QueueFull):
-                self._queue.put_nowait(None)
+        # Queued behind the answer's last chunks, however full the queue is, so the response ends after them.
+        # Not once the response has stopped reading, which ``drain`` and ``stop`` say first, and not when
+        # this task is cancelled, which skips this line.
+        if not self._discard:
+            await self._queue.put(None)
 
     async def chunks(self) -> AsyncIterator[bytes]:
         """The answer's chunks, in order, until it ends."""
@@ -840,6 +842,7 @@ class _UpstreamPump:
         """Stop reading, and wait until the reading task has let go of the connection."""
         if self._task is None or self._task.done():
             return
+        self._discard = True
         self._task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await self._task
