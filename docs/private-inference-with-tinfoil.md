@@ -98,9 +98,10 @@ deployment, set `attestation_bundle_url` to
 `https://otari.example.com/api/v1/tinfoil`, which serves the same bundle.
 
 Embeddings and the Responses API travel the same way, on
-`POST /api/v1/tinfoil/embeddings` and `POST /api/v1/tinfoil/responses`:
-any-llm reaches both, and Tinfoil's Python SDK, which has no Responses API,
-reaches embeddings only.
+`POST /api/v1/tinfoil/embeddings` and `POST /api/v1/tinfoil/responses`.
+any-llm reaches both. Tinfoil's Python SDK reaches embeddings as
+`client.embeddings` and the Responses API through its OpenAI client, as
+`client.client.responses`, with the same `extra_headers`.
 
 ## 4. Keep a record of the enclave
 

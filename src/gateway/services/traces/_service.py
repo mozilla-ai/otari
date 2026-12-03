@@ -280,15 +280,7 @@ class TraceService:
         """Return one page of the scope's traces in ``sort`` order, newest activity first by default."""
         async with self._uow:
             rows = await self._traces.page(_workspace_ids(scope), filters, limit=limit + 1, offset=offset, sort=sort)
-            shown = rows[:limit]
-            private = await self._spans.private_traces([(row.workspace_id, row.trace_id) for row in shown])
-            return TracePage(
-                items=tuple(
-                    dataclasses.replace(_summary(row), private=(row.workspace_id, row.trace_id) in private)
-                    for row in shown
-                ),
-                has_more=len(rows) > limit,
-            )
+            return TracePage(items=await self._summaries(rows[:limit]), has_more=len(rows) > limit)
 
     async def count(self, scope: TraceScope, filters: TraceFilter) -> int:
         """Return how many of the scope's traces match."""
@@ -328,6 +320,7 @@ class TraceService:
             if len(rows) > 1:
                 raise TraceAmbiguousError(trace_id)
             row = rows[0]
+            [summary] = await self._summaries([row])
             spans = list(await self._spans.for_trace(row.workspace_id, row.trace_id, limit=span_limit + 1))
             records = [_span_record(span) for span in spans[:span_limit]]
             digests = {
@@ -388,7 +381,7 @@ class TraceService:
             )
             records[position] = dataclasses.replace(records[position], content=content)
         return TraceDetail(
-            summary=_summary(row),
+            summary=summary,
             spans=tuple(records),
             truncated=len(spans) > span_limit,
             definitions=tuple(_definition(definition) for definition in definitions),
@@ -660,7 +653,18 @@ class TraceService:
             rows = [] if key is None else await self._traces.find(workspace_ids, key[1], workspace_id=key[0])
             if not rows:
                 raise RequestTraceNotFoundError(request_id)
-            return _summary(rows[0])
+            [summary] = await self._summaries(rows[:1])
+            return summary
+
+    async def _summaries(self, rows: Sequence[Trace]) -> tuple[TraceSummary, ...]:
+        """Each row's summary, marked private where one of its model requests was served inside an attested enclave.
+
+        One lookup for all of them, so the list, a session's detail and a request's lookup agree.
+        """
+        private = await self._spans.private_traces([(row.workspace_id, row.trace_id) for row in rows])
+        return tuple(
+            dataclasses.replace(_summary(row), private=(row.workspace_id, row.trace_id) in private) for row in rows
+        )
 
     async def purge_user(self, user_id: str) -> int:
         """Delete every trace a user owns, in every workspace, for erasure.
