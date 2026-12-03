@@ -6,6 +6,7 @@
 
 import type { TraceListItem } from "@/client"
 import type { DataTableColumn } from "@/design-system/data/DataTable"
+import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { Chip } from "@/design-system/indicators/Chip"
 import { Tooltip } from "@/design-system/overlays/Tooltip"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
@@ -30,16 +31,21 @@ import { formatCost, formatNumber } from "@/shared/helpers/format"
 const EMPTY = <span className="text-subtle">—</span>
 
 /**
- * Who a session ran for: their avatar, with their name on hover or focus and
- * read out. An id with no member behind it (a service account, someone who
- * left) stays the id, which is all there is to say.
+ * Who a session ran for. A row in the table shows their avatar and names them
+ * on hover or focus; a phone's card has the room, and no hover, so it names
+ * them beside it. An id with no member behind it (a service account, someone
+ * who left) stays the id, which is all there is to say.
  */
 function SessionUser({ userId }: { userId: string }) {
   const members = useOrganizationMembers()
+  const isMobile = useIsMobile()
   const member = (members.data ?? []).find(
     (one) => one.attribution_user_id === userId || one.user_id === userId,
   )
   if (!member) {
+    if (isMobile) {
+      return <span className="text-mono-caption text-muted">{userId}</span>
+    }
     return (
       <Tooltip content={userId} delay={0}>
         <span className="block max-w-10 truncate text-mono-caption text-muted hover:text-foreground">
@@ -49,14 +55,25 @@ function SessionUser({ userId }: { userId: string }) {
     )
   }
   const name = memberLabel(member)
+  const avatar = (
+    <MemberAvatar
+      userId={member.user_id ?? undefined}
+      face={member.avatar_face}
+      isCompact
+    />
+  )
+  if (isMobile) {
+    return (
+      <span className="flex min-w-0 items-center gap-2">
+        {avatar}
+        <span className="truncate text-body">{name}</span>
+      </span>
+    )
+  }
   return (
     <Tooltip content={name} delay={0}>
       <span className="flex w-fit items-center rounded-sm ring-foreground/70 ring-offset-1 ring-offset-[var(--row-ground,var(--color-background))] hover:ring-2">
-        <MemberAvatar
-          userId={member.user_id ?? undefined}
-          face={member.avatar_face}
-          isCompact
-        />
+        {avatar}
         <span className="sr-only">{name}</span>
       </span>
     </Tooltip>
