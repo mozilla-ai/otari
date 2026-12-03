@@ -54,7 +54,7 @@ afterEach(() => {
 })
 
 describe("MandateTestDialog", () => {
-  it("sends the text with the stored arguments, masks included", async () => {
+  it("runs an untouched form against what is stored, sending no arguments", async () => {
     const calls = answer(200, {
       valid: false,
       explanation: "email address",
@@ -68,10 +68,45 @@ describe("MandateTestDialog", () => {
     expect(result).toHaveTextContent("Flagged")
     expect(result).toHaveTextContent("email address")
     expect(calls[0]?.url).toMatch(/\/organizations\/me\/guardrails\/m1\/test$/)
+    // The server runs it with exactly what it stores; sent back, a form's own
+    // reading of the arguments could differ from them beside a secret.
+    expect(calls[0]?.body).toEqual({ text: "mail me at a@b.c" })
+  })
+
+  it("sends the arguments, masks included, once the form changes them", async () => {
+    const calls = answer(200, { valid: true, explanation: null, score: 0.1 })
+    renderDialog({
+      available: true,
+      reason: null,
+      profiles: [
+        {
+          profile: "pii",
+          guardrail: "presidio",
+          model_id: null,
+          parameters_known: true,
+          parameters: [
+            {
+              name: "threshold",
+              type: "number",
+              required: false,
+              secret: false,
+              storable: true,
+            },
+          ],
+        },
+      ],
+    })
+    const user = userEvent.setup()
+
+    await user.clear(dialog().getByLabelText("Threshold"))
+    await user.type(dialog().getByLabelText("Threshold"), "0.9")
+    await run("hello")
+
+    await waitFor(() => expect(calls).toHaveLength(1))
     // The server swaps a *** back for what it stores.
     expect(calls[0]?.body).toEqual({
-      text: "mail me at a@b.c",
-      validate_kwargs: { threshold: 0.8, api_key: "***" },
+      text: "hello",
+      validate_kwargs: { threshold: 0.9, api_key: "***" },
     })
   })
 

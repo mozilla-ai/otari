@@ -282,13 +282,17 @@ async def test_an_endpoint_credential_is_sent_as_a_default_header_and_never_to_t
 # SDK refuses the name would make the endpoint credential undeliverable there.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", sorted(TENANT_ENDPOINT_PROVIDERS))
-async def test_every_pinnable_provider_sends_a_gateway_built_default_header(provider: str) -> None:
+async def test_every_pinnable_provider_sends_a_gateway_built_default_header(
+    provider: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The header reaches the request, and never the client every organization on this provider shares.
 
     An SDK that dropped the keyword would send the request to the tenant's
     proxy with no credential, and one that set it on the injected client would
     put one organization's credential on a pool keyed by address alone.
     """
+    # The Foundry client reads this when no resource is passed, then refuses it beside a base URL.
+    monkeypatch.delenv("ANTHROPIC_FOUNDRY_RESOURCE", raising=False)
     llm = AnyLLM.create(
         provider,
         api_key="k",

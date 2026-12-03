@@ -1446,6 +1446,51 @@ describe("OrganizationMembersPage", () => {
       }),
     )
   })
+
+  it("marks the deployment's own budgets when the picker holds a tenant's too", async () => {
+    // An operator's list carries both, and which one a ceiling names decides who
+    // can move it: the deployment's is nobody's to edit from a tenant, a
+    // tenant's is that tenant's. Unmarked, the two read alike.
+    mockApi({
+      members: [OWNER, ANALYST],
+      users: [user({ user_id: ANALYST.attribution_user_id as string })],
+      workspaces: [workspace()],
+      workspaceMembers: {
+        "44444444-4444-4444-4444-444444444444": [
+          workspaceMember({
+            id: "membership-1",
+            user_id: ANALYST.user_id as string,
+            role: "member",
+          }),
+        ],
+      },
+      context: organizationContext({ deployment_operator: true }),
+      budgets: [
+        budget({ budget_id: "bud-deployment", name: "Team standard" }),
+        budget({
+          budget_id: "bud-tenant",
+          name: "Tenant cap",
+          organization_id: "33333333-3333-3333-3333-333333333333",
+        }),
+      ],
+    })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+    await screen.findByText("Workspace access")
+
+    await actor.click(selectTrigger("Budget in Default Workspace"))
+    expect(
+      await screen.findByRole("option", {
+        name: "Team standard (deployment)",
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("option", { name: "Tenant cap" }),
+    ).toBeInTheDocument()
+  })
 })
 
 describe("OrganizationMembersPage for a tenant who does not operate the deployment", () => {

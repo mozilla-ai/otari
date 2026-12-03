@@ -1,9 +1,13 @@
 """What leaving the deployment for good does to the organizations an account belongs to."""
 
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 
-from gateway.exceptions.organizations_exceptions import AccountDeletionLastOwnerError
+from gateway.exceptions.organizations_exceptions import (
+    AccountDeletionLastOwnerError,
+    AccountDeletionMembershipsChangedError,
+)
 from gateway.repositories.organizations import OrganizationRepositories
 
 
@@ -34,15 +38,35 @@ class AccountRelease:
 
         Nobody else could then manage or delete that organization.
         """
-        await self._abandoned(identity_id, lock=False)
+        await self._abandoned(identity_id)
 
-    async def release(self, identity_id: uuid.UUID) -> ReleasedOrganizations:
+    async def lock_memberships(self, identity_id: uuid.UUID) -> list[uuid.UUID]:
+        """Lock the account's organizations in id order before its identity or dependent rows."""
+        memberships = await self._members.get_by_user(identity_id)
+        organization_ids = sorted({row.organization_id for row in memberships}, key=str)
+        for organization_id in organization_ids:
+            await self._organizations.lock(organization_id)
+        return organization_ids
+
+    async def lock_workspaces(self, organization_ids: Collection[uuid.UUID]) -> None:
+        """Make the account's deletion wait for a setup guide that holds one of these organizations' workspaces.
+
+        Deleting the account's keys clears the key a guide's state row names, and a guide locks its
+        workspace before that row. Usage rows and keys written for the account meanwhile still land:
+        they reference a workspace and the billing user that the deletion locks next.
+        """
+        await self._workspaces.lock_in_organizations_for_no_key_update(organization_ids)
+
+    async def release(
+        self, identity_id: uuid.UUID, *, locked_organization_ids: Collection[uuid.UUID]
+    ) -> ReleasedOrganizations:
         """Anonymize every organization only this account is active in, and return them.
 
         An organization other people are active in keeps its name and loses only this membership,
         which goes with the account. Refused as ``ensure_releasable`` refuses.
+        The caller holds ``lock_memberships`` and the identity lock in this transaction.
         """
-        released = await self._abandoned(identity_id, lock=True)
+        released = await self._abandoned(identity_id, locked_organization_ids=locked_organization_ids)
         workspace_ids: list[uuid.UUID] = []
         for organization_id in released:
             await self._organizations.anonymize(organization_id)
@@ -54,22 +78,17 @@ class AccountRelease:
         """Delete every invitation to this address, in any organization, so none keeps mailing a person who left."""
         await self._invitations.delete_addressed_to(email)
 
-    async def _abandoned(self, identity_id: uuid.UUID, *, lock: bool) -> list[uuid.UUID]:
+    async def _abandoned(
+        self, identity_id: uuid.UUID, *, locked_organization_ids: Collection[uuid.UUID] | None = None
+    ) -> list[uuid.UUID]:
         """The organizations nobody but this account is active in, raising for one it would leave ownerless."""
         abandoned: list[uuid.UUID] = []
         orphaned: list[str] = []
-        memberships = await self._members.get_by_user(identity_id)
-        if lock:
-            # Locked in one order, so two deletions sharing organizations cannot each hold what the other waits for.
-            locked = sorted({row.organization_id for row in memberships}, key=str)
-            for organization_id in locked:
-                await self._organizations.lock(organization_id)
-            # Read again under the locks: a status read before them may have changed since.
-            memberships = [
-                row
-                for row in await self._members.get_by_user(identity_id, refresh=True)
-                if row.organization_id in locked
-            ]
+        memberships = await self._members.get_by_user(identity_id, refresh=locked_organization_ids is not None)
+        if locked_organization_ids is not None and not set(locked_organization_ids).issuperset(
+            row.organization_id for row in memberships
+        ):
+            raise AccountDeletionMembershipsChangedError
         for membership in memberships:
             organization_id = membership.organization_id
             active = membership.status == "active"

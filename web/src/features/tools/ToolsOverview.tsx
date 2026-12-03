@@ -9,7 +9,6 @@ import { useDeploymentOperator } from "@/shared/api/organizations"
 import {
   useTools,
   useWorkspaceCodeExecutionPolicy,
-  useWorkspaceMcpServers,
   useWorkspaceWebSearchConfig,
 } from "@/shared/api/tools"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
@@ -24,12 +23,6 @@ interface ToolRow {
   line: string
   to: ToolsView
   search?: { service: string }
-}
-
-/** "GitHub", "GitHub and Linear", "GitHub, Linear and 2 more". */
-function listed(names: string[]): string {
-  if (names.length <= 2) return names.join(" and ")
-  return `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`
 }
 
 /**
@@ -50,7 +43,6 @@ export function ToolsOverview() {
   const isManager = useIsOrganizationManager()
   const web = useWorkspaceWebSearchConfig(isManager ? workspaceId : null)
   const code = useWorkspaceCodeExecutionPolicy(isManager ? workspaceId : null)
-  const mcp = useWorkspaceMcpServers(workspaceId)
   const inWorkspace = useWorkspaceToolState()
 
   const toolBy = new Map((tools.data?.data ?? []).map((one) => [one.id, one]))
@@ -133,12 +125,6 @@ export function ToolsOverview() {
         }
   }
 
-  const mcpUnread = unread(mcp, true)
-  const servers = (mcp.data?.data ?? []).filter((server) => server.enabled)
-  const serverTools = servers.reduce(
-    (count, server) => count + (server.allowed_tools?.length ?? 0),
-    0,
-  )
   const rows: ToolRow[] = [
     managed(
       "otari_web_search",
@@ -164,19 +150,6 @@ export function ToolsOverview() {
       "Lets the model run code in a sandbox and read the result.",
       "/tools/code-execution",
     ),
-    {
-      id: "mcp",
-      name: "MCP servers",
-      state: mcpUnread ?? String(servers.length),
-      tone: mcpUnread ? "unknown" : servers.length > 0 ? "on" : "off",
-      // Unread, it says what the tool does, as the rows above do.
-      line: mcpUnread
-        ? "Lets an agent call the tools a connected server offers."
-        : servers.length > 0
-          ? `${listed(servers.map((server) => server.name))} ${servers.length === 1 ? "is" : "are"} connected${serverTools > 0 ? `: ${serverTools} ${serverTools === 1 ? "tool" : "tools"} between them` : ""}.`
-          : `No server is connected to ${workspace}. Connect one to give agents its tools.`,
-      to: "/tools/mcp-servers",
-    },
     ...(isOperator
       ? [
           {
@@ -184,7 +157,7 @@ export function ToolsOverview() {
             name: "Guardrail services",
             state: "Operator",
             tone: "unknown" as const,
-            line: "The endpoints this deployment calls to check a request. Which checks run is set under Routing, Guardrails.",
+            line: "The endpoints this deployment calls to check a request. Which checks run is shown under Guardrails, in Content moderation.",
             to: "/tools" as const,
             search: { service: "guardrails" },
           },
@@ -194,26 +167,26 @@ export function ToolsOverview() {
 
   return (
     <div className="flex flex-col gap-5">
-      <ErrorBanner
-        error={tools.error ?? web.error ?? code.error ?? mcp.error}
-      />
-      <ul className="flex flex-col border-t border-border">
+      <ErrorBanner error={tools.error ?? web.error ?? code.error} />
+      {/* A row draws its rules over its own fill, or a hovered row's edges
+          vanish into it. Rows after the first sit 1px up on a clear top rule
+          that hover inks over the rule above. */}
+      <ul className="flex flex-col">
         {rows.map((row) => (
-          <li key={row.id} className="border-b border-border-subtle">
+          <li
+            key={row.id}
+            className="border-b border-border-subtle transition-colors duration-150 ease-smooth first:border-t first:border-t-border last:border-b-border not-first:-mt-px not-first:border-t not-first:border-t-transparent hover:bg-surface-alt not-first:hover:border-t-border-subtle motion-reduce:transition-none"
+          >
             <Link
               to={row.to}
               search={row.search}
-              className="flex min-h-16 items-center gap-x-6 gap-y-1 py-3 transition-colors hover:bg-surface-alt motion-reduce:transition-none max-md:flex-wrap"
+              className="otari-trace-ring group flex min-h-16 items-center gap-x-6 gap-y-1 px-4 py-3 max-md:flex-wrap"
             >
               <span className="w-44 shrink-0 text-title">{row.name}</span>
               <span className="flex w-32 shrink-0 items-center gap-2.5 text-mono-caption">
                 <Dot
                   className={
-                    row.tone === "on"
-                      ? "bg-success"
-                      : row.tone === "off"
-                        ? "bg-muted"
-                        : "bg-border"
+                    row.tone === "on" ? "bg-success" : "bg-text-subtle"
                   }
                 />
                 {row.state}
@@ -221,7 +194,10 @@ export function ToolsOverview() {
               <span className="min-w-0 flex-1 basis-64 text-sm text-muted">
                 {row.line}
               </span>
-              <FiChevronRight aria-hidden className="size-4 shrink-0" />
+              <FiChevronRight
+                aria-hidden
+                className="size-4 shrink-0 text-subtle transition-colors duration-150 ease-smooth group-hover:text-foreground group-focus-visible:text-foreground motion-reduce:transition-none"
+              />
             </Link>
           </li>
         ))}

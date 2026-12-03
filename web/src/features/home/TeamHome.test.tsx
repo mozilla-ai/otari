@@ -39,7 +39,7 @@ describe("Home, Where it went", () => {
     window.localStorage.clear()
   })
 
-  it("shows no columns until the roster says which cut it opens on", async () => {
+  it("names no cut until the roster says which one it opens on", async () => {
     let answerRoster: ((response: Response) => void) | undefined
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input).slice(API_ROOT.length).split("?")[0]
@@ -72,8 +72,11 @@ describe("Home, Where it went", () => {
       name: "Where it went",
     })
     await waitFor(() => expect(answerRoster).toBeDefined())
-    expect(within(section).getByText("Loading…")).toBeVisible()
-    expect(within(section).queryAllByRole("columnheader")).toHaveLength(0)
+    // Loading rows hold the table's shape, under no cut's name.
+    expect(within(section).getByRole("status")).toHaveTextContent("Loading…")
+    expect(
+      within(section).queryByRole("columnheader", { name: /Person|API key/ }),
+    ).not.toBeInTheDocument()
 
     answerRoster?.(Response.json({ data: [ADA, WEI], count: 2 }))
     const table = await within(section).findByRole("grid", {
@@ -159,7 +162,7 @@ describe("Home, Where it went by model", () => {
     })
     await renderWithRouter(<TeamHome />, {
       url: "/?by=models",
-      routes: [{ path: "/sessions", element: <SessionsProbe /> }],
+      routes: [{ path: "/traces", element: <SessionsProbe /> }],
       shell: (
         <Provider>
           <DeploymentProvider

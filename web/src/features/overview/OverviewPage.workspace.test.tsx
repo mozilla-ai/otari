@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { Outlet, useLocation } from "@tanstack/react-router"
 import { screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ReactElement } from "react"
@@ -6,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { TeamHome } from "@/features/home/TeamHome"
 import { OverviewIndex } from "@/features/overview/OverviewPage"
-import { RouterSavingsPage } from "@/features/routerSavings/RouterSavingsPage"
+import { RouterSavingsView } from "@/features/routing/RouterSavingsView"
 import { SessionsPage } from "@/features/traces/SessionsPage"
 import {
   SelectedWorkspaceProvider,
@@ -103,6 +104,13 @@ function ShellSwitcher() {
   )
 }
 
+// Router savings is a view of Routing, outside the layout above, so the
+// shell gives it the outlet `OverviewIndex` does not.
+function RoutingOutlet() {
+  const pathname = useLocation({ select: (location) => location.pathname })
+  return pathname === "/router-savings" ? <Outlet /> : null
+}
+
 function renderSessions(subject: ReactElement, url: string) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -117,18 +125,19 @@ function renderSessions(subject: ReactElement, url: string) {
           <SelectedWorkspaceProvider>
             <ShellSwitcher />
             <OverviewIndex />
+            <RoutingOutlet />
             <LocationProbe />
           </SelectedWorkspaceProvider>
         </DeploymentProvider>
       </QueryClientProvider>
     ),
     routes: [
-      ...(url.startsWith("/sessions")
+      ...(url.startsWith("/traces")
         ? []
-        : [{ path: "/sessions", element: <SessionsPage embedded /> }]),
+        : [{ path: "/traces", element: <SessionsPage embedded /> }]),
       ...(url.startsWith("/router-savings")
         ? []
-        : [{ path: "/router-savings", element: <RouterSavingsPage /> }]),
+        : [{ path: "/router-savings", element: <RouterSavingsView /> }]),
     ],
   })
 }
@@ -138,11 +147,11 @@ const searchOf = () =>
     (screen.getByTestId("location").textContent ?? "").split("?")[1] ?? "",
   )
 
-describe("A Sessions view whose link names a workspace", () => {
+describe("A view whose link names a workspace", () => {
   it("reads that workspace rather than the shell's, and names it", async () => {
     const urls = mockGateway()
     await renderSessions(
-      <RouterSavingsPage />,
+      <RouterSavingsView />,
       "/router-savings?workspace=ws-2",
     )
 
@@ -155,7 +164,7 @@ describe("A Sessions view whose link names a workspace", () => {
 
   it("reads every workspace for an explicit All workspaces", async () => {
     const urls = mockGateway()
-    await renderSessions(<RouterSavingsPage />, "/router-savings?workspace=all")
+    await renderSessions(<RouterSavingsView />, "/router-savings?workspace=all")
 
     await waitFor(() =>
       expect(selectTrigger("Workspace")).toHaveTextContent("All workspaces"),
@@ -165,7 +174,7 @@ describe("A Sessions view whose link names a workspace", () => {
 
   it("follows the shell, with no control of its own, where the link names none", async () => {
     const urls = mockGateway()
-    await renderSessions(<RouterSavingsPage />, "/router-savings")
+    await renderSessions(<RouterSavingsView />, "/router-savings")
 
     await waitFor(() => expect(scopesOf(urls, SAVINGS)).toEqual(["ws-1"]))
     expect(screen.queryByRole("button", { name: /Workspace$/ })).toBeNull()
@@ -174,7 +183,7 @@ describe("A Sessions view whose link names a workspace", () => {
   it("reads the workspace picked on the page", async () => {
     const user = userEvent.setup()
     const urls = mockGateway()
-    await renderSessions(<RouterSavingsPage />, "/router-savings?workspace=all")
+    await renderSessions(<RouterSavingsView />, "/router-savings?workspace=all")
 
     await pickOption(user, "Workspace", "Production")
 
@@ -185,10 +194,7 @@ describe("A Sessions view whose link names a workspace", () => {
   it("keeps the workspace on the other views", async () => {
     const user = userEvent.setup()
     const urls = mockGateway()
-    await renderSessions(
-      <RouterSavingsPage />,
-      "/router-savings?workspace=ws-2",
-    )
+    await renderSessions(<div />, "/requests?workspace=ws-2")
 
     await user.click(await screen.findByRole("link", { name: "Sessions" }))
 
@@ -201,7 +207,7 @@ describe("A Sessions view whose link names a workspace", () => {
   it("follows the shell again once a workspace is picked there", async () => {
     const user = userEvent.setup()
     const urls = mockGateway()
-    await renderSessions(<RouterSavingsPage />, "/router-savings?workspace=all")
+    await renderSessions(<RouterSavingsView />, "/router-savings?workspace=all")
     await waitFor(() => expect(scopesOf(urls, SAVINGS)).toEqual([""]))
 
     await user.click(
@@ -217,7 +223,7 @@ describe("A Sessions view whose link names a workspace", () => {
     const user = userEvent.setup()
     const urls = mockGateway()
     await renderSessions(
-      <RouterSavingsPage />,
+      <RouterSavingsView />,
       "/router-savings?workspace=ws-2",
     )
     await waitFor(() => expect(scopesOf(urls, SAVINGS)).toContain("ws-2"))
@@ -233,7 +239,7 @@ describe("A Sessions view whose link names a workspace", () => {
   it("still names the workspace when the list of workspaces fails", async () => {
     mockGateway({ workspacesFail: true })
     await renderSessions(
-      <RouterSavingsPage />,
+      <RouterSavingsView />,
       "/router-savings?workspace=ws-2",
     )
 
@@ -247,7 +253,7 @@ describe("A Sessions view whose link names a workspace", () => {
     mockGateway()
     await renderSessions(
       <SessionsPage embedded />,
-      "/sessions?workspace=ws-2&peek=trace-1&peek_workspace=ws-2&span=span-1",
+      "/traces?workspace=ws-2&peek=trace-1&peek_workspace=ws-2&span=span-1",
     )
 
     await pickOption(user, "Workspace", "Production")

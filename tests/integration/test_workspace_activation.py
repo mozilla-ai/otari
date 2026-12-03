@@ -22,6 +22,7 @@ from gateway.core.config import GatewayConfig
 from gateway.exceptions import TenancyConflictError
 from gateway.exceptions.organizations_exceptions import (
     NotAuthorizedError,
+    WorkspaceActivationSpendIdentityRevokedError,
     WorkspaceActivationUnavailableError,
     WorkspaceAlreadyActivatedError,
     WorkspaceNotFoundError,
@@ -35,6 +36,7 @@ from gateway.models.tenancy import (
     WorkspaceMemberActivationState,
 )
 from gateway.models.usage import UsageLog
+from gateway.models.users import User as BillingUser
 from gateway.ports.api_key_format_port import KeyRoute, Local
 from gateway.repositories.tenancy import (
     OrganizationMemberRepository,
@@ -524,11 +526,11 @@ async def test_issuing_the_key_twice_rotates_one_row_rather_than_collecting_two(
     assert state.first_presented_at <= state.last_presented_at
 
 
-async def test_rotating_the_key_moves_its_owner_to_whoever_asked_last(async_db: AsyncSession) -> None:
-    """The only live plaintext belongs to the last caller, so the row's owner does too.
+async def test_another_manager_is_issued_a_key_of_their_own(async_db: AsyncSession) -> None:
+    """The first manager's key stays theirs, and nothing set on it for them carries over to the second's.
 
-    Otherwise a second manager's requests would bill against the first issuer's
-    per-member ceilings, on a key the first issuer can no longer use.
+    Rotating it in place handed the second manager a row that kept the first one's settings, such as
+    a budget exemption or a federation rule the first could still use, and broke the first one's setup.
     """
     organization = await _organization(async_db, slug="acme-rotate-owner")
     owner = await _member(async_db, organization, role="owner", full_name="Owner")
@@ -537,12 +539,93 @@ async def test_rotating_the_key_moves_its_owner_to_whoever_asked_last(async_db: 
 
     service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
     first = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+    owners_key = await async_db.get(APIKey, first.key_id)
+    assert owners_key is not None
+    owners_key.exclude_from_budget = True
+    owners_key.allowed_models = ["openai:gpt-4o-mini"]
+    await async_db.commit()
     second = await service.issue_api_key(user=admin, workspace_id=workspace.id)
 
-    assert first.key_id == second.key_id
-    keys = await _keys_in(async_db, workspace.id)
-    assert len(keys) == 1
-    assert keys[0].user_id == str(admin.id)
+    assert first.key_id != second.key_id
+    await async_db.refresh(owners_key)
+    assert (owners_key.user_id, owners_key.is_active, owners_key.key_hash) == (str(owner.id), True, hash_key(first.key))
+    admins_key = await async_db.get(APIKey, second.key_id)
+    assert admins_key is not None
+    assert (admins_key.user_id, admins_key.exclude_from_budget, admins_key.allowed_models) == (
+        str(admin.id),
+        False,
+        None,
+    )
+    state = await async_db.get(WorkspaceActivationState, workspace.id)
+    assert state is not None
+    await async_db.refresh(state)
+    assert state.api_key_id == second.key_id
+
+
+async def test_managers_taking_turns_each_rotate_their_own_key(async_db: AsyncSession) -> None:
+    """The workspace's row names the last key issued there, so each manager's own row names theirs.
+
+    Read from the workspace's row alone, the owner's second press after the admin's found the
+    admin's key, minted a third, and left the owner's first working and never rotated again.
+    """
+    organization = await _organization(async_db, slug="acme-turns")
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    admin = await _member(async_db, organization, role="admin", full_name="Admin")
+    workspace = await _workspace(async_db, organization, name="Engineering", owner=owner)
+    service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
+
+    owners = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+    admins = await service.issue_api_key(user=admin, workspace_id=workspace.id)
+    owners_again = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+    admins_again = await service.issue_api_key(user=admin, workspace_id=workspace.id)
+
+    assert (owners_again.key_id, admins_again.key_id) == (owners.key_id, admins.key_id)
+    keys = {key.id: key for key in await _keys_in(async_db, workspace.id)}
+    assert set(keys) == {owners.key_id, admins.key_id}
+    # Each rotation carries the new hash, so the plaintext handed out first no longer authenticates.
+    assert keys[owners.key_id].key_hash == hash_key(owners_again.key) != hash_key(owners.key)
+    assert keys[admins.key_id].key_hash == hash_key(admins_again.key) != hash_key(admins.key)
+    for user, issued in ((owner, owners), (admin, admins)):
+        own = await async_db.get(WorkspaceMemberActivationState, (workspace.id, user.id))
+        assert own is not None and own.api_key_id == issued.key_id
+        assert own.dismissed_at is None, "a manager dismisses the workspace's guide, not their own"
+
+
+async def test_a_managers_key_from_before_their_own_row_is_still_rotated(async_db: AsyncSession) -> None:
+    """A key issued before each person's row named theirs is found on the workspace's row, while it is theirs."""
+    owner, workspace = await _setup(async_db, slug="acme-turns-before")
+    service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
+    first = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+    own = await async_db.get(WorkspaceMemberActivationState, (workspace.id, owner.id))
+    assert own is not None
+    await async_db.delete(own)
+    await async_db.commit()
+
+    view = await service.get_status(user=owner, workspace_id=workspace.id)
+    assert view.issued_key is not None and view.issued_key.key_id == first.key_id
+    second = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+
+    assert second.key_id == first.key_id
+    assert [key.id for key in await _keys_in(async_db, workspace.id)] == [first.key_id]
+
+
+async def test_a_members_key_from_before_their_own_row_is_still_rotated(async_db: AsyncSession) -> None:
+    """The same for a manager made a member since: the key the workspace's row names is still theirs."""
+    _owner, member, workspace = await _with_member(async_db, slug="acme-member-before")
+    service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
+    first = await service.issue_api_key(user=member, workspace_id=workspace.id)
+    own = await async_db.get(WorkspaceMemberActivationState, (workspace.id, member.id))
+    assert own is not None
+    await async_db.delete(own)
+    async_db.add(WorkspaceActivationState(workspace_id=workspace.id, api_key_id=first.key_id))
+    await async_db.commit()
+
+    view = await service.get_status(user=member, workspace_id=workspace.id)
+    assert view.issued_key is not None and view.issued_key.key_id == first.key_id
+    second = await service.issue_api_key(user=member, workspace_id=workspace.id)
+
+    assert second.key_id == first.key_id
+    assert [key.id for key in await _keys_in(async_db, workspace.id)] == [first.key_id]
 
 
 async def test_issuing_the_key_is_refused_once_the_workspace_has_activated(async_db: AsyncSession) -> None:
@@ -628,7 +711,7 @@ async def test_the_issued_key_is_only_described_to_whoever_is_offered_the_guide(
 
 
 async def test_the_issued_key_is_offered_back_only_to_the_manager_holding_it(async_db: AsyncSession) -> None:
-    """Another manager never saw that plaintext, so they are offered a key of their own."""
+    """Another manager never saw that plaintext, so they are offered a key of their own, and each their own."""
     organization = await _organization(async_db, slug="acme-issued-holder")
     owner = await _member(async_db, organization, role="owner", full_name="Owner")
     admin = await _member(async_db, organization, role="admin", full_name="Admin")
@@ -642,10 +725,12 @@ async def test_the_issued_key_is_offered_back_only_to_the_manager_holding_it(asy
     assert admin_view.experience_eligible is True
     assert admin_view.issued_key is None
 
-    rotated = await service.issue_api_key(user=admin, workspace_id=workspace.id)
-    assert (await service.get_status(user=owner, workspace_id=workspace.id)).issued_key is None
+    admins = await service.issue_api_key(user=admin, workspace_id=workspace.id)
+    owner_view = await service.get_status(user=owner, workspace_id=workspace.id)
+    assert owner_view.issued_key is not None and owner_view.issued_key.key_id == issued.key_id
     admin_view = await service.get_status(user=admin, workspace_id=workspace.id)
-    assert admin_view.issued_key is not None and admin_view.issued_key.key_suffix == rotated.key_suffix
+    assert admin_view.issued_key is not None and admin_view.issued_key.key_id == admins.key_id
+    assert admin_view.issued_key.key_suffix == admins.key_suffix
 
 
 async def test_replacing_an_expired_setup_key_issues_one_that_authenticates(async_db: AsyncSession) -> None:
@@ -659,10 +744,199 @@ async def test_replacing_an_expired_setup_key_issues_one_that_authenticates(asyn
 
     reissued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
 
-    assert reissued.key_id == issued.key_id
+    assert reissued.key_id != issued.key_id
+    fresh = await async_db.get(APIKey, reissued.key_id)
+    assert fresh is not None
+    assert key_refusal(fresh, datetime.now(UTC)) is None
+    # Whoever expired it retired it: it is not revived.
     await async_db.refresh(record)
-    assert record.expires_at is None
-    assert key_refusal(record, datetime.now(UTC)) is None
+    assert key_refusal(record, datetime.now(UTC)) is not None
+
+
+async def test_the_setup_key_is_recorded_as_one_its_holder_made(async_db: AsyncSession) -> None:
+    """A demotion to viewer and a deactivation switch off the keys a member made, so this one has to say it is one."""
+    owner, workspace = await _setup(async_db, slug="acme-self-service")
+    service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
+
+    issued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+    record = await async_db.get(APIKey, issued.key_id)
+    assert record is not None
+    assert record.self_service is True
+
+    # A row issued before the guide recorded it is recorded when it rotates.
+    record.self_service = None
+    await async_db.commit()
+    rotated = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+    assert rotated.key_id == issued.key_id
+    await async_db.refresh(record)
+    assert record.self_service is True
+
+
+@pytest.mark.parametrize("reason", list(DisabledReason))
+async def test_a_setup_key_switched_off_with_a_reason_is_replaced_rather_than_revived(
+    async_db: AsyncSession, reason: DisabledReason
+) -> None:
+    """What an operator or a revocation switched off stays off; the caller gets a key of their own."""
+    owner, workspace = await _setup(async_db, slug=f"acme-reason-{reason.value}")
+    service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
+    issued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+    record = await async_db.get(APIKey, issued.key_id)
+    assert record is not None
+    record.is_active = False
+    record.disabled_reason = reason
+    await async_db.commit()
+
+    reissued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+
+    assert reissued.key_id != issued.key_id
+    await async_db.refresh(record)
+    assert record.is_active is False
+    assert record.disabled_reason is reason
+    assert record.key_hash == hash_key(issued.key)
+    fresh = await async_db.get(APIKey, reissued.key_id)
+    assert fresh is not None
+    assert fresh.is_active is True
+    assert fresh.disabled_reason is None
+    assert fresh.self_service is True
+    assert fresh.key_hash == hash_key(reissued.key)
+    state = await async_db.get(WorkspaceActivationState, workspace.id)
+    assert state is not None
+    await async_db.refresh(state)
+    assert state.api_key_id == reissued.key_id
+
+
+async def test_a_setup_key_switched_off_with_no_reason_is_replaced_rather_than_revived(async_db: AsyncSession) -> None:
+    """Switched off by its owner, a demotion or a deactivation, it stays as it was, and the caller gets a new key."""
+    owner, workspace = await _setup(async_db, slug="acme-no-reason")
+    service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
+    issued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+    record = await async_db.get(APIKey, issued.key_id)
+    assert record is not None
+    record.is_active = False
+    await async_db.commit()
+
+    reissued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+
+    assert reissued.key_id != issued.key_id
+    await async_db.refresh(record)
+    assert (record.is_active, record.key_hash) == (False, hash_key(issued.key))
+
+
+async def test_a_revoked_spend_identity_is_not_offered_the_guide(async_db: AsyncSession) -> None:
+    """Its only action would be refused, so a manager whose user an operator deleted is not offered it."""
+    owner, workspace = await _setup(async_db, slug="acme-revoked-offer")
+    service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
+    assert (await service.get_status(user=owner, workspace_id=workspace.id)).experience_eligible is True
+    async_db.add(BillingUser(user_id=str(owner.id), alias="Owner", deleted_at=datetime.now(UTC)))
+    await async_db.commit()
+
+    assert (await service.get_status(user=owner, workspace_id=workspace.id)).experience_eligible is False
+
+
+@pytest.mark.parametrize("held_a_key", [True, False])
+async def test_a_revoked_spend_identity_is_refused_the_setup_key(async_db: AsyncSession, held_a_key: bool) -> None:
+    """``DELETE /api/v1/users`` revokes a spend identity, which the guide must not revive, as the key route does not."""
+    owner, workspace = await _setup(async_db, slug=f"acme-revoked-{held_a_key}")
+    # Read now: the refused call's rollback expires them.
+    workspace_id = workspace.id
+    service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
+    issued = await service.issue_api_key(user=owner, workspace_id=workspace_id) if held_a_key else None
+    billing = await async_db.get(BillingUser, str(owner.id))
+    if billing is None:
+        billing = BillingUser(user_id=str(owner.id), alias="Owner")
+        async_db.add(billing)
+    billing.deleted_at = datetime.now(UTC)
+    if issued is not None:
+        record = await async_db.get(APIKey, issued.key_id)
+        assert record is not None
+        record.is_active = False
+    await async_db.commit()
+
+    with pytest.raises(WorkspaceActivationSpendIdentityRevokedError):
+        await service.issue_api_key(user=owner, workspace_id=workspace_id)
+    await async_db.rollback()
+
+    await async_db.refresh(billing)
+    assert billing.deleted_at is not None
+    keys = await _keys_in(async_db, workspace_id)
+    assert all(key.is_active is False for key in keys)
+    assert len(keys) == (1 if held_a_key else 0)
+
+
+async def test_an_organization_viewer_who_manages_the_workspace_is_not_issued_the_setup_key(
+    async_db: AsyncSession,
+) -> None:
+    """They manage a workspace they administer, and may still hold no key there, as on the member key route."""
+    organization = await _organization(async_db, slug="acme-org-viewer")
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    viewer = await _member(async_db, organization, role="viewer", full_name="Viewer")
+    workspace = await _workspace(async_db, organization, name="Engineering", owner=owner)
+    await WorkspaceMemberRepository(async_db).create(workspace_id=workspace.id, user_id=viewer.id, role="admin")
+    await async_db.commit()
+    workspace_id = workspace.id
+    service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
+
+    assert (await service.get_status(user=viewer, workspace_id=workspace_id)).experience_eligible is False
+    with pytest.raises(NotAuthorizedError):
+        await service.issue_api_key(user=viewer, workspace_id=workspace_id)
+    await async_db.rollback()
+
+    assert await _keys_in(async_db, workspace_id) == []
+
+
+async def test_a_deactivated_account_is_not_issued_the_setup_key(async_db: AsyncSession) -> None:
+    owner, workspace = await _setup(async_db, slug="acme-deactivated")
+    workspace_id = workspace.id
+    owner.is_active = False
+    await async_db.commit()
+    service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
+
+    with pytest.raises(NotAuthorizedError):
+        await service.issue_api_key(user=owner, workspace_id=workspace_id)
+    await async_db.rollback()
+
+    assert await _keys_in(async_db, workspace_id) == []
+
+
+@pytest.mark.parametrize("reason", list(DisabledReason))
+async def test_a_setup_key_left_on_with_a_reason_is_switched_off_and_replaced(
+    async_db: AsyncSession, reason: DisabledReason
+) -> None:
+    """An earlier guide switched such a key back on when it rotated it; its reason says it is off."""
+    owner, workspace = await _setup(async_db, slug=f"acme-on-with-{reason.value}")
+    service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
+    issued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+    record = await async_db.get(APIKey, issued.key_id)
+    assert record is not None
+    record.disabled_reason = reason
+    await async_db.commit()
+
+    reissued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+
+    assert reissued.key_id != issued.key_id
+    await async_db.refresh(record)
+    assert (record.is_active, record.disabled_reason) == (False, reason)
+    assert record.key_hash == hash_key(issued.key)
+    assert key_refusal(record, datetime.now(UTC)) is not None
+
+
+async def test_a_setup_key_an_operator_made_a_service_key_is_left_as_it_is(async_db: AsyncSession) -> None:
+    """It is the organization's now, with end users of its own: the caller gets a new key instead."""
+    owner, workspace = await _setup(async_db, slug="acme-service-key")
+    service = WorkspaceActivationService(async_db, _config(), KEY_FORMAT)
+    issued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+    record = await async_db.get(APIKey, issued.key_id)
+    assert record is not None
+    record.is_service_key = True
+    record.self_service = None
+    await async_db.commit()
+    before = (record.is_active, record.is_service_key, record.self_service, record.key_hash, record.user_id)
+
+    reissued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
+
+    assert reissued.key_id != issued.key_id
+    await async_db.refresh(record)
+    assert (record.is_active, record.is_service_key, record.self_service, record.key_hash, record.user_id) == before
 
 
 # ----------------------------------------------------------------------

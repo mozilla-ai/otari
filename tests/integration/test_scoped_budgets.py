@@ -996,7 +996,8 @@ def test_a_ceiling_on_a_scope_that_does_not_exist_is_refused(
     )
 
     assert missing.status_code == 404, missing.text
-    assert "not found" in missing.json()["detail"]
+    # One answer for a typo and for another organization's id, so neither is an oracle.
+    assert "in this organization" in missing.json()["detail"]
 
     # Not a UUID at all is the same answer, not a 500 and not a stored row.
     malformed = client.post(

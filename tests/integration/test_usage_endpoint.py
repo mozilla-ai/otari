@@ -354,6 +354,7 @@ def test_list_usage_response_shape(
         "reasoning_tokens": None,
         "provider_latency_ms": None,
         "ttft_ms": None,
+        "dispatch_ms": None,
         "output_tokens_per_second": None,
         "billing_meters": None,
         "pricing_breakdown": None,
@@ -383,6 +384,8 @@ def test_list_usage_response_shape(
         # Null because the request was not routed through a policy, so there is no
         # plan to explain.
         "routing_plan": None,
+        # Null because the request was not relayed to a Tinfoil enclave.
+        "enclave_attestation": None,
         # Null because no stream was cut.
         "stream_cut_by": None,
     }

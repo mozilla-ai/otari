@@ -20,6 +20,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from gateway.core.config import API_ROOT, API_VERSION
+from gateway.core.outbound_proxy import environment_proxy
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions import TenancyError
 from gateway.exceptions.providers_exceptions import (
@@ -147,14 +148,19 @@ class PlatformClient:
         raise PlatformProtocolError
 
     async def _post(self, path: str, payload: dict[str, str]) -> tuple[int, bytes, int | None]:
+        url = f"{self.base_url}{API_ROOT}{path}"
         try:
             async with (
                 asyncio.timeout(_TIMEOUT_SECONDS),
                 httpx.AsyncClient(
-                    timeout=_TIMEOUT_SECONDS, follow_redirects=False, trust_env=False, transport=self.transport
+                    timeout=_TIMEOUT_SECONDS,
+                    follow_redirects=False,
+                    trust_env=False,
+                    transport=self.transport,
+                    proxy=None if self.transport is not None else environment_proxy(url),
                 ) as client,
             ):
-                response = await client.post(f"{self.base_url}{API_ROOT}{path}", json=payload)
+                response = await client.post(url, json=payload)
         except (httpx.HTTPError, TimeoutError):
             logger.warning("otari.ai could not be reached for %s", path)
             raise PlatformProtocolError from None

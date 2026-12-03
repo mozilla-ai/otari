@@ -46,7 +46,12 @@ from gateway.exceptions.providers_exceptions import (
 )
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.log_config import logger
-from gateway.models.providers import DISABLED_UNAVAILABLE, DISABLED_UNPRICED, HostedProvider, HostedProviderModel
+from gateway.models.providers import (
+    DISABLED_UNAVAILABLE,
+    DISABLED_UNPRICED,
+    HostedProvider,
+    HostedProviderModel,
+)
 from gateway.models.secret_fields import carries_redaction, restore_redacted_values
 from gateway.repositories.providers import (
     HostedModelConflict,
@@ -61,6 +66,8 @@ from gateway.schemas.providers import (
     DeploymentProviderMigrationPublic,
     HostedAvailableModelsPublic,
     HostedCatalogRefreshPublic,
+    HostedDelistedRemovePublic,
+    HostedDelistedRemoveRequest,
     HostedModelCreateRequest,
     HostedModelPublic,
     HostedModelRates,
@@ -118,7 +125,12 @@ from gateway.services.providers._hosted_name_index import (
     remember_hosted_name,
     remember_hosted_zero_data_retention,
 )
-from gateway.services.providers._hosted_offers import OTARI_IMPLEMENTATION, HostedOffers
+from gateway.services.providers._hosted_offers import (
+    NOT_DELISTED,
+    OTARI_IMPLEMENTATION,
+    HostedOffers,
+    listing_counts,
+)
 from gateway.services.providers._hosted_regions import HostedProviderRegions, ensure_regions_follow, region_public
 from gateway.services.providers._hosted_runtime import HostedProviderRuntime, HostedServing, HostedServingBuilder
 from gateway.services.providers._hosted_sources import (
@@ -502,12 +514,14 @@ class HostedProviderService:
         search: str | None = None,
         enabled: bool | None = None,
         vendor: str | None = None,
+        delisted: bool | None = None,
     ) -> HostedModelsPublic:
         """One page of a provider's offered models, of one kind or of every kind, each priced as it currently serves.
 
         ``search`` keeps the models whose name or vendor contains it, case-insensitively, ``enabled`` the models
         served (true) or withheld (false), a model of a vendor switched off counting as withheld, and ``vendor``
-        the models of one vendor. All three narrow the kind counts too; the vendor counts cover the whole provider.
+        the models of one vendor. ``delisted`` keeps the models the provider no longer lists (true) or still
+        lists (false). All four narrow the kind counts too; the vendor counts cover the whole provider.
 
         Every row is read, because neither the kind nor the vendor is stored and each count covers the whole
         provider.
@@ -538,6 +552,8 @@ class HostedProviderService:
             ]
         if enabled is not None:
             narrowed = [row for row in narrowed if served(row) is enabled]
+        if delisted is not None:
+            narrowed = [row for row in narrowed if (row.delisted_since is not None) is delisted]
         page = page_by_kind(narrowed, kinds, "model", model_type=model_type, skip=skip, limit=limit)
         regional = await self.offers.region_rates(source.name, [region.slug for region in source.regions], page.rows)
         return HostedModelsPublic(
@@ -593,6 +609,7 @@ class HostedProviderService:
                 serving=0,
                 unpriced=0,
                 unavailable=0,
+                delisted=0,
                 custom_differs=0,
             ),
         )
@@ -602,8 +619,8 @@ class HostedProviderService:
     ) -> HostedVendorModelsSwitchPublic:
         """Set the switch of every model of one vendor, as an operator's choice, in one transaction.
 
-        Switching on serves only a model that has a rate and that its provider has not refused;
-        the rest stay off and are counted as skipped. ``only_unpriced`` with switching off
+        Switching on serves only a model that has a rate and that its provider has neither refused
+        nor delisted; the rest stay off and are counted as skipped. ``only_unpriced`` with switching off
         withholds only the models served without a rate. The vendor's own switch is left as it is.
 
         Raises:
@@ -624,11 +641,12 @@ class HostedProviderService:
         targets: list[HostedProviderModel] = []
         skipped_unpriced = 0
         skipped_unavailable = 0
+        skipped_delisted = 0
         async with self.uow:
             # Read again, so a switch flipped since the read above is not overwritten. A model
             # offered in between was not priced above, so it is left for the next press.
             stored = await self.offers.stored_priced(source.name, known)
-            for row in await self.models.list_all_for_provider(source.name, reload=True):
+            for row in await self.models.list_all_for_provider(source.name, lock=True):
                 if row.model not in known:
                     continue
                 priced = row.model in stored or row.model in fallback
@@ -637,6 +655,9 @@ class HostedProviderService:
                         continue
                     if row.disabled_reason == DISABLED_UNAVAILABLE:
                         skipped_unavailable += 1
+                        continue
+                    if row.delisted_since is not None:
+                        skipped_delisted += 1
                         continue
                     if not priced:
                         skipped_unpriced += 1
@@ -647,7 +668,10 @@ class HostedProviderService:
             await self.offers.switch_many_priced_by_operator(targets, request.enabled)
         get_model_cache().clear(source.name)
         return HostedVendorModelsSwitchPublic(
-            changed=len(targets), skipped_unpriced=skipped_unpriced, skipped_unavailable=skipped_unavailable
+            changed=len(targets),
+            skipped_unpriced=skipped_unpriced,
+            skipped_unavailable=skipped_unavailable,
+            skipped_delisted=skipped_delisted,
         )
 
     async def reset_prices(self, provider: str, request: HostedPriceResetRequest) -> HostedPriceResetPublic:
@@ -798,6 +822,31 @@ class HostedProviderService:
             region_rates=regional.get(model.model),
         )
 
+    async def serve_models_defaults_price(self) -> dict[str, list[str]]:
+        """Serve every offered model held off for want of a rate that the default rates now price.
+
+        For default pricing switched on after a provider was added: its models
+        were held then, and nothing else lifts the hold short of a catalog
+        update. Seeds each such model's default rate, as an offer made now
+        would. Returns the models switched on, keyed by provider.
+        """
+        async with self.uow:
+            held = {
+                source.name: (source.implementation, await self.offers.held_for_a_price(source.name))
+                for source in await self.sources.all()
+            }
+        served: dict[str, list[str]] = {}
+        for provider, (implementation, models) in held.items():
+            if not models:
+                continue
+            defaults = await self.offers.defaults_for(provider, models, implementation=implementation)
+            if not defaults:
+                continue
+            async with self.uow:
+                if names := await self.offers.serve_now_priced(provider, defaults):
+                    served[provider] = names
+        return served
+
     async def switch_off_models(self, models: Mapping[str, Collection[str]]) -> int:
         """Stop serving each named model under its provider, keyed by provider name. Prices and rows stay.
 
@@ -830,11 +879,36 @@ class HostedProviderService:
             model = await self._model_or_raise(provider, model_id)
             await self.models.delete_row(model)
 
+    async def remove_delisted(self, provider: str, request: HostedDelistedRemoveRequest) -> HostedDelistedRemovePublic:
+        """Stop offering every model flagged as delisted, of one vendor or of all. Pricing history stays.
+
+        Raises:
+            HostedProviderNotFoundError: no such provider.
+        """
+        async with self.uow:
+            source = await self._provider_or_raise(provider)
+            # Locked, so a refresh cannot list a model again between the read and the delete.
+            rows = [
+                row
+                for row in await self.models.list_all_for_provider(source.name, lock=True)
+                if row.delisted_since is not None
+            ]
+            if request.vendor is not None:
+                vendors = vendors_of(source.implementation, [row.model for row in rows])
+                rows = [row for row in rows if vendors[row.model] == request.vendor]
+            removed = [row.model for row in rows]
+            await self.models.delete_rows(rows)
+        get_model_cache().clear(source.name)
+        return HostedDelistedRemovePublic(removed=removed)
+
     async def refresh_models(self, provider: str) -> HostedModelsRefreshPublic:
         """Ask the provider again, offer what is newly listed, and move seeded rates.
 
-        Additive: a model the provider no longer lists stays offered, because
-        delisting one is the switch's decision.
+        Additive: a model the provider no longer lists stays offered, and is
+        flagged as delisted, then switched off once enough listings in a row
+        lack it. A provider that serves unlisted models, a
+        listing configuration declared and an empty one flag nothing, because
+        a model missing from any of those may still be served.
 
         Raises:
             HostedProviderNotFoundError: no such provider.
@@ -846,6 +920,7 @@ class HostedProviderService:
             offered = await self.models.names_for_provider(provider)
             credential = source.credential()
             declared = source.declared_models
+            dialed = source.identity
 
         if credential is None:
             return HostedModelsRefreshPublic(added=[], repriced=[], count=len(offered), error=UNDECRYPTABLE)
@@ -858,14 +933,30 @@ class HostedProviderService:
                 error=discovery.error,
                 discovery_unsupported=discovery.discovery_unsupported,
             )
-        added = sorted(_listed(discovery) - offered)
+        listed = _listed(discovery)
+        added = sorted(listed - offered)
         defaults = await self.offers.defaults_for(provider, [*added, *offered], implementation=source.implementation)
 
         async with self.uow:
-            await self._provider_or_raise(provider)
+            current = await self._provider_or_raise(provider)
+            # A provider replaced, pointed at another connection or set to
+            # serve unlisted models during the dial is not held to a listing
+            # that is no longer its own.
+            counts = (
+                current.identity == dialed
+                and current.credential(quiet=True) == credential
+                and listing_counts(discovery, serves_unlisted=current.serves_unlisted_models)
+            )
+            delisted = await self.offers.record_listing(provider, listed) if counts else NOT_DELISTED
             repriced = await self.offers.reseed(provider, defaults, serves_unlisted=source.serves_unlisted_models)
             await self.offers.offer(provider, added, defaults, serves_unlisted=source.serves_unlisted_models)
-        return HostedModelsRefreshPublic(added=added, repriced=repriced, count=len(offered) + len(added))
+        return HostedModelsRefreshPublic(
+            added=added,
+            repriced=repriced,
+            delisted=delisted.missing,
+            switched_off=delisted.switched_off,
+            count=len(offered) + len(added),
+        )
 
     async def available_models(self, provider: str) -> HostedAvailableModelsPublic:
         """What the provider lists on its credential, without storing anything.
@@ -1240,7 +1331,7 @@ class HostedProviderService:
         )
         if declared and discovery.discovery_unsupported:
             models = [Model(id=model, created=0, object="model", owned_by=name) for model in declared]
-            return ProviderDiscovery(provider=name, models=models)
+            return ProviderDiscovery(provider=name, models=models, declared_only=True)
         if implementation == OTARI_IMPLEMENTATION and discovery.error is None:
             # A failed listing names no price, so it does not replace one that did.
             self.offers.remember_listing(name, discovery.models)
@@ -1334,6 +1425,7 @@ def _vendor_facets(
             serving=sum(1 for row in members if served(row)),
             unpriced=sum(1 for row in members if row.disabled_reason == DISABLED_UNPRICED),
             unavailable=sum(1 for row in members if row.disabled_reason == DISABLED_UNAVAILABLE),
+            delisted=sum(1 for row in members if row.delisted_since is not None),
             custom_differs=sum(1 for row in members if row.model in defaults),
         )
         for vendor, members in sorted(grouped.items(), key=lambda item: (item[0] == OTHER_VENDOR, item[0].casefold()))

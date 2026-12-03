@@ -1,8 +1,9 @@
 import { useState } from "react"
-import { FiPlus, FiRefreshCw } from "react-icons/fi"
+import { FiPlus, FiRefreshCw, FiTrash2 } from "react-icons/fi"
 
 import type { HostedModel, HostedProvider, HostedVendor } from "@/client"
 import { Button } from "@/design-system/actions/Button"
+import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -20,6 +21,7 @@ import type { KindFilter } from "@/features/models/offeredKinds"
 import {
   useHostedModels,
   useRefreshHostedModels,
+  useRemoveDelistedHostedModels,
   useResetHostedModelPrices,
   useSetHostedVendor,
   useSwitchHostedVendorModels,
@@ -45,7 +47,7 @@ import { refreshOutcome } from "./refreshOutcome"
 
 /** What the bulk menu's actions send, and how their outcome reads. */
 const BULK: Record<
-  Exclude<VendorBulkAction, "reset">,
+  Exclude<VendorBulkAction, "reset" | "remove-delisted">,
   { enabled: boolean; onlyUnpriced: boolean }
 > = {
   "serve-all": { enabled: true, onlyUnpriced: false },
@@ -85,6 +87,7 @@ function ModelSummary({ vendors }: { vendors: HostedVendor[] }) {
     plural(vendors.length, "vendor", "vendors"),
     `${sum((vendor) => vendor.serving)} serving`,
     `${sum((vendor) => vendor.unpriced)} unpriced`,
+    `${sum((vendor) => vendor.delisted)} delisted`,
     `${sum((vendor) => vendor.custom_differs)} custom ≠ default`,
     plural(
       vendors.filter((vendor) => !vendor.enabled).length,
@@ -117,18 +120,24 @@ export function HostedProviderModelsPanel({
   const [kind, setKind] = useState<KindFilter>("")
   const [serving, setServing] = useState<ServingFilter>("")
   const [search, setSearch] = useState("")
+  const isDelistedOnly = serving === "delisted"
   const term = useModelSearchTerm(search)
   const models = useHostedModels(
     provider.name,
     kind,
     term,
     servedParam(serving),
+    isDelistedOnly,
   )
   const update = useUpdateHostedModel(provider.name)
   const refresh = useRefreshHostedModels(provider.name)
   const setVendor = useSetHostedVendor(provider.name)
   const switchVendor = useSwitchHostedVendorModels(provider.name)
   const resetPrices = useResetHostedModelPrices(provider.name)
+  const removeDelisted = useRemoveDelistedHostedModels(provider.name)
+  // The vendor whose delisted models a removal is being confirmed for: empty
+  // for every vendor, undefined while no confirm is open.
+  const [removingFor, setRemovingFor] = useState<string | undefined>()
 
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set())
   const [isAdding, setIsAdding] = useState(false)
@@ -167,6 +176,14 @@ export function HostedProviderModelsPanel({
         rows.some((row) => regionRatesOf(row, region.slug) !== undefined),
       )
   const vendors = models.data?.vendors ?? []
+  const delistedCount = vendors.reduce(
+    (total, vendor) => total + vendor.delisted,
+    0,
+  )
+  const removingCount =
+    removingFor === undefined || removingFor === ""
+      ? delistedCount
+      : (vendors.find((vendor) => vendor.vendor === removingFor)?.delisted ?? 0)
   const editing = rows.find((row) => row.id === editingId)
   const refreshed = refresh.data ? refreshOutcome(refresh.data) : ""
   const status = outcome || refreshed
@@ -191,6 +208,10 @@ export function HostedProviderModelsPanel({
       openSync(vendor)
       return
     }
+    if (action === "remove-delisted") {
+      setRemovingFor(vendor)
+      return
+    }
     clearOutcome()
     const { enabled, onlyUnpriced } = BULK[action]
     switchVendor.mutate(
@@ -206,6 +227,9 @@ export function HostedProviderModelsPanel({
               : "",
             (result.skipped_unavailable ?? 0) > 0
               ? `${result.skipped_unavailable} the provider refused to serve`
+              : "",
+            (result.skipped_delisted ?? 0) > 0
+              ? `${result.skipped_delisted} the provider no longer lists`
               : "",
           ].filter(Boolean)
           setOutcome(
@@ -310,6 +334,16 @@ export function HostedProviderModelsPanel({
             <FiRefreshCw aria-hidden className="size-4" />
             Refresh models
           </Button>
+          {delistedCount > 0 ? (
+            <Button
+              size="sm"
+              className="min-h-11 md:min-h-9"
+              onPress={() => setRemovingFor("")}
+            >
+              <FiTrash2 aria-hidden className="size-4" />
+              Remove delisted…
+            </Button>
+          ) : null}
           <Button
             size="sm"
             className="min-h-11 md:min-h-9"
@@ -373,6 +407,7 @@ export function HostedProviderModelsPanel({
             onServingChange={setServing}
             search={search}
             onSearchChange={setSearch}
+            hasDelistedFilter
           />
           {models.data ? (
             <OfferedKindTabs
@@ -475,6 +510,35 @@ export function HostedProviderModelsPanel({
           onSaved={clearOutcome}
         />
       ) : null}
+      <ConfirmDialog
+        isOpen={removingFor !== undefined}
+        // Cleared on the way out, so a refusal does not greet the next confirm.
+        onOpenChange={(open) => {
+          if (open) return
+          setRemovingFor(undefined)
+          removeDelisted.reset()
+        }}
+        heading="Remove delisted models"
+        body={`${plural(removingCount, "model", "models")}${
+          removingFor ? ` by ${removingFor}` : ""
+        } on ${provider.name} will stop being offered, because the provider no longer lists ${
+          removingCount === 1 ? "it" : "them"
+        }. Prices are kept, so a model offered again later is priced as it was.`}
+        confirmLabel="Remove"
+        isPending={removeDelisted.isPending}
+        error={removeDelisted.error}
+        onConfirm={() => {
+          clearOutcome()
+          removeDelisted.mutate(removingFor ?? "", {
+            onSuccess: (result) => {
+              setRemovingFor(undefined)
+              setOutcome(
+                `Removed ${plural(result.removed.length, "delisted model", "delisted models")}.`,
+              )
+            },
+          })
+        }}
+      />
       <PriceSyncDialog
         provider={provider}
         opening={isSyncOpen ? syncOpening : 0}

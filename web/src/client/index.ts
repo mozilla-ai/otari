@@ -329,6 +329,9 @@ export type CreateOrganizationSpendCeiling =
   Schemas["OrganizationScopedBudgetCreate"]
 export type UpdateOrganizationSpendCeiling =
   Schemas["OrganizationScopedBudgetUpdate"]
+// The ceilings on the caller themselves, which anyone in the organization reads.
+export type OwnSpendCeiling = Schemas["OwnSpendCeilingPublic"]
+export type OwnSpendCeilings = Schemas["OwnSpendCeilingsPublic"]
 export type ProviderInfo = Schemas["ProviderInfoSchema"]
 export type ProvidersResponse = Schemas["ProvidersResponse"]
 export type ProviderHealth = Schemas["ProviderHealthSchema"]
@@ -469,6 +472,7 @@ export type SwitchHostedVendorModelsRequest = Defaulted<
   "only_unpriced"
 >
 export type HostedVendorModelsSwitch = Schemas["HostedVendorModelsSwitchPublic"]
+export type HostedDelistedRemove = Schemas["HostedDelistedRemovePublic"]
 export type HostedPriceResetRequest = Defaulted<
   Schemas["HostedPriceResetRequest"],
   "dry_run"

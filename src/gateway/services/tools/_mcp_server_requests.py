@@ -60,7 +60,7 @@ MAX_OWN_PAGE = 100
 # The most workspaces one query of an approval names; an organization's server answers every workspace's requests.
 _WORKSPACES_PER_QUERY = 1000
 
-SERVERS_PAGE = "/tools/mcp-servers"
+SERVERS_PAGE = "/mcp-servers"
 
 # Runs a coroutine once the response is on its way, so slow mail never holds a request.
 SendLater = Callable[[Callable[[], Awaitable[None]]], object]

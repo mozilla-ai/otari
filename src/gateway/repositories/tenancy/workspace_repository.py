@@ -90,6 +90,23 @@ class WorkspaceRepository(BaseRepository[Workspace, WorkspaceCreate, WorkspaceUp
         )
         return list(result.scalars().all())
 
+    async def lock_in_organizations_for_no_key_update(self, organization_ids: Collection[uuid.UUID]) -> None:
+        """Lock every workspace in these organizations, in id order, against ``lock`` and no more.
+
+        ``FOR NO KEY UPDATE`` rather than the ``FOR UPDATE`` that :meth:`lock` takes, for the reason
+        ``OrganizationRepository.lock_settings`` gives: a holder of ``lock`` still waits for this one,
+        while an insert of a row that references a workspace does not. A caller that goes on to lock
+        a row such an insert also references would otherwise deadlock with it.
+        """
+        if not organization_ids:
+            return
+        await self.db.execute(
+            select(col(Workspace.id))
+            .where(col(Workspace.organization_id).in_(list(organization_ids)))
+            .order_by(col(Workspace.id))
+            .with_for_update(key_share=True)
+        )
+
     async def get_by_ids(self, workspace_ids: Collection[uuid.UUID]) -> Sequence[Workspace]:
         """Return the workspaces named by a batch of ids (order unspecified).
 
@@ -208,6 +225,14 @@ class WorkspaceRepository(BaseRepository[Workspace, WorkspaceCreate, WorkspaceUp
         )
         return result.scalars().first()
 
+    async def get_sole_by_organization(self, organization_id: uuid.UUID) -> Workspace | None:
+        """Return the organization's workspace when it has exactly one, or None."""
+        result = await self.db.execute(
+            select(Workspace).where(col(Workspace.organization_id) == organization_id).limit(2)
+        )
+        workspaces = result.scalars().all()
+        return workspaces[0] if len(workspaces) == 1 else None
+
     async def create_workspace(
         self,
         *,
@@ -289,6 +314,22 @@ class WorkspaceMemberRepository:
             )
         )
         return result.scalars().first()
+
+    async def active_role(self, workspace_id: uuid.UUID, user_id: uuid.UUID) -> str | None:
+        """Return the role of the active membership joining a user to a workspace, read from the row.
+
+        A read rather than an attribute of an instance already in hand, because an
+        in-hand instance may predate the write that changed its role, as
+        ``OrganizationMemberRepository.active_role`` says.
+        """
+        result = await self.db.execute(
+            select(col(WorkspaceMember.role)).where(
+                col(WorkspaceMember.workspace_id) == workspace_id,
+                col(WorkspaceMember.user_id) == user_id,
+                col(WorkspaceMember.status) == "active",
+            )
+        )
+        return result.scalar_one_or_none()
 
     async def get_active_by_workspace_and_user(
         self,

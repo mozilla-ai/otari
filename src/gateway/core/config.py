@@ -40,6 +40,7 @@ from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 from gateway.log_config import logger
 from gateway.models.routing import RoutingConfig
 from gateway.models.tools import CodeExecutor, SandboxProvider
+from gateway.types.end_user_field import EndUserField
 from gateway.types.models_dev import MODELS_DEV_BASE_URL, normalize_models_dev_base_url
 
 API_KEY_HEADER = "Otari-Key"
@@ -1402,6 +1403,13 @@ class GatewayConfig(
             "local models behind OpenAI-compatible servers."
         ),
     )
+    model_end_user_fields: Annotated[dict[str, EndUserField], OMITTED] = Field(
+        default_factory=dict,
+        description=(
+            "Per-model end-user field overrides (provider:model -> default, none, safety_identifier "
+            "or user). Use when a deployment accepts a different field than its provider's default."
+        ),
+    )
     sandbox_url: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
         default=None,
         description=(
@@ -1454,10 +1462,10 @@ class GatewayConfig(
         max_length=255,
         description=(
             "Sandbox image this deployment asks the code-execution backend to run "
-            "(e.g. 'mzdotai/otari-sandbox-container:latest'), or with sandbox_provider 'e2b' the E2B "
-            "template's name or id. When unset, nothing is asked for and the backend runs whatever it "
-            "runs by default. A workspace policy or a direct run may name a different image only if "
-            "sandbox_allowed_session_images lists it."
+            "(e.g. 'mzdotai/otari-sandbox-container:latest'), with sandbox_provider 'e2b' the E2B "
+            "template's name or id, or with sandbox_provider 'boxd' a boxd snapshot's name. When unset, "
+            "nothing is asked for and the backend runs whatever it runs by default. A workspace policy or a "
+            "direct run may name a different image only if sandbox_allowed_session_images lists it."
         ),
     )
     sandbox_allowed_session_images: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
@@ -1465,9 +1473,10 @@ class GatewayConfig(
         description=(
             "Comma-separated sandbox images a workspace's code-execution policy may pin and a direct run "
             "may name as its environment (e.g. 'mzdotai/otari-sandbox-container:latest,ghcr.io/acme/sandbox:2', "
-            "or E2B template names with sandbox_provider 'e2b'). Deliberately not editable from the "
-            "dashboard: it is the operator's supply-chain allow-list, and sandbox_session_image is always "
-            "pinnable whether or not it appears here. When unset, a workspace may not pin an image at all."
+            "E2B template names with sandbox_provider 'e2b', or boxd snapshot names with sandbox_provider "
+            "'boxd'). Deliberately not editable from the dashboard: it is the operator's supply-chain "
+            "allow-list, and sandbox_session_image is always pinnable whether or not it appears here. "
+            "When unset, a workspace may not pin an image at all."
         ),
     )
     sandbox_environments: Annotated[dict[str, SandboxEnvironmentConfig], OMITTED] = Field(
@@ -1484,7 +1493,8 @@ class GatewayConfig(
             "What runs the code a code-execution tool call asks for: 'protocol' (the default) speaks the "
             "published code-execution protocol to the backend at sandbox_url, which is a container the "
             "operator runs; 'e2b' drives E2B's hosted sandboxes from this process and needs no sandbox_url, "
-            "only the e2b extra and E2B_API_KEY."
+            "only the e2b extra and E2B_API_KEY; 'boxd' does the same with boxd's isolated cloud machines, "
+            "and needs the boxd extra and BOXD_API_KEY."
         ),
     )
     sandbox_container_idle_ttl_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
@@ -2404,6 +2414,13 @@ class GatewayConfig(
             msg = f"code_execution_executor must be one of {[e.value for e in CodeExecutor]}, got '{value}'"
             raise ValueError(msg)
         return executor.value
+
+    @field_validator("model_end_user_fields", mode="before")
+    @classmethod
+    def _normalize_end_user_fields(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        return {key: field.strip().lower() if isinstance(field, str) else field for key, field in value.items()}
 
     @field_validator("vision_strategy")
     @classmethod

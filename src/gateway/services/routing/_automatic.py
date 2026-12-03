@@ -525,6 +525,14 @@ class AutomaticRouter:
         if affinity and previous and bound is None:
             self.unbind(affinity)
         ordered = ranked[:limit]
+
+        def left_out(attempt: Attempt) -> DroppedCandidate:
+            """Why ``attempt`` did not make the cap; a cooling one says so rather than reading as outranked."""
+            selector = f"{attempt.instance}:{attempt.model}"
+            if selector in cooling:
+                return DroppedCandidate(selector, "cooling", "cooling down after a slow or failed response")
+            return DroppedCandidate(selector, "over_cap", f"below the best {limit} offerings")
+
         attempts = [
             replace(a, position=i, selection_reason="catalog" if i == 1 else "on_failure")
             for i, a in enumerate(ordered, 1)
@@ -535,11 +543,5 @@ class AutomaticRouter:
             automatic=AutomaticSelection(
                 self, affinity, mode, scope, tenant, self._digest(organization), settings.session_ttl_seconds
             ),
-            dropped=[
-                *plan.dropped,
-                *(
-                    DroppedCandidate(f"{a.instance}:{a.model}", "over_cap", f"below the best {limit} offerings")
-                    for a in ranked[limit:]
-                ),
-            ],
+            dropped=[*plan.dropped, *(left_out(a) for a in ranked[limit:])],
         )

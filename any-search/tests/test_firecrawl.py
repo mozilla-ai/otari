@@ -9,7 +9,7 @@ import pytest
 
 from any_search import AnySearch, MissingCredentialError, ProviderError, SearchResult, UnsupportedParameterError
 from any_search._http import USER_AGENT
-from any_search.providers.firecrawl import DEFAULT_LIMIT, MAX_RESULTS
+from any_search.providers.firecrawl import DEFAULT_LIMIT, DEFAULT_PARSERS, MAX_RESULTS
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "firecrawl"
 KEY = "test-key"
@@ -66,7 +66,7 @@ def test_metadata() -> None:
     assert (metadata.query_in_url, metadata.key_in_url, metadata.reports_cost) == (False, False, False)
     assert metadata.max_results == MAX_RESULTS == 100
     assert not any(option.cost_tier for option in metadata.options)
-    assert not any(option.operator_only for option in metadata.options)
+    assert [option.name for option in metadata.options if option.operator_only] == ["scrapeOptions"]
     names = {option.name for option in metadata.options}
     # The query, the count, the origin and the sources the envelope cannot read are not options.
     assert not names & {"query", "limit", "origin", "integration", "sources"}
@@ -142,8 +142,23 @@ async def test_time_range_becomes_tbs_and_wins_over_the_option(time_range: str, 
 async def test_scrape_options_always_ask_for_markdown(scrape_options: dict[str, Any], sent: dict[str, Any]) -> None:
     given = json.loads(json.dumps(scrape_options))
     _, request = await _search(scrapeOptions=scrape_options)
-    assert _payload(request)["scrapeOptions"] == sent
+    assert _payload(request)["scrapeOptions"] == {**sent, "parsers": DEFAULT_PARSERS}
     assert scrape_options == given
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scrape_options", [{"formats": ["markdown"]}, {"formats": ["markdown"], "parsers": None}])
+async def test_scrape_options_without_parsers_parse_at_most_100_pages_of_a_pdf(scrape_options: dict[str, Any]) -> None:
+    _, request = await _search(scrapeOptions=scrape_options)
+    assert DEFAULT_PARSERS == [{"type": "pdf", "maxPages": 100}, "image"]
+    assert _payload(request)["scrapeOptions"]["parsers"] == DEFAULT_PARSERS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parsers", [[{"type": "pdf", "maxPages": 20}], ["pdf", "image"], []])
+async def test_parsers_passed_in_scrape_options_are_sent_as_given_even_when_empty(parsers: list[Any]) -> None:
+    _, request = await _search(scrapeOptions={"formats": ["markdown"], "parsers": parsers})
+    assert _payload(request)["scrapeOptions"] == {"formats": ["markdown"], "parsers": parsers}
 
 
 @pytest.mark.asyncio

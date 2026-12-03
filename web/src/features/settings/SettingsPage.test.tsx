@@ -213,6 +213,7 @@ function storedProvider(name: string, decryptable = true): HostedProvider {
     has_api_key: true,
     api_key_last4: "1234",
     decryptable,
+    private_inference: false,
     serves_unlisted_models: false,
     zero_data_retention: false,
     shadows_config: false,
@@ -356,6 +357,42 @@ describe("SettingsPage", () => {
 
     await screen.findByText(/Version 1.2.3/)
     expect(screen.getByText("Rate limit rules")).toBeInTheDocument()
+  })
+
+  it("holds the cards under the config groups until the groups answer, reading them meanwhile", async () => {
+    let answerSettings: (response: Response) => void = () => {}
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input) => {
+        const url = String(input)
+        if (url.includes(`${API_ROOT}/settings/mail`)) {
+          return jsonResponse(MAIL_SETTINGS)
+        }
+        if (url.includes(`${API_ROOT}/settings/country-database`)) {
+          return jsonResponse(NO_COUNTRY_DATABASE)
+        }
+        if (url.endsWith(`${API_ROOT}/settings`)) {
+          return new Promise<Response>((resolve) => {
+            answerSettings = resolve
+          })
+        }
+        return jsonResponse([])
+      })
+
+    renderWithClient(<SettingsPage />)
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([input]) =>
+          String(input).includes(`${API_ROOT}/settings/mail`),
+        ),
+      ).toBe(true),
+    )
+    expect(screen.queryByText("Email delivery")).not.toBeInTheDocument()
+
+    answerSettings(jsonResponse(SETTINGS))
+
+    expect(await screen.findByText("Email delivery")).toBeInTheDocument()
   })
 
   it("reflects the current settings on its switches", async () => {

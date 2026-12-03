@@ -534,7 +534,6 @@ ROUTE_DATABASE_IMPORT_BASELINE = (
     "gateway/api/routes/rerank.py",
     "gateway/api/routes/responses.py",
     "gateway/api/routes/routing.py",
-    "gateway/api/routes/scoped_budgets.py",
     "gateway/api/routes/settings.py",
     "gateway/api/routes/tool_settings.py",
     "gateway/api/routes/usage.py",
@@ -634,7 +633,6 @@ TRANSACTION_CONTROL_BASELINE = (
     "gateway/api/routes/organization_pricing.py",
     "gateway/api/routes/pricing.py",
     "gateway/api/routes/routing.py",
-    "gateway/api/routes/scoped_budgets.py",
     "gateway/api/routes/settings.py",
     "gateway/api/routes/tool_settings.py",
     "gateway/api/routes/users.py",
@@ -2469,7 +2467,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/api/routes/catalog.py",
             "gateway/api/routes/keys.py",
             "gateway/api/routes/organization_keys.py",
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/api/routes/users.py",
             "gateway/repositories/overview/overview_repository.py",
             "gateway/repositories/users_repository.py",
@@ -2494,7 +2491,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/budgets/budget_repository.py",
         "baseline": (
             "gateway/api/routes/budgets.py",
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/api/routes/users.py",
             "gateway/repositories/budgets/scoped_budget_repository.py",
             "gateway/repositories/overview/overview_repository.py",
@@ -2521,7 +2517,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.budgets.ScopedBudget": {
         "repository": "gateway/repositories/budgets/scoped_budget_repository.py",
         "baseline": (
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/overview/overview_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/services/budgets/_member_policies.py",
@@ -2804,7 +2799,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.tenancy.Organization": {
         "repository": "gateway/repositories/tenancy/organization_repository.py",
         "baseline": (
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/tenancy/invitation_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/services/tenancy/provisioning_service.py",
@@ -2818,7 +2812,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.tenancy.OrganizationMember": {
         "repository": "gateway/repositories/tenancy/organization_member_repository.py",
         "baseline": (
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/tenancy/invitation_repository.py",
             "gateway/repositories/users_repository.py",
             "gateway/services/budgets/_scoped_enforcement.py",
@@ -2850,7 +2843,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/api/routes/keys.py",
             "gateway/api/routes/organization_keys.py",
             "gateway/api/routes/organization_routing.py",
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/budgets/workspace_budget_default_repository.py",
             "gateway/repositories/overview/overview_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
@@ -2872,7 +2864,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.tenancy.WorkspaceMember": {
         "repository": "gateway/repositories/tenancy/workspace_repository.py",
         "baseline": (
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/overview/overview_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/services/budgets/_scoped_enforcement.py",
@@ -3010,7 +3001,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "baseline": (
             "gateway/api/routes/budgets.py",
             "gateway/api/routes/keys.py",
-            "gateway/api/routes/organization_keys.py",
             "gateway/api/routes/users.py",
             "gateway/repositories/budgets/budget_repository.py",
             "gateway/repositories/budgets/end_user_repository.py",
@@ -3021,7 +3011,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/services/budgets/_reservations.py",
             "gateway/services/external_usage_service.py",
             "gateway/services/model_access.py",
-            "gateway/services/playground_service.py",
         ),
     },
 }

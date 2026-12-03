@@ -35,10 +35,9 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment, useSurfaces } from "@/shared/hooks/useDeployment"
 
 /**
- * The pathless `_overview` layout over `/`, `/sessions`, `/requests` and
- * `/router-savings`.
+ * The pathless `_overview` layout over `/`, `/traces` and `/requests`.
  *
- * `/` is Home (`features/home/Home.tsx`, its index route), and the other three
+ * `/` is Home (`features/home/Home.tsx`, its index route), and the other two
  * are the views of Sessions under one title and tab row. A
  * caller with no organization gets the page that sends them to their
  * invitations instead.
@@ -106,7 +105,7 @@ function NoOrganizationOverview() {
 
   return (
     <div className="flex flex-col">
-      <PageIntro title="Home" />
+      <PageIntro title="Activity" />
       <EmptyState
         title="You're not a member of an organization yet"
         description={
@@ -160,8 +159,6 @@ function FirstRequestGuide({ isOperator }: { isOperator: boolean }) {
   return <SetupGuide canServeRequests={canServeRequests} />
 }
 
-const SAVINGS_PATH = "/router-savings"
-
 /**
  * A view of Sessions. `view` is what the shared filter bar reads the tab as;
  * a tab without one has controls of its own and carries no filters across.
@@ -186,8 +183,6 @@ const TABS: SessionsTab[] = [
     surface: "usage",
     view: "requests",
   },
-  // What the subagent router saved, over a window of its own.
-  { path: SAVINGS_PATH, label: "Router savings", surface: "subagent_savings" },
 ]
 
 const hasValue = (value: DashboardSearch[string]) =>
@@ -247,7 +242,7 @@ function SessionsLayout() {
   return (
     <div className="flex flex-col">
       <PageIntro
-        title="Sessions"
+        title="Traces"
         action={
           workspaceFilter ? (
             <div inert={isCovered}>
@@ -260,7 +255,7 @@ function SessionsLayout() {
         {tabs.length > 1 ? (
           <div className="pb-5">
             <ViewTabs
-              label="Sessions views"
+              label="Traces views"
               tabs={tabs.map((tab) => ({
                 to: tab.path,
                 label: tab.label,

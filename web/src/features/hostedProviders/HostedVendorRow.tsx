@@ -13,6 +13,7 @@ export type VendorBulkAction =
   | "withhold-all"
   | "withhold-unpriced"
   | "reset"
+  | "remove-delisted"
 
 const BULK_ACTIONS: { id: VendorBulkAction; label: string }[] = [
   { id: "serve-all", label: "Serve all models" },
@@ -20,6 +21,12 @@ const BULK_ACTIONS: { id: VendorBulkAction; label: string }[] = [
   { id: "withhold-unpriced", label: "Withhold unpriced models" },
   { id: "reset", label: "Reset custom prices to default…" },
 ]
+
+/** Offered only on a vendor with a model its provider no longer lists. */
+const REMOVE_DELISTED = {
+  id: "remove-delisted",
+  label: "Remove delisted models…",
+} as const
 
 /**
  * One vendor of a hosted provider: what it serves of its models, its own
@@ -49,6 +56,8 @@ export function HostedVendorRow({
   onBulk: (action: VendorBulkAction) => void
 }) {
   const name = vendor.vendor
+  const actions =
+    vendor.delisted > 0 ? [...BULK_ACTIONS, REMOVE_DELISTED] : BULK_ACTIONS
   return (
     <div className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 py-1 pr-2 pl-1">
       <Button
@@ -78,6 +87,9 @@ export function HostedVendorRow({
         ) : null}
         {vendor.unavailable > 0 ? (
           <Badge tone="warn">{`${vendor.unavailable} unavailable`}</Badge>
+        ) : null}
+        {vendor.delisted > 0 ? (
+          <Badge tone="warn">{`${vendor.delisted} delisted`}</Badge>
         ) : null}
         {vendor.custom_differs > 0 ? (
           <Badge tone="muted">{`${vendor.custom_differs} custom ≠ default`}</Badge>
@@ -111,11 +123,11 @@ export function HostedVendorRow({
             <Dropdown.Menu
               aria-label={`Actions for ${name}`}
               onAction={(id) => {
-                const action = BULK_ACTIONS.find((item) => item.id === id)
+                const action = actions.find((item) => item.id === id)
                 if (action) onBulk(action.id)
               }}
             >
-              {BULK_ACTIONS.map((action) => (
+              {actions.map((action) => (
                 <Dropdown.Item
                   key={action.id}
                   id={action.id}

@@ -34,6 +34,7 @@ import type {
   OrganizationSsoPreflightMember,
   OrgProviderKey,
   OrgProviderModel,
+  OwnSpendCeiling,
   PendingOrganizationInvitation,
   PricingResponse,
   SavingsAmounts,
@@ -486,6 +487,37 @@ export function organizationSpendCeiling(
     manageable: true,
     created_at: "2026-01-01T00:00:00+00:00",
     updated_at: "2026-01-01T00:00:00+00:00",
+    ...overrides,
+  }
+}
+
+/**
+ * One ceiling on the caller themselves, as
+ * `/organizations/me/spend-ceilings/mine` reports it: a limit on their
+ * membership of the organization unless the override says otherwise.
+ */
+export function ownSpendCeiling(
+  overrides: Partial<OwnSpendCeiling> = {},
+): OwnSpendCeiling {
+  return {
+    id: "cccccccc-5555-6666-7777-888888888888",
+    scope_type: "org_member",
+    scope_id: "22222222-2222-2222-2222-222222222222",
+    provider_key_id: null,
+    budget_id: "bbbbbbbb-5555-6666-7777-888888888888",
+    max_budget: 40,
+    current_spend: 10,
+    reserved_spend: 0,
+    token_limit: null,
+    current_tokens: 0,
+    reserved_tokens: 0,
+    request_limit: null,
+    current_requests: 0,
+    reserved_requests: 0,
+    budget_duration_sec: null,
+    reset_alignment: "calendar_week",
+    period_start: null,
+    period_end: null,
     ...overrides,
   }
 }

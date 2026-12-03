@@ -39,6 +39,7 @@ from gateway.exceptions.tools_exceptions import (
     WorkspaceMcpServerCheckOriginError,
     WorkspaceMcpServerLimitReachedError,
     WorkspaceMcpServerNotFoundError,
+    WorkspaceMcpServerTokenRequiredError,
     WorkspaceMcpServerUnsafeUrlError,
 )
 from gateway.models.api_keys import APIKey
@@ -434,6 +435,135 @@ async def test_token_update_semantics(async_db: AsyncSession) -> None:
     assert cleared.has_token is False
     stored = await async_db.get(WorkspaceMcpServer, created.id)
     assert stored is not None and stored.encrypted_token is None
+
+
+@pytest.mark.parametrize(
+    "moved_to",
+    [
+        OTHER_PUBLIC_URL,
+        PUBLIC_URL.replace("/mcp", ":8443/mcp"),
+        PUBLIC_URL.replace("https:", "http:"),
+        "https://93.184.216.34@93.184.216.35/mcp",
+        # A new path on the same host can be another tenant's on a host that routes by path.
+        PUBLIC_URL.replace("/mcp", "/tenants/attacker/mcp"),
+        PUBLIC_URL.replace("/mcp", ":443/mcp"),
+    ],
+)
+@pytest.mark.parametrize("token_sent", [{}, {"authorization_token": None}])
+async def test_a_stored_token_does_not_follow_a_move_to_another_url(
+    async_db: AsyncSession, check: _FakeCheck, moved_to: str, token_sent: dict[str, object]
+) -> None:
+    """An admin who was never shown the owner's token cannot have it sent to an address they chose."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    workspace = await _workspace(async_db, organization, owner=owner)
+    admin = await _member(async_db, organization, role="member", full_name="Workspace Admin")
+    await WorkspaceMemberRepository(async_db).create(workspace_id=workspace.id, user_id=admin.id, role="admin")
+    service = WorkspaceMcpServerService(async_db)
+    created = await service.create_server(
+        user=owner, workspace_id=workspace.id, request=_create(authorization_token="ghp_owner")
+    )
+
+    with pytest.raises(WorkspaceMcpServerTokenRequiredError):
+        await service.update_server(
+            user=admin,
+            workspace_id=workspace.id,
+            server_id=created.id,
+            request=WorkspaceMcpServerUpdate(url=moved_to, **token_sent),  # type: ignore[arg-type]
+        )
+
+    assert len(check.seen) == 1, "nothing was sent anywhere but by the create's own check"
+    workspace_id = workspace.id
+    await async_db.rollback()
+    stored = await async_db.get(WorkspaceMcpServer, created.id)
+    assert stored is not None
+    await async_db.refresh(stored)
+    assert stored.url == PUBLIC_URL
+    assert stored.encrypted_token is not None and decrypt_secret(stored.encrypted_token) == "ghp_owner"
+    resolved = await resolve_workspace_mcp_server(async_db, workspace_id=workspace_id, server_id=created.id)
+    assert resolved is not None
+    assert (resolved.url, resolved.authorization_token) == (PUBLIC_URL, "ghp_owner")
+
+
+@pytest.mark.parametrize("malformed", ["https://[::1/mcp", "https://a\uff03@93.184.216.35/mcp"])
+async def test_a_url_that_does_not_parse_is_refused_as_a_bad_request(async_db: AsyncSession, malformed: str) -> None:
+    """Refused as the client's mistake whether or not a token is stored, never failing as the server's."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    workspace = await _workspace(async_db, organization, owner=owner)
+    service = WorkspaceMcpServerService(async_db)
+    with_token = await service.create_server(
+        user=owner, workspace_id=workspace.id, request=_create(name="with-token", authorization_token="ghp_owner")
+    )
+    without = await service.create_server(user=owner, workspace_id=workspace.id, request=_create(name="without"))
+
+    with pytest.raises(WorkspaceMcpServerTokenRequiredError):
+        await service.update_server(
+            user=owner,
+            workspace_id=workspace.id,
+            server_id=with_token.id,
+            request=WorkspaceMcpServerUpdate(url=malformed),
+        )
+    with pytest.raises(WorkspaceMcpServerUnsafeUrlError):
+        await service.update_server(
+            user=owner, workspace_id=workspace.id, server_id=without.id, request=WorkspaceMcpServerUpdate(url=malformed)
+        )
+
+
+async def test_a_move_to_another_url_takes_a_token_entered_for_it_or_none(
+    async_db: AsyncSession, check: _FakeCheck
+) -> None:
+    """Sending the token again, or clearing it, is what lets the URL move."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    workspace = await _workspace(async_db, organization, owner=owner)
+    service = WorkspaceMcpServerService(async_db)
+    created = await service.create_server(
+        user=owner, workspace_id=workspace.id, request=_create(authorization_token="ghp_owner")
+    )
+
+    moved = await service.update_server(
+        user=owner,
+        workspace_id=workspace.id,
+        server_id=created.id,
+        request=WorkspaceMcpServerUpdate(url=OTHER_PUBLIC_URL, authorization_token="ghp_other_host"),
+    )
+    assert (moved.url, moved.has_token) == (OTHER_PUBLIC_URL, True)
+    assert (check.seen[-1].url, check.seen[-1].authorization_token) == (OTHER_PUBLIC_URL, "ghp_other_host")
+
+    back = await service.update_server(
+        user=owner,
+        workspace_id=workspace.id,
+        server_id=created.id,
+        request=WorkspaceMcpServerUpdate(url=PUBLIC_URL, authorization_token=""),
+    )
+    assert (back.url, back.has_token) == (PUBLIC_URL, False)
+    assert (check.seen[-1].url, check.seen[-1].authorization_token) == (PUBLIC_URL, None)
+    assert all(seen.authorization_token != "ghp_owner" for seen in check.seen[1:])
+
+
+async def test_a_stored_token_stays_when_the_url_is_sent_back_unchanged(
+    async_db: AsyncSession, check: _FakeCheck
+) -> None:
+    """A form sends the URL whole on every save, so the same URL is no move."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    workspace = await _workspace(async_db, organization, owner=owner)
+    service = WorkspaceMcpServerService(async_db)
+    created = await service.create_server(
+        user=owner, workspace_id=workspace.id, request=_create(authorization_token="ghp_owner")
+    )
+
+    renamed = await service.update_server(
+        user=owner,
+        workspace_id=workspace.id,
+        server_id=created.id,
+        request=WorkspaceMcpServerUpdate(name="github-prod", url=PUBLIC_URL),
+    )
+    assert (renamed.url, renamed.has_token) == (PUBLIC_URL, True)
+    stored = await async_db.get(WorkspaceMcpServer, created.id)
+    assert stored is not None and stored.encrypted_token is not None
+    assert decrypt_secret(stored.encrypted_token) == "ghp_owner"
 
 
 # --------------------------------------------------------------------------- #
@@ -1473,19 +1603,18 @@ async def test_an_edit_form_tests_with_the_stored_token_unless_it_sends_one(
         user=owner, workspace_id=workspace.id, request=_create(authorization_token="ghp_stored")
     )
 
-    other_path = PUBLIC_URL.replace("/mcp", ":443/v2/mcp")
     for token in (None, "", "ghp_typed"):
         await service.check_connection(
             user=owner,
             workspace_id=workspace.id,
-            request=WorkspaceMcpServerCheckRequest(url=other_path, authorization_token=token, server_id=created.id),
+            request=WorkspaceMcpServerCheckRequest(url=PUBLIC_URL, authorization_token=token, server_id=created.id),
         )
 
     assert [seen.authorization_token for seen in check.seen[1:]] == ["ghp_stored", None, "ghp_typed"]
-    assert all(seen.url == other_path for seen in check.seen[1:])
+    assert all(seen.url == PUBLIC_URL for seen in check.seen[1:])
 
 
-async def test_a_stored_token_is_never_tested_against_another_origin(async_db: AsyncSession, check: _FakeCheck) -> None:
+async def test_a_stored_token_is_never_tested_against_another_url(async_db: AsyncSession, check: _FakeCheck) -> None:
     """A manager cannot have the stored token sent to an address they type: only a token they typed goes there."""
     organization = await _organization(async_db)
     owner = await _member(async_db, organization, role="owner", full_name="Owner")
@@ -1495,7 +1624,12 @@ async def test_a_stored_token_is_never_tested_against_another_origin(async_db: A
         user=owner, workspace_id=workspace.id, request=_create(authorization_token="ghp_stored")
     )
 
-    for url in (OTHER_PUBLIC_URL, PUBLIC_URL.replace("/mcp", ":8443/mcp"), PUBLIC_URL.replace("https:", "http:")):
+    for url in (
+        OTHER_PUBLIC_URL,
+        PUBLIC_URL.replace("/mcp", ":8443/mcp"),
+        PUBLIC_URL.replace("https:", "http:"),
+        PUBLIC_URL.replace("/mcp", "/tenants/attacker/mcp"),
+    ):
         with pytest.raises(WorkspaceMcpServerCheckOriginError):
             await service.check_connection(
                 user=owner,

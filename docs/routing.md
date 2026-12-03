@@ -231,6 +231,12 @@ check.
 Organization-mandated and request-provided guardrails compose with policy
 guardrails. See [How the layers compose](guardrails-reference.md#how-the-layers-compose).
 
+A policy guardrail with no `url` of its own goes to the deployment's guardrails
+service, and, because an organization can write policies too, its
+`validate_kwargs` are held to that service's catalog like a mandate's: only the
+parameters it declares for the profile are sent, never `model_id` or
+`system_prompt`. Set those on the profile in the guardrails service itself.
+
 ## Explain a policy
 
 Inspect a policy without calling a provider:
@@ -284,11 +290,11 @@ parent's), and keeps both amounts with the record. They are an estimate: the
 counts are the harness's own, a long-context price tier is not applied, and a
 different model would not have used exactly the same tokens.
 
-The **Router savings** tab of the dashboard's Sessions page adds these up for a
+The **Savings** tab of the dashboard's Routing page adds these up for a
 window: what the routed subagents would have cost, what they did cost, and the
 difference less what the recommendations themselves cost. It reads the
-workspace selected in the dashboard, or the one Home showed when opened from
-Home's **See router savings**, which for an owner or admin is any
+workspace selected in the dashboard, or the one Activity showed when opened from
+Activity's **See router savings**, which for an owner or admin is any
 workspace of the organization and for anyone else one they belong to, and
 **Just me** narrows it to the reader's own subagents. Three things keep the figure
 honest. Every recommendation's cost comes off, also one whose subagent never
@@ -396,7 +402,7 @@ totals; the final row represents the caller-visible request.
 
 Each row also records why the plan looked the way it did, in `routing_plan`: the
 candidates left out before dispatch, each with a reason (`not_allowed`,
-`unresolvable`, `country_not_supported`, `duplicate`, `over_cap`) and a sentence
+`unresolvable`, `country_not_supported`, `duplicate`, `over_cap`, `cooling`) and a sentence
 for an operator, and the router's own words when it was asked and declined. A
 candidate left out never became an attempt, so no row exists for it, which makes
 this the only record that a policy compiled down for that caller. The reasons
@@ -415,7 +421,7 @@ not, carries these headers:
 | `Otari-Fallback` | `true` when a candidate other than the plan's first served the request, whether the first failed or was skipped; otherwise `false`. |
 | `Otari-Deployment-Paid` | `true` when the provider call ran on a credential the deployment pays for (a hosted provider), so the deployment bills the model's cost; `false` when your own key or endpoint served it. |
 | `Otari-Response-Duration-Ms` | Whole milliseconds from the start of the handler preamble to the provider answering the request, failed candidates included. For a streamed response, to the stream opening or its first chunk, since the headers go out then. |
-| `Server-Timing` | The same duration split into Otari's time and the provider's, in [W3C Server Timing](https://www.w3.org/TR/server-timing/) form: `otari;dur=4.2;desc="Otari before the provider", upstream;dur=812.5;desc="Provider until its answer or first chunk", total;dur=816.7;desc="Otari and the provider"`. `otari` runs until the first candidate is sent: the budget hold, routing, rate limits and preparing the call. `upstream` runs from there to the answer, failed candidates included, or for a stream to its first chunk, or to the end of the first-chunk hold when the provider is slower. Gateway tools that run between provider calls, such as web search or code execution, count toward `upstream`. Durations are milliseconds to a tenth. |
+| `Server-Timing` | The same duration split into Otari's time and the provider's, in [W3C Server Timing](https://www.w3.org/TR/server-timing/) form: `otari;dur=4.2;desc="Otari before the provider", upstream;dur=812.5;desc="Provider until its answer or first chunk", total;dur=816.7;desc="Otari and the provider"`. `otari` runs until the first candidate is sent: the budget hold, routing, rate limits, opening tool backends such as MCP servers, and preparing the call. `upstream` runs from there to the answer, failed candidates included, or for a stream to its first chunk, or to the end of the first-chunk hold when the provider is slower. Gateway tools that run between provider calls, such as web search or code execution, count toward `upstream`. Durations are milliseconds to a tenth. The usage rows of a request that reached a provider keep `otari` as `dispatch_ms`, which the dashboard's request detail shows as **Time to dispatch**, and a session's trace starts the model call there. |
 
 A request naming a model or an alias reports `1` and `false`. Streaming responses
 carry the same values: failover happens before the stream opens, so the serving

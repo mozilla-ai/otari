@@ -19,6 +19,7 @@ from gateway.services.inference import (
     REASONING_ITEM_ID_PREFIX,
     aresponses_via_chat_completions,
     call_responses,
+    responses_user_fields,
     strip_gateway_minted_items,
     uses_chat_completions_bridge,
 )
@@ -1016,6 +1017,33 @@ async def test_a_safety_identifier_reaches_a_bridged_provider_in_its_own_field(
 ) -> None:
     captured: dict[str, Any] = {}
     await _call(captured, _completion({"content": "ok"}), provider=provider, input_data="hi", safety_identifier="id")
+
+    assert "safety_identifier" not in captured
+    assert {key: captured[key] for key in ("user", "metadata", "requestMetadata") if key in captured} == expected
+
+
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        ("none", {}),
+        ("user", {"user": "id"}),
+        ("default", {"metadata": {"user_id": "id"}}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_bridged_provider_honors_the_end_user_field_override(override: str, expected: dict[str, Any]) -> None:
+    """The bridge chooses the chat field, so the operator's choice has to reach that step too."""
+    model = "claude-sonnet-4-6"
+    fields = responses_user_fields(LLMProvider.ANTHROPIC, "id", model=model, overrides={f"anthropic:{model}": override})
+    captured: dict[str, Any] = {}
+    await _call(
+        captured,
+        _completion({"content": "ok"}),
+        provider=LLMProvider.ANTHROPIC,
+        model=model,
+        input_data="hi",
+        **fields,
+    )
 
     assert "safety_identifier" not in captured
     assert {key: captured[key] for key in ("user", "metadata", "requestMetadata") if key in captured} == expected

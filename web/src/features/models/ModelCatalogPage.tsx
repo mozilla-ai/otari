@@ -872,7 +872,11 @@ export function ModelCatalogView({
           </div>
 
           {catalog.isPending && !catalog.data ? (
-            <PageLoading label="Loading models…" />
+            // The empty catalog's height, the least the list takes once it
+            // lands, so the pager under it moves no further than the list does.
+            <div className="flex min-h-[12rem] flex-col justify-center">
+              <PageLoading label="Loading models…" />
+            </div>
           ) : catalog.isError && !catalog.data ? (
             // The banner above says what went wrong; without this the list
             // falls through to "No models yet", which reads as an empty

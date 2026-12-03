@@ -247,21 +247,23 @@ describe("switching organization", () => {
   it("keeps a page working where the new role is lower", async () => {
     const requests = mockApi({ roleThere: "member" })
     renderShellOverPage()
-    await screen.findByRole("heading", { name: "Home" })
+    await screen.findByRole("heading", { name: "Activity" })
 
     await switchOrganization()
 
-    // The page's own reads are made again in the new role. The ceilings are
-    // a manager's alone, so a member is not asked for them: asking anyway once
-    // left "Not enough privileges to perform this action" on a page that was
-    // working.
+    // The page's own reads are made again in the new role. The organization's
+    // ceilings are a manager's alone, so a member is asked only for the ones
+    // on themselves, and the page reports no refusal.
     await waitFor(() => {
       expect(
         afterSwitch(requests).some((r) => r.includes("usage/summary")),
       ).toBe(true)
     })
     expect(
-      afterSwitch(requests).some((r) => r.includes("/spend-ceilings")),
+      afterSwitch(requests).some(
+        (r) =>
+          r.includes("/spend-ceilings") && !r.includes("/spend-ceilings/mine"),
+      ),
     ).toBe(false)
     expect(screen.queryByText(/Not enough privileges/)).toBeNull()
     expect(screen.queryByText(/Change spend limit/)).toBeNull()
@@ -270,7 +272,7 @@ describe("switching organization", () => {
   it("takes the new role from the switch's own answer", async () => {
     const requests = mockApi({ roleThere: "member" })
     renderShellOverPage()
-    await screen.findByRole("heading", { name: "Home" })
+    await screen.findByRole("heading", { name: "Activity" })
 
     await switchOrganization()
 
@@ -295,7 +297,7 @@ describe("switching organization", () => {
       holdCeilingsHere: { held: hold.promise, answered: answered.resolve },
     })
     renderShellOverPage()
-    await screen.findByRole("heading", { name: "Home" })
+    await screen.findByRole("heading", { name: "Activity" })
 
     await switchOrganization()
     // The organization switched into has answered, with a ceiling well inside
@@ -318,7 +320,7 @@ describe("switching organization", () => {
   it("does not ask for a workspace of the organization it left", async () => {
     const requests = mockApi({ roleThere: "admin" })
     renderShellOverPage()
-    await screen.findByRole("heading", { name: "Home" })
+    await screen.findByRole("heading", { name: "Activity" })
     expect(requests.some((r) => r.includes(WORKSPACE_HERE))).toBe(true)
 
     await switchOrganization()
@@ -339,7 +341,7 @@ describe("switching organization", () => {
   it("makes the gated read again where the role survives the switch", async () => {
     const requests = mockApi({ roleThere: "admin" })
     renderShellOverPage()
-    await screen.findByRole("heading", { name: "Home" })
+    await screen.findByRole("heading", { name: "Activity" })
 
     await switchOrganization()
 

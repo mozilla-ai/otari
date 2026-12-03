@@ -6,6 +6,7 @@ import { RefreshButton } from "@/design-system/actions/RefreshButton"
 import { DataTable } from "@/design-system/data/DataTable"
 import {
   PAGE_SIZE_OPTIONS,
+  rowsOnPageOf,
   TablePagination,
 } from "@/design-system/data/TablePagination"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -321,6 +322,11 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
   const win = custom ?? { start: chartStart, end: now }
 
   const rows = traces.data?.items ?? []
+  const isListLoading = traces.isPending && !traces.data
+  // The count usually lands before the page, so the page is drawn at its size.
+  const expectedRows = isListLoading
+    ? rowsOnPageOf(count.data?.count, page, pageSize)
+    : undefined
   const withMarks = anyHarnessMark(rows)
   const tableColumns = useMemo(
     () => columns(peekId, withMarks),
@@ -405,7 +411,7 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
       {/* Below md the panel covers the page, which then takes no focus or
           presses until it closes. */}
       <div className="flex flex-col" inert={open !== null && isMobile}>
-        {embedded ? null : <PageIntro title="Sessions" />}
+        {embedded ? null : <PageIntro title="Traces" />}
         {keepsContent ? (
           <InfoBanner>
             {workspaceId ? "This workspace keeps" : "Your workspaces keep"} what
@@ -486,7 +492,8 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
               getRowKey={(session) => session.trace_id}
               sortDescriptor={sortDescriptor}
               onSortChange={onSortChange}
-              isLoading={traces.isPending && !traces.data}
+              isLoading={isListLoading}
+              loadingRows={expectedRows}
               emptyContent={
                 search
                   ? `No sessions in this window match “${search}”.`
@@ -503,7 +510,7 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
             page={page}
             pageSize={pageSize}
             total={count.data?.count ?? null}
-            rowsOnPage={rows.length}
+            rowsOnPage={expectedRows ?? rows.length}
             onPageChange={(nextPage) => url.patch({ page: nextPage })}
             onPageSizeChange={(size) => url.patch({ size, page: 0 })}
             pageSizeOptions={PAGE_SIZE_OPTIONS}

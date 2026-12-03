@@ -22,7 +22,9 @@ than a simplification:
   because activation there is a person's first request on a hosted account.
   For the people who manage a workspace the guide is about the workspace, so
   dismissing it says "this workspace is set up" for all of them. A member who
-  does not manage it is the exception (``WorkspaceMemberActivationState``).
+  does not manage it is the exception (``WorkspaceMemberActivationState``). The
+  key is each person's either way, so it is named on that person's row, a
+  manager's too: two managers taking turns each rotate their own.
 - **No profile survey, and no analytics.** The platform's success screen
   carries a questionnaire whose answers exist to be mapped onto CRM properties,
   which is permanently hosted-only (otari-ai#1749), and its presentation counter
@@ -51,23 +53,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gateway.auth.models import hash_key, key_suffix
 from gateway.core.config import GatewayConfig
 from gateway.core.sql import utc_iso
-from gateway.exceptions import TenancyConflictError
 from gateway.exceptions.organizations_exceptions import (
     NotAuthorizedError,
+    WorkspaceActivationSpendIdentityRevokedError,
     WorkspaceActivationUnavailableError,
     WorkspaceAlreadyActivatedError,
 )
 from gateway.models.api_keys import APIKey
 from gateway.models.money import as_float
-from gateway.models.tenancy import User, Workspace, WorkspaceActivationState, WorkspaceMemberActivationState
+from gateway.models.tenancy import (
+    MANAGEMENT_ROLES,
+    User,
+    Workspace,
+    WorkspaceActivationState,
+    WorkspaceMemberActivationState,
+)
 from gateway.models.usage import PLAYGROUND_USAGE_ENDPOINT, SERVED_HERE_SLUG, UsageLog
 from gateway.ports.api_key_format_port import ApiKeyFormatPort
 from gateway.ports.growth_signal_port import GrowthAction, GrowthSignalPort
 from gateway.repositories.organizations import WorkspaceMemberActivationRepository
 from gateway.repositories.users_repository import (
-    get_or_create_attribution_user,
     is_attribution_user_revoked,
     lock_live_users,
+    provision_attribution_users,
 )
 from gateway.services.api_keys import key_refusal
 from gateway.services.tenancy import authorization
@@ -85,8 +93,12 @@ ACTIVATION_KEY_NAME = "Setup guide"
 # a failure for a request that succeeded on its next candidate.
 _ATTEMPT_STATUSES = ("success", "error")
 
-# As the member key surface and the Playground say it.
-_SPEND_IDENTITY_REVOKED = "Your spend identity has been deactivated on this deployment; ask an operator to restore it."
+_NOT_ISSUABLE_DETAIL = (
+    "Only an owner or admin of this workspace who is not a viewer of it or of its organization can take its setup key"
+)
+
+# The workspace roles that may make a key for themselves there, as on the member key surface.
+_KEY_WRITING_WORKSPACE_ROLES = frozenset({"owner", "admin", "member"})
 
 # The one classification that is offered the guide. The column is the platform's
 # and nothing else in this edition reads it; an operator who marks a workspace
@@ -293,12 +305,16 @@ class WorkspaceActivationService:
 
         latest = await self._latest_request(workspace.id)
         eligible = await self._is_eligible(user=user, workspace=workspace, dismissed=dismissed)
+        issued_key = None
+        if eligible:
+            own = await WorkspaceMemberActivationRepository(self.db).get(workspace.id, user.id)
+            issued_key = await self._usable_issued_key(_own_key_id(own, state), user=user)
         return WorkspaceActivationPublic(
             status="failed" if latest is not None else "waiting",
             latest_attempt=_attempt_public(latest) if latest is not None else None,
             experience_eligible=eligible,
             dismissed=dismissed,
-            issued_key=await self._usable_issued_key(state, user=user) if eligible else None,
+            issued_key=issued_key,
         )
 
     # ------------------------------------------------------------------
@@ -313,14 +329,22 @@ class WorkspaceActivationService:
         growth: GrowthSignalPort | None = None,
         background_tasks: BackgroundTasks | None = None,
     ) -> ActivationApiKeyPublic:
-        """Mint the workspace's setup key, rotating the one the guide already issued.
+        """Mint the caller's setup key for the workspace, rotating the one the guide already issued them.
 
-        One row per workspace, rotated in place, so a second press or a second
-        manager leaves one key on the Keys page rather than two.
+        A second press by the same person rotates their working key in place, so it
+        leaves one key on the Keys page rather than two. Any other key the guide
+        issued is left as it is, and the caller gets a new one: another manager's,
+        one switched off or expired, or one an operator made a service key.
 
         Refuses once the workspace has activated or the guide was dismissed: a
         retired flow does not get to keep handing out credentials, and a stale
-        browser tab is the caller most likely to try.
+        browser tab is the caller most likely to try. Refuses, as the member key
+        route does, a caller who is a viewer of the workspace or of its
+        organization, and one whose spend identity an operator revoked.
+
+        The key is one its holder made for themselves (``self_service``), so a
+        demotion to viewer or a deactivation switches it off as it does every other
+        key a member made.
 
         With ``growth``, a key this call inserted is reported as
         ``API_KEY_CREATED`` once it commits. A rotation creates no key, so it
@@ -343,13 +367,14 @@ class WorkspaceActivationService:
             workspace=workspace,
             organizations=self.organizations,
         )
+        await self._hold_issuance(user=user, workspace=workspace, manages=True)
         state = await self._state_for_update(workspace.id)
         self._require_offerable(workspace=workspace, state=state)
         if await self._first_successful_request(workspace.id) is not None:
             raise WorkspaceAlreadyActivatedError
 
-        # The row exists before a key is minted, never after, and that ordering is
-        # what makes "one setup key per workspace" hold under concurrency. Two
+        # The rows exist before a key is minted, never after, and that ordering is
+        # what makes "one setup key per manager" hold under concurrency. Two
         # first-time calls both start with no row to lock, so the serialization
         # point has to be the insert: the winner holds the row, the loser blocks
         # on the primary key, adopts the committed row, and finds the key already
@@ -358,50 +383,26 @@ class WorkspaceActivationService:
             state = await self._create_state(workspace.id)
             # The row it adopted may have been dismissed by whoever created it.
             self._require_offerable(workspace=workspace, state=state)
+        # The caller's own row names their key: the workspace's names only the last one issued there.
+        members = WorkspaceMemberActivationRepository(self.db)
+        own = await members.get_for_update(workspace.id, user.id)
 
-        plaintext = self.key_format.mint()
         # The key is owned by the caller's attribution row and not the shared ``default`` user,
         # so its requests bill through that member's scoped ceilings.
-        owner = await get_or_create_attribution_user(
-            self.db,
-            user_id=str(user.id),
-            alias=user.full_name or user.email,
+        owner_id = await self._live_spend_identity(user)
+        if own is None:
+            own = await self._create_member_state(members, workspace_id=workspace.id, user_id=user.id)
+        plaintext = self.key_format.mint()
+        record, inserted = await self._key_for(
+            _own_key_id(own, state), owner_id=owner_id, workspace_id=workspace.id, plaintext=plaintext
         )
-        record = await self._existing_key(state)
-        inserted = record is None
-        if record is None:
-            record = APIKey(
-                id=str(uuid.uuid4()),
-                workspace_id=workspace.id,
-                key_hash=hash_key(plaintext),
-                key_prefix=self.key_format.fingerprint(plaintext),
-                key_suffix=key_suffix(plaintext),
-                key_name=ACTIVATION_KEY_NAME,
-                user_id=owner.user_id,
-                # The guide's one job is a first model call.
-                scopes=KeyScopeSet.checked(DEFAULT_KEY_SCOPES, is_service_key=False),
-            )
-            self.db.add(record)
-        else:
-            record.key_hash = hash_key(plaintext)
-            record.key_prefix = self.key_format.fingerprint(plaintext)
-            record.key_suffix = key_suffix(plaintext)
-            # The owner moves with the rotation. Whoever asked last is the only
-            # person holding a plaintext that still authenticates, so leaving the
-            # first issuer's id on the row would bill a second manager's requests
-            # against the first one's ceilings.
-            record.user_id = owner.user_id
-            # A key the operator revoked from the Keys page and then asked the
-            # guide for again is being asked for deliberately, and a new
-            # plaintext must not be born expired.
-            record.is_active = True
-            record.expires_at = None
 
         now = datetime.now(UTC)
-        if state.first_presented_at is None:
-            state.first_presented_at = now
-        state.last_presented_at = now
-        state.api_key_id = record.id
+        for row in (state, own):
+            if row.first_presented_at is None:
+                row.first_presented_at = now
+            row.last_presented_at = now
+            row.api_key_id = record.id
         await self.db.commit()
         return await self._issued(
             plaintext, record, inserted=inserted, user=user, workspace=workspace, growth=growth, tasks=background_tasks
@@ -430,6 +431,9 @@ class WorkspaceActivationService:
             workspace=workspace,
             organizations=self.organizations,
         )
+        # Before the state row, the order issuing a key takes them: inserting that row reads the
+        # workspace's, so the other order deadlocks against a press holding the workspace.
+        await self.organizations.lock_workspace(workspace.id)
         state = await self._state_for_update(workspace.id)
         if state is None:
             state = await self._create_state(workspace.id)
@@ -482,12 +486,16 @@ class WorkspaceActivationService:
             # Its only action would be refused: `_issue_member_key` mints nothing for a revoked identity.
             and not await is_attribution_user_revoked(self.db, attribution)
         )
+        issued_key = None
+        if eligible:
+            workspace_state = await self.db.get(WorkspaceActivationState, workspace.id)
+            issued_key = await self._usable_issued_key(_own_key_id(state, workspace_state), user=user)
         return WorkspaceActivationPublic(
             status="failed" if latest is not None else "waiting",
             latest_attempt=_attempt_public(latest) if latest is not None else None,
             experience_eligible=eligible,
             dismissed=dismissed,
-            issued_key=await self._usable_issued_key(state, user=user) if eligible else None,
+            issued_key=issued_key,
         )
 
     async def _issue_member_key(
@@ -501,63 +509,29 @@ class WorkspaceActivationService:
         """Mint a member's own setup key, rotating the one the guide already issued them.
 
         Held to what the member key surface holds a key a member creates for
-        themselves to: the workspace's write lock and contributor check, the
+        themselves to: the contributor check under the workspace's write lock, the
         refusal of a revoked spend identity, and a key that inherits its owner's
         model and tool access rather than granting more (no allow-list of its own).
         It is marked ``self_service``, so demoting the member to viewer switches
-        it off with their other keys.
+        it off with their other keys. Its key is reused as a manager's is
+        (:meth:`_key_for`).
         """
-        await self.organizations.hold_workspace_write_access(
-            user=user, organization_id=workspace.organization_id, workspace_id=workspace.id, revoking=False
-        )
+        await self._hold_issuance(user=user, workspace=workspace, manages=False)
         repository = WorkspaceMemberActivationRepository(self.db)
         state = await repository.get_for_update(workspace.id, user.id)
         self._require_offerable(workspace=workspace, state=state)
         if await self._first_successful_request(workspace.id, user_id=str(user.id)) is not None:
             raise WorkspaceAlreadyActivatedError
-        # Locked as the user's deletion locks it, so a revocation either commits
-        # first and is refused here or waits for this key and then disables it.
-        await lock_live_users(self.db, [str(user.id)])
-        if await is_attribution_user_revoked(self.db, str(user.id)):
-            raise TenancyConflictError(_SPEND_IDENTITY_REVOKED)
+        owner_id = await self._live_spend_identity(user)
         if state is None:
             state = await self._create_member_state(repository, workspace_id=workspace.id, user_id=user.id)
             self._require_offerable(workspace=workspace, state=state)
 
         plaintext = self.key_format.mint()
-        owner = await get_or_create_attribution_user(
-            self.db,
-            user_id=str(user.id),
-            alias=user.full_name or user.email,
+        workspace_state = await self.db.get(WorkspaceActivationState, workspace.id)
+        record, inserted = await self._key_for(
+            _own_key_id(state, workspace_state), owner_id=owner_id, workspace_id=workspace.id, plaintext=plaintext
         )
-        record = await self._existing_key(state)
-        # Rotated only where the member could switch the key back on themselves:
-        # theirs, and not disabled for a reason an owner cannot clear (an
-        # operator's, or a revocation). Any other row is left as it is and a
-        # fresh one minted, so the guide is never the way round that refusal.
-        if record is not None and (record.user_id != owner.user_id or record.disabled_reason is not None):
-            record = None
-        inserted = record is None
-        if record is None:
-            record = APIKey(
-                id=str(uuid.uuid4()),
-                workspace_id=workspace.id,
-                key_hash=hash_key(plaintext),
-                key_prefix=self.key_format.fingerprint(plaintext),
-                key_suffix=key_suffix(plaintext),
-                key_name=ACTIVATION_KEY_NAME,
-                user_id=owner.user_id,
-                scopes=KeyScopeSet.checked(DEFAULT_KEY_SCOPES, is_service_key=False),
-                exclude_from_budget=False,
-                self_service=True,
-            )
-            self.db.add(record)
-        else:
-            record.key_hash = hash_key(plaintext)
-            record.key_prefix = self.key_format.fingerprint(plaintext)
-            record.key_suffix = key_suffix(plaintext)
-            record.is_active = True
-            record.expires_at = None
 
         now = datetime.now(UTC)
         if state.first_presented_at is None:
@@ -571,6 +545,8 @@ class WorkspaceActivationService:
 
     async def _dismiss_for_member(self, *, user: User, workspace: Workspace) -> None:
         """Retire the guide for this member alone."""
+        # Before their row, as issuing their key takes them: see :meth:`dismiss`.
+        await self.organizations.lock_workspace(workspace.id)
         repository = WorkspaceMemberActivationRepository(self.db)
         state = await repository.get_for_update(workspace.id, user.id)
         if state is None:
@@ -631,12 +607,10 @@ class WorkspaceActivationService:
             return False
         if workspace.activation_classification != _ELIGIBLE_CLASSIFICATION or dismissed:
             return False
-        return await authorization.has_workspace_management_access(
-            self.db,
-            user=user,
-            workspace=workspace,
-            organizations=self.organizations,
-        )
+        if not await self._may_issue(user=user, workspace=workspace, manages=True):
+            return False
+        # Its only action would be refused: no key is issued to a revoked spend identity.
+        return not await is_attribution_user_revoked(self.db, str(user.id))
 
     def _require_offerable(self, *, workspace: Workspace, state: _GuideState | None) -> None:
         """Refuse a write when the guide is not on offer for this workspace."""
@@ -683,24 +657,118 @@ class WorkspaceActivationService:
             return winner
         return state
 
-    async def _existing_key(self, state: _GuideState | None) -> APIKey | None:
-        """The key the guide issued for this workspace, if the row still exists.
+    async def _hold_issuance(self, *, user: User, workspace: Workspace, manages: bool) -> None:
+        """Refuse a key the caller may no longer be issued here, holding the locks that a change to that takes.
 
-        Null after someone deleted it from the Keys page, which is a legitimate
-        thing to do: ``api_key_id`` is ``SET NULL``, so the next presentation
-        mints a fresh row instead of resurrecting a deleted one.
+        The identity's lock, then the workspace's: the order an organization role
+        change or suspension takes them, and each of a deactivation and a workspace
+        demotion or removal takes one of them. A change that committed while this
+        waited decides it, and one that comes later waits for this key and then
+        switches it off. ``_may_issue`` reads the roles from their rows, because an
+        instance this session loaded before the locks may predate that change.
         """
-        if state is None or state.api_key_id is None:
-            return None
-        return await self.db.get(APIKey, state.api_key_id)
+        identity = await self.organizations.users.get_locked(user.id)
+        if identity is None or not identity.is_active:
+            raise NotAuthorizedError("This account has been deactivated")
+        await self.organizations.lock_workspace(workspace.id)
+        if not await self._may_issue(user=user, workspace=workspace, manages=manages):
+            raise NotAuthorizedError(_NOT_ISSUABLE_DETAIL)
 
-    async def _usable_issued_key(self, state: _GuideState | None, *, user: User) -> ActivationIssuedKeyPublic | None:
-        """The issued key, offered back only to the caller holding its plaintext while it still authenticates.
+    async def _may_issue(self, *, user: User, workspace: Workspace, manages: bool) -> bool:
+        """Whether the caller may take the guide's key here: a viewer of neither the workspace nor its organization.
 
-        Rotation moves the row to whoever asked last, so another manager is
-        offered a key of their own instead of one they never saw.
+        Minting a key is a key write, so the rule is the member key route's
+        (``require_workspace_contributor_access``, where the more restrictive role
+        wins): an organization viewer who is an owner or admin of the workspace
+        manages it, and may still not hold a key. With ``manages``, the workspace's
+        own key, the caller must also manage the workspace.
         """
-        record = await self._existing_key(state)
+        organization_role = await self.organizations.members.active_role(workspace.organization_id, user.id)
+        if organization_role in MANAGEMENT_ROLES:
+            return True
+        if organization_role != "member":
+            return False
+        workspace_role = await self.organizations.workspaces.active_role(workspace.id, user.id)
+        return workspace_role in (MANAGEMENT_ROLES if manages else _KEY_WRITING_WORKSPACE_ROLES)
+
+    async def _live_spend_identity(self, user: User) -> str:
+        """The caller's request-plane owner id, locked live until the commit, or refuse a revoked one.
+
+        ``DELETE /api/v1/users`` revokes a spend identity by soft-deleting its row, and
+        ``get_or_create_attribution_user`` would revive it, so the row is minted only
+        where there is none and never revived. Locked as that route locks it, so a
+        revocation committing meanwhile is either seen here or waits for this key and
+        then switches it off with the rest.
+        """
+        owner_id = str(user.id)
+        await provision_attribution_users(self.db, [owner_id])
+        if owner_id not in await lock_live_users(self.db, [owner_id]):
+            raise WorkspaceActivationSpendIdentityRevokedError
+        return owner_id
+
+    async def _key_for(
+        self, key_id: str | None, *, owner_id: str, workspace_id: uuid.UUID, plaintext: str
+    ) -> tuple[APIKey, bool]:
+        """The key ``plaintext`` goes on, and whether it is a new row: the caller's own working key, or a new one.
+
+        The key the guide issued the caller (`_own_key_id`) is read again under its
+        lock, as an edit on the Keys page reads it, so an operator switching it off
+        meanwhile is either seen here or waits and switches off this key. It is
+        rotated in place only while it is the caller's own working key. Another
+        person's carries what was set on it for them (federation rules, grants, a
+        budget exemption); one switched off or expired was retired by its owner, an
+        operator or a revocation; a service key is the organization's. Each is left
+        as it stands, except that one an earlier guide switched back on despite its
+        ``disabled_reason`` is switched off again.
+        """
+        # Null after someone deleted it from the Keys page, which is a legitimate thing to do:
+        # ``api_key_id`` is ``SET NULL``, so the next press mints a fresh row.
+        record = await self.db.get(APIKey, key_id) if key_id is not None else None
+        if record is not None:
+            await self.db.refresh(record, with_for_update=True)
+            if record.disabled_reason is not None and record.is_active:
+                record.is_active = False
+            if (
+                record.user_id != owner_id
+                or record.is_service_key
+                or key_refusal(record, datetime.now(UTC)) is not None
+            ):
+                record = None
+        if record is not None:
+            record.key_hash = hash_key(plaintext)
+            record.key_prefix = self.key_format.fingerprint(plaintext)
+            record.key_suffix = key_suffix(plaintext)
+            # Issued before the guide recorded it, or not: the caller made it.
+            record.self_service = True
+            return record, False
+        record = APIKey(
+            id=str(uuid.uuid4()),
+            workspace_id=workspace_id,
+            key_hash=hash_key(plaintext),
+            key_prefix=self.key_format.fingerprint(plaintext),
+            key_suffix=key_suffix(plaintext),
+            key_name=ACTIVATION_KEY_NAME,
+            user_id=owner_id,
+            # The guide's one job is a first model call.
+            scopes=KeyScopeSet.checked(DEFAULT_KEY_SCOPES, is_service_key=False),
+            exclude_from_budget=False,
+            # Made by the caller for themselves, which is what a demotion to viewer and a
+            # deactivation switch off.
+            self_service=True,
+        )
+        self.db.add(record)
+        # Written before the state row names it: nothing tells the flush that
+        # ``api_key_id`` refers to this row, so it could otherwise update that row first.
+        await self.db.flush()
+        return record, True
+
+    async def _usable_issued_key(self, key_id: str | None, *, user: User) -> ActivationIssuedKeyPublic | None:
+        """The key the guide issued the caller (`_own_key_id`), offered back while it still authenticates.
+
+        Only to its holder, who saw its plaintext: a key the workspace's row names
+        from before each person's row did may be another manager's.
+        """
+        record = await self.db.get(APIKey, key_id) if key_id is not None else None
         if record is None or record.user_id != str(user.id):
             return None
         if key_refusal(record, datetime.now(UTC)) is not None:
@@ -768,6 +836,20 @@ class WorkspaceActivationService:
             .limit(1)
         )
         return (await self.db.execute(statement)).scalars().first()
+
+
+def _own_key_id(
+    own: WorkspaceMemberActivationState | None, workspace_state: WorkspaceActivationState | None
+) -> str | None:
+    """The id of the key the guide issued the caller in a workspace, as far as its rows say.
+
+    Their own row names it. Before it did, a manager's key was named only on the
+    workspace's row, which names the last key issued there: the caller's only if
+    they took it last, which `_key_for` and `_usable_issued_key` check.
+    """
+    if own is not None and own.api_key_id is not None:
+        return own.api_key_id
+    return workspace_state.api_key_id if workspace_state is not None else None
 
 
 def _billed_to(user_id: str | None) -> tuple[ColumnElement[bool], ...]:
