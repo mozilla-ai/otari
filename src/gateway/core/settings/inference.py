@@ -154,7 +154,7 @@ class InferenceSettings(BaseModel):
     )
 
     tinfoil_connect_timeout_seconds: Annotated[float, Shown(SettingsGroup.MODELS)] = Field(
-        default=10.0,
+        default=30.0,
         gt=0,
         le=120,
         description="How long the Tinfoil relay waits to connect to an enclave, in seconds.",
