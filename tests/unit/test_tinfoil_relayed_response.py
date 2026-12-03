@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
@@ -121,7 +122,7 @@ async def test_a_completed_response_settles_once() -> None:
 
 @pytest.mark.asyncio
 async def test_a_usage_report_just_behind_the_last_chunk_is_still_read() -> None:
-    from gateway.api.routes.tinfoil import _await_usage
+    from gateway.api.routes.tinfoil import _UpstreamPump
     from gateway.services.providers import RelayedResponse
 
     response: RelayedResponse
@@ -133,9 +134,10 @@ async def test_a_usage_report_just_behind_the_last_chunk_is_still_read() -> None
         response.complete = True
 
     response = RelayedResponse(status_code=200, headers=[], body=body(), enclave=EVIDENCE)
-    await response.body.__anext__()  # The client read the first chunk, then left.
+    pump = _UpstreamPump(response, "tinfoil:gpt-oss-120b")
+    await pump.chunks().__anext__()  # The client read the first chunk, then left.
 
-    await _await_usage(response, time.monotonic() + 30, 2.0)
+    await pump.drain(2.0)
 
     assert response.complete
     assert response.usage is not None
@@ -143,8 +145,43 @@ async def test_a_usage_report_just_behind_the_last_chunk_is_still_read() -> None
 
 
 @pytest.mark.asyncio
-async def test_the_wait_for_usage_ends_at_the_deadline() -> None:
-    from gateway.api.routes.tinfoil import _await_usage
+async def test_a_client_that_leaves_while_the_trailer_is_on_its_way_is_billed_on_it() -> None:
+    from gateway.api.routes.tinfoil import _UpstreamPump
+    from gateway.services.providers import RelayedResponse
+
+    response: RelayedResponse
+
+    async def body() -> AsyncGenerator[bytes, None]:
+        yield b"data: [DONE]"
+        # Waiting on the enclave for the trailer, which is when a client that has [DONE] hangs up.
+        await asyncio.sleep(0.3)
+        response.trailers = {"x-tinfoil-usage-metrics": "prompt=10,completion=5"}
+        response.complete = True
+
+    response = RelayedResponse(status_code=200, headers=[], body=body(), enclave=EVIDENCE)
+    pump = _UpstreamPump(response, "tinfoil:gpt-oss-120b")
+
+    async def client() -> None:
+        async for _chunk in pump.chunks():
+            pass
+
+    forwarding = asyncio.ensure_future(client())
+    await asyncio.sleep(0.05)
+    # Starlette cancels the response when its client disconnects.
+    forwarding.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await forwarding
+
+    await pump.drain(2.0)
+
+    assert response.complete
+    assert response.usage is not None
+    assert response.usage.total_tokens == 15
+
+
+@pytest.mark.asyncio
+async def test_the_wait_for_usage_ends_at_its_timeout() -> None:
+    from gateway.api.routes.tinfoil import _UpstreamPump
     from gateway.services.providers import RelayedResponse
 
     async def body() -> AsyncGenerator[bytes, None]:
@@ -153,9 +190,11 @@ async def test_the_wait_for_usage_ends_at_the_deadline() -> None:
             yield b"sealed"
 
     response = RelayedResponse(status_code=200, headers=[], body=body(), enclave=EVIDENCE)
+    pump = _UpstreamPump(response, "tinfoil:gpt-oss-120b")
     started = time.monotonic()
 
-    await _await_usage(response, time.monotonic() + 0.1, 2.0)
+    await pump.drain(0.1)
+    await pump.stop()
 
     assert time.monotonic() - started < 1
     assert not response.complete
@@ -163,7 +202,7 @@ async def test_the_wait_for_usage_ends_at_the_deadline() -> None:
 
 @pytest.mark.asyncio
 async def test_finishing_a_left_answer_settles_on_usage_that_arrives_late() -> None:
-    from gateway.api.routes.tinfoil import _finish
+    from gateway.api.routes.tinfoil import _finish, _UpstreamPump
     from gateway.services.providers import RelayedResponse
 
     response: RelayedResponse
@@ -175,13 +214,16 @@ async def test_finishing_a_left_answer_settles_on_usage_that_arrives_late() -> N
         response.complete = True
 
     response = RelayedResponse(status_code=200, headers=[], body=body(), enclave=EVIDENCE)
-    await response.body.__anext__()
+    pump = _UpstreamPump(response, "tinfoil:gpt-oss-120b")
+    await pump.chunks().__anext__()
     settled_on: list[Any] = []
 
     async def settle() -> None:
         settled_on.append(response.usage)
 
-    await _finish(response, deadline=time.monotonic() + 30, grace=2.0, settle=settle, label="tinfoil:gpt-oss-120b")
+    await _finish(
+        response, pump, deadline=time.monotonic() + 30, grace=2.0, settle=settle, label="tinfoil:gpt-oss-120b"
+    )
 
     assert settled_on[0] is not None
     assert settled_on[0].total_tokens == 15
@@ -189,7 +231,7 @@ async def test_finishing_a_left_answer_settles_on_usage_that_arrives_late() -> N
 
 @pytest.mark.asyncio
 async def test_the_wait_for_usage_reads_no_more_than_its_bound() -> None:
-    from gateway.api.routes.tinfoil import _await_usage
+    from gateway.api.routes.tinfoil import _UpstreamPump
     from gateway.services.providers import RelayedResponse
 
     async def body() -> AsyncGenerator[bytes, None]:
@@ -198,9 +240,11 @@ async def test_the_wait_for_usage_reads_no_more_than_its_bound() -> None:
             await asyncio.sleep(0.001)
 
     response = RelayedResponse(status_code=200, headers=[], body=body(), enclave=EVIDENCE)
+    pump = _UpstreamPump(response, "tinfoil:gpt-oss-120b")
     started = time.monotonic()
 
-    await _await_usage(response, time.monotonic() + 30, 2.0)
+    await pump.drain(2.0)
+    await pump.stop()
 
     assert time.monotonic() - started < 1.5
     assert not response.complete
