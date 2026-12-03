@@ -471,7 +471,8 @@ def test_the_service_answers_which_providers_hold_a_copy_of_an_attachment() -> N
     service = _service(_MemoryStore(), _StubFiles())
 
     assert service.provider_holds_copies(LLMProvider.ANTHROPIC)
-    assert not service.provider_holds_copies(LLMProvider.OPENAI)
+    assert service.provider_holds_copies(LLMProvider.OPENAI)
+    assert not service.provider_holds_copies(LLMProvider.GEMINI)
 
 
 def test_the_service_answers_which_providers_take_an_attachment_upload() -> None:
