@@ -1,4 +1,5 @@
 import type { SessionModel } from "@/client"
+import { Tooltip } from "@/design-system/overlays/Tooltip"
 import { MakerMark } from "@/shared/components/marks/BrandMark"
 import { hasMakerMark } from "@/shared/helpers/brandMarkKeys"
 
@@ -59,40 +60,62 @@ function MakerTile({ label, maker }: { label: string; maker: string }) {
   )
 }
 
+/** Every model a session used, one line each with its maker's mark. */
+function ModelList({ models }: { models: readonly SessionModel[] }) {
+  return (
+    <ul className="flex flex-col gap-1.5 py-0.5 [--row-ground:transparent]">
+      {models.map((model) => (
+        <li key={model.model} className="flex items-center gap-2">
+          <MakerTile
+            label={model.maker ?? model.name}
+            maker={model.maker ?? ""}
+          />
+          <span>{model.name}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 /**
  * The models a session used: each maker's mark, the main model first and on
- * top, then the main model's name and a count of the others. The marks are
- * decorative; the cell reads out every model by name, and hovering it lists
- * them.
+ * top, then the main model's name and a count of the others. Hovering or
+ * focusing the cell lists every model; the cell also reads them all out.
  */
 export function SessionModels({ models }: { models: readonly SessionModel[] }) {
   const [main] = models
   if (!main) return <span className="text-subtle">—</span>
   const makers = sessionMakers(models)
   return (
-    <span
-      className="flex max-w-64 min-w-0 items-center gap-2"
-      title={models.map((model) => model.name).join("\n")}
-    >
-      {/* Reversed in the DOM and laid out right to left, so the first maker
-          sits leftmost and, painted last, on top. */}
-      <span aria-hidden className="flex shrink-0 flex-row-reverse">
-        {[...makers].reverse().map((maker) => (
-          <MakerTile key={maker.key} label={maker.label} maker={maker.maker} />
-        ))}
-      </span>
-      <span aria-hidden className="truncate text-body">
-        {main.name}
-      </span>
-      {models.length > 1 ? (
+    <Tooltip content={<ModelList models={models} />} delay={0}>
+      <span className="group/models flex max-w-64 min-w-0 items-center gap-2">
+        {/* Reversed in the DOM and laid out right to left, so the first maker
+            sits leftmost and, painted last, on top. */}
+        <span aria-hidden className="flex shrink-0 flex-row-reverse">
+          {[...makers].reverse().map((maker) => (
+            <MakerTile
+              key={maker.key}
+              label={maker.label}
+              maker={maker.maker}
+            />
+          ))}
+        </span>
         <span
           aria-hidden
-          className="shrink-0 text-mono-caption whitespace-nowrap text-subtle"
+          className="truncate text-body decoration-foreground/60 decoration-dotted underline-offset-4 group-hover/models:underline"
         >
-          +{models.length - 1}
+          {main.name}
         </span>
-      ) : null}
-      <span className="sr-only">{modelsReadout(models)}</span>
-    </span>
+        {models.length > 1 ? (
+          <span
+            aria-hidden
+            className="shrink-0 text-mono-caption whitespace-nowrap text-subtle group-hover/models:text-foreground"
+          >
+            +{models.length - 1}
+          </span>
+        ) : null}
+        <span className="sr-only">{modelsReadout(models)}</span>
+      </span>
+    </Tooltip>
   )
 }

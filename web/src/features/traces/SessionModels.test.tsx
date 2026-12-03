@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react"
+import { render, screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { describe, expect, it } from "vitest"
 
 import type { SessionModel } from "@/client"
@@ -99,17 +100,28 @@ describe("SessionModels", () => {
     expect(screen.queryByText(/^\+/)).toBeNull()
   })
 
-  it("counts every other model, makers shared or not, and lists them all on hover", () => {
+  it("counts every other model, makers shared or not, and lists them all on focus", async () => {
     render(<SessionModels models={[FLASH, GEMINI, KIMI, OPUS, SONNET]} />)
 
     expect(screen.getByText("+4")).toBeInTheDocument()
-    const readout = screen.getByText(
-      "DeepSeek V4.1 Flash 1017, and 4 other models: Gemini 3.5 Flash, Kimi K2.6, Claude Opus 5, claude-sonnet-5",
+    expect(
+      screen.getByText(
+        "DeepSeek V4.1 Flash 1017, and 4 other models: Gemini 3.5 Flash, Kimi K2.6, Claude Opus 5, claude-sonnet-5",
+      ),
+    ).toBeInTheDocument()
+
+    // Hover never fires under jsdom; keyboard focus opens the same tooltip.
+    await userEvent.tab()
+    const list = within(await screen.findByRole("tooltip")).getAllByRole(
+      "listitem",
     )
-    expect(readout.parentElement).toHaveAttribute(
-      "title",
-      "DeepSeek V4.1 Flash 1017\nGemini 3.5 Flash\nKimi K2.6\nClaude Opus 5\nclaude-sonnet-5",
-    )
+    expect(list.map((item) => item.textContent)).toEqual([
+      "DeepSeek V4.1 Flash 1017",
+      "Gemini 3.5 Flash",
+      "Kimi K2.6",
+      "Claude Opus 5",
+      "claude-sonnet-5",
+    ])
   })
 
   it("shows a model the catalog does not list by the name it was given", () => {
