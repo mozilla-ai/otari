@@ -14,6 +14,7 @@ one email used to leave the invitation reachable by nothing.
 import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,6 +34,7 @@ from gateway.models.tenancy import (
     User,
     WorkspaceAssignmentRequest,
 )
+from gateway.models.users import User as GatewayUser
 from gateway.repositories.tenancy import (
     InvitationRepository,
     OrganizationMemberRepository,
@@ -207,6 +209,40 @@ async def test_accepting_from_the_inbox_needs_no_token_and_applies_the_parked_as
     invitation = await InvitationRepository(async_db).get(issued.invitation_id)
     assert invitation is not None
     assert invitation.status == "accepted"
+
+
+@pytest.mark.parametrize("via", ["token", "inbox"])
+async def test_accepting_an_invitation_preserves_spend_identity_revocation(async_db: AsyncSession, via: str) -> None:
+    invitee, _ = await _identity_with_a_home(async_db, email="invitee@example.com")
+    inviting = await _organization(async_db, slug="inviting")
+    admin = await _owner(async_db, inviting, full_name="Admin")
+    revoked_at = datetime.now(UTC)
+    owner_id = str(invitee.id)
+    async_db.add(GatewayUser(user_id=owner_id, deleted_at=revoked_at, spend=Decimal("12.5")))
+    service = OrganizationService(async_db, **membership_writes(async_db))
+    issued = await _invite(service, admin, email="invitee@example.com")
+
+    if via == "token":
+        assert issued.accept_link is not None
+        accepted = await service.accept_invitation(
+            issued.accept_link.split("token=")[1], claims=NO_TERMS, blocked_addresses=NO_BLOCKED_ADDRESSES
+        )
+        assert accepted.result.organization_name == "Inviting"
+    else:
+        result = await service.accept_pending_membership_for_user(
+            user=invitee,
+            organization_member_id=issued.organization_member_id,
+            blocked_addresses=NO_BLOCKED_ADDRESSES,
+        )
+        assert result.organization_name == "Inviting"
+
+    membership = await OrganizationMemberRepository(async_db).get(issued.organization_member_id)
+    assert membership is not None and membership.status == "active"
+    async_db.expire_all()
+    owner = await async_db.get(GatewayUser, owner_id)
+    assert owner is not None
+    assert owner.deleted_at == revoked_at
+    assert owner.spend == Decimal("12.5")
 
 
 async def test_declining_cancels_the_invitation_and_kills_the_emailed_link(

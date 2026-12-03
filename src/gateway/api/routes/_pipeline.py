@@ -96,7 +96,7 @@ from gateway.api.routes._attempts import (
 )
 from gateway.api.routes._guardrail_answers import finish_result, guarded_stream
 from gateway.api.routes._guardrail_targets import RequestTarget
-from gateway.api.routes._guardrails import RequestGuardrails
+from gateway.api.routes._guardrails import RequestGuardrails, deployment_guardrails_url
 from gateway.api.routes._helpers import (
     GUARDRAILS_RESULT_HEADER,
     country_gate_for,
@@ -256,6 +256,12 @@ from gateway.services.code_execution import (
     names_provider_container,
 )
 from gateway.services.files import SandboxFileBridge
+from gateway.services.guardrail_catalog import (
+    held_arguments,
+    reaches_service,
+    refused_arguments,
+    tenant_arguments,
+)
 from gateway.services.guardrails import InProcessGuardrail
 from gateway.services.inference import (
     BlockedCaller,
@@ -336,6 +342,7 @@ from gateway.services.provider_kwargs import (
     provider_key,
     require_declared_credential,
     resolve_provider_selector,
+    tinfoil_relay_only_detail,
     with_failover_retries,
     with_request_fields,
 )
@@ -343,6 +350,7 @@ from gateway.services.providers import (
     CountryGate,
     CountryNotServedError,
     HostedRegionIndex,
+    TinfoilOutsideRelayError,
     UnknownHostedUpstreamError,
     dispatch_on_hosted_credential,
     ensure_hosted_country,
@@ -952,17 +960,25 @@ def _served_by_headers(
 
 
 def _mark_dispatched(ctx: RequestContext, instance: str, model: str, *, deployment_paid: bool) -> None:
-    """Note the candidate the request is going to, and when it first went to a provider."""
+    """Note the candidate the request is going to."""
     ctx.serving = (instance, model, deployment_paid)
-    if ctx.dispatched_at is None:
-        ctx.dispatched_at = time.monotonic()
+
+
+def _on_dispatch(ctx: RequestContext) -> Callable[[], None]:
+    """A hook the dispatch helpers call right before a provider call, noting when the first one went out."""
+
+    def note() -> None:
+        if ctx.dispatched_at is None:
+            ctx.dispatched_at = time.monotonic()
+
+    return note
 
 
 def _server_timing(ctx: RequestContext, now: float) -> dict[str, str]:
     """``Server-Timing`` splitting the response's duration into the gateway's time and the provider's.
 
-    ``otari`` runs from the handler preamble to the first provider attempt: the
-    budget hold, routing, rate limits and preparing the call. ``upstream`` runs
+    ``otari`` runs from the handler preamble to the first provider call: the
+    budget hold, routing, rate limits, opening tool backends and preparing the call. ``upstream`` runs
     from there to the provider's answer, or for a stream to its first chunk
     within the first-chunk hold, fallbacks and in-loop gateway tools included. A
     tool-loop stream is not held, so for one it ends when the stream opens. ``total``
@@ -1786,6 +1802,25 @@ async def _serve_from_hosted_credential(
 
     try:
         served = dispatch_on_hosted_credential(credential, model=resolved.model, alias=resolved.alias)
+    except TinfoilOutsideRelayError as exc:
+        detail = tinfoil_relay_only_detail(ctx.requested_model or f"{resolved.instance}:{resolved.model}")
+        await release_reservation(ctx)
+        await log_gateway_rejection(
+            db=ctx.db,
+            log_writer=ctx.log_writer,
+            api_key_id=ctx.api_key_id,
+            user_id=ctx.user_id,
+            model=resolved.model,
+            requested_model=ctx.requested_model,
+            provider=resolved.instance,
+            endpoint=adapter.endpoint,
+            detail=detail,
+            status_code=status.HTTP_400_BAD_REQUEST,
+            started_at=ctx.started_at,
+            request_id=ctx.request_id,
+            tags=ctx.tags,
+        )
+        raise adapter.error(400, detail, ErrorKind.INVALID_REQUEST) from exc
     except UnknownHostedUpstreamError as exc:
         # The adapter named an upstream any-llm does not implement, so nothing
         # can be dispatched. That is a defect in this build rather than caller
@@ -3735,6 +3770,8 @@ def merge_guardrail_layers(
     ctx: RequestContext,
     requested: list[GuardrailConfig] | None,
     organization: Sequence[ResolvedOrganizationGuardrail],
+    *,
+    policy: Sequence[GuardrailConfig] | None = None,
 ) -> EffectiveGuardrails:
     """The effective guardrails for this request, and the credentials they need.
 
@@ -3763,7 +3800,8 @@ def merge_guardrail_layers(
     as "no guardrails ran", and it is what keeps a deployment that configures
     nothing behaving exactly as it did.
     """
-    policy = ctx.plan.guardrails if ctx.plan is not None else []
+    if policy is None:
+        policy = ctx.plan.guardrails if ctx.plan is not None else []
     if not organization and not policy:
         return EffectiveGuardrails(requested, _caller_credentials(requested, frozenset()), frozenset(), {})
 
@@ -3823,6 +3861,72 @@ def _in_process_guardrails(ctx: RequestContext, effective: EffectiveGuardrails) 
         profile: guardrail_handle(organization_id, definition_id)
         for profile, definition_id in effective.in_process.items()
     }
+
+
+# Profiles and arguments already reported as dropped, so a mandate stored before the rule is
+# logged once per worker rather than on every request it runs on. Bounded, since tenants name them.
+_DROPPED_ARGUMENTS_REPORTED: set[tuple[str, tuple[str, ...]]] = set()
+_DROPPED_ARGUMENTS_REPORT_LIMIT = 1024
+
+
+async def _held_to_the_catalog(service: str, guardrail: GuardrailConfig) -> GuardrailConfig:
+    """A stored entry with what it sends the operator's service held to `held_arguments`."""
+    if not reaches_service(guardrail.url, service) or not guardrail.validate_kwargs:
+        return guardrail
+    kept = held_arguments(guardrail.validate_kwargs, await tenant_arguments(service, guardrail.profile))
+    if kept == guardrail.validate_kwargs:
+        return guardrail
+    dropped = (guardrail.profile, tuple(sorted(set(guardrail.validate_kwargs) - set(kept))))
+    if (
+        dropped not in _DROPPED_ARGUMENTS_REPORTED
+        and len(_DROPPED_ARGUMENTS_REPORTED) < _DROPPED_ARGUMENTS_REPORT_LIMIT
+    ):
+        _DROPPED_ARGUMENTS_REPORTED.add(dropped)
+        logger.warning("Guardrail %s keeps arguments its service's catalog does not admit; dropped %s", *dropped)
+    return guardrail.model_copy(update={"validate_kwargs": kept})
+
+
+async def _hold_tenant_arguments_to_the_catalog(
+    adapter: FormatAdapter[Any, Any],
+    ctx: RequestContext,
+    requested: list[GuardrailConfig] | None,
+    organization: list[ResolvedOrganizationGuardrail],
+) -> tuple[list[GuardrailConfig] | None, list[ResolvedOrganizationGuardrail], list[GuardrailConfig]]:
+    """Every layer's guardrails, with what they send the operator's service held to its catalog.
+
+    An entry with no ``url`` of its own, or one naming that service (`reaches_service`), goes to the
+    deployment's guardrails service, which answers with the operator's provider keys and may let an
+    argument choose where they go (an ``api_base``), so it is sent only what `tenant_arguments`
+    admits for the profile. A caller's
+    entry asking for more is refused; the caller's entry for a profile another layer mandates is
+    replaced whole, so it is not checked. An organization's mandate and a routing policy's entry
+    are stored configuration, which an organization writes too, so they keep what
+    `held_arguments` holds and the check still runs. Returned in the three layers'
+    order: the caller's, the organization's, the routing policy's.
+    """
+    policy = list(ctx.plan.guardrails) if ctx.plan is not None else []
+    service = deployment_guardrails_url(ctx.config)
+    if service is None:
+        return requested, organization, policy
+    mandated = {guardrail.profile for guardrail in policy} | {entry.config.profile for entry in organization}
+    for guardrail in requested or []:
+        if reaches_service(guardrail.url, service) and guardrail.validate_kwargs and guardrail.profile not in mandated:
+            refused = refused_arguments(guardrail.validate_kwargs, await tenant_arguments(service, guardrail.profile))
+            if refused:
+                raise adapter.error(
+                    400,
+                    f"Guardrail '{guardrail.profile}' goes to this deployment's guardrails service, which takes "
+                    "only the validate_kwargs its catalog declares for the profile, and never model_id or "
+                    f"system_prompt: {', '.join(refused)} cannot be sent. Name a url of your own to send "
+                    "anything else.",
+                    ErrorKind.INVALID_REQUEST,
+                )
+    held: list[ResolvedOrganizationGuardrail] = []
+    for entry in organization:
+        if entry.definition_id is None:
+            entry = replace(entry, config=await _held_to_the_catalog(service, entry.config))
+        held.append(entry)
+    return requested, held, [await _held_to_the_catalog(service, guardrail) for guardrail in policy]
 
 
 async def _resolve_organization_guardrails(
@@ -4413,7 +4517,10 @@ async def _admit_guardrails(
     answer goes on checking the results of the tools the gateway runs.
     """
     # Merged here rather than in each route, so no completion endpoint can skip a mandate.
-    effective = merge_guardrail_layers(ctx, declared.guardrails, await _resolve_organization_guardrails(adapter, ctx))
+    requested, organization, policy = await _hold_tenant_arguments_to_the_catalog(
+        adapter, ctx, declared.guardrails, await _resolve_organization_guardrails(adapter, ctx)
+    )
+    effective = merge_guardrail_layers(ctx, requested, organization, policy=policy)
     guardrails = RequestGuardrails(
         effective.configs,
         response=response,
@@ -4766,6 +4873,13 @@ def _ttft_ms(started_at: float | None, first_chunk_at: float | None) -> int | No
     return round((first_chunk_at - started_at) * 1000)
 
 
+def _dispatch_ms(ctx: RequestContext) -> int | None:
+    """Milliseconds from request start to its first provider attempt, or None before one."""
+    if ctx.dispatched_at is None:
+        return None
+    return round((ctx.dispatched_at - ctx.started_at) * 1000)
+
+
 # Per-process memory of when each unpriced model was last warned about, so a busy
 # unpriced model logs once per interval rather than once per request. Bounded:
 # a full map drops expired entries, then the oldest if none had expired.
@@ -4858,6 +4972,7 @@ async def record_usage(
     cost_override: Decimal | float | None = None,
     latency_ms: int | None = None,
     ttft_ms: int | None = None,
+    dispatch_ms: int | None = None,
     counts_toward_budget: bool = True,
     attribution: RoutingAttribution | None = None,
     tool_tally: ToolUsageTally | None = None,
@@ -4919,6 +5034,8 @@ async def record_usage(
             when the caller has no meaningful duration to record
         ttft_ms: Milliseconds from request start to the first streamed chunk, or
             None for a non-streaming request or a stream that never yielded one
+        dispatch_ms: Milliseconds from request start to its first provider
+            attempt, or None when no provider was called
         attribution: Which routing policy produced this row and where in its plan,
             or None for a request that named a plain model
         workspace_id: The workspace already resolved for this request (from
@@ -4973,6 +5090,7 @@ async def record_usage(
         status_code=status_code,
         latency_ms=latency_ms,
         ttft_ms=ttft_ms,
+        dispatch_ms=dispatch_ms,
         counts_toward_budget=counts_toward_budget,
         policy_name=attribution.policy_name if attribution else None,
         selection_reason=attribution.selection_reason if attribution else None,
@@ -5422,6 +5540,7 @@ async def log_gateway_rejection(
     tags: dict[str, str] | None = None,
     safety_identifier: str | None = None,
     requested_model: str | None = None,
+    source_label: str | None = None,
 ) -> None:
     """Record a request the gateway itself refused before any provider was called.
 
@@ -5496,6 +5615,7 @@ async def log_gateway_rejection(
             safety_identifier=safety_identifier,
             upstream_attempt=False,
             requested_model=requested_model,
+            source_label=source_label,
         )
     except Exception:
         # Deliberately broad, and deliberately not re-raised: see the docstring.
@@ -5545,6 +5665,7 @@ async def _log_failure_and_refund(
         error=error,
         status_code=status_code,
         latency_ms=_elapsed_ms(ctx.started_at),
+        dispatch_ms=_dispatch_ms(ctx),
         counts_toward_budget=_handle_counts_toward_budget(ctx.reservation),
         attribution=attribution,
         tool_tally=tool_tally,
@@ -5770,18 +5891,24 @@ async def dispatch_non_stream(
     tool_ctx: ToolContext,
     call_kwargs: dict[str, Any],
     on_first_response: Callable[[], None] | None = None,
+    on_dispatch: Callable[[], None] | None = None,
 ) -> ResultT:
     """Non-streaming dispatch: plain provider call, or the tool loop over every
     backend the request declared (MCP pool / sandbox / web retrieval), opened for
-    the duration of the loop.
+    the duration of the loop. ``on_dispatch`` runs once the backends are open,
+    right before the first provider call.
     """
     call_kwargs = _with_provider_timeout(call_kwargs, tool_ctx.config)
     if not tool_ctx.use_tool_loop:
+        if on_dispatch is not None:
+            on_dispatch()
         return await adapter.call_provider(call_kwargs)
 
     async with AsyncExitStack() as stack:
         opened = await _open_tool_backends(adapter, tool_ctx, stack)
         kwargs = adapter.inject_hints(call_kwargs, opened.pool.purpose_hints(), header=tool_ctx.tools_header)
+        if on_dispatch is not None:
+            on_dispatch()
         return await adapter.run_tool_loop(
             kwargs,
             opened.pool,
@@ -5849,10 +5976,13 @@ async def _opening_backend_stream(
     kwargs: dict[str, Any],
     tool_ctx: ToolContext,
     on_first_response: Callable[[], None] | None = None,
+    on_dispatch: Callable[[], None] | None = None,
 ) -> AsyncIterator[ChunkT]:
     """The tool loop's stream, opening its backends on the first read."""
     stack = AsyncExitStack()
     opened = await _enter_tool_backends(adapter, tool_ctx, stack)
+    if on_dispatch is not None:
+        on_dispatch()
     async with contextlib.aclosing(
         _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response)
     ) as stream:
@@ -5897,6 +6027,7 @@ async def open_stream(
     tool_ctx: ToolContext,
     call_kwargs: dict[str, Any],
     on_first_response: Callable[[], None] | None = None,
+    on_dispatch: Callable[[], None] | None = None,
 ) -> AsyncIterator[ChunkT]:
     """Open the upstream stream for a single-attempt streaming request.
 
@@ -5913,9 +6044,10 @@ async def open_stream(
     slower than that still opens, and its failure arrives as an error event.
 
     When a guardrail reads the answer, the stream is held for it on its way
-    out (:func:`guarded_stream`).
+    out (:func:`guarded_stream`). ``on_dispatch`` runs once any backends are
+    open, right before the first provider call.
     """
-    stream = await _open_unguarded_stream(adapter, tool_ctx, call_kwargs, on_first_response)
+    stream = await _open_unguarded_stream(adapter, tool_ctx, call_kwargs, on_first_response, on_dispatch)
     guardrails = tool_ctx.guardrails
     if guardrails is None or not guardrails.reads_answer:
         return stream
@@ -5927,18 +6059,25 @@ async def _open_unguarded_stream(
     tool_ctx: ToolContext,
     call_kwargs: dict[str, Any],
     on_first_response: Callable[[], None] | None,
+    on_dispatch: Callable[[], None] | None = None,
 ) -> AsyncIterator[ChunkT]:
     kwargs = adapter.prepare_stream_kwargs(call_kwargs)
 
     if not tool_ctx.use_tool_loop:
+        if on_dispatch is not None:
+            on_dispatch()
         return await hold_for_first_chunk(await adapter.open_provider_stream(kwargs), tool_ctx.config)
 
     if tool_ctx.config.streaming_first_chunk_hold_ms > 0:
         return await hold_for_first_chunk(
-            _opening_backend_stream(adapter, kwargs, tool_ctx, on_first_response), tool_ctx.config
+            _opening_backend_stream(adapter, kwargs, tool_ctx, on_first_response, on_dispatch), tool_ctx.config
         )
     stack = AsyncExitStack()
     opened = await _enter_tool_backends(adapter, tool_ctx, stack)
+    # The response's timing headers are built before this generator is first read,
+    # so the dispatch is noted now that the backends are open rather than on that read.
+    if on_dispatch is not None:
+        on_dispatch()
     return _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response)
 
 
@@ -6016,6 +6155,7 @@ def build_streaming_response(
     rate_limit_info: RateLimitInfo | None,
     reservation: ReservationHandle | None,
     started_at: float | None = None,
+    dispatch_ms: Callable[[], int | None] = lambda: None,
     request_id: str | None = None,
     display_model: str | None = None,
     attribution: RoutingAttribution | None = None,
@@ -6133,6 +6273,7 @@ def build_streaming_response(
             usage_override=usage_data,
             latency_ms=_elapsed_ms(started_at),
             ttft_ms=_ttft_ms(started_at, first_chunk_at),
+            dispatch_ms=dispatch_ms(),
             counts_toward_budget=_handle_counts_toward_budget(reservation),
             attribution=attribution,
             tool_tally=tool_tally,
@@ -6183,6 +6324,7 @@ def build_streaming_response(
                 user_id=user_id,
                 latency_ms=_elapsed_ms(started_at),
                 ttft_ms=_ttft_ms(started_at, first_chunk_at),
+                dispatch_ms=dispatch_ms(),
                 counts_toward_budget=reservation.counts_toward_budget,
                 attribution=attribution,
                 tool_tally=tool_tally,
@@ -6212,6 +6354,7 @@ def build_streaming_response(
                 user_id=user_id,
                 latency_ms=_elapsed_ms(started_at),
                 ttft_ms=_ttft_ms(started_at, first_chunk_at),
+                dispatch_ms=dispatch_ms(),
                 counts_toward_budget=reservation.counts_toward_budget,
                 attribution=attribution,
                 tool_tally=tool_tally,
@@ -6250,6 +6393,7 @@ def build_streaming_response(
                 cost_override=reservation.estimate,
                 latency_ms=_elapsed_ms(started_at),
                 ttft_ms=_ttft_ms(started_at, first_chunk_at),
+                dispatch_ms=dispatch_ms(),
                 counts_toward_budget=reservation.counts_toward_budget,
                 attribution=attribution,
                 tool_tally=tool_tally,
@@ -6349,6 +6493,7 @@ def build_streaming_response(
             answered=isinstance(exc, AnswerRefused),
             latency_ms=_elapsed_ms(started_at),
             ttft_ms=_ttft_ms(started_at, first_chunk_at),
+            dispatch_ms=dispatch_ms(),
             counts_toward_budget=_handle_counts_toward_budget(reservation),
             attribution=attribution,
             tool_tally=tool_tally,
@@ -6414,6 +6559,7 @@ def build_streaming_response(
                 stream_cut_by="client",
                 latency_ms=_elapsed_ms(started_at),
                 ttft_ms=_ttft_ms(started_at, first_chunk_at),
+                dispatch_ms=dispatch_ms(),
                 counts_toward_budget=_handle_counts_toward_budget(reservation),
                 attribution=attribution,
                 tool_tally=tool_tally,
@@ -6781,6 +6927,7 @@ async def run_single_attempt_stream(
                         tool_ctx=served_tools,
                         call_kwargs=attempt_kwargs,
                         on_first_response=mark_locked_in,
+                        on_dispatch=_on_dispatch(ctx),
                     )
                 except BaseException as exc:
                     if observation is not None:
@@ -6835,7 +6982,9 @@ async def run_single_attempt_stream(
         else:
             call_kwargs = await _admitted_and_prepared(ctx, adapter, prepare_kwargs, provider, model, call_kwargs)
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
-            stream = await open_stream(adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs)
+            stream = await open_stream(
+                adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs, on_dispatch=_on_dispatch(ctx)
+            )
             uses_deployment_credential = ctx.deployment_paid
             # A single-candidate policy still names a policy and a reason, and
             # both belong on the row.
@@ -6909,6 +7058,7 @@ async def run_single_attempt_stream(
         rate_limit_grant=ctx.rate_limit_grant,
         prices=ctx.prices,
         started_at=ctx.started_at,
+        dispatch_ms=lambda: _dispatch_ms(ctx),
         workspace_id=ctx.workspace_id,
         request_id=ctx.request_id,
         display_model=display_model,
@@ -7052,6 +7202,7 @@ async def log_exhausted_plan(
         error=str(exc.detail),
         status_code=exc.status_code,
         latency_ms=_elapsed_ms(ctx.started_at),
+        dispatch_ms=_dispatch_ms(ctx),
         counts_toward_budget=_handle_counts_toward_budget(ctx.reservation),
         attribution=_failure_attribution(ctx, last),
         tool_tally=tool_tally,
@@ -7120,7 +7271,9 @@ async def log_skipped_attempt(
     An absorbed row like a recovered failure, so it counts toward no request or
     error total. Its error starts with :data:`SKIPPED_ATTEMPT_PREFIX`.
     """
-    await _log_absorbed_row(ctx, adapter, attempt, f"{SKIPPED_ATTEMPT_PREFIX}{refusal.detail}", refusal.status_code)
+    await _log_absorbed_row(
+        ctx, adapter, attempt, f"{SKIPPED_ATTEMPT_PREFIX}{refusal.detail}", refusal.status_code, dispatched=False
+    )
 
 
 # Absorbed rows being written, held so a request that ends first (its client gone)
@@ -7148,7 +7301,13 @@ async def _write_absorbed_row(pending: list[asyncio.Task[None]], write: Coroutin
 
 
 async def _log_absorbed_row(
-    ctx: RequestContext, adapter: FormatAdapter[Any, Any], attempt: Attempt, error: str, status_code: int
+    ctx: RequestContext,
+    adapter: FormatAdapter[Any, Any],
+    attempt: Attempt,
+    error: str,
+    status_code: int,
+    *,
+    dispatched: bool = True,
 ) -> None:
     try:
         await log_usage(
@@ -7162,6 +7321,8 @@ async def _log_absorbed_row(
             error=error,
             status_code=status_code,
             latency_ms=_elapsed_ms(ctx.started_at),
+            # A skipped candidate never reached a provider, whenever its row is written.
+            dispatch_ms=_dispatch_ms(ctx) if dispatched else None,
             counts_toward_budget=False,
             attribution=_attribution_for(ctx, attempt, absorbed=True),
             workspace_id=ctx.workspace_id,
@@ -7240,6 +7401,7 @@ async def run_non_stream(
                         tool_ctx=served_tools,
                         call_kwargs=attempt_kwargs,
                         on_first_response=mark_locked_in,
+                        on_dispatch=_on_dispatch(ctx),
                     )
                 except BaseException as exc:
                     if observation is not None:
@@ -7296,7 +7458,9 @@ async def run_non_stream(
         else:
             call_kwargs = await _admitted_and_prepared(ctx, adapter, prepare_kwargs, provider, model, call_kwargs)
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
-            result = await dispatch_non_stream(adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs)
+            result = await dispatch_non_stream(
+                adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs, on_dispatch=_on_dispatch(ctx)
+            )
             # A single-candidate policy still has a name and a selection reason, and
             # both belong on the row: "served by its default target" is the answer to
             # the same question a fallover answers differently.
@@ -7356,6 +7520,7 @@ async def run_non_stream(
                 status_code=refused.status_code if refused is not None else None,
                 answered=refused is not None,
                 latency_ms=_elapsed_ms(ctx.started_at),
+                dispatch_ms=_dispatch_ms(ctx),
                 requested_model=ctx.requested_model,
                 counts_toward_budget=_handle_counts_toward_budget(ctx.reservation),
                 attribution=attribution,

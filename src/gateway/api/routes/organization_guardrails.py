@@ -81,6 +81,7 @@ async def list_organization_guardrails(
 async def create_organization_guardrail(
     service: OrganizationGuardrailServiceDep,
     current_identity: CurrentIdentity,
+    config: Annotated[GatewayConfig, Depends(get_config)],
     body: OrganizationGuardrailCreate,
     growth: PersonGrowthSignalPortDep,
     background_tasks: BackgroundTasks,
@@ -93,9 +94,18 @@ async def create_organization_guardrail(
     ``applies_to_all_workspaces`` for it to cover workspaces created later;
     otherwise a new workspace inherits nothing and the entry runs only in the
     workspaces ``workspace_ids`` lists.
+
+    An entry with no ``url`` of its own goes to the deployment's guardrails
+    service, and may send it only the ``validate_kwargs`` its catalog declares
+    for the profile, never ``model_id`` or ``system_prompt``: anything else is
+    a 400.
     """
     return await service.create_guardrail(
-        user=current_identity, request=body, growth=growth, background_tasks=background_tasks
+        user=current_identity,
+        request=body,
+        growth=growth,
+        background_tasks=background_tasks,
+        deployment_url=cast("str | None", effective_value(config, GUARDRAILS_URL)),
     )
 
 
@@ -103,6 +113,7 @@ async def create_organization_guardrail(
 async def update_organization_guardrail(
     service: OrganizationGuardrailServiceDep,
     current_identity: CurrentIdentity,
+    config: Annotated[GatewayConfig, Depends(get_config)],
     guardrail_id: uuid.UUID,
     body: OrganizationGuardrailUpdate,
 ) -> OrganizationGuardrailPublic:
@@ -111,8 +122,23 @@ async def update_organization_guardrail(
     Organization owners and admins only. Omitted fields are left as they are;
     ``workspace_ids`` replaces the scope whole when sent, and ``url`` and
     ``credential`` are cleared by sending an empty string rather than null.
+    An entry left with no ``url`` of its own is held to the deployment
+    guardrails service's catalog, as on a create.
+    A change that sends the checks somewhere else (another ``url``, a new path
+    included, a definition, or the deployment's guardrails URL) must send ``credential``
+    and any secret ``validate_kwargs`` again, or clear them, while any are
+    stored: otherwise it is a 400. A change of ``profile``, or of anything in
+    ``validate_kwargs`` beside a ``***`` but a top-level number or switch,
+    must send the secret ``validate_kwargs`` again; the credential may stay.
+    While the stored arguments cannot be decrypted, a move or a ``profile``
+    change is a 400: they would go with it, and nothing overwrites them.
     """
-    return await service.update_guardrail(user=current_identity, guardrail_id=guardrail_id, request=body)
+    return await service.update_guardrail(
+        user=current_identity,
+        guardrail_id=guardrail_id,
+        request=body,
+        deployment_url=cast("str | None", effective_value(config, GUARDRAILS_URL)),
+    )
 
 
 @router.post("/{guardrail_id}/test")

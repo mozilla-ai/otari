@@ -198,7 +198,8 @@ copy up to two days old unless passed, so pass `maxAge=0` where the page as it i
 fetcher's own. A PDF adds 1 Firecrawl credit per page parsed, so `parsers` is
 `[{"type": "pdf", "maxPages": 100}, "image"]` unless passed: Firecrawl's own default with a ceiling,
 so a fetch of a long PDF returns the text of its first 100 pages. Pass a higher `maxPages`, or
-`"pdf"` without one, to read more; a list turns off the parsers it leaves out.
+`"pdf"` without one, to read more; a list turns off the parsers it leaves out. `parsers` is marked
+operator-only for hosts that enforce that metadata, since it sets the cost of a PDF.
 
 `final_url` is `metadata.url`, where Firecrawl found the page after redirects, so
 `reports_final_url` is true and a caller can check where a redirect led. `content_type` is

@@ -415,6 +415,7 @@ class OrganizationUpdate(SQLModel):
 class OrganizationPublic(OrganizationBase):
     id: uuid.UUID
     created_by_user_id: uuid.UUID | None = None
+    private_inference_enabled: bool | None = None
     created_at: datetime
     updated_at: datetime | None = None
 
@@ -454,6 +455,9 @@ class Organization(OrganizationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtM
     )
 
     sso_required: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    # Whether members may use private inference, which Otari relays without reading: null follows the
+    # default (allowed unless the organization mandates guardrails), true and false are an admin's choice.
+    private_inference_enabled: bool | None = Field(default=None)
     # Null until an admin names a break-glass exception. Enabling enforcement requires this or an
     # explicit waiver to be set, so a half-configured organization cannot exist.
     #
@@ -596,6 +600,16 @@ class OrganizationMembershipContextPublic(SQLModel):
 
 class ActiveOrganizationUpdateRequest(SQLModel):
     name: str = Field(min_length=1, max_length=255)
+
+
+class PrivateInferenceUpdateRequest(SQLModel):
+    """Whether the organization's members may use private inference.
+
+    ``null`` returns to the default, which allows it unless the organization
+    mandates guardrails: those cannot run on a request Otari cannot read.
+    """
+
+    enabled: bool | None
 
 
 class OrganizationCreateRequest(SQLModel):
@@ -1849,7 +1863,7 @@ class WorkspaceActivationState(Base):
 
 
 class WorkspaceMemberActivationState(Base):
-    """The setup guide's state for one member of a workspace who does not manage it.
+    """The setup guide's state for one person in a workspace: a member's guide, and anyone's setup key.
 
     The guide is per workspace for the workspace's owners and admins
     (``WorkspaceActivationState``), and per person for its members. A member who
@@ -1860,6 +1874,10 @@ class WorkspaceMemberActivationState(Base):
     for themselves is (``self_service``, inheriting their model and tool access).
     One row per workspace and person. Whether they have activated is, again,
     not a column: it is their own first successful request in the workspace.
+
+    An owner or admin has a row too, naming the key the workspace's guide issued
+    them, so each manager rotates their own; its ``dismissed_at`` stays unset,
+    since they dismiss the workspace's guide.
     """
 
     __tablename__ = "workspace_member_activation_state"
@@ -1916,6 +1934,7 @@ __all__ = [
     "ActiveOrganizationMemberUpdateRequest",
     "ActiveOrganizationMembersPublic",
     "ActiveOrganizationUpdateRequest",
+    "PrivateInferenceUpdateRequest",
     "CallerOrganizationMembershipPublic",
     "CallerOrganizationMembershipsPublic",
     "CallerWorkspaceMembershipPublic",

@@ -101,6 +101,13 @@ class AccountDeletionLastOwnerError(TenancyConflictError):
         )
 
 
+class AccountDeletionMembershipsChangedError(TenancyConflictError):
+    """The account gained an organization membership during deletion."""
+
+    def __init__(self) -> None:
+        super().__init__("Your organization memberships changed during account deletion. Try again.")
+
+
 class NotAnOrganizationMemberError(TenancyValidationError):
     def __init__(self, user_id: object):
         super().__init__(f"User {user_id} is not an active member of this organization")
@@ -550,6 +557,17 @@ class WorkspaceActivationUnavailableError(TenancyConflictError):
     """
 
 
+class WorkspaceActivationSpendIdentityRevokedError(TenancyConflictError):
+    """The caller's spend identity was revoked by an operator, so the guide issues them no key.
+
+    ``DELETE /api/v1/users`` soft-deletes it and switches off every key it holds. Issuing a
+    key would revive it, so the guide answers as the member key route and the Playground do.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("Your spend identity has been deactivated on this deployment; ask an operator to restore it.")
+
+
 class WorkspaceAlreadyActivatedError(TenancyConflictError):
     """A request in this workspace has already succeeded, so the guide is finished.
 
@@ -570,6 +588,7 @@ class SignupRegistrationUnresolvedError(TenancyError):
 
 __all__ = [
     "AccountDeletionLastOwnerError",
+    "AccountDeletionMembershipsChangedError",
     "AddressAlreadyInvitedError",
     "DefaultOrganizationDeletionError",
     "DirectMemberAddUnavailableError",

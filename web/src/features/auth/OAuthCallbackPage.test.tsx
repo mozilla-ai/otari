@@ -411,13 +411,10 @@ describe("OAuthCallbackPage", () => {
       expect(
         screen.getByRole("link", { name: "Back to sign in" }),
       ).toHaveAttribute("href", "/organization/billing")
-      const again = screen.getByRole("button", { name: "Sign in with Google" })
-      expect(again).toBeDisabled()
-
+      expect(screen.queryByRole("checkbox")).toBeNull()
       await user.click(
-        screen.getByRole("checkbox", { name: "I accept the Terms of Service" }),
+        screen.getByRole("button", { name: "Sign in with Google" }),
       )
-      await user.click(again)
 
       await waitFor(() =>
         expect(assign).toHaveBeenCalledWith(

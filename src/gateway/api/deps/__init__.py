@@ -217,7 +217,12 @@ from gateway.api.deps.traces import (
     workspace_members,
     workspaces_keeping_content_for,
 )
-from gateway.api.deps.usage_and_telemetry import UsageServiceDep, get_usage_service
+from gateway.api.deps.usage_and_telemetry import (
+    UsageRowBuilderDep,
+    UsageServiceDep,
+    get_usage_row_builder,
+    get_usage_service,
+)
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import get_db
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
@@ -1304,6 +1309,7 @@ __all__ = [
     "TraceServiceDep",
     "UnitOfWorkDep",
     "UpdateCheckServiceDep",
+    "UsageRowBuilderDep",
     "UsageServiceDep",
     "VisibleWorkspaces",
     "VisibleWorkspacesDep",
@@ -1401,6 +1407,7 @@ __all__ = [
     "get_trace_service",
     "get_unavailable_model_reporter",
     "get_unit_of_work",
+    "get_usage_row_builder",
     "get_user_access",
     "get_visible_workspaces",
     "get_mcp_tool_listings",

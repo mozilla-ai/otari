@@ -44,7 +44,9 @@ deployment.
   organization's budgets and ceilings, whether or not they also operate the
   deployment. A deployment operator manages the deployment's own budgets, and
   the gateway users assigned to them, under **Deployment budgets** on the
-  deployment's pages.
+  deployment's pages. Anyone else sees the spend limit on themselves, with
+  how much of it is left, but not a teammate's. Where several limits are on
+  them, it is the one closest to its cap.
 - **API keys.** An operator manages every key in the organization and picks each
   key's owner. A member sees only their own keys, always billed to themselves and
   never budget-exempt. An operator, or an organization owner or admin, can cap a
@@ -52,13 +54,16 @@ deployment.
   key's spend against its limit. Where the deployment enables it, a key's actions
   menu offers **Workload identity…**; see
   [Rules on a member's own key](workload-identity.md#rules-on-a-members-own-key).
-- **Home, Sessions and Routing** show an operator their active organization
-  only. What Home shows each role is in
-  [Home](review-usage-and-requests.md#home).
+- **Activity, Traces and Routing** show an operator their active organization
+  only. What Activity shows each role is in
+  [Activity](review-usage-and-requests.md#activity).
+- **Guardrails** opens to everyone. Owners and admins see every budget with
+  what it has spent, and the content moderation that runs in the selected
+  workspace. Anyone else sees the budgets on their workspaces and their own
+  keys' model lists.
 - **Pages someone may not use** are left out of their menus, and opening one
-  by its address goes to Home: the organization's pages for anyone but an
-  owner or admin, the deployment's pages for anyone but its operator, the
-  workspace's guardrails for anyone but an organization owner or admin, and the
+  by its address goes to Activity: the organization's pages for anyone but an
+  owner or admin, the deployment's pages for anyone but its operator, and the
   Playground for a viewer. A workspace's own page under **Workspaces** also
   opens to that workspace's owner or admin.
 

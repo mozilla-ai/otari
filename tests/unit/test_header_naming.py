@@ -41,8 +41,21 @@ INHERITED_HEADERS = {
     "x-litellm-session-id": "LiteLLM's session header, which OpenHands sends and traces read to group its requests.",
     "x-session-affinity": "A session header pi and OpenClaw send, read only beside the harness's own mark.",
     "x-session-id": "The session header Kilo Code, Crush and pi send, read only beside the harness's own mark.",
+    "X-Proxy-Location": "Serply's own search header, which its API takes under this name.",
+    "X-User-Agent": "Serply's own search header, which its API takes under this name.",
     "x-goog-api-key": "The Gemini API's own credential header, which its Decisions API takes.",
     "x-should-retry": "The OpenAI and Anthropic SDKs' retry override, read under this name only.",
+    **{
+        name: "Tinfoil's proxy protocol, which its enclaves and SDKs speak under this name only."
+        for name in (
+            "X-Tinfoil-Completion-Count",
+            "X-Tinfoil-Enclave-Url",
+            "X-Tinfoil-Max-Output-Tokens",
+            "X-Tinfoil-Model",
+            "X-Tinfoil-Request-Usage-Metrics",
+            "X-Tinfoil-Usage-Metrics",
+        )
+    },
     **{
         f"x-stainless-{suffix}": "Sent by the OpenAI and Anthropic JS SDKs; allowed through CORS for browser apps."
         for suffix in (

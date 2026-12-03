@@ -582,6 +582,45 @@ class OrganizationScopedBudgetsPublic(BaseModel):
     count: int
 
 
+class OwnSpendCeilingPublic(BaseModel):
+    """A ceiling on the caller themselves, as they may read it whatever their role.
+
+    The figures an owner's list carries, less the ceiling's label, which is written for the
+    people who manage limits, and less ``manageable``, which answers a question only they ask.
+    ``budget_id`` stays so a member can tell their own ceiling from their workspace's default,
+    as the roster already lets them.
+    """
+
+    id: str
+    scope_type: str
+    scope_id: str
+    provider_key_id: str | None
+    budget_id: str
+    max_budget: float | None
+    current_spend: float
+    reserved_spend: float
+    token_limit: int | None
+    current_tokens: int
+    reserved_tokens: int
+    request_limit: int | None
+    current_requests: int
+    reserved_requests: int
+    budget_duration_sec: int | None
+    reset_alignment: str | None
+    period_start: str | None
+    period_end: str | None
+
+    @classmethod
+    def from_model(cls, ceiling: ScopedBudget, budget: Budget) -> OwnSpendCeilingPublic:
+        figures = ScopedBudgetFigures._figures_of(ceiling, budget)
+        return cls(**{name: figures[name] for name in cls.model_fields})
+
+
+class OwnSpendCeilingsPublic(BaseModel):
+    data: list[OwnSpendCeilingPublic]
+    count: int
+
+
 class WorkspaceMemberBudgetPolicyCreate(BaseModel):
     """Request body for creating a default."""
 

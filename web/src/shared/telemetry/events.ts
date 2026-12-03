@@ -42,10 +42,10 @@ export const TELEMETRY_EVENTS = {
   TAB_CHANGED: "Tab Changed",
 
   /**
-   * The first-run setup sheet put on screen for a workspace.
+   * The full-page first request put on screen for a workspace.
    *
-   * Recorded by `SetupGuide` once per mount that offers it, which is once per
-   * Overview visit while the workspace has had no request. It is the one
+   * Recorded by the page once per mount that shows it, which is once per
+   * visit while the workspace has had no request. It is the one
    * browser step between `LOGIN_SUCCESS` and the first settled request, which
    * is measured server-side, so the activation funnel reads through it.
    *
@@ -56,7 +56,7 @@ export const TELEMETRY_EVENTS = {
    */
   ACTIVATION_GUIDE_SHOWN: "Activation Guide Shown",
   /**
-   * That sheet retired, by finishing it or by leaving it.
+   * That page retired, by finishing it or by leaving it.
    *
    * Carries `workspace_id` and a `reason`: `skipped` (the Skip button),
    * `left` (a guidance link to another page) or `activated` (the first request

@@ -4,7 +4,8 @@ any-llm's module-level calls build a provider, and with it a new SDK and HTTP
 client, on every call: an SSL context loaded on the event loop, then a new
 connection and TLS handshake to the provider for each request. These calls take
 the same arguments and keep one provider per provider, credential and client
-options instead, so its connection pool is reused.
+options instead, so its connection pool is reused. They also leave out a
+``prompt_cache_key`` the provider has no parameter for.
 """
 
 from __future__ import annotations
@@ -75,6 +76,17 @@ def provider_for(
     return llm
 
 
+def _without_unsupported_cache_key(llm: AnyLLM, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """``kwargs`` without ``prompt_cache_key`` where ``llm`` would refuse it.
+
+    The key is a cache hint that changes nothing about the answer, so a candidate
+    that has no such parameter is served without it rather than refused.
+    """
+    if llm.PROMPT_CACHE_KEY_SUPPORT == "unsupported" and "prompt_cache_key" in kwargs:
+        return {name: value for name, value in kwargs.items() if name != "prompt_cache_key"}
+    return kwargs
+
+
 def _split(model: str, provider: str | LLMProvider | None) -> tuple[str | LLMProvider, str]:
     if provider is None:
         return AnyLLM.split_model_provider(model)
@@ -93,7 +105,9 @@ async def acompletion(
     """``any_llm.acompletion`` on a reused provider."""
     provider_key, model_id = _split(model, provider)
     llm = provider_for(provider_key, api_key, api_base, client_args)
-    result: ChatCompletion | AsyncIterator[ChatCompletionChunk] = await llm.acompletion(model=model_id, **kwargs)
+    result: ChatCompletion | AsyncIterator[ChatCompletionChunk] = await llm.acompletion(
+        model=model_id, **_without_unsupported_cache_key(llm, kwargs)
+    )
     return result
 
 
@@ -127,4 +141,5 @@ async def amessages(
 ) -> MessageResponse | ParsedMessage[Any] | ParsedBetaMessage[Any] | AsyncIterator[MessageStreamEvent]:
     """``any_llm.amessages`` on a reused provider."""
     provider_key, model_id = _split(model, provider)
-    return await provider_for(provider_key, api_key, api_base, client_args).amessages(model=model_id, **kwargs)
+    llm = provider_for(provider_key, api_key, api_base, client_args)
+    return await llm.amessages(model=model_id, **_without_unsupported_cache_key(llm, kwargs))

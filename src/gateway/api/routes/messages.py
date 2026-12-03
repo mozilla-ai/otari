@@ -204,9 +204,11 @@ def _dispatched_natively(kwargs: dict[str, Any]) -> bool:
     return _serves_messages_natively(model)
 
 
-def _user_fields(kwargs: dict[str, Any], identifier: str) -> dict[str, Any]:
-    implementation, _, _ = str(kwargs.get("model")).partition(":")
-    return messages_user_fields(implementation, identifier, native=_dispatched_natively(kwargs))
+def _user_fields(kwargs: dict[str, Any], identifier: str, overrides: Mapping[str, str] | None) -> dict[str, Any]:
+    implementation, _, model = str(kwargs.get("model")).partition(":")
+    return messages_user_fields(
+        implementation, identifier, native=_dispatched_natively(kwargs), model=model, overrides=overrides
+    )
 
 
 def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -215,23 +217,24 @@ def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 def _split_client_betas(kwargs: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Take out the betas (and ``context_management``) no provider should see, and say whether MCP's was among them.
+    """Take out the betas (and the Messages fields) no provider should see, and say whether MCP's was among them.
 
-    Two never travel. The MCP client capability is the gateway's own, consumed
+    Four never travel. The MCP client capability is the gateway's own, consumed
     here. And every beta is dropped for a model served with no Messages API of
     its own, where any-llm refuses the request outright: a beta names an Anthropic
     feature that model was never going to serve, so forwarding it would make
     a request stop working purely because its model changed, which is the swap
-    `auto` exists to keep invisible. ``context_management`` goes with them, for
-    the same reason: it configures Anthropic's server-side context editing, and
-    Claude Code sends it on every request.
+    `auto` exists to keep invisible. ``context_management`` and ``safeguards`` go
+    with them, for the same reason: both ask Anthropic to do work on the server,
+    and Claude Code sends them on every request.
     """
     native = None
     provider_kwargs = kwargs
-    if kwargs.get("context_management") is not None:
+    dropped = [key for key in ("context_management", "safeguards") if kwargs.get(key) is not None]
+    if dropped:
         native = _dispatched_natively(kwargs)
         if not native:
-            provider_kwargs = {key: value for key, value in kwargs.items() if key != "context_management"}
+            provider_kwargs = {key: value for key, value in kwargs.items() if key not in dropped}
 
     betas = kwargs.get("betas")
     if not isinstance(betas, list) or not betas:
@@ -1130,7 +1133,7 @@ async def create_message(
         fields.update(conversation_cache_key(raw_request.headers, session_label=request.session_label))
         scope_prompt_cache_key(fields, ctx)
         scope_prompt_cache_key(fields, ctx, field=CONVERSATION_CACHE_KEY_FIELD)
-        bind_upstream_user(fields, ctx.upstream_user)
+        bind_upstream_user(fields, ctx.upstream_user, overrides=config.model_end_user_fields)
         if fields.get("tools"):
             fields["tools"] = openai_to_anthropic_tools(fields["tools"])
         if tools.use_sandbox:

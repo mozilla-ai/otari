@@ -12,8 +12,13 @@ default, the site's own description under ``highlights=False``. ``markdown``,
 present only when ``scrapeOptions`` scrapes the results, is the text, so
 ``markdown`` is added to ``scrapeOptions.formats`` when they lack it, and they
 are ``["markdown"]`` when missing or empty: Firecrawl scrapes nothing without
-a format. ``scrapeOptions`` is not a cost tier, so a request can set it; each
-page it scrapes adds to the cost of the search. Firecrawl dates no web result,
+a format. ``scrapeOptions.parsers`` is ``[{"type": "pdf", "maxPages": 100},
+"image"]`` unless passed: Firecrawl's own default, ``["pdf", "image"]``, parses
+every page of a PDF at 1 Firecrawl credit each with no ceiling.
+``scrapeOptions`` is marked operator-only because its contents add to
+the cost of each page scraped, so a host that enforces that metadata keeps it to
+trusted configuration; the library itself forwards what its caller passes.
+Firecrawl dates no web result,
 so ``published`` is ``None``. ``sources`` is not offered: the adapter reads
 web results, while news, images and Firecrawl Alexandria's data tools come back
 in fields of their own.
@@ -38,6 +43,10 @@ API: https://docs.firecrawl.dev/api-reference/endpoint/search. Pricing, read
 2026-11-25, https://docs.firecrawl.dev/billing and https://www.firecrawl.dev/pricing:
 2 Firecrawl credits per 10 results, rounded up per 10; each result
 ``scrapeOptions`` scrapes adds 1 Firecrawl credit plus the scrape options' own.
+The billing page, read 2026-11-30, puts those at 1 Firecrawl credit for each
+page of a PDF parsed and 4 for each page under each of the JSON, question,
+highlights, audio and video formats, ``redactPII`` and
+``checkPromptInjection``, added together.
 A Firecrawl credit costs from $0.0006 (Scale, billed yearly) to $0.005
 (Hobby's extra credits). Firecrawl reports
 ``creditsUsed``, which stays in ``raw``: it counts Firecrawl credits, not money.
@@ -57,6 +66,9 @@ MAX_RESULTS = 100
 
 DEFAULT_LIMIT = 10
 """The ``limit`` Firecrawl applies when none is sent, as the SDK sends none."""
+
+DEFAULT_PARSERS: list[Any] = [{"type": "pdf", "maxPages": 100}, "image"]
+"""The ``parsers`` of a ``scrapeOptions`` that passes none: Firecrawl's own, with a ceiling on the PDF pages parsed."""
 
 # Native options copied into the request as they are; time_range wins over tbs.
 _PASSED_THROUGH = (
@@ -162,9 +174,12 @@ class FirecrawlProvider(AnySearch):
             OptionSpec(
                 name="scrapeOptions",
                 type="object",
+                operator_only=True,
                 description=(
                     'Scrape each result too, as {"formats": ["markdown"]}; its Markdown is the text, and markdown '
-                    "is always among the formats. Each page scraped adds 1 Firecrawl credit, plus the options' own."
+                    "is always among the formats. Each page scraped adds 1 Firecrawl credit, plus the options' own, "
+                    "and a PDF adds 1 for each page parsed, the first 100 unless parsers is among the options, "
+                    "so a host that enforces operator-only metadata lets only trusted configuration set it."
                 ),
             ),
         ],
@@ -186,7 +201,7 @@ class FirecrawlProvider(AnySearch):
         if time_range is not None:
             payload["tbs"] = _TIME_RANGES[time_range]
         if "scrapeOptions" in payload:
-            payload["scrapeOptions"] = _with_markdown(payload["scrapeOptions"])
+            payload["scrapeOptions"] = _with_parsers(_with_markdown(payload["scrapeOptions"]))
 
         endpoint = f"{(self._api_base or '').rstrip('/')}/v2/search"
         headers = {"Authorization": f"Bearer {self._api_key or ''}"}
@@ -226,6 +241,16 @@ def _with_markdown(scrape_options: Any) -> dict[str, Any]:
     if not isinstance(formats, list) or any(_is_markdown(entry) for entry in formats):
         return dict(scrape_options)
     return {**scrape_options, "formats": ["markdown", *formats]}
+
+
+def _with_parsers(scrape_options: dict[str, Any]) -> dict[str, Any]:
+    """``scrape_options`` with ``DEFAULT_PARSERS`` when it passes no ``parsers``.
+
+    ``None`` counts as not passed, and a list, even an empty one, is sent as given.
+    """
+    if scrape_options.get("parsers") is not None:
+        return scrape_options
+    return {**scrape_options, "parsers": DEFAULT_PARSERS}
 
 
 def _is_markdown(entry: Any) -> bool:

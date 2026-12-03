@@ -23,6 +23,7 @@ from gateway.models.guardrails import OrganizationGuardrail
 from gateway.models.secret_fields import (
     _MAX_NESTING_DEPTH,
     REDACTED_VALUE,
+    changes_beside_secrets,
     redact_secret_like_values,
     restore_is_unsafe,
     restore_redacted_values,
@@ -382,3 +383,24 @@ def test_restore_is_unsafe_only_where_nothing_was_read_back(
     stored: dict[str, str] | None, submitted: dict[str, str] | None, sealed: bool, unsafe: bool
 ) -> None:
     assert restore_is_unsafe(stored, submitted, sealed=sealed) is unsafe
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "changes"),
+    [
+        # A null argument is no argument: it names nothing, and a form leaves a blank one out.
+        ({"policy": "p", "documents": None, "api_key": "***"}, {"policy": "p", "api_key": "***"}, False),
+        ({"policy": "p", "api_key": "***"}, {"policy": "p", "documents": None, "api_key": "***"}, False),
+        # A number or a switch names no destination.
+        ({"threshold": 0.5, "api_key": "***"}, {"threshold": 0.9, "api_key": "***"}, False),
+        # Text, added or changed, can be one.
+        ({"api_key": "***"}, {"api_key": "***", "api_base": "https://elsewhere.example"}, True),
+        ({"api_base": None, "api_key": "***"}, {"api_base": "https://elsewhere.example", "api_key": "***"}, True),
+        ({"policy": "p", "api_key": "***"}, {"policy": "q", "api_key": "***"}, True),
+        ({"policy": "p", "api_key": "***"}, {"api_key": "***"}, True),
+    ],
+)
+def test_changes_beside_secrets_reads_a_null_argument_as_none(
+    before: dict[str, object], after: dict[str, object], changes: bool
+) -> None:
+    assert changes_beside_secrets(before, after) is changes

@@ -20,7 +20,7 @@ gated, mirroring the other management routers.
 * ``POST /api/v1/tool-settings/{service}/test`` structurally validates a (typically
   unsaved) URL and probes it for reachability, returning ``{ok, reason}``.
 * ``PUT`` and ``DELETE /api/v1/tool-settings/sandbox/credential`` store and clear
-  the key a hosted sandbox provider (``sandbox_provider: e2b``) leases with. A
+  the key a hosted sandbox provider (``sandbox_provider: e2b`` or ``boxd``) leases with. A
   stored key wins over the provider's environment variable and reaches every
   worker without a restart, so rotating it needs no redeploy. The key is never
   returned: the GET reports only where it comes from and its last four characters.
@@ -151,7 +151,7 @@ class ToolSettingsResponse(BaseModel):
     sandbox_provider: SandboxProvider | None = Field(
         default=None,
         description=(
-            "What runs generated code: 'protocol' (a sandbox at sandbox_url) or 'e2b'. Set at startup, "
+            "What runs generated code: 'protocol' (a sandbox at sandbox_url), 'e2b' or 'boxd'. Set at startup, "
             "not editable here. Null for a reader who does not operate the deployment."
         ),
     )
@@ -387,9 +387,9 @@ async def set_sandbox_credential(
 ) -> SandboxCredentialPublic:
     """Store the key this deployment's hosted sandbox provider leases sandboxes with.
 
-    Wins over the provider's environment variable (``E2B_API_KEY``), on this
-    worker at once and on every other within 30 seconds, so a rotated key needs
-    no redeploy. Refused for the ``protocol`` provider, which takes no key of
+    Wins over the provider's environment variable (``E2B_API_KEY`` or
+    ``BOXD_API_KEY``), on this worker at once and on every other within 30
+    seconds, so a rotated key needs no redeploy. Refused for the ``protocol`` provider, which takes no key of
     its own. Operator-gated.
     """
     provider = config.effective_sandbox_provider()

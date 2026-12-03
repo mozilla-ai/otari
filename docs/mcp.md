@@ -95,7 +95,7 @@ servers by id. It treats a disabled server differently: its endpoints answer
 
 ### Configuring them
 
-The dashboard manages them under **Tools → MCP servers**, which acts on the
+The dashboard manages them under **MCP servers**, which acts on the
 workspace the switcher has selected. Everything below is the same thing over the
 API.
 
@@ -123,7 +123,12 @@ an owner/admin of that workspace.
 - The `authorization_token` is encrypted at rest with `OTARI_SECRET_KEY` and is
   never returned. Responses carry `has_token` instead. On a `PATCH`, omit the
   field to leave the stored token alone, send `""` to clear it, or send a value
-  to rotate it.
+  to rotate it. A stored token stays with its URL: a `PATCH` that changes
+  `url` must send `authorization_token` too, a value or `""`, or switch the
+  server to `per_user`, which clears it; otherwise it is refused with `400`
+  and nothing is sent to the new address. A new path on the same
+  host counts, since a host that routes paths to different tenants would
+  otherwise hand the token to another tenant.
 - `name` is unique within a workspace; a duplicate is refused with `409`.
 - `enabled: false` keeps the row and its token but takes the server out of
   every request that names it.
@@ -181,7 +186,7 @@ curl -X PATCH http://localhost:8000/api/v1/workspaces/$WORKSPACE_ID/mcp-servers/
 
 In the dashboard it is the **Every request** choice of **Availability**, on the
 server's page and in the form that adds one; the server's row under
-**Tools → MCP servers** shows it.
+**MCP servers** shows it.
 
 - **Other replicas pick it up on their next refresh.** Attaching a server
   applies at once on the replica that served the change; the others refresh
@@ -325,11 +330,13 @@ curl -X POST http://localhost:8000/api/v1/workspaces/$WORKSPACE_ID/mcp-servers \
   tokens ended at the provider. The request goes only to the revocation
   endpoint recorded at sign-in: where that is no longer the approved one,
   nothing is sent and the connection is still removed.
-- **Moving the server to another origin drops its OAuth client.** A client ID
-  and secret a manager entered were issued for the old origin, so a URL change
-  of scheme, host or port (`https://example.com` to `https://example.com:8443`
-  counts) clears them, unless the same change names a new client. A change of
-  path on the same origin keeps them.
+- **A new URL drops the server's OAuth client.** A client ID and secret a
+  manager entered were entered for the old URL, so any change of `url`, a new
+  path on the same host included, clears them, unless the same change enters
+  the client again, by its ID or by its secret. Sending the same client ID
+  again without the secret keeps the ID but not the secret: the next sign-in
+  follows the new URL's metadata, which on a shared host can name another
+  tenant's authorization server.
 - **A saved OAuth client stays with its sign-in server.** The first sign-in
   through a client a manager saved records the authorization server the MCP
   server named: its issuer, and its token and revocation endpoints, where the
@@ -517,9 +524,9 @@ button calls before a save. It takes `url`, `authorization_token` and
 `allowed_tools`, and answers with what `health` would say. Pass `server_id` and
 omit `authorization_token` to test with that server's stored token or shared
 account; `""` tests with none. A per-user server's `server_id` is refused
-with a `400`, since it holds no token to test with. A stored credential is only sent to a `url` on
-that server's own origin (scheme, host and port): any other is refused with a
-`400`, so a test cannot carry the credential to another address. An unsafe URL
+with a `400`, since it holds no token to test with. A stored credential is only sent to that
+server's own `url`: any other, a new path on the same host included, is refused
+with a `400`, so a test cannot carry the credential to another address. An unsafe URL
 is refused with the same `400` a create gets.
 
 `health` is `null` until a check has run or a request has reached the server.

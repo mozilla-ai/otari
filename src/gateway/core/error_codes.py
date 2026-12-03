@@ -62,6 +62,8 @@ STRUCTURED_OUTPUT_FAILED = "structured_output_failed"
 # The model is a kind the endpoint cannot serve, such as an embedding model sent a chat completion.
 WRONG_MODEL_TYPE = "wrong_model_type"
 PRICING_REQUIRED = "pricing_required"
+# The organization keeps private inference off, or mandates guardrails, which cannot run on a request Otari cannot read.
+PRIVATE_INFERENCE_NOT_ALLOWED = "private_inference_not_allowed"
 # A stored MCP server sends each user's own credential, and the caller's user has not signed in to it.
 MCP_SIGN_IN_REQUIRED = "mcp_sign_in_required"
 # A workspace with ``request_mcp_servers_allowed`` off refused a request that named an MCP server by URL.

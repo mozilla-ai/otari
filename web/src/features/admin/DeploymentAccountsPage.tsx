@@ -332,6 +332,8 @@ export function DeploymentAccountsPage() {
           rows={rows}
           getRowKey={(account) => account.id}
           isLoading={accounts.isLoading}
+          // The caller's own account is always listed, until a search.
+          loadingRows={search ? undefined : 1}
           emptyContent={
             search ? "No accounts match this search." : "No accounts yet."
           }

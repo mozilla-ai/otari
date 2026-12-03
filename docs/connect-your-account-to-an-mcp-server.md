@@ -21,7 +21,7 @@ describes how it works.
 You need to be an owner or admin of the workspace or of the organization.
 
 1. Select the workspace in the top-left corner.
-2. Go to **Tools**, then **MCP servers**, and click **Add MCP server**.
+2. Go to **MCP servers**, and click **Add MCP server**.
 3. Enter a **Name** and the server's **URL**.
 4. Under **Sign-in mode**, choose **Personal accounts**.
 5. Leave **OAuth client ID** blank. Otari registers itself with the server on
@@ -56,9 +56,10 @@ or over plain `http://` the server cannot read it, and the message says so.
    stored secret**. Clearing the client ID clears the secret with it.
 4. Click **Save**.
 
-A client ID and secret belong to one host. If you later change the server's
-**URL** to another host, saving clears them, and you enter the new host's
-client or leave it blank for Otari to register itself.
+A client ID and secret belong to the server's URL. If you later change the
+server's **URL**, even only its path, saving clears them unless you type the
+client secret again in the same save. Otherwise enter the client for the new
+URL, or leave it blank for Otari to register itself.
 
 A saved client also stays with the sign-in server it was first used with: the
 server's address and the address Otari sends the client secret to. If the MCP
@@ -94,7 +95,7 @@ members signs in again when their sign-in expires.
 
 Anyone who can see the workspace can do this.
 
-1. Go to **Tools**, then **MCP servers**. Click **Connect a server** and pick
+1. Go to **MCP servers**. Click **Connect a server** and pick
    the server. An owner or admin can also open the server's page and click
    **Connect your account** at the top. Once you are connected, the server's
    page offers **Reconnect** and **Disconnect**: under **Your account** for a
@@ -214,7 +215,7 @@ key belongs to nobody. Create the key for a user instead.
 connected yet, leaving out any that are switched off. For one the workspace
 does not have, ask its admins:
 
-1. Go to **Tools**, then **MCP servers**. Click **Connect a server**, then
+1. Go to **MCP servers**. Click **Connect a server**, then
    **Request a server**. With no servers yet, **Request a server** is on the
    page itself.
 2. Pick from **Popular**, or type in **Search the catalog**. Servers the
@@ -251,7 +252,7 @@ catalog, so a deployment without it offers no **Request a server**.
 ## Disconnect
 
 - **Your own account.** Click **Disconnect** on the server's card under
-  **Tools → MCP servers**, or under **Your account** on its page. An owner or
+  **MCP servers**, or under **Your account** on its page. An owner or
   admin clicks **Your account: connected** at the top of the server's page,
   then **Disconnect**, or **Remove connection** in the menu of their own row
   under **Connected users**, which is marked **(you)**. Otari deletes your tokens and asks the server to revoke

@@ -60,6 +60,13 @@ export function ToolPricingPage({ service }: { service: ToolPricingService }) {
   }
 
   const entries = pairWithRates(rows, prices)
+  // The require_pricing banner sits above the table, so the table waits until
+  // it is known whether the banner shows: the setting, and when it is on, the
+  // rates that decide whether any row is unpriced.
+  const isBannerKnown =
+    !settings.isPending &&
+    (settings.data?.require_pricing !== true ||
+      entries.every(({ price }) => !price.isPending))
   const editing = entries.find((entry) => toRowId(entry.row) === editingId)
 
   const columns: DataTableColumn<PricedRow>[] = [
@@ -118,7 +125,13 @@ export function ToolPricingPage({ service }: { service: ToolPricingService }) {
     <div className="flex flex-col gap-4">
       <PageIntro title={TITLES[service]} />
 
-      {hasUnpricedRow(entries) && settings.data?.require_pricing === true ? (
+      {!isBannerKnown ? (
+        <PageLoading label={`Loading ${TITLES[service].toLowerCase()}…`} />
+      ) : null}
+
+      {isBannerKnown &&
+      hasUnpricedRow(entries) &&
+      settings.data?.require_pricing === true ? (
         <InfoBanner tone="warning">
           require_pricing is on, so a request that would run an unpriced tool is
           refused with 402 before the model is called. A rate of 0 prices a tool
@@ -126,13 +139,15 @@ export function ToolPricingPage({ service }: { service: ToolPricingService }) {
         </InfoBanner>
       ) : null}
 
-      <DataTable
-        ariaLabel={TITLES[service]}
-        columns={columns}
-        rows={entries}
-        getRowKey={(entry) => toRowId(entry.row)}
-        mobileLayout="cards"
-      />
+      {isBannerKnown ? (
+        <DataTable
+          ariaLabel={TITLES[service]}
+          columns={columns}
+          rows={entries}
+          getRowKey={(entry) => toRowId(entry.row)}
+          mobileLayout="cards"
+        />
+      ) : null}
 
       {editing ? (
         <ToolRateForm

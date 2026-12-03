@@ -52,8 +52,11 @@ nothing storable can select.
 from __future__ import annotations
 
 import asyncio
+import functools
+import ipaddress
 import json
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
@@ -346,6 +349,105 @@ async def cached_guardrail_catalog(base_url: str | None) -> GuardrailCatalog:
         # Stamped on arrival, so a slow answer is not already stale for the reads queued behind it.
         _cache.url, _cache.fetched_at, _cache.catalog = url, time.monotonic(), catalog
         return catalog
+
+
+# What an operator's profile decides and a tenant's arguments may not replace: which model the
+# service's own keys pay for, and what that model is told to do.
+OPERATOR_ARGUMENTS = frozenset({"model_id", "system_prompt"})
+
+
+async def tenant_arguments(base_url: str | None, profile: str) -> frozenset[str] | None:
+    """The ``validate_kwargs`` the operator's guardrails service at ``base_url`` may be sent for ``profile``.
+
+    On anyone's behalf but the operator's own service configuration: a caller, an organization's
+    mandate, a routing policy. The service answers with the operator's own provider keys and may
+    let any argument it is sent choose where they go: any-guardrail's ``AnyLlm`` hands its keyword
+    arguments to ``any_llm.completion``, which takes an ``api_base``. So only what the catalog
+    declares for the profile, less `OPERATOR_ARGUMENTS`. None when the catalog cannot describe
+    the profile, because the service did not answer or runs a class this gateway has no schema
+    for; `refused_arguments` and `held_arguments` say what that admits.
+    """
+    catalog = await cached_guardrail_catalog(base_url)
+    spec = next((entry for entry in catalog.profiles if entry.profile == profile), None) if catalog.available else None
+    if spec is None or not spec.parameters_known:
+        return None
+    return frozenset(parameter.name for parameter in spec.parameters) - OPERATOR_ARGUMENTS
+
+
+def refused_arguments(arguments: Mapping[str, Any] | None, allowed: frozenset[str] | None) -> list[str]:
+    """The names among ``arguments`` that ``allowed`` does not admit, sorted for a message.
+
+    Where the catalog describes nothing, every name: a request or a write is refused outright.
+    """
+    return sorted(set(arguments or {}) - (allowed or frozenset()))
+
+
+@functools.cache
+def _declared_settings() -> frozenset[str]:
+    """The number and switch parameters some any-guardrail class declares at validate time (a ``threshold``)."""
+    return (
+        frozenset(
+            spec.name
+            for name in GuardrailName
+            for spec in _specs_for_stage(name, "validate")
+            if spec.type in ("integer", "number", "boolean") and not spec.secret
+        )
+        - OPERATOR_ARGUMENTS
+    )
+
+
+def held_arguments(arguments: Mapping[str, Any], allowed: frozenset[str] | None) -> dict[str, Any]:
+    """The arguments stored configuration still sends the operator's service: those ``allowed`` admits.
+
+    Where the catalog describes nothing, only numbers and switches a guardrail declares, a
+    ``threshold`` say, which name no destination and cost nothing: a stored threshold keeps the
+    check as strict as it was, while a token budget or anything that could point the service
+    elsewhere waits until the catalog can be read.
+    """
+    if allowed is None:
+        return {
+            name: value
+            for name, value in arguments.items()
+            if name in _declared_settings() and isinstance(value, int | float)
+        }
+    return {name: value for name, value in arguments.items() if name in allowed}
+
+
+def _dialed_host(address: str) -> str | None:
+    """The host a guardrail call to ``address`` connects to, or None where it connects nowhere.
+
+    Read by httpx from the URL the call is made to (`services/guardrails._validate_one`), since
+    that reading is what is dialed: it takes ``。`` for a dot and a Unicode name as its punycode.
+    An IPv4 address written as IPv6 (``::ffff:203.0.113.7``) is that IPv4 address.
+    """
+    try:
+        host = httpx.URL(f"{address.rstrip('/')}/validate").raw_host.decode("ascii").rstrip(".")
+    except (httpx.InvalidURL, UnicodeDecodeError):
+        return None
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        return host or None
+    if isinstance(literal, ipaddress.IPv6Address) and literal.ipv4_mapped is not None:
+        return str(literal.ipv4_mapped)
+    return str(literal)
+
+
+def reaches_service(url: str | None, service: str) -> bool:
+    """Whether an entry with ``url`` is sent to the operator's guardrails service at ``service``.
+
+    One with no ``url`` of its own is, and so is one naming that service's host, however the
+    address is written (`_dialed_host`): the host is what holds the operator's keys, and the same
+    host may answer on another port or scheme too.
+
+    Another name or address that leads to the same service is not recognised. A service on a
+    private address is out of reach of every tenant's ``url`` (`services/guardrails.check_guardrail_urls`),
+    so that is where it belongs.
+    """
+    if url is None:
+        return True
+    host = _dialed_host(url)
+    return host is not None and host == _dialed_host(service)
 
 
 # ---------------------------------------------------------------------------

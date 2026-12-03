@@ -66,6 +66,6 @@ A request's usage lands in the workspace of the API key that sent it (see [How a
 * A workspace does not own provider keys. It controls which organization-level provider keys are available to it.
 * A workspace that still holds API keys, aliases, routing policies, or usage cannot be deleted. Usage from requests Otari served is kept for good, so a workspace that has served requests stays. The organization's last workspace cannot be deleted either.
 * Workspace IDs are stable. If an application is already wired to a workspace ID, migrate it before deleting that workspace.
-* An owner or admin can delete an organization from **Organization** → **Org settings**, under the same condition: none of its workspaces may hold usage, API keys, aliases, or routing policies. Members move to another organization they belong to.
+* An owner or admin can delete an organization from **Organization settings** → **Org settings**, under the same condition: none of its workspaces may hold usage, API keys, aliases, or routing policies. Members move to another organization they belong to.
 
 Ready to create a workspace? See [Manage workspaces](manage-workspaces.md).

@@ -152,11 +152,17 @@ Membership changes switch keys off:
 
 - Removing someone from a workspace or the organization switches off every key
   billed to them there. Only an operator can switch those back on.
-- Making someone a viewer switches off the keys they made for themselves, and
-  leaves alone keys an operator issued them. Promoted again, they can switch
-  their own keys back on.
+- An organization owner or admin reaches every workspace. Making them a member
+  or viewer of the organization switches off, in the same way, every key billed
+  to them in the workspaces they are not a member of.
+- Making someone a viewer switches off the keys they made for themselves,
+  including one the [setup guide](run-the-dashboard.md#the-setup-guide) gave
+  them, and leaves alone keys an operator issued them. Promoted again, they can
+  switch their own keys back on.
 - Keys made before Otari recorded who made them are left alone on a demotion.
   When you demote someone to viewer, check the keys billed to them.
+
+Overlapping role updates apply these rules to the member's latest committed role.
 
 The key routes are in the [OpenAPI specification](public/openapi.json).
 

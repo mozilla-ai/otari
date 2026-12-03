@@ -41,7 +41,6 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from contextlib import AbstractAsyncContextManager
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any, Literal
-from urllib.parse import urlsplit
 
 from fastapi import BackgroundTasks
 from pydantic import BaseModel, Field, model_validator
@@ -75,6 +74,7 @@ from gateway.exceptions.tools_exceptions import (
     WorkspaceMcpServerKeyNotFoundError,
     WorkspaceMcpServerLimitReachedError,
     WorkspaceMcpServerNotFoundError,
+    WorkspaceMcpServerTokenRequiredError,
     WorkspaceMcpServerUnsafeUrlError,
 )
 from gateway.log_config import logger
@@ -269,7 +269,9 @@ class WorkspaceMcpServerUpdate(BaseModel):
     ``""`` to clear it, send a value to rotate it. An explicit ``null`` also
     leaves it alone, matching the platform: a client that serializes its whole
     form back, with an empty token box it never filled in, must not destroy a
-    token it was never shown. ``oauth_client_secret`` follows the same three
+    token it was never shown. A new ``url`` is the exception: the stored token
+    was entered for the old one, so the edit must send a token or ``""`` while
+    one is stored. ``oauth_client_secret`` follows the same three
     states, and so does ``oauth_client_id``, where ``""`` goes back to letting
     Otari register itself.
 
@@ -341,9 +343,9 @@ class WorkspaceMcpServerCheckRequest(BaseModel):
     """Connection details to check without storing them, for a form to test before it saves.
 
     ``server_id`` names a stored server whose credential stands in when
-    ``authorization_token`` is omitted, so an edit form can test a new path with
-    a token it was never shown. The credential is only sent to that server's own
-    origin. ``""`` checks with no token at all.
+    ``authorization_token`` is omitted, so an edit form can test the server's
+    own URL with a token it was never shown. The credential is only sent to
+    that URL, not to a new path on the same host. ``""`` checks with no token at all.
     """
 
     url: str = Field(min_length=1, max_length=2048, description="Streamable HTTP MCP endpoint")
@@ -354,7 +356,7 @@ class WorkspaceMcpServerCheckRequest(BaseModel):
         default=None, max_length=MAX_ALLOWED_TOOLS, description="The allow-list to report the catalog against"
     )
     server_id: uuid.UUID | None = Field(
-        default=None, description="A stored server whose credential to use, when `url` is on that server's origin"
+        default=None, description="A stored server whose credential to use, when `url` is that server's own URL"
     )
 
 
@@ -804,18 +806,19 @@ def _own_client(client_id: str | None, client_secret: str | None) -> dict[str, o
 
 
 def _edited_client(
-    current: StoredMcpOAuthClient | None, client_id: object, client_secret: object, *, moves_host: bool = False
+    current: StoredMcpOAuthClient | None, client_id: object, client_secret: object, *, moves_url: bool = False
 ) -> tuple[dict[str, object] | None, bool, bool]:
     """A server's stored client after an edit: the client, whether to store it, and whether it is another one.
 
     Each of the two fields is left alone when omitted or null, cleared by ``""``, and set by a value.
     Clearing the ID goes back to the client Otari registers itself. A new secret on the same ID is
     the same client, so it keeps the users' connections: their grants name the client, not its secret.
-    An edit that ``moves_host`` keeps no stored secret, even under the same ID: it was issued for the
-    old host, and the new host's token endpoint would be sent it. Only a secret in the edit is kept.
+    An edit that ``moves_url`` keeps no stored secret, even under the same ID: it was entered for the
+    old URL, and a sign-in through the new one goes wherever that URL's metadata points, which on a
+    shared host can be another tenant's. Only a secret in the edit is kept.
     """
     stored = current if current is not None and not current.dynamic else None
-    own = stored.model_copy(update={"encrypted_secret": None}) if moves_host and stored is not None else stored
+    own = stored.model_copy(update={"encrypted_secret": None}) if moves_url and stored is not None else stored
     target_id = own.client_id if own is not None else None
     if isinstance(client_id, str):
         target_id = client_id or None
@@ -829,24 +832,6 @@ def _edited_client(
         encrypted_secret = _encrypted(client_secret) if client_secret else None
     edited = StoredMcpOAuthClient(client_id=target_id, encrypted_secret=encrypted_secret)
     return edited.model_dump(), edited != stored, not same_client
-
-
-_DEFAULT_PORTS = {"http": 80, "https": 443}
-
-
-def _origin(url: str) -> str:
-    """A URL's scheme, host and port, as a client registered with one authorization server is bound to them.
-
-    Compared as an origin rather than as text: the default port written out (``:443``), letter case
-    and credentials in the URL name the same host, so none of them counts as a move.
-    """
-    parts = urlsplit(url)
-    scheme = parts.scheme.lower()
-    try:
-        port = parts.port or _DEFAULT_PORTS.get(scheme)
-    except ValueError:
-        return f"{scheme}://{parts.netloc.lower()}"
-    return f"{scheme}://{(parts.hostname or '').lower()}:{port}"
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -1667,12 +1652,6 @@ class WorkspaceMcpServerService:
             raise WorkspaceMcpServerNotFoundError(server_id)
         return views[0]
 
-    async def _get_or_404(self, workspace_id: uuid.UUID, server_id: uuid.UUID) -> WorkspaceMcpServer:
-        server = await self.db.get(WorkspaceMcpServer, server_id)
-        if server is None or server.workspace_id != workspace_id:
-            raise WorkspaceMcpServerNotFoundError(server_id)
-        return server
-
     def _connection_service(self) -> McpConnectionService:
         if self.connections is None:
             raise RuntimeError("WorkspaceMcpServerService was built without the connection service a sign-in needs")
@@ -2111,6 +2090,12 @@ class WorkspaceMcpServerService:
         # edit (rename, disable, change the tool list) does no DNS lookup at
         # all, so disabling a server never depends on its host still resolving.
         url_changed = "url" in fields and fields["url"] != server.url
+        # The stored token was entered for this URL, and nobody is shown it, so a new one does not carry it
+        # along, not even a new path on the same host, which can be another tenant's: the edit enters it
+        # again or clears it. Refused before the new host is looked up.
+        if url_changed and server.encrypted_token is not None and not isinstance(new_token, str):
+            logger.warning("MCP server edit refused reason=stored_token_to_other_url server_id=%s", server.id)
+            raise WorkspaceMcpServerTokenRequiredError
         if url_changed or mode_changed or (isinstance(new_token, str) and not per_user):
             await _validate_url(fields.get("url") or server.url, has_token=per_user or effective_has_token)
         # What the stored health described. Rechecked after the commit; cleared
@@ -2128,9 +2113,9 @@ class WorkspaceMcpServerService:
         elif isinstance(new_token, str):
             server.encrypted_token = _encrypted(new_token)
 
-        moves_host = url_changed and _origin(fields["url"]) != _origin(server.url)
+        stored_client = McpConnectionService.stored_oauth_client(server)
         client, store_client, another_client = _edited_client(
-            McpConnectionService.stored_oauth_client(server), new_client_id, new_client_secret, moves_host=moves_host
+            stored_client, new_client_id, new_client_secret, moves_url=url_changed
         )
         sign_ins_moved = mode_changed or url_changed or another_client
         # A server sends one credential: a token set on a shared server takes its account's place.
@@ -2140,12 +2125,18 @@ class WorkspaceMcpServerService:
         revocations, unread = await self._revocations(server) if ends_connections else ([], 0)
         if store_client:
             server.oauth_client = client
-        # A manager's client, and its secret, were for the old host: a new origin does not inherit them.
-        names_a_client = isinstance(new_client_id, str) and bool(new_client_id)
-        if moves_host and not names_a_client:
+        # A manager's client with a secret, and the secret, were for the old URL: a new one does not inherit
+        # them, unless the edit enters the client again, by its ID or by a secret for it. A client with no
+        # secret has nothing to send anywhere, so it stays, unpinned below, since the dashboard does not send
+        # an ID it did not change. One Otari registered goes with the connections the move ends.
+        names_a_client = (isinstance(new_client_id, str) and bool(new_client_id)) or (
+            isinstance(new_client_secret, str) and bool(new_client_secret)
+        )
+        had_a_secret = stored_client is not None and stored_client.encrypted_secret is not None
+        if url_changed and not names_a_client and had_a_secret:
             server.oauth_client = None
         # Saving the client again approves whichever authorization server its next sign-in finds.
-        if store_client or moves_host or isinstance(new_client_id, str) or isinstance(new_client_secret, str):
+        if store_client or url_changed or isinstance(new_client_id, str) or isinstance(new_client_secret, str):
             McpConnectionService.unpin_client(server)
         for field, value in fields.items():
             setattr(server, field, value)
@@ -2371,14 +2362,11 @@ class WorkspaceMcpServerService:
             or server.organization_id != scope.organization_id
         ):
             raise WorkspaceMcpServerNotFoundError(server_id)
-        organization_scope = _Scope(scope.organization_id, None)
         folding = await self._copies_to_fold(
-            organization_scope, server.url, request.fold_server_ids, enabled=server.enabled, promoted=server
+            scope, server.url, request.fold_server_ids, enabled=server.enabled, promoted=server
         )
-        await self._refuse_taken_name(
-            organization_scope, server.name, except_ids=[server.id, *(copy.id for copy in folding)]
-        )
-        await self._refuse_full(organization_scope)
+        await self._refuse_taken_name(scope, server.name, except_ids=[server.id, *(copy.id for copy in folding)])
+        await self._refuse_full(scope)
         server.workspace_id = None
         await self.db.flush()
         # Its id names it in its workspace as a folded copy's old id does, so a request there that skipped it while
@@ -2697,7 +2685,7 @@ class WorkspaceMcpServerService:
 
         Raises:
             WorkspaceMcpServerCheckOriginError: the check borrows a stored server's credential for a
-                URL on another origin than that server's.
+                URL other than that server's own.
         """
         scope = await self._managed(user, workspace_id)
         token: str | None = None
@@ -2709,9 +2697,9 @@ class WorkspaceMcpServerService:
                 raise McpConnectionSetupError(
                     "A per-user server holds no token to test with: connect your account, then check the server"
                 )
-            # The stored token or shared account goes only where the server it was stored for is.
-            if _origin(request.url) != _origin(server.url):
-                logger.warning("MCP connection test refused reason=other_origin server_id=%s", server.id)
+            # The stored token or shared account goes only to the URL it was stored for.
+            if request.url != server.url:
+                logger.warning("MCP connection test refused reason=other_url server_id=%s", server.id)
                 raise WorkspaceMcpServerCheckOriginError
             try:
                 token = _stored_token(server) or await self._tokens.shared_token_for(server)

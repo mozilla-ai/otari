@@ -81,6 +81,9 @@ def test_streaming_request_records_ttft_before_latency(
     assert log.ttft_ms >= round(_FIRST_CHUNK_DELAY_SECONDS * 1000)
     assert log.latency_ms is not None
     assert log.ttft_ms <= log.latency_ms
+    # The delay was the provider's, so it falls after the dispatch, not before it.
+    assert log.dispatch_ms is not None
+    assert 0 <= log.dispatch_ms <= log.ttft_ms - round(_FIRST_CHUNK_DELAY_SECONDS * 1000)
 
 
 def test_non_streaming_request_records_no_ttft(
@@ -122,6 +125,10 @@ def test_non_streaming_request_records_no_ttft(
     log = db_session.query(UsageLog).filter(UsageLog.user_id == "ttft-non-streaming-user").first()
     assert log is not None
     assert log.ttft_ms is None
+    # A non-streaming request still dispatched, so it still has the gateway's share.
+    assert log.dispatch_ms is not None
+    assert log.latency_ms is not None
+    assert 0 <= log.dispatch_ms <= log.latency_ms
 
 
 def test_streaming_error_after_first_chunk_still_records_ttft(

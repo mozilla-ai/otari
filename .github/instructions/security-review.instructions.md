@@ -87,6 +87,17 @@ counts, or limits can create free usage.
 New security-affecting configuration must default to the fail-closed behavior
 and reject unknown values during config loading.
 
+A search or fetch tool is billed a flat price for each call unless its provider
+reports the cost. On a deployment-paid tool a tenant sets only the native
+options on the provider's allowlist in
+`services/tools/_web_search/_tenant_options.py`. Treat a change that allowlists
+an option, or drops `operator_only` or `cost_tier` from one, as a budget bypass
+when the option can raise what the deployment pays the provider: a price chosen
+by its value, or a charge that grows with what the call reads, such as pages.
+The count is held the same way: the `max_results` in a tool's own options is
+the most a search on it returns, so a change that lets a request or a workspace
+raise it is a bypass too.
+
 Keep the status contract stable: 402 is insufficient funds or missing pricing;
 403 is forbidden, blocked, or over budget; 404 hides absent or foreign
 resources.

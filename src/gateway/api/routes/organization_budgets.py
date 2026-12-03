@@ -21,6 +21,7 @@ from gateway.schemas.budgets import (
     OrganizationScopedBudgetPublic,
     OrganizationScopedBudgetsPublic,
     OrganizationScopedBudgetUpdate,
+    OwnSpendCeilingsPublic,
 )
 
 # Master key on the router, as every management router declares it.
@@ -105,6 +106,20 @@ async def list_organization_spend_ceilings(
     organization's spend, so leaving it out would let the page read as uncapped.
     """
     return await service.list_organization_ceilings(user=current_identity, skip=skip, limit=limit)
+
+
+@ceilings_router.get("/mine")
+async def list_own_spend_ceilings(
+    service: BudgetServiceDep,
+    current_identity: CurrentIdentity,
+) -> OwnSpendCeilingsPublic:
+    """List the ceilings on the caller themselves in this organization. Any role.
+
+    Their membership of the organization and of each of its workspaces they are in, which are the
+    person limits a request of theirs must pass. A workspace's, the organization's or a key's ceiling
+    is not listed, because its spend is not the caller's alone.
+    """
+    return await service.list_own_ceilings(user=current_identity)
 
 
 @ceilings_router.post("", status_code=status.HTTP_201_CREATED)

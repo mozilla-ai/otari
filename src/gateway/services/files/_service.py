@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -16,10 +17,12 @@ from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.media_types import guess_mime_type
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.files_exceptions import (
+    AttachedFileUnavailableError,
     EmptyUploadError,
     FileNotServedError,
     FileStorageError,
     OwnerStorageFullError,
+    ProviderUploadDisabledError,
     ReservedPurposeError,
     UnknownPageCursorError,
     UploadTooLargeError,
@@ -335,6 +338,11 @@ class FileService:
         """The whole of a staged upload's bytes."""
         return await self._file_store.get(staged.storage_ref)
 
+    async def probe_staged_upload(self, staged: StagedFile) -> None:
+        """Check that the blob opens and its first chunk can be read."""
+        async with aclosing(self._file_store.get_stream(staged.storage_ref)) as chunks:
+            await anext(chunks, None)
+
     async def discard(self, file_id: str, scope: FileScope) -> None:
         """Stop serving the file and give its bytes back.
 
@@ -388,6 +396,29 @@ class FileService:
     def provider_holds_copies(self, provider: LLMProvider) -> bool:
         """Whether ``provider``'s own code execution can be given an attached file as a copy."""
         return provider_holds_copies(provider)
+
+    @staticmethod
+    def require_provider_uploads(config: GatewayConfig) -> None:
+        """Refuse provider copies when the deployment cannot name or store them."""
+        if not config.files_provider_upload_enabled or config.provider_account_pepper is None:
+            raise ProviderUploadDisabledError
+
+    async def prepare_provider_attachments(self, ids: Sequence[str], scope: FileScope) -> list[StagedFile]:
+        """Authorize and probe every original before a provider copy can be uploaded."""
+        if not ids:
+            return []
+        self.require_provider_uploads(self._config)
+        attachments = []
+        for file_id in dict.fromkeys(ids):
+            staged = await self.staged_upload(file_id, scope)
+            if staged is None:
+                raise AttachedFileUnavailableError(file_id)
+            try:
+                await self.probe_staged_upload(staged)
+            except FILE_STORE_ERRORS as exc:
+                raise AttachedFileUnavailableError(file_id) from exc
+            attachments.append(staged)
+        return attachments
 
     async def provider_file_ids(
         self, files: Sequence[StagedFile], account: ProviderAccount, credential: ResolvedCredential

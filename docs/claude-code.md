@@ -162,9 +162,9 @@ ANTHROPIC_AUTH_TOKEN="<your-otari-key>" claude --settings ~/.claude/otari.json
   Press `s` in the picker to keep the pick to the session.
 
 A non-Claude model may lose Anthropic-specific behavior such as extended
-thinking, prompt caching or tool semantics, and Anthropic's server-side context
-editing does not run (Claude Code's own compaction still does). Test your actual
-workflow before making one a default.
+thinking, prompt caching or tool semantics. Anthropic's server-side context
+editing and auto-mode safeguards do not run there (Claude Code's own compaction
+and classifier still do). Test your actual workflow before making one a default.
 
 To list only the open-weight models a key can use, ask the catalog for them:
 `GET /api/v1/catalog/models?capability=open_weights`. Each entry's `selectors`
@@ -246,7 +246,7 @@ instead.
    ```
 
 3. Run Claude Code, ask for something that uses a tool or two, and open
-   **Sessions** in the dashboard. A short `claude -p` run can exit before its
+   **Traces** in the dashboard. A short `claude -p` run can exit before its
    last spans are sent.
 
 | Variables | What they send |
