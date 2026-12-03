@@ -115,6 +115,19 @@ def test_pi_chooses_among_its_own_candidates(client: TestClient, api_key_header:
     assert "Harness: pi" in sent["state"]
 
 
+def test_pi_may_name_a_candidate_by_its_catalog_id(client: TestClient, api_key_header: dict[str, str]) -> None:
+    candidates = {"moonshotai/kimi-k3": "hard work", "deepinfra:Qwen/Qwen3.8-27B": None}
+    answer = {
+        **ANSWER,
+        "answers": {RECOMMENDATION_QUESTION: {"type": "choice", "choice": "moonshotai/kimi-k3"}},
+    }
+    with _mock_decision(answer):
+        response = client.post(PATH, json=_spawn(harness="pi", candidates=candidates), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["model"] == "moonshotai/kimi-k3"
+
+
 def test_a_pick_outside_the_sent_candidates_is_a_bad_gateway(
     client: TestClient, api_key_header: dict[str, str]
 ) -> None:
@@ -131,6 +144,7 @@ def test_a_pick_outside_the_sent_candidates_is_a_bad_gateway(
         pytest.param({"harness": "claude-code", "candidates": PI_CANDIDATES}, id="claude-code-with-candidates"),
         pytest.param({"harness": "pi", "candidates": {"openai:gpt-5-mini": None}}, id="one-candidate"),
         pytest.param({"harness": "pi", "candidates": {"openai:gpt-5-mini": None, "sonnet": None}}, id="no-provider"),
+        pytest.param({"harness": "pi", "candidates": {"openai:gpt-5-mini": None, "/kimi-k3": None}}, id="no-vendor"),
         pytest.param({"harness": "pi", "candidates": {f"openai:model-{i}": None for i in range(256)}}, id="too-many"),
         pytest.param(
             {"harness": "pi", "candidates": {"openai:gpt-5-mini": None, "openai:o4-mini": "x" * 1025}},
