@@ -19,6 +19,7 @@ export function CommandPanel({
   onCopied,
   footer,
   action,
+  copyLabel = "Copy command",
 }: {
   /** The header's left side: what the command is, or a switch between versions of it. */
   label: ReactNode
@@ -34,6 +35,8 @@ export function CommandPanel({
   footer?: ReactNode
   /** The one thing to do in place of copying, while there is nothing to copy yet. */
   action?: ReactNode
+  /** What the copy button says, where the text is not a command. */
+  copyLabel?: string
 }) {
   const [state, setState] = useState<"idle" | "copied" | "again">("idle")
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -76,7 +79,7 @@ export function CommandPanel({
               onPress={() => void copy()}
             >
               <FiCopy size={14} aria-hidden />
-              Copy command
+              {copyLabel}
             </Button>
           ) : (
             <Button
