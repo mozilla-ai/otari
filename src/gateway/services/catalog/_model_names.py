@@ -1,4 +1,4 @@
-"""Which recorded model ids are one model, and that model's name.
+"""Which recorded model ids are one model, that model's name, and who made it.
 
 Providers spell one model differently (``accounts/fireworks/models/deepseek-v4p1-flash-1017``,
 ``deepseek-ai/DeepSeek-V4.1-Flash-1017``) and usage and traces record the spelling
@@ -17,7 +17,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from gateway.services.catalog._selectors import SelectorIndex, current_selector_index
-from gateway.services.model_identity import identity_key, name_from_id, org_vendor
+from gateway.services.model_identity import identity_key, infer_vendor, name_from_id, org_vendor, vendor_slug
 
 # A path that names where a public model is served rather than whose it is:
 # Fireworks' own catalog, and nano-gpt's confidential-compute variants. Another
@@ -36,6 +36,8 @@ class ModelName:
     group: str
     """Shared by every spelling of one model: its catalog ID, or ``id:<key>`` for a model the catalog does not serve."""
     name: str
+    maker: str | None
+    """The vendor slug of the model's maker, as a catalog ID's prefix spells it, or None where nobody can say."""
 
 
 def _names_an_owner(model_id: str) -> bool:
@@ -65,6 +67,17 @@ def _own_identity(model_id: str) -> tuple[str, str]:
         return f"raw:{model_id.lower()}", model_id
     # Read without the public path, which this module matches in any case.
     return identity_key("", plain, None), name_from_id(plain)
+
+
+def _catalog_maker(catalog_id: str) -> str | None:
+    vendor, slash, _ = catalog_id.partition("/")
+    return vendor if slash else None
+
+
+def _own_maker(model_id: str, key: str) -> str | None:
+    """The maker an id the catalog does not serve names, from its org segment or its family, else None."""
+    vendor = infer_vendor(_PUBLIC_PATH.sub("", model_id), key)
+    return vendor_slug(vendor) if vendor else None
 
 
 class ModelNames:
@@ -131,13 +144,15 @@ class ModelNames:
             candidates = self._by_key.get(key, set())
             model = known.get(model_id) or (next(iter(candidates)) if len(candidates) == 1 else None)
             if model is not None:
-                names[model_id] = ModelName(group=model[0], name=model[1])
+                names[model_id] = ModelName(group=model[0], name=model[1], maker=_catalog_maker(model[0]))
             else:
                 names_by_key.setdefault(key, []).append(name)
         for model_id in ids:
             key = own[model_id][0]
             if model_id not in names:
-                names[model_id] = ModelName(group=f"id:{key}", name=min(names_by_key[key]))
+                names[model_id] = ModelName(
+                    group=f"id:{key}", name=min(names_by_key[key]), maker=_own_maker(model_id, key)
+                )
         return names
 
 

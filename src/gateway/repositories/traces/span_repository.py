@@ -2,6 +2,7 @@
 
 import uuid
 from collections.abc import Collection, Sequence
+from datetime import datetime
 from typing import Any, Never
 
 from sqlalchemy import ColumnElement, Select, exists, func, select, tuple_, update
@@ -113,6 +114,32 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
             .distinct()
         )
         return {(row.workspace_id, row.trace_id) for row in result}
+
+    async def models_of(self, keys: Collection[TraceKey]) -> list[tuple[uuid.UUID, str, str, int, datetime | None]]:
+        """Each model id these traces' spans name, with the tokens those spans carried and when it was first used.
+
+        One grouped read for the whole page, seeking on the ``(workspace_id, trace_id)``
+        prefix of ``ix_trace_spans_trace_start``. Every span that names a model counts,
+        a failed attempt included, as the list's model filter matches it.
+        """
+        if not keys:
+            return []
+        tokens = func.sum(func.coalesce(TraceSpan.input_tokens, 0) + func.coalesce(TraceSpan.output_tokens, 0))
+        result = await self.db.execute(
+            select(
+                TraceSpan.workspace_id,
+                TraceSpan.trace_id,
+                TraceSpan.model,
+                tokens,
+                func.min(func.coalesce(TraceSpan.start_time, TraceSpan.end_time)),
+            )
+            .where(
+                tuple_(TraceSpan.workspace_id, TraceSpan.trace_id).in_(sorted(keys)),
+                TraceSpan.model.is_not(None),
+            )
+            .group_by(TraceSpan.workspace_id, TraceSpan.trace_id, TraceSpan.model)
+        )
+        return [(row[0], row[1], str(row[2]), int(row[3] or 0), row[4]) for row in result.all()]
 
     async def trace_of_request(self, workspace_ids: Collection[uuid.UUID] | None, request_id: str) -> TraceKey | None:
         """Return the key of the trace holding a gateway request's spans, or None when none is stored.

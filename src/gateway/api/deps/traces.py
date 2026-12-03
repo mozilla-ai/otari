@@ -37,13 +37,14 @@ from gateway.repositories.tenancy import (
     WorkspaceRepository,
 )
 from gateway.repositories.traces import TracesRepositories
-from gateway.services.catalog import served_context_window
+from gateway.services.catalog import ModelNames, served_context_window
 from gateway.services.tenancy import OrganizationService
 from gateway.services.tenancy.authorization import resolve_visible_workspace_scope
 from gateway.services.traces import SpanContent, TraceService
 from gateway.types.traces import (
     ContentCapture,
     ContentReader,
+    ModelLabel,
     SessionOwners,
     TraceScope,
     WorkspaceContent,
@@ -52,7 +53,14 @@ from gateway.types.traces import (
 
 def build_trace_service(uow: UnitOfWork, content: SpanContent, owners: SessionOwners) -> TraceService:
     """Build the traces operations for a request or a worker job, sealing and opening content with ``content``."""
-    return TraceService(uow, TracesRepositories.on(uow), content, owners, served_context_window)
+    return TraceService(uow, TracesRepositories.on(uow), content, owners, served_context_window, _model_labels)
+
+
+def _model_labels(model_ids: Collection[str]) -> dict[str, ModelLabel]:
+    return {
+        model_id: ModelLabel(group=name.group, name=name.name, maker=name.maker)
+        for model_id, name in ModelNames.current().of(model_ids).items()
+    }
 
 
 async def is_workspace_member(

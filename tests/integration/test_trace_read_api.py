@@ -11,7 +11,7 @@ not exist.
 import asyncio
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
@@ -40,6 +40,7 @@ from gateway.models.traces import (
 )
 from gateway.models.users import User as BillingUser
 from gateway.repositories.traces.break_glass_repository import BreakGlassRepository
+from gateway.services import catalog as selectors
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.traces import SpanContent, TraceService, _service
@@ -298,6 +299,101 @@ def test_a_listed_session_says_whether_a_request_of_it_ran_in_a_tee(client: Test
     assert detail["summary"]["private"] is True
     assert found["private"] is True
     assert _operator_get(client, world, "/traces/s-one").json()["summary"]["private"] is False
+
+
+def _model_spans(
+    db_session_factory: Callable[[], Session], workspace: str, trace_id: str, models: list[tuple[str, int, int]]
+) -> None:
+    """Give a trace one model request per ``(model, tokens, seconds after the start)``."""
+    workspace_id = _workspace_id(db_session_factory, workspace)
+    with db_session_factory() as session:
+        for index, (model, tokens, offset) in enumerate(models):
+            start = _T0 + timedelta(seconds=offset)
+            session.add(
+                TraceSpan(
+                    workspace_id=workspace_id,
+                    trace_id=trace_id,
+                    span_id=f"model-{index}",
+                    kind="llm",
+                    origin="gateway",
+                    name="chat",
+                    outcome="ok",
+                    model=model,
+                    provider="fireworks",
+                    input_tokens=tokens - 1,
+                    output_tokens=1,
+                    start_time=start,
+                    end_time=start + timedelta(seconds=1),
+                )
+            )
+        session.commit()
+
+
+@pytest.fixture
+def catalog() -> Iterator[None]:
+    """A catalog serving two models, one of them under two providers' spellings."""
+    flash = ("fireworks:accounts/fireworks/models/deepseek-v4p1-flash", "nebius:deepseek-ai/DeepSeek-V4.1-Flash")
+    selectors.set_selector_index(
+        selectors.build_selector_index(
+            [
+                selectors.OfferingRow(flash[0], "fireworks", "fireworks", 0.5),
+                selectors.OfferingRow(flash[1], "nebius", "nebius", 0.6),
+                selectors.OfferingRow("moonshot:kimi-k2.6", "moonshot", "moonshot", 0.9),
+            ],
+            {
+                "deepseek/deepseek-v4.1-flash": ("deepseekv41flash", flash),
+                "moonshotai/kimi-k2.6": ("kimik26", ("moonshot:kimi-k2.6",)),
+            },
+            names={"deepseek/deepseek-v4.1-flash": "DeepSeek V4.1 Flash", "moonshotai/kimi-k2.6": "Kimi K2.6"},
+        )
+    )
+    yield
+    selectors.reset_selector_index()
+
+
+def _models_of(client: TestClient, world: dict[str, str], trace_id: str) -> list[dict[str, Any]]:
+    [item] = _operator_get(client, world, "/traces", {"q": trace_id}).json()["items"]
+    return cast(list[dict[str, Any]], item["models"])
+
+
+def test_a_listed_session_names_its_model_and_its_maker(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session], catalog: None
+) -> None:
+    _model_spans(db_session_factory, "One", "s-one", [("accounts/fireworks/models/deepseek-v4p1-flash", 40, 0)])
+
+    assert _models_of(client, world, "s-one") == [
+        {"model": "accounts/fireworks/models/deepseek-v4p1-flash", "name": "DeepSeek V4.1 Flash", "maker": "deepseek"}
+    ]
+
+
+def test_a_sessions_models_fold_their_spellings_and_run_from_the_most_tokens(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session], catalog: None
+) -> None:
+    """Two spellings of one model are one model, a tie goes to the model used first, and a model the catalog
+    lacks reads as its id without its maker. The rows are stored in an order none of that matches."""
+    _model_spans(
+        db_session_factory,
+        "One",
+        "s-one",
+        [
+            ("anthropic/claude-sonnet-5", 50, 30),
+            ("accounts/fireworks/models/deepseek-v4p1-flash", 30, 10),
+            ("deepseek-ai/DeepSeek-V4.1-Flash", 40, 20),
+            ("kimi-k2.6", 90, 5),
+            ("openai/gpt-oss-120b", 50, 0),
+        ],
+    )
+
+    assert _models_of(client, world, "s-one") == [
+        {"model": "kimi-k2.6", "name": "Kimi K2.6", "maker": "moonshotai"},
+        {"model": "deepseek-ai/DeepSeek-V4.1-Flash", "name": "DeepSeek V4.1 Flash", "maker": "deepseek"},
+        {"model": "openai/gpt-oss-120b", "name": "gpt-oss-120b", "maker": "openai"},
+        {"model": "anthropic/claude-sonnet-5", "name": "claude-sonnet-5", "maker": "anthropic"},
+    ]
+
+
+def test_a_session_whose_spans_name_no_model_lists_none(client: TestClient, world: dict[str, str]) -> None:
+    assert _models_of(client, world, "s-two") == []
 
 
 def test_the_header_master_key_reads_the_default_organization(
