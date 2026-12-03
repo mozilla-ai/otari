@@ -93,9 +93,14 @@ def test_every_setup_uv_step_reads_the_version_from_tool_versions() -> None:
         inputs = step.get("with") or {}
         assert "version" not in inputs, f"a setup-uv step in {path} names a uv version of its own"
         version_file = inputs.get("version-file", "")
-        assert Path(version_file).name == _TOOL_VERSIONS, (
-            f"a setup-uv step in {path} should read 'version-file: {_TOOL_VERSIONS}', found {version_file!r}"
+        # An expression picks the file at run time (the guardrails check falls back for a base
+        # commit that predates it), so it has to name the file as its first choice.
+        reads = (
+            f"/{_TOOL_VERSIONS}' ||" in version_file
+            if version_file.startswith("${{")
+            else Path(version_file).name == _TOOL_VERSIONS
         )
+        assert reads, f"a setup-uv step in {path} should read 'version-file: {_TOOL_VERSIONS}', found {version_file!r}"
 
 
 def test_every_paths_filter_that_watches_the_lock_watches_tool_versions() -> None:

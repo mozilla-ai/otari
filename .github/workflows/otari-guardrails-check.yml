@@ -54,9 +54,12 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: git reset --soft "$(git merge-base "$BASE_SHA" HEAD)"
 
+      # The uv the base commit pins, since the CLI is synced from it. A base
+      # from before .tool-versions existed has only its required-version
+      # range, and setup-uv fails outright on a version-file that is missing.
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
-          version-file: base/.tool-versions
+          version-file: ${{ hashFiles('base/.tool-versions') != '' && 'base/.tool-versions' || 'base/pyproject.toml' }}
           python-version: 3.14
           enable-cache: false
 
