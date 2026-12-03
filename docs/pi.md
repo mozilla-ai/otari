@@ -74,7 +74,7 @@ your gateway serves.
   extension's README.
 - **Read your usage.** pi can also answer questions about your spend, requests
   and budgets through Otari's MCP server; see
-  [Read Otari from your agent](read-otari-from-your-agent.md#pi).
+  [Read Otari from your agent](read-otari-from-your-agent.md).
 
 Every setting and the troubleshooting list are in the
 [pi-otari README](https://github.com/mozilla-ai/pi-otari#readme).

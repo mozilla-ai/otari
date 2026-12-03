@@ -133,15 +133,22 @@ which only a copy someone else kept would do.
 ### Connect with sign-in
 
 On a gateway you run, a client that supports MCP sign-in can get a token by
-asking you to approve it in the browser, instead of you creating one. For
-Claude Code:
+asking you to approve it in the browser, instead of you creating one. Add the
+server without a token. For Claude Code:
 
 ```bash
 claude mcp add --transport http otari https://<your-otari-host>/mcp
 ```
 
-Then run `/mcp` in Claude Code, select `otari` and choose to authenticate; in
-pi, run `pi mcp login otari`. A browser opens on Otari: sign in if you are not,
+Then run `/mcp` in Claude Code, select `otari` and choose to authenticate. For
+pi:
+
+```bash
+pi mcp add otari --url https://<your-otari-host>/mcp
+pi mcp login otari
+```
+
+A browser opens on Otari: sign in if you are not,
 check the organization it names, pick how long the access lasts (up to 90 days)
 and approve. Otari marks the client as unverified, because it registered itself.
 
