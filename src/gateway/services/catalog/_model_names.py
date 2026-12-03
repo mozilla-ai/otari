@@ -162,15 +162,21 @@ class ModelNames:
                 names_by_key.setdefault(key, []).append(name)
                 if (maker := _own_maker(model_id, key)) is not None:
                     makers_by_key.setdefault(key, []).append((_named_by_org(model_id), maker))
+        # One maker per group, whatever order its spellings arrive in: an org
+        # segment's word over a family guess, then the least slug.
+        uncatalogued = {
+            key: ModelName(
+                group=f"id:{key}",
+                name=min(spellings),
+                maker=min(
+                    makers_by_key.get(key, ()), key=lambda found: (not found[0], found[1]), default=(False, None)
+                )[1],
+            )
+            for key, spellings in names_by_key.items()
+        }
         for model_id in ids:
-            key = own[model_id][0]
             if model_id not in names:
-                # One maker per group, whatever order its spellings arrive in: an
-                # org segment's word over a family guess, then the least slug.
-                makers = sorted(makers_by_key.get(key, ()), key=lambda found: (not found[0], found[1]))
-                names[model_id] = ModelName(
-                    group=f"id:{key}", name=min(names_by_key[key]), maker=makers[0][1] if makers else None
-                )
+                names[model_id] = uncatalogued[own[model_id][0]]
         return names
 
 
