@@ -352,6 +352,8 @@ def test_an_llm_call_starts_when_the_gateway_dispatched_it() -> None:
 
     assert step.start_time == _T0
     assert llm.start_time == _T0 + timedelta(milliseconds=40)
+    # The span describes the provider's time only, so its duration matches its endpoints.
+    assert llm.duration_ms == 2960
 
 
 def test_an_llm_call_that_ended_before_its_step_began_never_starts_after_it_ends() -> None:

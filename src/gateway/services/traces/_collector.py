@@ -237,7 +237,9 @@ class RequestTrace:
                 error_class=None if call.status == _SUCCESS else (_status_class(call.status_code) or "provider_error"),
                 start_time=started,
                 end_time=ended,
-                duration_ms=call.latency_ms,
+                # From the endpoints as stored, which the dispatch offset moved: the
+                # same span cannot describe two durations.
+                duration_ms=call.latency_ms if started is None else _elapsed_ms(started, ended),
                 model=identifier_or_none(call.model),
                 provider=identifier_or_none(call.provider),
                 input_tokens=call.input_tokens,
