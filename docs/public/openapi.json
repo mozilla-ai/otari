@@ -27608,6 +27608,40 @@
         "title": "SendTestMailResponse",
         "type": "object"
       },
+      "SessionModelPublic": {
+        "description": "One model a session's requests named.",
+        "properties": {
+          "maker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The maker's vendor slug, the prefix of a catalog id (`deepseek`, `moonshotai`); null where nobody can say who made it.",
+            "title": "Maker"
+          },
+          "model": {
+            "description": "The id its spans named it by; of several spellings, the one with the most tokens.",
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "description": "The catalog's name for the model, or, for a model the catalog does not list, its id without the maker's prefix.",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "name",
+          "maker"
+        ],
+        "title": "SessionModelPublic",
+        "type": "object"
+      },
       "SessionResponse": {
         "description": "A freshly minted dashboard session (the token travels only in the cookie).",
         "properties": {
@@ -29515,6 +29549,173 @@
         "title": "TraceDetailPublic",
         "type": "object"
       },
+      "TraceListItemPublic": {
+        "description": "One agent session as the session list shows it, with the models it used.",
+        "properties": {
+          "api_key_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key Id"
+          },
+          "client_language": {
+            "anyOf": [
+              {
+                "enum": [
+                  "python",
+                  "javascript",
+                  "go",
+                  "java",
+                  "rust",
+                  "ruby"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The language the client was written in, from its SDK's headers or its HTTP library's User-Agent. `javascript` covers TypeScript.",
+            "title": "Client Language"
+          },
+          "client_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client's version, from its own User-Agent.",
+            "title": "Client Version"
+          },
+          "cost": {
+            "description": "USD, a snapshot of the usage rows' cost. Usage stays the billing record.",
+            "title": "Cost",
+            "type": "number"
+          },
+          "error_count": {
+            "description": "Spans that ended in an error no fallback recovered, including tools' errors, which do not fail the session.",
+            "title": "Error Count",
+            "type": "integer"
+          },
+          "harness": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent or client that sent the requests, from its User-Agent.",
+            "title": "Harness"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "last_activity_at": {
+            "format": "date-time",
+            "title": "Last Activity At",
+            "type": "string"
+          },
+          "models": {
+            "description": "Every model the session's spans name, a failed attempt's included, one per model however many ids it was requested as: the most tokens first, then the first used.",
+            "items": {
+              "$ref": "#/components/schemas/SessionModelPublic"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "session_source": {
+            "description": "What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).",
+            "enum": [
+              "client",
+              "harness",
+              "otlp",
+              "none"
+            ],
+            "title": "Session Source",
+            "type": "string"
+          },
+          "span_count": {
+            "title": "Span Count",
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "step_count": {
+            "description": "Requests the gateway served in the session.",
+            "title": "Step Count",
+            "type": "integer"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "trace_id",
+          "workspace_id",
+          "user_id",
+          "api_key_id",
+          "session_source",
+          "harness",
+          "name",
+          "started_at",
+          "last_activity_at",
+          "step_count",
+          "span_count",
+          "error_count",
+          "input_tokens",
+          "output_tokens",
+          "cost",
+          "models"
+        ],
+        "title": "TraceListItemPublic",
+        "type": "object"
+      },
       "TraceListPublic": {
         "properties": {
           "has_more": {
@@ -29523,7 +29724,7 @@
           },
           "items": {
             "items": {
-              "$ref": "#/components/schemas/TraceSummaryPublic"
+              "$ref": "#/components/schemas/TraceListItemPublic"
             },
             "title": "Items",
             "type": "array"
