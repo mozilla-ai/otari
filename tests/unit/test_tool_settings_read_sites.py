@@ -53,7 +53,10 @@ def test_retrieval_proxy_trust_comes_only_from_deployment_config(
     monkeypatch: pytest.MonkeyPatch, trusted: bool
 ) -> None:
     monkeypatch.setenv("OTARI_WEB_RETRIEVAL_TRUST_ENV_PROXY", str(not trusted).lower())
-    config = GatewayConfig(web_retrieval_trust_env_proxy=trusted, web_search_url="http://searxng:8080")
+    config = GatewayConfig(
+        web_retrieval_trust_env_proxy=trusted,
+        search_tools={"searxng": {"provider": "searxng", "api_base": "http://searxng:8080"}},
+    )
     search = resolve_in_loop_search(config, None)
     assert search is not None
 

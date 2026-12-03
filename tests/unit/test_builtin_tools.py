@@ -84,7 +84,8 @@ def test_a_listed_tool_can_be_put_in_a_set() -> None:
 def _backend_for(tool: BuiltinTool) -> ToolBackend:
     """The backend that runs ``tool``, built without opening a connection."""
     if tool.name == WEB_SEARCH_TOOL_NAME:
-        search = resolve_in_loop_search(GatewayConfig(web_search_url="http://search.invalid"), None)
+        config = GatewayConfig(search_tools={"searxng": {"provider": "searxng", "api_base": "http://search.invalid"}})
+        search = resolve_in_loop_search(config, None)
         assert search is not None
         return WebSearchBackend(search, cap=WebToolCallCap(10), max_results=5)
     if tool.name == WEB_FETCH_TOOL_NAME:
@@ -200,6 +201,7 @@ def test_a_name_the_registry_does_not_list_has_no_rendering() -> None:
         ({}, {}),
         ({"web_fetch_enabled": True}, {}),
         ({"web_fetch_enabled": False}, {}),
+        ({"search_tools": {"searxng": {"provider": "searxng", "api_base": "http://search.invalid"}}}, {}),
         ({"web_search_url": "http://search.invalid"}, {}),
         ({"web_search_provider": "brave", "web_search_provider_api_key": "key"}, {}),
         ({"web_search_provider": "brave"}, {}),
@@ -214,6 +216,7 @@ def test_a_name_the_registry_does_not_list_has_no_rendering() -> None:
         "nothing",
         "fetch-enabled",
         "fetch-disabled",
+        "search-tool",
         "search-url",
         "search-provider",
         "search-provider-without-key",

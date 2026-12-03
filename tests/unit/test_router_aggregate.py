@@ -42,10 +42,7 @@ def _gateway_config() -> GatewayConfig:
     comparisons below shift together under it, so the test stays green while covering a different
     surface than it names, which is worse than failing.
     """
-    return GatewayConfig(
-        bootstrap=None,
-        web_search_provider=None,
-    )
+    return GatewayConfig(bootstrap=None)
 
 
 def _mounted_on(aggregate: APIRouter) -> Operations:
