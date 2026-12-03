@@ -80,7 +80,10 @@ import {
   formatUsd,
 } from "@/shared/helpers/format"
 import { useUrlState } from "@/shared/helpers/urlState"
-import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
+import {
+  useNarrowingWorkspace,
+  useSelectedWorkspace,
+} from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 
 /** A row of the table: a key, or one of the placeholders that hold its height while the list loads. */
@@ -316,7 +319,8 @@ export function KeysPage() {
   const canCreate = useCanCreateKey()
   const isManager = useIsOrganizationManager()
   const openCreateKey = useOpenCreateKey()
-  const keys = useKeys()
+  const workspaceId = useNarrowingWorkspace()
+  const keys = useKeys(workspaceId || undefined, workspaceId !== null)
   const filterRef = useRef<HTMLDivElement>(null)
   const {
     canCap,
@@ -392,12 +396,13 @@ export function KeysPage() {
   )
   const isViewer = context?.role === "viewer" || workspace?.role === "viewer"
 
-  const allKeys = keys.data ?? []
+  const allKeys = workspaceId === null ? [] : (keys.data ?? [])
   const usageRead = readOf(usage)
   // A key's spend sorts it, so the rows wait for the usage read's first
   // attempt rather than re-sort when it lands. A retry means the read is in
   // trouble, and the keys are drawn in the order they have.
   const isLoading =
+    workspaceId === null ||
     (keys.isPending && !keys.data) ||
     !isCallerKnown ||
     (usageRead === "pending" && usage.failureCount === 0)
