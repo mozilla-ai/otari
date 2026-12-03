@@ -51,6 +51,7 @@ from gateway.api.deps import (
 from gateway.api.key_scopes import key_scope
 from gateway.core.config import HOSTED_OFFERING_INSTANCE, GatewayConfig
 from gateway.core.metered_pricing import effective_rates
+from gateway.core.private_inference import PrivateInference, is_private_provider, private_route
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import PriceSource, PricingSnapshot
 from gateway.models.tenancy import User as TenancyUser
@@ -104,7 +105,7 @@ from gateway.services.pricing_service import (
     normalize_effective_at,
     pricing_key_forms,
 )
-from gateway.services.providers import HostedProviderService
+from gateway.services.providers import HostedProviderService, hosted_implementation
 from gateway.services.selector_index_service import (
     offering_seed,
     real_offerings,
@@ -255,6 +256,14 @@ class CatalogOffering(BaseModel):
         description=(
             "Where a `hosted` offering's provider keeps request data, one entry per place it may serve from, "
             "distinct and sorted; empty where it declares none and for every other offering."
+        ),
+    )
+    private_inference: PrivateInference | None = Field(
+        default=None,
+        description=(
+            "Set where the provider serves the model inside attested enclaves: the client calls the `relay` with the "
+            "request encrypted for the enclave, Otari cannot read it, and a plain request never reaches it. Whether "
+            "a workspace may use it is its organization's private inference setting."
         ),
     )
     context_window: int | None = None
@@ -491,6 +500,11 @@ async def _group(
     offerings: dict[str, _Offering] = {}
     for obj in real:
         seed, metadata, instance, model_id, provider_type = offering_seed(config, catalog, obj, slug_providers)
+        implementation = hosted_implementation(instance) or provider_type
+        route = private_route(implementation, instance)
+        if route is None and is_private_provider(implementation):
+            # Its relay serves another instance, so neither a plain nor a private request reaches it.
+            continue
         credential = _get_credential(
             config,
             instance,
@@ -511,6 +525,7 @@ async def _group(
                 discovered=obj.id in merged.discovered_keys,
                 zero_data_retention=declared,
                 data_locations=hosted_locations.of(instance, credential.value),
+                private_inference=None if route is None else PrivateInference.of(implementation, route, model_id),
                 # From the merged catalog, so the flat listing reports the same limits.
                 context_window=obj.context_window,
                 max_output_tokens=obj.max_output_tokens,

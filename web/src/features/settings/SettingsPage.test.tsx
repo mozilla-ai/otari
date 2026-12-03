@@ -213,6 +213,7 @@ function storedProvider(name: string, decryptable = true): HostedProvider {
     has_api_key: true,
     api_key_last4: "1234",
     decryptable,
+    private_inference: false,
     serves_unlisted_models: false,
     zero_data_retention: false,
     shadows_config: false,
