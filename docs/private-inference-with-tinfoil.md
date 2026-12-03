@@ -97,6 +97,11 @@ Streaming works as with any other provider. Where clients can reach only your
 deployment, set `attestation_bundle_url` to
 `https://otari.example.com/api/v1/tinfoil`, which serves the same bundle.
 
+Embeddings and the Responses API travel the same way, on
+`POST /api/v1/tinfoil/embeddings` and `POST /api/v1/tinfoil/responses`:
+any-llm reaches both, and Tinfoil's Python SDK, which has no Responses API,
+reaches embeddings only.
+
 ## 4. Keep a record of the enclave
 
 Your client's verification is what keeps the request private, and you can keep
