@@ -53,6 +53,19 @@ your gateway serves.
 - **Web search and fetch.** Otari's [built-in tools](tools.md) are offered to the
   model where the deployment runs them. `OTARI_WEB_SEARCH=off` and
   `OTARI_WEB_FETCH=off` turn them off.
+- **Private inference.** A model your workspace serves through
+  [Tinfoil](private-inference-with-tinfoil.md) appears in `/model` as a model of
+  its own, such as `tinfoil:gpt-oss-120b`, marked `TEE` in the list and the
+  status line. Picking it has the extension verify the enclave and encrypt each
+  request for it, so Otari budgets and meters the request without reading it;
+  pi's own tools work as with any model, and their results travel encrypted. A
+  gateway that does not list private offerings still takes one in
+  `OTARI_MODELS`, such as `OTARI_MODELS=tinfoil:gpt-oss-120b`. See
+  [Private inference](https://github.com/mozilla-ai/pi-otari#private-inference)
+  in the pi-otari README. It needs pi-otari 0.8.0 or newer, which reaches a
+  model named in `OTARI_MODELS`, and 0.9.0 or newer to list them in `/model`;
+  Tinfoil's SDK needs Node.js 22.23.4 or a later 22.x, 24.22.1 or a later
+  24.x, or 26.12.1 or newer.
 - **Subagent routing.** With [pi-subagents](https://github.com/nicobailon/pi-subagents)
   installed, Otari can pick the model each new subagent runs on; see
   [Subagent routers](routing.md#subagent-routers). It needs pi 0.99.0 or newer

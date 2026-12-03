@@ -447,6 +447,8 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
         reasoningTokens: span.reasoning_tokens ?? undefined,
         contextWindow: span.context_window ?? undefined,
         context: contextWeightsOf(span.attributes),
+        isPrivate:
+          span.attributes["otari.private_inference"] === true || undefined,
         cost: span.cost ?? undefined,
         requestGroupId:
           span.kind === "llm" && span.origin === "gateway"

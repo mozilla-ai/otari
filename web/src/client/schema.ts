@@ -24327,6 +24327,12 @@ export interface components {
             /** Output Tokens */
             output_tokens: number;
             /**
+             * Private
+             * @description Whether any of its model requests was served inside an attested enclave, encrypted by the client.
+             * @default false
+             */
+            private: boolean;
+            /**
              * Session Source
              * @description What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).
              * @enum {string}

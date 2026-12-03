@@ -99,6 +99,21 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         )
         return result.scalars().all()
 
+    async def private_traces(self, keys: Collection[tuple[uuid.UUID, str]]) -> set[tuple[uuid.UUID, str]]:
+        """Which of ``keys``, as ``(workspace, trace)``, hold a model request served inside an attested enclave."""
+        if not keys:
+            return set()
+        result = await self.db.execute(
+            select(TraceSpan.workspace_id, TraceSpan.trace_id)
+            .where(
+                tuple_(TraceSpan.workspace_id, TraceSpan.trace_id).in_(list(keys)),
+                TraceSpan.kind == "llm",
+                TraceSpan.attributes["otari.private_inference"].as_boolean().is_(True),
+            )
+            .distinct()
+        )
+        return {(row.workspace_id, row.trace_id) for row in result}
+
     async def trace_of_request(self, workspace_ids: Collection[uuid.UUID] | None, request_id: str) -> TraceKey | None:
         """Return the key of the trace holding a gateway request's spans, or None when none is stored.
 
