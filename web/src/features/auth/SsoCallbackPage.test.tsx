@@ -337,11 +337,7 @@ describe("SsoCallbackPage", () => {
       const again = screen.getByRole("button", {
         name: "Continue signing in",
       })
-      expect(again).toBeDisabled()
-
-      await user.click(
-        screen.getByRole("checkbox", { name: "I accept the Terms of Service" }),
-      )
+      expect(screen.queryByRole("checkbox")).toBeNull()
       await user.click(again)
 
       await waitFor(() =>
@@ -391,9 +387,6 @@ describe("SsoCallbackPage", () => {
       await screen.findByRole("heading", {
         name: "Accept the terms to continue",
       })
-      await user.click(
-        screen.getByRole("checkbox", { name: "I accept the Terms of Service" }),
-      )
       await user.click(
         screen.getByRole("button", { name: "Continue signing in" }),
       )

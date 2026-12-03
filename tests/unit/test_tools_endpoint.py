@@ -13,6 +13,8 @@ from gateway.core.database import reset_db
 from gateway.main import create_app
 
 AUTH = {"Authorization": "Bearer sk-test-master"}
+# A search tool, so the deployment runs web search.
+SEARCH_TOOLS = {"searxng": {"provider": "searxng", "api_base": "http://searxng:8080"}}
 
 
 @pytest.fixture(autouse=True)
@@ -58,7 +60,7 @@ def test_lists_gateway_tools_with_schemas_and_examples(tmp_path: Path) -> None:
     # The schema advertised is the one the model is actually given.
     assert web_search["input_schema"]["required"] == ["query"]
     assert "query" in web_search["input_schema"]["properties"]
-    assert tools["otari_code_execution"]["input_schema"]["required"] == ["code"]
+    assert tools["otari_code_execution"]["input_schema"]["required"] == ["language", "code"]
     web_fetch = tools["otari_web_fetch"]
     assert web_fetch["available"] is True
     assert web_fetch["accepted_types"] == ["otari_web_fetch"]
@@ -73,23 +75,27 @@ def test_unconfigured_tools_are_listed_as_unavailable(tmp_path: Path) -> None:
 
     for tool_id in ("otari_web_search", "otari_web_fetch", "otari_code_execution"):
         assert (tools[tool_id]["available"], tools[tool_id]["reason"]) == (False, "not_configured")
+    # A deployment with no sandbox runs no language, so none is listed.
+    assert "enum" not in tools["otari_code_execution"]["input_schema"]["properties"]["language"]
 
 
 def test_configured_tools_report_available(tmp_path: Path) -> None:
     with _client(
         tmp_path,
         web_fetch_enabled=True,
-        web_search_url="http://searxng:8080",
+        search_tools=SEARCH_TOOLS,
         sandbox_url="http://sandbox:8000",
     ) as client:
         tools = _tools(client)
 
     for tool_id in ("otari_web_search", "otari_web_fetch", "otari_code_execution"):
         assert (tools[tool_id]["available"], tools[tool_id]["reason"]) == (True, None)
+    # The languages listed are the ones the deployment's sandbox runs.
+    assert tools["otari_code_execution"]["input_schema"]["properties"]["language"]["enum"] == ["python"]
 
 
 def test_accepted_types_are_canonical_only_by_default(tmp_path: Path) -> None:
-    with _client(tmp_path, web_search_url="http://searxng:8080") as client:
+    with _client(tmp_path, search_tools=SEARCH_TOOLS) as client:
         tools = _tools(client)
 
     assert tools["otari_web_search"]["accepted_types"] == ["otari_web_search"]
@@ -97,7 +103,7 @@ def test_accepted_types_are_canonical_only_by_default(tmp_path: Path) -> None:
 
 
 def test_interception_advertises_the_provider_named_keywords(tmp_path: Path) -> None:
-    with _client(tmp_path, web_search_url="http://searxng:8080", web_search_intercept=True) as client:
+    with _client(tmp_path, search_tools=SEARCH_TOOLS, web_search_intercept=True) as client:
         tools = _tools(client)
 
     assert tools["otari_web_search"]["accepted_types"] == [
@@ -119,7 +125,7 @@ def test_interception_advertises_nothing_extra_without_a_search(tmp_path: Path) 
 
 def test_interception_from_env_is_reflected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OTARI_WEB_SEARCH_INTERCEPT", "true")
-    with _client(tmp_path, web_search_url="http://searxng:8080") as client:
+    with _client(tmp_path, search_tools=SEARCH_TOOLS) as client:
         tools = _tools(client)
 
     assert "web_search" in tools["otari_web_search"]["accepted_types"]
@@ -151,7 +157,7 @@ def test_direct_availability_follows_what_the_deployment_runs(tmp_path: Path) ->
         unconfigured = _tools(client)
     reset_config()
     reset_db()
-    with _client(tmp_path, web_fetch_enabled=True, web_search_url="http://searxng:8080") as client:
+    with _client(tmp_path, web_fetch_enabled=True, search_tools=SEARCH_TOOLS) as client:
         configured = _tools(client)
 
     assert [unconfigured[t]["direct_available"] for t in ("otari_web_search", "otari_web_fetch")] == [False, False]

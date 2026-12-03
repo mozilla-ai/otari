@@ -47,6 +47,11 @@ logger = logging.getLogger(__name__)
 # (``bash_code_execution``, ``text_editor_code_execution``); nothing above this
 # port asks for them, so no adapter has to serve them.
 CODE_EXECUTION_TOOL = "code_execution"
+# The languages a backend on this contract runs, each with the tool kind that
+# runs it. The contract's ``code_execution`` kind runs source in a persistent
+# interpreter without naming its language; the reference backend's is Python,
+# and Otari takes every backend's to be.
+_TOOL_KIND_BY_LANGUAGE: dict[str, str] = {"python": CODE_EXECUTION_TOOL}
 # Extra wall-clock the HTTP call gets over the exec budget, so the backend
 # always answers before the client read timeout fires.
 _EXEC_TIMEOUT_BUFFER_S = 10.0
@@ -75,6 +80,10 @@ class ProtocolCodeExecutionAdapter(CodeExecutionPort):
         # have none. The same redaction is what every message below names the
         # backend by, since the pipeline logs these exceptions.
         return self._safe_url
+
+    @property
+    def languages(self) -> tuple[str, ...]:
+        return tuple(_TOOL_KIND_BY_LANGUAGE)
 
     @cached_property
     def _safe_url(self) -> str:
@@ -209,9 +218,9 @@ class _ProtocolSession(CodeExecutionSession):
     def _base(self) -> str:
         return f"{self._sandbox_url}/sessions/{self._session_id}"
 
-    async def execute(self, code: str, *, timeout_s: float) -> ResultBlock:
+    async def execute(self, code: str, *, language: str, timeout_s: float) -> ResultBlock:
         payload = {
-            "tool": CODE_EXECUTION_TOOL,
+            "tool": _TOOL_KIND_BY_LANGUAGE[language],
             "input": {"code": code},
             "timeout_seconds": int(timeout_s),
         }
@@ -294,13 +303,18 @@ def build_code_execution_port(
     ``protocol`` (the default) reaches the backend at ``sandbox_url``, which is
     every deployment that existed before the port. Anything else is a hosted
     provider driven in this process and needs no URL; ``hosted_api_key`` is
-    asked for its key on every lease, and without one its SDK reads the
-    environment.
+    asked for its key on every lease. Without one, E2B's SDK reads the
+    environment, and boxd refuses the lease.
     """
-    if config.effective_sandbox_provider() is SandboxProvider.E2B:
+    provider = config.effective_sandbox_provider()
+    if provider is SandboxProvider.E2B:
         from gateway.adapters.e2b_code_execution_adapter import E2BCodeExecutionAdapter
 
         return E2BCodeExecutionAdapter(hosted_api_key)
+    if provider is SandboxProvider.BOXD:
+        from gateway.adapters.boxd_code_execution_adapter import BoxdCodeExecutionAdapter
+
+        return BoxdCodeExecutionAdapter(hosted_api_key)
     sandbox_url = config.sandbox_url or otari_env("SANDBOX_URL") or None
     if sandbox_url is None:
         msg = "sandbox_url is required when sandbox_provider is 'protocol'"
@@ -323,10 +337,15 @@ def verify_code_execution_ready(config: GatewayConfig) -> None:
         return
     try:
         build_code_execution_port(config)
-        if config.effective_sandbox_provider() is SandboxProvider.E2B:
+        provider = config.effective_sandbox_provider()
+        if provider is SandboxProvider.E2B:
             from gateway.adapters.e2b_code_execution_adapter import verify_ready
 
             verify_ready()
+        elif provider is SandboxProvider.BOXD:
+            from gateway.adapters.boxd_code_execution_adapter import verify_ready as verify_boxd_ready
+
+            verify_boxd_ready()
     except SandboxNotReachableError as exc:
         # A transport error class for what is a configuration mistake: restate
         # it as one, since nothing is being reached yet.

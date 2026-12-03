@@ -26,13 +26,21 @@ const AUTHENTICATION_METHOD = "sso"
  * The row that signs in through an organization's own connection, closed by
  * default like the credential row above it.
  *
- * Offered on every deployment, because no deployment-wide setting could gate
- * it: whether an address's organization has a connection is answered per
- * address rather than published in the bootstrap. A browser that already signed in this way once skips straight to
- * continuing with that organization; any other browser is asked for an
- * address to resolve one from.
+ * Rendered only where the deployment offers organization SSO, which the
+ * bootstrap's `organization_oidc_enabled` answers. Whether a given address resolves to a
+ * connection is answered per address instead, so this row is offered on every
+ * deployment that serves the feature at all. A browser that already signed in
+ * this way once skips straight to continuing with that organization. Any other
+ * browser is asked for an address to resolve one from.
  */
-export function SsoEntry({ isDisabled = false }: { isDisabled?: boolean }) {
+export function SsoEntry({
+  isDisabled = false,
+  termsAccepted = false,
+}: {
+  isDisabled?: boolean
+  /** Whether the page shows the terms notice that this sign-in accepts. */
+  termsAccepted?: boolean
+}) {
   const { recordEvent } = useTelemetry()
   const [remembered, setRemembered] = useState<RememberedCompany | null>(() =>
     readRememberedCompany(),
@@ -58,6 +66,7 @@ export function SsoEntry({ isDisabled = false }: { isDisabled?: boolean }) {
       const started = await leaveForSsoConnection(slug, {
         organizationName,
         returnRoute: currentRoute(),
+        termsAccepted,
       })
       if (!started.isOk) {
         recordEvent(TELEMETRY_EVENTS.LOGIN_FAILED, {

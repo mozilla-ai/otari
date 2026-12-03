@@ -62,9 +62,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.exceptions.guardrails_exceptions import (
     OrganizationGuardrailAlreadyExistsError,
+    OrganizationGuardrailArgumentsNotDeclaredError,
+    OrganizationGuardrailArgumentsUnreadableError,
     OrganizationGuardrailCheckFailedError,
     OrganizationGuardrailCredentialNeedsUrlError,
+    OrganizationGuardrailCredentialRequiredError,
     OrganizationGuardrailDefinitionNotFoundError,
+    OrganizationGuardrailKwargsUnreadableError,
     OrganizationGuardrailLimitReachedError,
     OrganizationGuardrailNoEndpointError,
     OrganizationGuardrailNotFoundError,
@@ -86,15 +90,26 @@ from gateway.models.guardrails import (
     OrganizationGuardrailWorkspace,
     distinct_directions,
 )
-from gateway.models.secret_fields import redact_secret_like_values, restore_redacted_values
+from gateway.models.secret_fields import (
+    carries_redaction,
+    changes_beside_secrets,
+    redact_secret_like_values,
+    restore_is_unsafe,
+    restore_redacted_values,
+    stored_secrets_survive,
+)
 from gateway.models.tenancy import User
 from gateway.ports.growth_signal_port import GrowthAction, GrowthActivationEvent, GrowthSignalPort
 from gateway.repositories.tenancy import WorkspaceRepository
-from gateway.services.guardrails import GuardrailsNotReachableError, run_input_guardrails
+from gateway.services.guardrail_catalog import reaches_service, refused_arguments, tenant_arguments
+from gateway.services.guardrails import GuardrailsNotReachableError, require_base_url, run_input_guardrails
 from gateway.services.secret_box import (
     SecretBoxUnavailableError,
+    decrypt_mapping,
     decrypt_secret,
+    encrypt_mapping,
     encrypt_secret,
+    readable_mapping,
 )
 from gateway.services.tenancy.organization_service import OrganizationService
 from gateway.services.url_safety import UnsafeURLError, validate_mcp_url
@@ -166,7 +181,7 @@ class OrganizationGuardrailCreate(BaseModel):
             "example": {
                 "profile": "prompt-injection",
                 "mode": "block",
-                "url": "https://guardrails.internal.example/validate",
+                "url": "https://guardrails.internal.example",
                 "credential": "sk-guardrails-...",
                 "applies_to_all_workspaces": True,
             }
@@ -260,7 +275,9 @@ class OrganizationGuardrailUpdate(BaseModel):
     explicit ``null`` also leaves them alone, matching
     `WorkspaceMcpServerUpdate`: a client that serializes its whole form back,
     with an empty credential box it never filled in, must not destroy a
-    credential it was never shown.
+    credential it was never shown. An edit that sends the checks somewhere else
+    is the exception: the credential and any secret ``validate_kwargs`` were
+    entered for where they went, so the edit must send them again or clear them.
 
     ``workspace_ids`` replaces the scope whole when sent; ``[]`` clears it.
 
@@ -277,7 +294,7 @@ class OrganizationGuardrailUpdate(BaseModel):
         json_schema_extra={
             "example": {
                 "mode": "monitor",
-                "url": "https://guardrails.internal.example/validate",
+                "url": "https://guardrails.internal.example",
                 "credential": "sk-guardrails-...",
             }
         }
@@ -378,8 +395,13 @@ class OrganizationGuardrailPublic(BaseModel):
 
     @classmethod
     def from_model(
-        cls, guardrail: OrganizationGuardrail, *, workspace_ids: list[uuid.UUID]
+        cls,
+        guardrail: OrganizationGuardrail,
+        *,
+        validate_kwargs: dict[str, Any] | None,
+        workspace_ids: list[uuid.UUID],
     ) -> OrganizationGuardrailPublic:
+        """``validate_kwargs`` is passed in decrypted, because the row holds it sealed."""
         return cls(
             id=guardrail.id,
             organization_id=guardrail.organization_id,
@@ -390,7 +412,7 @@ class OrganizationGuardrailPublic(BaseModel):
             mode=guardrail.mode,
             on=_stored_directions(guardrail.on),
             on_unavailable=guardrail.on_unavailable,
-            validate_kwargs=redact_secret_like_values(guardrail.validate_kwargs),
+            validate_kwargs=redact_secret_like_values(validate_kwargs),
             enabled=guardrail.enabled,
             applies_to_all_workspaces=guardrail.applies_to_all_workspaces,
             workspace_ids=[] if guardrail.applies_to_all_workspaces else workspace_ids,
@@ -510,7 +532,7 @@ async def resolve_organization_guardrails(
                 mode=_stored_mode(row.mode),
                 on=_stored_directions(row.on),
                 on_unavailable=_stored_mode(row.on_unavailable),
-                validate_kwargs=row.validate_kwargs or {},
+                validate_kwargs=decrypt_mapping(row.encrypted_validate_kwargs) or {},
             ),
             credential=decrypt_secret(row.encrypted_credential) if row.encrypted_credential else None,
             definition_id=row.definition_id,
@@ -578,6 +600,54 @@ def _require_single_backend(url: str | None, has_credential: bool, definition_id
         raise OrganizationGuardrailSingleBackendError()
 
 
+async def _require_declared_arguments(
+    profile: str,
+    url: str | None,
+    definition_id: uuid.UUID | None,
+    arguments: dict[str, Any] | None,
+    deployment_url: str | None,
+) -> None:
+    """Refuse arguments a mandate would send the operator's guardrails service beyond what it admits.
+
+    Only a mandate with no definition, and no ``url`` or one naming that service (`reaches_service`),
+    goes there, and `tenant_arguments` says what it admits. Arguments that cannot be read are not
+    checked: nothing can send them either.
+    """
+    if definition_id is not None or not arguments or not deployment_url:
+        return
+    if not reaches_service(url, deployment_url):
+        return
+    refused = refused_arguments(arguments, await tenant_arguments(deployment_url, profile))
+    if refused:
+        raise OrganizationGuardrailArgumentsNotDeclaredError(profile, refused)
+
+
+def _keeps_stored_arguments(stored: dict[str, Any] | None, request: OrganizationGuardrailUpdate) -> bool:
+    """Whether an edit leaves a readable stored secret argument in place that its caller did not enter.
+
+    Arguments that cannot be read are not counted: an edit that moves the check drops them instead
+    (`update_guardrail`), since a key that opened them again would send them to the new destination.
+    """
+    if stored is None:
+        return False
+    sent = "validate_kwargs" in request.model_fields_set
+    return stored_secrets_survive(stored, request.validate_kwargs, sent=sent)
+
+
+def _changes_beside_secrets(stored: dict[str, Any] | None, submitted: dict[str, Any] | None) -> bool:
+    """Whether submitted arguments change what a restored secret rides with, as `changes_beside_secrets` reads it.
+
+    A guardrails service may let any text among the arguments decide where the secret goes: an
+    ``api_base``, a host written without a scheme, the provider in a ``model_id``. Compared once the
+    masks are put back, so only a mask sent where a value is stored counts as no change: what sits
+    under a secret-shaped name can be a destination too (a ``token_url``, an address nested in a
+    ``credentials`` object). Nothing read back is a change.
+    """
+    if stored is None:
+        return True
+    return changes_beside_secrets(stored, restore_redacted_values(submitted, stored) or {})
+
+
 async def _validate_url(url: str, *, has_credential: bool) -> None:
     """Run the same SSRF/TLS check a request-body guardrail URL faces, at write time.
 
@@ -588,9 +658,18 @@ async def _validate_url(url: str, *, has_credential: bool) -> None:
     under a URL that was safe when it was stored.
     """
     try:
+        require_base_url(url)
         await validate_mcp_url(url, has_authorization_token=has_credential)
     except UnsafeURLError as exc:
         raise OrganizationGuardrailUnsafeUrlError(str(exc)) from exc
+
+
+def _encrypted_kwargs(validate_kwargs: dict[str, Any] | None) -> str | None:
+    """Encrypt a mandate's per-check arguments for storage. Nothing to store stays None."""
+    try:
+        return encrypt_mapping(validate_kwargs or None)
+    except SecretBoxUnavailableError:
+        raise SecretBoxUnavailableTenancyError("organization guardrail credentials") from None
 
 
 def _encrypted(credential: str) -> str:
@@ -679,7 +758,11 @@ class OrganizationGuardrailService:
 
     async def _public(self, guardrail: OrganizationGuardrail) -> OrganizationGuardrailPublic:
         scoped = await self._scope_ids([guardrail.id])
-        return OrganizationGuardrailPublic.from_model(guardrail, workspace_ids=scoped.get(guardrail.id, []))
+        return OrganizationGuardrailPublic.from_model(
+            guardrail,
+            validate_kwargs=readable_mapping(guardrail.encrypted_validate_kwargs),
+            workspace_ids=scoped.get(guardrail.id, []),
+        )
 
     async def _require_workspaces_in_organization(
         self, organization_id: uuid.UUID, workspace_ids: list[uuid.UUID]
@@ -749,7 +832,14 @@ class OrganizationGuardrailService:
         )
         scoped = await self._scope_ids([row.id for row in rows])
         return OrganizationGuardrailsPublic(
-            data=[OrganizationGuardrailPublic.from_model(row, workspace_ids=scoped.get(row.id, [])) for row in rows],
+            data=[
+                OrganizationGuardrailPublic.from_model(
+                    row,
+                    validate_kwargs=readable_mapping(row.encrypted_validate_kwargs),
+                    workspace_ids=scoped.get(row.id, []),
+                )
+                for row in rows
+            ],
             count=total,
         )
 
@@ -760,8 +850,12 @@ class OrganizationGuardrailService:
         request: OrganizationGuardrailCreate,
         growth: GrowthSignalPort | None = None,
         background_tasks: BackgroundTasks | None = None,
+        deployment_url: str | None = None,
     ) -> OrganizationGuardrailPublic:
         """Mandate a guardrail, encrypting its credential before it is stored.
+
+        ``deployment_url`` is the operator's guardrails service, which a mandate with no ``url`` of
+        its own is sent to and whose catalog holds what it may send there.
 
         With ``growth``, the guardrail is reported as ``GUARDRAIL_CREATED``, and
         the organization's first as ``FIRST_GUARDRAIL_CONFIGURED`` for ``user``
@@ -788,6 +882,9 @@ class OrganizationGuardrailService:
             await _validate_url(url, has_credential=credential is not None)
         if request.definition_id is not None:
             await self._require_definition_in_organization(organization_id, request.definition_id)
+        await _require_declared_arguments(
+            request.profile, url, request.definition_id, request.validate_kwargs, deployment_url
+        )
         workspace_ids = await self._require_workspaces_in_organization(
             organization_id, [] if request.applies_to_all_workspaces else request.workspace_ids
         )
@@ -805,7 +902,7 @@ class OrganizationGuardrailService:
             # a ``***`` on a create is a literal the caller typed. Written as
             # the restore anyway, so the column's rule is visible at both writes
             # rather than only at the one where it has an effect.
-            validate_kwargs=restore_redacted_values(request.validate_kwargs, None) or None,
+            encrypted_validate_kwargs=_encrypted_kwargs(restore_redacted_values(request.validate_kwargs, None)),
             enabled=request.enabled,
             applies_to_all_workspaces=request.applies_to_all_workspaces,
         )
@@ -837,11 +934,22 @@ class OrganizationGuardrailService:
         return await self._public(guardrail)
 
     async def update_guardrail(
-        self, *, user: User, guardrail_id: uuid.UUID, request: OrganizationGuardrailUpdate
+        self,
+        *,
+        user: User,
+        guardrail_id: uuid.UUID,
+        request: OrganizationGuardrailUpdate,
+        deployment_url: str | None = None,
     ) -> OrganizationGuardrailPublic:
-        """Apply the fields this request set, leaving the rest as they were."""
+        """Apply the fields this request set, leaving the rest as they were.
+
+        ``deployment_url`` is as for `create_guardrail`.
+        """
         organization_id = await self._manageable_organization_id(user)
         guardrail = await self._get_or_404(organization_id, guardrail_id)
+        # Locked and read again: an edit that moved the endpoint meanwhile must be what this one decides
+        # against, or a secret restored from the old row would land on the new endpoint.
+        await self.db.refresh(guardrail, with_for_update=True)
 
         fields = request.model_fields_set
         # Resolved before anything is written, because the URL check and the
@@ -869,10 +977,52 @@ class OrganizationGuardrailService:
         # already stored, which the request alone cannot see.
         _require_single_backend(effective_url, effective_has_credential, effective_definition_id)
         _require_url_for_credential(effective_url, effective_has_credential)
+        # The credential and the secret arguments were entered for where the check went, and nobody is
+        # shown them, so a move does not carry them along: the edit enters them again or clears them.
+        # Nor does a secret argument stay through a change of the profile or of the arguments beside it,
+        # any of which a guardrails service may let decide where it goes. Refused before the new host
+        # is looked up.
+        moves = (effective_url, effective_definition_id) != (guardrail.url, guardrail.definition_id)
+        keeps_credential = new_credential is _UNSET and guardrail.encrypted_credential is not None
+        reprofiles = request.profile is not None and request.profile != guardrail.profile
+        stored_arguments = readable_mapping(guardrail.encrypted_validate_kwargs)
+        changes_arguments = "validate_kwargs" in fields and _changes_beside_secrets(
+            stored_arguments, request.validate_kwargs
+        )
+        if (moves and keeps_credential) or (
+            (moves or reprofiles or changes_arguments) and _keeps_stored_arguments(stored_arguments, request)
+        ):
+            logger.warning("Organization guardrail edit refused reason=stored_secrets_elsewhere id=%s", guardrail.id)
+            raise OrganizationGuardrailCredentialRequiredError
+        # Arguments nobody can read now were entered for where the check went, and a key that opened them
+        # again would send them wherever it goes by then. Dropping them would lose them for good on a
+        # replica whose secret key is wrong or unset, and an edit never overwrites ciphertext it cannot
+        # read, so a move or a rename waits until they can be read.
+        if (moves or reprofiles) and stored_arguments is None and guardrail.encrypted_validate_kwargs is not None:
+            logger.warning("Organization guardrail edit refused reason=arguments_unreadable id=%s", guardrail.id)
+            raise OrganizationGuardrailArgumentsUnreadableError
         if effective_url is not None:
             await _validate_url(effective_url, has_credential=effective_has_credential)
         if new_definition_id is not _UNSET and new_definition_id is not None:
             await self._require_definition_in_organization(organization_id, new_definition_id)
+        # Checked when the edit sends arguments, renames the profile, or brings the entry to the
+        # operator's service; an edit of anything else (pausing it in an outage, say) is let through.
+        reaches_the_service = bool(deployment_url) and (
+            effective_definition_id is None
+            and reaches_service(effective_url, deployment_url or "")
+            and not (guardrail.definition_id is None and reaches_service(guardrail.url, deployment_url or ""))
+        )
+        renames = request.profile is not None and request.profile != guardrail.profile
+        if "validate_kwargs" in fields or renames or reaches_the_service:
+            await _require_declared_arguments(
+                request.profile if request.profile is not None else guardrail.profile,
+                effective_url,
+                effective_definition_id,
+                request.validate_kwargs
+                if "validate_kwargs" in fields
+                else readable_mapping(guardrail.encrypted_validate_kwargs),
+                deployment_url,
+            )
 
         applies_to_all = (
             request.applies_to_all_workspaces
@@ -910,8 +1060,13 @@ class OrganizationGuardrailService:
             # ``from_model`` masks a credential-shaped entry, so an editor
             # resubmitting the whole set sends ``***`` for the ones it was never
             # shown; those keep their stored value.
-            restored = restore_redacted_values(request.validate_kwargs, guardrail.validate_kwargs)
-            guardrail.validate_kwargs = restored or None
+            stored_kwargs = readable_mapping(guardrail.encrypted_validate_kwargs)
+            if restore_is_unsafe(
+                stored_kwargs, request.validate_kwargs, sealed=guardrail.encrypted_validate_kwargs is not None
+            ):
+                raise OrganizationGuardrailKwargsUnreadableError
+            restored = restore_redacted_values(request.validate_kwargs, stored_kwargs)
+            guardrail.encrypted_validate_kwargs = _encrypted_kwargs(restored)
         if request.enabled is not None:
             guardrail.enabled = request.enabled
         if request.applies_to_all_workspaces is not None:
@@ -969,7 +1124,14 @@ class OrganizationGuardrailService:
             raise OrganizationGuardrailNoEndpointError()
         profile = guardrail.profile
         credential = decrypt_secret(guardrail.encrypted_credential) if guardrail.encrypted_credential else None
-        stored_kwargs = guardrail.validate_kwargs
+        stored_kwargs = readable_mapping(guardrail.encrypted_validate_kwargs)
+        if (
+            "validate_kwargs" in request.model_fields_set
+            and carries_redaction(request.validate_kwargs)
+            and _changes_beside_secrets(stored_kwargs, request.validate_kwargs)
+        ):
+            logger.warning("Organization guardrail test refused reason=stored_secrets_elsewhere id=%s", guardrail.id)
+            raise OrganizationGuardrailCredentialRequiredError
         validate_kwargs = (
             restore_redacted_values(request.validate_kwargs, stored_kwargs)
             if "validate_kwargs" in request.model_fields_set
@@ -977,6 +1139,8 @@ class OrganizationGuardrailService:
         ) or {}
         # Ends the read, so no transaction idles over a call of up to 30 seconds.
         await self.db.rollback()
+        # After the read has ended, since the catalog may be fetched from the service.
+        await _require_declared_arguments(profile, url, None, validate_kwargs, default_url)
 
         config = GuardrailConfig(
             profile=profile, url=url, mode="block", on_unavailable="block", validate_kwargs=validate_kwargs

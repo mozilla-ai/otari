@@ -4,7 +4,7 @@ Organization **Admins and Owners** can invite other members to collaborate and c
 
 ## Invite a member
 
-1. Go to **Organization** → **Members & roles**.
+1. Open the account menu and choose **Organization settings** → **Members & roles**.
 2. Click **Invite member**.
 3. Enter one or more **Email addresses** separated by commas or new lines.
 4. Select the **Role** you want to assign: Owner, Admin, Member, or Viewer.
@@ -72,7 +72,7 @@ limits under [Mail](configuration.md#invitations).
 
 - Invitations waiting for you are listed under **Invitations**, reached from the
   organization switcher. Someone signed in who belongs to no organization is
-  taken there when an invitation is waiting; otherwise Home says how to get
+  taken there when an invitation is waiting; otherwise Activity says how to get
   in. Creating an organization is offered only where signup is open.
 - Opening an invitation link while signed in as a different address says who the
   invitation is for and offers to sign out, because accepting always adds the
@@ -88,15 +88,21 @@ limits under [Mail](configuration.md#invitations).
   cannot set a password either, and the accept page says so. The person accepts,
   then signs in with Google or GitHub, uses "Forgot your password?", or asks the
   gateway's administrator, whichever the deployment offers.
+- If the address signed up with a password and has not verified itself yet, the
+  link cannot set a password either. The person accepts, then opens the
+  verification link emailed at signup. Whoever signed up may not be the invitee,
+  so the page names whatever else the deployment offers as well. Where the
+  deployment cannot deliver email, that verification link reached nobody, so
+  the page names only the other ways in.
 - An invitee does not need the link. Signing up, or signing in with Google or
   GitHub, with the invited address completes the account, and pending invitations
   are listed under **Invitations** in the dashboard to accept or decline. Someone
   with no organization yet is taken there after signing in.
 
-**Vouched addresses.** A password chosen through an invitation link counts as
-verified for signing in, but Otari records that the organization vouched for the
+**Addresses an organization recorded.** A password chosen through an invitation link counts as
+verified for signing in, but Otari records that the organization supplied the
 address rather than that the person proved it. Until the person proves it, by a
-Google or GitHub sign-in or a password reset by email, a vouched address does not
+Google or GitHub sign-in or a password reset by email, such an address does not
 trigger [email-domain auto-join](#email-domain-auto-join), and other
 organizations cannot add or invite it.
 
@@ -142,12 +148,12 @@ so it is deliberately limited.
   Verifying is refused while another organization's proof is current. An
   unproven claim therefore cannot stop the domain's real owner from proving it.
 - **Only Member and Viewer** can be granted, never organization management.
-- **Only verified addresses** join. An unverified address, or one only vouched
-  for through an invitation link, is skipped.
+- **Only proved addresses** join. An unverified address, or one an organization
+  only supplied through an invitation link, is skipped.
 - **Existing memberships are left alone.** A suspended membership is not revived,
   an existing role is not overwritten, and no workspace is granted, so somebody
   taken off a workspace on purpose is not put back by signing in.
-- **The workspace named Default workspace is granted** to a new member, at the same role, so they have somewhere to work. An organization that has no workspace of that name grants none, and an owner or admin assigns one from **Members & roles**.
+- **The workspace named Default workspace is granted** to a new member, at the same role, so they have somewhere to work. If no workspace has that name and the organization has only one workspace, that one is granted. An organization with several workspaces, none of that name, grants none, and an owner or admin assigns one from **Members & roles**.
 - **Joining does not change** the person's active organization.
 - **Public email providers** cannot be claimed.
 - **Other organizations cannot add, invite or reissue an invitation to** an

@@ -10,8 +10,10 @@ from typing import Any
 
 import pytest
 
+import any_fetch
 import any_search
 from gateway.core.config import GatewayConfig
+from gateway.core.settings.tools import ToolKind
 from gateway.exceptions.tools_exceptions import (
     SearchToolMisconfiguredError,
     SearchToolNotFoundError,
@@ -25,7 +27,8 @@ from gateway.models.tools import (
     WebToolCredentialSource,
 )
 from gateway.services.tools import ResolvedFetch, ResolvedSearch, resolve_fetch, resolve_search
-from gateway.services.tools._web_search import _resolve
+from gateway.services.tools._web_search import _resolve, _tenant_options
+from gateway.services.tools._web_search._tenant_options import charged_per_result, tenant_options
 from gateway.services.web_retrieval_network import NETWORK_DEADLINE_SECONDS
 from gateway.types.tool_charges import ORGANIZATION_KEY_LABEL_PREFIX, InstanceRateKey
 
@@ -94,7 +97,6 @@ _SEARCH_CASES = [
         {
             "name": "exa",
             "provider": "exa",
-            "runner": "library",
             "api_key": "exa-instance-key",
             "api_base": "https://api.exa.ai",
             "label": "exa:exa",
@@ -125,7 +127,6 @@ _SEARCH_CASES = [
         {
             "name": "tavily",
             "provider": "tavily",
-            "runner": "library",
             "api_key": "tvly-deploy",
             "api_base": "",
             "label": "otari:web_search",
@@ -140,7 +141,6 @@ _SEARCH_CASES = [
         {
             "name": "searxng",
             "provider": "searxng",
-            "runner": "library",
             "api_base": "http://searxng:8080",
             "label": "otari:web_search",
             "rate_keys": ("otari:web_search",),
@@ -153,10 +153,8 @@ _SEARCH_CASES = [
         {"provider": "searxng"},
         options={"engines": "brave,wikipedia"},
     ),
-    _SearchCase("the one instance", {"search_tools": {"test": _FAKE}}, {"name": "test", "runner": "library"}),
-    _SearchCase(
-        "the one instance, on SearXNG", {"search_tools": {"local": _SEARXNG}}, {"name": "local", "runner": "library"}
-    ),
+    _SearchCase("the one instance", {"search_tools": {"test": _FAKE}}, {"name": "test"}),
+    _SearchCase("the one instance, on SearXNG", {"search_tools": {"local": _SEARXNG}}, {"name": "local"}),
     _SearchCase("several instances and no default", {"search_tools": {"exa": _EXA, "test": _FAKE}}, None),
     _SearchCase("nothing configured", {}, None),
     # The policy's credential wins over the in-loop default.
@@ -166,7 +164,6 @@ _SEARCH_CASES = [
         {
             "name": None,
             "provider": "exa",
-            "runner": "library",
             "api_key": "exa-org-key",
             "api_base": "https://api.exa.ai",
             "label": "org:exa",
@@ -196,7 +193,6 @@ _SEARCH_CASES = [
         {"search_tools": {"test": _FAKE}},
         {
             "provider": "tavily",
-            "runner": "library",
             "api_key": "tvly-org",
             "api_base": "https://api.tavily.com",
             "label": "org:tavily",
@@ -208,7 +204,7 @@ _SEARCH_CASES = [
     _SearchCase(
         "a SearXNG key on its own endpoint, never the deployment's",
         {"web_search_url": "http://deployment-searxng:8080", "web_search_engines": "brave"},
-        {"provider": "searxng", "runner": "library", "api_key": "", "api_base": "https://org-searxng.example"},
+        {"provider": "searxng", "api_key": "", "api_base": "https://org-searxng.example"},
         policy=_policy(
             credential=WebSearchCredential(provider="searxng", source=_ORG, api_base="https://org-searxng.example")
         ),
@@ -241,7 +237,6 @@ _SEARCH_CASES = [
         {
             "name": "exa",
             "provider": "fake",
-            "runner": "library",
             "api_key": "",
             "api_base": "",
             "label": "org:fake",
@@ -258,7 +253,6 @@ _SEARCH_CASES = [
         {
             "name": "exa",
             "provider": "tavily",
-            "runner": "library",
             "api_key": "tvly-org",
             "timeout": 30.0,
             "label": "org:tavily",
@@ -277,7 +271,6 @@ _SEARCH_CASES = [
         {
             "name": "local",
             "provider": "searxng",
-            "runner": "library",
             "api_base": "http://searxng:8080",
             "label": "searxng:local",
         },
@@ -294,7 +287,7 @@ _SEARCH_CASES = [
     _SearchCase(
         "a SearXNG instance that sends its searches by POST",
         {"search_tools": {"local": {**_SEARXNG, "options": {"method": "post"}}}},
-        {"runner": "library"},
+        {"name": "local", "provider": "searxng"},
         requested="local",
         options={"method": "post"},
     ),
@@ -347,6 +340,16 @@ def test_a_name_no_search_instance_has_is_not_found() -> None:
         resolve_search(GatewayConfig(search_tools={"exa": _EXA}), None, requested="gone", request_options=None)
 
 
+def test_an_instance_on_a_provider_the_library_does_not_serve_is_misconfigured() -> None:
+    """The provider's metadata has no answer to give, so the refusal comes before it is asked."""
+    config = GatewayConfig(search_tools={"mine": {"provider": "nonesuch"}})
+
+    with pytest.raises(SearchToolMisconfiguredError) as refused:
+        resolve_search(config, None, requested="mine", request_options=None)
+    assert refused.value.status_code == 400
+    assert refused.value.message == "Search tool 'mine' is not configured correctly."
+
+
 def test_a_searxng_instance_with_no_address_to_search_is_misconfigured() -> None:
     config = GatewayConfig(search_tools={"local": {"provider": "searxng"}})
 
@@ -384,7 +387,7 @@ def _named(config: GatewayConfig, name: str) -> ResolvedSearch:
 
 def test_a_library_instance_takes_its_providers_endpoint_and_its_name_as_its_provider() -> None:
     resolved = _named(GatewayConfig(search_tools={"exa": {"api_key": "k"}}), "exa")
-    assert (resolved.provider, resolved.api_base, resolved.runner) == ("exa", "https://api.exa.ai", "library")
+    assert (resolved.provider, resolved.api_base) == ("exa", "https://api.exa.ai")
 
 
 @pytest.mark.parametrize(
@@ -403,7 +406,7 @@ def test_a_searxng_instance_needs_no_key() -> None:
     resolved = _named(
         GatewayConfig(search_tools={"local": {"provider": "searxng", "api_base": "http://searxng:8080/"}}), "local"
     )
-    assert (resolved.runner, resolved.api_key, resolved.api_base) == ("library", "", "http://searxng:8080")
+    assert (resolved.api_key, resolved.api_base) == ("", "http://searxng:8080")
 
 
 @pytest.mark.parametrize(
@@ -576,14 +579,50 @@ def test_the_legacy_settings_options_sit_below_every_layer() -> None:
     assert dict(_in_loop(GatewayConfig(), credential=credential).options) == {"topic": "news"}
 
 
-def test_the_count_is_taken_out_of_the_options_uncapped() -> None:
+def test_the_count_is_taken_out_of_the_options() -> None:
+    config = GatewayConfig(search_tools={"test": _FAKE})
+
+    assert _in_loop(config).max_results is None
+    resolved = _in_loop(config, request={"max_results": 100, "time_range": "week"})
+    assert (resolved.max_results, resolved.ceiling) == (100, None)
+    assert dict(resolved.options) == {"time_range": "week"}
+
+
+def test_an_instances_own_count_is_the_most_a_later_layer_gets() -> None:
     config = GatewayConfig(search_tools={"test": {"provider": "fake", "options": {"max_results": 3}}})
 
-    assert _in_loop(config).max_results == 3
-    assert _in_loop(config, request={"max_results": 2, "time_range": "week"}).max_results == 2
-    assert _in_loop(config, request={"max_results": 100}).max_results == 100
-    resolved = _in_loop(config, request={"time_range": "week"})
-    assert dict(resolved.options) == {"time_range": "week"}
+    resolved = _in_loop(config)
+    assert (resolved.max_results, resolved.ceiling) == (3, 3)
+    assert _in_loop(config, request={"max_results": 2}).max_results == 2
+    assert _in_loop(config, workspace={"max_results": 2}).max_results == 2
+    assert _in_loop(config, request={"max_results": 100}).max_results == 3
+    assert _in_loop(config, workspace={"max_results": 100}).max_results == 3
+    assert _in_loop(config, request={"max_results": None}).max_results == 3
+    assert _named(config, "test").ceiling == 3
+
+
+def test_an_organization_keys_own_count_is_the_most_a_later_layer_gets() -> None:
+    credential = WebSearchCredential(provider="fake", source=_ORG, options={"max_results": 4})
+
+    resolved = _in_loop(GatewayConfig(), credential=credential, request={"max_results": 50})
+    assert (resolved.max_results, resolved.ceiling) == (4, 4)
+    assert _in_loop(GatewayConfig(), credential=credential, request={"max_results": 1}).max_results == 1
+    config = GatewayConfig(search_tools={"test": {"provider": "fake", "options": {"max_results": 9}}})
+    on_key = resolve_search(config, None, requested="test", request_options=None, direct_credential=credential)
+    assert on_key is not None
+    assert (on_key.max_results, on_key.ceiling) == (4, 4)
+
+
+@pytest.mark.parametrize("count", [0, "10", 2.5, True], ids=["zero", "text", "fraction", "boolean"])
+def test_a_search_tool_whose_own_count_is_refused_does_not_run(count: Any, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING, logger="gateway")
+    config = GatewayConfig(search_tools={"test": {"provider": "fake", "options": {"max_results": count}}})
+
+    with pytest.raises(SearchToolMisconfiguredError) as refused:
+        resolve_search(config, None, requested="test", request_options={"max_results": 7})
+    assert refused.value.message == "Search tool 'test' is not configured correctly."
+    assert "Dropping an option" not in _warnings(caplog)
+    assert resolve_search(config, _policy(), requested=None, request_options=None) is None
 
 
 def test_a_workspace_count_the_library_refuses_leaves_the_instances_count(caplog: pytest.LogCaptureFixture) -> None:
@@ -704,6 +743,109 @@ def test_an_instance_sets_an_operator_only_option() -> None:
     assert dict(_in_loop(config).options) == {"account": "a"}
 
 
+@pytest.mark.parametrize("requested", ["fc", None], ids=["direct", "in-loop"])
+def test_firecrawl_scraping_is_set_only_by_the_tools_configuration(requested: str | None) -> None:
+    configured = {"formats": ["markdown"], "parsers": [{"type": "pdf", "maxPages": 20}]}
+    config = GatewayConfig(
+        search_tools={"fc": {"provider": "firecrawl", "api_key": "fc-key", "options": {"scrapeOptions": configured}}}
+    )
+
+    with pytest.raises(WebSearchOptionRefusedError) as refused:
+        resolve_search(config, None, requested=requested, request_options={"scrapeOptions": {"redactPII": True}})
+    assert refused.value.key == "scrapeOptions"
+
+    resolved = resolve_search(config, None, requested=requested, request_options=None)
+    assert resolved is not None
+    assert resolved.options["scrapeOptions"] == configured
+
+
+def test_firecrawl_pdf_parsers_are_set_only_by_the_tools_configuration() -> None:
+    configured = [{"type": "pdf", "maxPages": 20}, "image"]
+    config = GatewayConfig(
+        fetch_tools={"fc-fetch": {"provider": "firecrawl", "api_key": "fc-key", "options": {"parsers": configured}}}
+    )
+
+    with pytest.raises(WebSearchOptionRefusedError) as refused:
+        resolve_fetch(
+            config,
+            None,
+            requested="fc-fetch",
+            for_search=None,
+            request_options={"parsers": [{"type": "pdf"}]},
+        )
+    assert refused.value.key == "parsers"
+
+    resolved = resolve_fetch(config, None, requested="fc-fetch", for_search=None)
+    assert resolved.options["parsers"] == configured
+
+
+def test_a_deployment_paid_tool_refuses_an_option_that_changes_an_unreported_cost() -> None:
+    config = GatewayConfig(search_tools={"you": {"provider": "youdotcom", "api_key": "ydc-key"}})
+    extraction = {"extraction_mode": "full_page"}
+
+    with pytest.raises(WebSearchOptionRefusedError) as refused:
+        _in_loop(config, request={"extraction": extraction})
+    assert refused.value.key == "extraction"
+    assert "not allowed on a deployment-paid tool" in refused.value.message
+    assert "extraction" not in _in_loop(config, workspace={"extraction": extraction}).options
+
+    credential = WebSearchCredential(provider="youdotcom", source=_ORG, api_key="org-ydc-key")
+    resolved = _in_loop(GatewayConfig(), credential=credential, request={"extraction": extraction})
+    assert resolved.options["extraction"] == extraction
+
+
+@pytest.mark.parametrize("kind", ["search", "fetch"])
+def test_tenant_allowlists_name_only_options_the_provider_has(kind: ToolKind) -> None:
+    providers = (
+        any_search.AnySearch.get_supported_providers()
+        if kind == "search"
+        else any_fetch.AnyFetch.get_supported_providers()
+    )
+    for provider in providers:
+        metadata = _resolve._metadata(kind, provider)
+        allowed = tenant_options(kind, provider, reports_cost=metadata.reports_cost)
+        if metadata.reports_cost:
+            assert allowed is None
+        else:
+            assert allowed is not None
+            assert allowed <= {option.name for option in metadata.options}, provider
+
+
+@pytest.mark.parametrize("kind", ["search", "fetch"])
+def test_an_option_is_left_off_the_tenant_allowlist_only_for_a_charge_the_gateway_names(kind: ToolKind) -> None:
+    providers = (any_search.AnySearch if kind == "search" else any_fetch.AnyFetch).get_supported_providers()
+    assert set(_tenant_options._CHARGED_PER_RESULT) <= set(any_search.AnySearch.get_supported_providers())
+    for provider in providers:
+        metadata = _resolve._metadata(kind, provider)
+        charged = charged_per_result(provider) if kind == "search" else frozenset()
+        allowed = tenant_options(kind, provider, reports_cost=metadata.reports_cost)
+        if allowed is None:
+            assert not charged, provider
+            continue
+        names = {option.name for option in metadata.options}
+        assert charged <= names - allowed, provider
+        assert names - allowed - _resolve.configuration_only_options(metadata) <= charged, provider
+
+
+def test_a_new_native_option_is_refused_until_it_is_allowlisted(monkeypatch: pytest.MonkeyPatch) -> None:
+    metadata = any_search.AnySearch.get_provider_metadata("fake")
+    with_new_option = metadata.model_copy(
+        update={"options": [*metadata.options, any_search.OptionSpec(name="new_option", type="number")]}
+    )
+    real = any_search.AnySearch.get_provider_metadata
+    monkeypatch.setattr(
+        any_search.AnySearch,
+        "get_provider_metadata",
+        lambda provider: with_new_option if provider == "fake" else real(provider),
+    )
+    config = GatewayConfig(search_tools={"test": _FAKE})
+
+    with pytest.raises(WebSearchOptionRefusedError) as refused:
+        _in_loop(config, request={"new_option": 1})
+    assert refused.value.key == "new_option"
+    assert "not allowed on a deployment-paid tool" in refused.value.message
+
+
 def test_a_cost_tier_is_set_only_by_the_tools_configuration_where_the_provider_reports_no_cost(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -815,7 +957,6 @@ _FETCH_CASES = [
         {
             "name": "builtin_fetch",
             "provider": "builtin",
-            "runner": "library",
             "api_key": "",
             "api_base": "",
             "label": "builtin:builtin_fetch",
@@ -917,6 +1058,39 @@ def test_a_fetch_key_without_the_key_its_provider_needs_is_refused(monkeypatch: 
 
     with pytest.raises(WebSearchCredentialRefusedError):
         resolve_fetch(GatewayConfig(), _policy(fetch_credential=credential), requested=None, for_search=None)
+
+
+def _with_an_optional_key(monkeypatch: pytest.MonkeyPatch, provider: type[Any]) -> None:
+    """Make a provider at a public address of its own take a key without requiring one."""
+    monkeypatch.setattr(provider, "METADATA", provider.METADATA.model_copy(update={"requires_api_key": False}))
+
+
+@pytest.mark.parametrize(("provider", "needs_key"), [("exa", True), ("searxng", False), ("fake", False)])
+def test_an_organization_key_brings_an_api_key_or_its_own_server(provider: str, needs_key: bool) -> None:
+    assert _resolve.credential_needs_api_key(any_search.AnySearch.get_provider_metadata(provider)) is needs_key
+
+
+def test_a_provider_with_a_default_address_takes_the_account_whatever_it_requires() -> None:
+    """A required address with a default runs on the default, so the key still brings the account."""
+    metadata = any_search.AnySearch.get_provider_metadata("brave")
+    keyless = metadata.model_copy(update={"requires_api_key": False, "requires_api_base": True})
+    assert _resolve.credential_needs_api_key(keyless) is True
+    assert _resolve.credential_needs_api_key(keyless.model_copy(update={"default_api_base": ""})) is False
+
+
+def test_a_key_on_a_public_address_needs_an_api_key_its_provider_does_not_require(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Never run on the deployment's address, under the allowance the provider gives it."""
+    _with_an_optional_key(monkeypatch, any_search.AnySearch.get_provider_class("brave"))
+    _with_an_optional_key(monkeypatch, any_fetch.AnyFetch.get_provider_class("exa"))
+    search = WebSearchCredential(provider="brave", source=_ORG)
+    fetch = WebFetchCredential(provider="exa", source=_ORG)
+
+    with pytest.raises(WebSearchCredentialRefusedError, match="carries no API key"):
+        resolve_search(GatewayConfig(), _policy(credential=search), requested=None, request_options=None)
+    with pytest.raises(WebSearchCredentialRefusedError, match="carries no API key"):
+        resolve_fetch(GatewayConfig(), _policy(fetch_credential=fetch), requested=None, for_search=None)
 
 
 def test_fetch_options_layer_the_instances_and_take_out_the_count(caplog: pytest.LogCaptureFixture) -> None:

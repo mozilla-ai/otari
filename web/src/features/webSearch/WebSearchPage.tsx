@@ -120,6 +120,16 @@ export function WebSearchPage() {
   const isUnpriced = [...searchRows, ...fetchRows].some(
     (row) => row.price.state === "unpriced",
   )
+  // The page below the title waits for the tools, since the organization-key
+  // row alone would be pushed down by every tool listed above it, and for
+  // whether the require_pricing banner over them shows: the setting, and when it is on,
+  // the rates that decide whether any row is unpriced.
+  const isLayoutKnown =
+    !searchList.isPending &&
+    !fetchList.isPending &&
+    !settings.isPending &&
+    (settings.data?.require_pricing !== true ||
+      reads.every((read) => !read.isPending))
 
   const openAdd = (kind: WebToolKind) => {
     setOpenCount((count) => count + 1)
@@ -181,30 +191,36 @@ export function WebSearchPage() {
       <ErrorBanner
         error={searchCatalog.error ?? fetchCatalog.error ?? setDefault.error}
       />
-      {isUnpriced && settings.data?.require_pricing === true ? (
-        <InfoBanner tone="warning">
-          require_pricing is on, so a call on an unpriced tool is refused with
-          402 before it runs. A rate of 0 prices a tool as free.
-        </InfoBanner>
-      ) : null}
+      {isLayoutKnown ? (
+        <>
+          {isUnpriced && settings.data?.require_pricing === true ? (
+            <InfoBanner tone="warning">
+              require_pricing is on, so a call on an unpriced tool is refused
+              with 402 before it runs. A rate of 0 prices a tool as free.
+            </InfoBanner>
+          ) : null}
 
-      <WebToolsTable
-        {...tableProps("search")}
-        rows={searchRows}
-        defaultName={searchDefault}
-        isLoading={searchList.isLoading}
-        error={searchList.error}
-      />
-      <WebToolsTable
-        {...tableProps("fetch")}
-        rows={fetchRows}
-        defaultName={fetchDefault}
-        isLoading={fetchList.isLoading}
-        error={fetchList.error}
-      />
+          <WebToolsTable
+            {...tableProps("search")}
+            rows={searchRows}
+            defaultName={searchDefault}
+            isLoading={searchList.isLoading}
+            error={searchList.error}
+          />
+          <WebToolsTable
+            {...tableProps("fetch")}
+            rows={fetchRows}
+            defaultName={fetchDefault}
+            isLoading={fetchList.isLoading}
+            error={fetchList.error}
+          />
 
-      <ErrorBanner error={toolSettings.error} />
-      <WebSearchSettings fields={fields} disabled={!toolSettings.data} />
+          <ErrorBanner error={toolSettings.error} />
+          <WebSearchSettings fields={fields} disabled={!toolSettings.data} />
+        </>
+      ) : (
+        <PageLoading label="Loading web search…" />
+      )}
 
       {dialogKind ? (
         <WebToolDialog

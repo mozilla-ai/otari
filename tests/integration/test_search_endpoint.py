@@ -40,6 +40,7 @@ from gateway.core.config import (
     GatewayConfig,
     RateLimitRule,
 )
+from gateway.core.error_codes import ERROR_CODE_HEADER, USER_MISMATCH
 from gateway.core.settings.pricing import PricingConfig
 from gateway.exceptions.tools_exceptions import (
     SearchToolNotFoundError,
@@ -134,6 +135,20 @@ def test_search_requires_auth(client: TestClient) -> None:
     """POST /api/v1/search requires authentication."""
     resp = client.post(f"{API_ROOT}/search", json={**SEARCH_PAYLOAD, "search_tool_name": "fake-search"})
     assert resp.status_code == 401
+
+
+def test_a_search_naming_another_user_is_refused_with_its_code(
+    client: TestClient, api_key_header: dict[str, str]
+) -> None:
+    resp = client.post(
+        f"{API_ROOT}/search",
+        json={**SEARCH_PAYLOAD, "search_tool_name": "fake-search", "user": "someone-else"},
+        headers=api_key_header,
+    )
+
+    assert resp.status_code == 403, resp.text
+    assert resp.headers[ERROR_CODE_HEADER] == USER_MISMATCH
+    assert resp.json()["code"] == USER_MISMATCH
 
 
 def test_search_with_api_key(client: TestClient, api_key_header: dict[str, str]) -> None:
@@ -633,6 +648,50 @@ def test_the_workspaces_result_ceiling_lowers_the_count(
     payload = {**SEARCH_PAYLOAD, "max_results": 50, "include_raw": True}
     resp = client.post(f"{API_ROOT}/search/fake-search", json=payload, headers=api_key_header)
     assert _reached_the_provider(resp)["max_results"] == 30
+
+
+@pytest.fixture
+def capped_tool_client(test_config: GatewayConfig) -> Generator[TestClient]:
+    """A deployment whose search tool names a count of its own, 4."""
+    tools = _search_tools()
+    tools["fake-search"]["options"]["max_results"] = 4
+    yield from _client_on(test_config, search_tools=tools)
+
+
+@pytest.mark.parametrize(
+    ("asked", "expected"),
+    [
+        pytest.param({"max_results": 50}, 4, id="a-higher-count"),
+        pytest.param({"provider_options": {"max_results": 50}}, 4, id="a-higher-count-in-the-options"),
+        pytest.param({"max_results": 2}, 2, id="a-lower-count"),
+        pytest.param({}, 4, id="no-count"),
+    ],
+)
+def test_a_tools_own_count_is_the_most_a_direct_search_asks_for(
+    capped_tool_client: TestClient, master_key_header: dict[str, str], asked: dict[str, Any], expected: int
+) -> None:
+    headers = _keyed(capped_tool_client, master_key_header, "capped-tool")
+    payload = {**SEARCH_PAYLOAD, **asked, "include_raw": True}
+    resp = capped_tool_client.post(f"{API_ROOT}/search/fake-search", json=payload, headers=headers)
+    assert _reached_the_provider(resp)["max_results"] == expected
+
+
+def test_the_lower_of_a_tools_count_and_the_workspaces_ceiling_is_the_count(
+    capped_tool_client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    client = capped_tool_client
+    headers = _keyed(client, master_key_header, "capped-twice")
+    workspace_id = _default_workspace_id(client, master_key_header)
+    payload = {**SEARCH_PAYLOAD, "max_results": 50, "include_raw": True}
+    for ceiling, expected in ((3, 3), (30, 4)):
+        stored = client.put(
+            f"{API_ROOT}/workspaces/{workspace_id}/web-search",
+            json={"enabled": True, "max_results": ceiling},
+            headers=master_key_header,
+        )
+        assert stored.status_code == 200, stored.text
+        resp = client.post(f"{API_ROOT}/search/fake-search", json=payload, headers=headers)
+        assert _reached_the_provider(resp)["max_results"] == expected
 
 
 def test_search_honors_the_keys_model_allowlist(

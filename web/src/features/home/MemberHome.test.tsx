@@ -4,17 +4,15 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type {
   OrganizationMember,
-  UsageEntry,
+  OwnSpendCeiling,
   UsageGroupRow,
   UsageSummary,
+  WorkspaceActivation,
   WorkspaceBudgetDefault,
 } from "@/client"
 import { MemberHome } from "@/features/home/MemberHome"
-import {
-  LOWER_LIMIT_NOTE,
-  UNSEEN_LIMIT_NOTE,
-} from "@/features/home/memberHomeModel"
 import { API_ROOT } from "@/shared/api/client"
+import { formatUsd } from "@/shared/helpers/format"
 import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import {
@@ -22,8 +20,10 @@ import {
   bootstrap,
   organizationContext,
   organizationMember,
+  ownSpendCeiling,
   SURFACES,
   usageTotals,
+  workspaceActivation,
   workspaceBudgetDefault,
 } from "@/tests/fixtures"
 import { AppProviders as Provider } from "@/tests/providers"
@@ -71,14 +71,34 @@ const WEEKLY = workspaceBudgetDefault({
   reset_alignment: "calendar_week",
 })
 
-function summary(start: string, cost: number): UsageSummary {
+function summary(
+  start: string,
+  cost: number,
+  { hosted = 0, cached = 0 }: { hosted?: number; cached?: number } = {},
+): UsageSummary {
   return {
     // As the server writes it back, not as it was asked.
     start_date: new Date(start).toISOString().replace(".000Z", "+00:00"),
     end_date: new Date().toISOString(),
     bucket: "day",
-    totals: usageTotals({ cost, request_count: 1 }),
-    series: [],
+    totals: usageTotals({
+      cost,
+      request_count: 1,
+      deployment_paid_cost: hosted,
+    }),
+    series: cached
+      ? [0, 1].map((hour) => ({
+          bucket_start: new Date(Date.now() - hour * 3600e3).toISOString(),
+          cache_read_tokens: cached / 2,
+          cache_write_tokens: 0,
+          cost: cost / 2,
+          errors: 0,
+          input_tokens: 500,
+          output_tokens: 100,
+          requests: 1,
+          tokens: 600,
+        }))
+      : [],
     by_api_key: [],
     by_endpoint: [],
     by_model: [],
@@ -101,63 +121,108 @@ const LAPTOP = apiKey({
 })
 
 /**
- * Wei's Home on the default window, refused over spend just now. The window's
- * summary says `windowCost`; one read from any other start says `periodCost`.
- * Returns every URL the page asked.
+ * Wei's Home on the default window. The window's summary says `windowCost`;
+ * one read from any other start says `periodCost`. Returns every URL the page
+ * asked.
  */
 async function renderMemberHome({
   windowCost,
   periodCost,
   member = WEI,
   defaults = [WEEKLY],
-  refusalMessage = "Member has $0.01 of budget remaining, less than this request's estimated cost",
   hasTraces = false,
   url = "/",
   byModel = [],
+  hosted = 0,
+  cached = 0,
+  firstRun,
+  own = [],
 }: {
   windowCost: number
   periodCost: number
   member?: OrganizationMember
   defaults?: WorkspaceBudgetDefault[]
-  refusalMessage?: string
   /** Whether the deployment captures sessions, as its bootstrap says. */
   hasTraces?: boolean
   /** Where the page opens, query string included. */
   url?: string
   /** The window's spend by model id. */
   byModel?: UsageGroupRow[]
+  /** The window's deployment-paid cost. */
+  hosted?: number
+  /** The window's input tokens read from cache, of 1,000. */
+  cached?: number
+  /**
+   * Wei in Platform with no key and no session yet, and what the setup guide's
+   * reads answer: the server's offer (`"pending"` never answers) and the
+   * models Wei may call, and the requests Wei's other workspaces have served.
+   */
+  firstRun?: {
+    activation: WorkspaceActivation | "pending"
+    models: string[]
+    elsewhere?: number
+  }
+  /** The ceilings on Wei, or a read of them that fails. */
+  own?: OwnSpendCeiling[] | "error"
 }): Promise<URL[]> {
   const asked: URL[] = []
-  const refusal: Partial<UsageEntry> = {
-    id: "r-1",
-    timestamp: new Date().toISOString(),
-    user_id: "user-wei",
-    error_message: refusalMessage,
-  }
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     asked.push(new URL(String(input), "http://test"))
     const [path = "", search] = String(input).slice(API_ROOT.length).split("?")
     const query = new URLSearchParams(search)
     switch (path) {
       case "/organizations/me":
-        return Response.json(AS_WEI)
+        return Response.json(
+          firstRun
+            ? {
+                ...AS_WEI,
+                workspace_memberships: [
+                  { workspace_id: PLATFORM, name: "Platform", role: "member" },
+                ],
+              }
+            : AS_WEI,
+        )
+      case "/organizations/me/usage/count":
+        return Response.json({
+          total: query.has("endpoint") ? 0 : (firstRun?.elsewhere ?? 0),
+        })
+      case `/workspaces/${PLATFORM}/activation`:
+        return firstRun?.activation === "pending"
+          ? new Promise<Response>(() => {})
+          : Response.json(firstRun?.activation ?? {})
+      case "/models":
+        return Response.json({
+          object: "list",
+          data: (firstRun?.models ?? []).map((id) => ({
+            id,
+            object: "model",
+            created: 0,
+            owned_by: "openai",
+          })),
+        })
+      case "/organizations/me/spend-ceilings/mine":
+        return own === "error"
+          ? Response.json({ detail: "boom" }, { status: 500 })
+          : Response.json({ data: own, count: own.length })
       case "/organizations/me/members":
         return Response.json({ data: [member], count: 1 })
       case `/workspaces/${PLATFORM}/member-budget-policies`:
         return Response.json({ data: defaults, count: defaults.length })
       case "/organizations/me/keys":
-        return Response.json([LAPTOP])
-      case "/organizations/me/usage":
-        return Response.json([refusal])
+        return Response.json(firstRun ? [] : [LAPTOP])
       case "/organizations/me/traces/count":
-        return Response.json({ count: 3 })
+        return Response.json({ count: firstRun ? 0 : 3 })
       case "/organizations/me/usage/summary": {
         const start = query.get("start_date") ?? ""
         const isWindow =
           query.has("end_date") ||
           query.getAll("dimensions").some((one) => one !== "none")
         return Response.json({
-          ...summary(start, isWindow ? windowCost : periodCost),
+          ...summary(
+            start,
+            isWindow ? windowCost : periodCost,
+            isWindow ? { hosted, cached } : {},
+          ),
           by_api_key: [
             {
               key: LAPTOP.id,
@@ -211,13 +276,15 @@ async function renderMemberHome({
       url,
       routes: [
         { path: "/requests", element: <LocationProbe /> },
-        { path: "/sessions", element: <LocationProbe /> },
+        { path: "/traces", element: <LocationProbe /> },
       ],
       shell: (
         <Provider>
           <DeploymentProvider
             value={bootstrap(
-              hasTraces ? { surfaces: [...SURFACES, "traces"] } : {},
+              hasTraces || firstRun
+                ? { surfaces: [...SURFACES, "traces"] }
+                : {},
             )}
           >
             <SelectedWorkspaceProvider>
@@ -230,6 +297,81 @@ async function renderMemberHome({
   )
   return asked
 }
+
+describe("MemberHome, on a first run", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  const FIRST_RUN = "Start your first agent"
+
+  it("holds its first-run band back while the setup guide is offered", async () => {
+    const asked = await renderMemberHome({
+      windowCost: 0,
+      periodCost: 0,
+      firstRun: {
+        activation: workspaceActivation(),
+        models: ["openai:gpt-4o-mini"],
+      },
+    })
+
+    await vi.waitFor(() =>
+      expect(
+        asked.some((url) => url.pathname.endsWith(`${PLATFORM}/activation`)),
+      ).toBe(true),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByRole("heading", { name: FIRST_RUN })).toBeNull()
+  })
+
+  it("holds its first-run band back until the setup guide's offer answers", async () => {
+    const asked = await renderMemberHome({
+      windowCost: 0,
+      periodCost: 0,
+      firstRun: { activation: "pending", models: ["openai:gpt-4o-mini"] },
+    })
+
+    await vi.waitFor(() =>
+      expect(
+        asked.some((url) => url.pathname.endsWith(`${PLATFORM}/activation`)),
+      ).toBe(true),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByRole("heading", { name: FIRST_RUN })).toBeNull()
+  })
+
+  it.each([
+    [
+      "the member skipped the guide",
+      {
+        activation: workspaceActivation({
+          experience_eligible: false,
+          dismissed: true,
+        }),
+        models: ["openai:gpt-4o-mini"],
+      },
+    ],
+    [
+      "there is no model to call, so the guide holds back",
+      { activation: workspaceActivation(), models: [] },
+    ],
+    [
+      "another of the member's workspaces has served a request, so the guide holds back",
+      {
+        activation: workspaceActivation(),
+        models: ["openai:gpt-4o-mini"],
+        elsewhere: 3,
+      },
+    ],
+  ])("shows its first-run band when %s", async (_case, firstRun) => {
+    await renderMemberHome({ windowCost: 0, periodCost: 0, firstRun })
+
+    expect(
+      await screen.findByRole("heading", { name: FIRST_RUN }),
+    ).toBeInTheDocument()
+  })
+})
 
 describe("MemberHome, by model", () => {
   afterEach(() => {
@@ -271,7 +413,7 @@ describe("MemberHome, by model", () => {
     await user.click(within(row).getByRole("rowheader"))
     const landed = await screen.findByTestId("location")
     const [path, query] = (landed.textContent ?? "").split("?")
-    expect(path).toBe("/sessions")
+    expect(path).toBe("/traces")
     expect(new URLSearchParams(query).getAll("model")).toEqual([
       "zai-org/GLM-5.3",
       "accounts/fireworks/models/glm-5p3",
@@ -281,75 +423,121 @@ describe("MemberHome, by model", () => {
 
 /** Where a row's press landed, with the search it carried. */
 
-describe("MemberHome, a lower limit", () => {
+describe("MemberHome, the limit on the member", () => {
   afterEach(() => {
     vi.restoreAllMocks()
     window.localStorage.clear()
   })
 
-  it("weighs a spend refusal against the week's spend, not the month's", async () => {
-    // Over the weekly figure across the month, and well under it this week.
-    await renderMemberHome({ windowCost: 100, periodCost: 0.48 })
-    expect(await screen.findByText(LOWER_LIMIT_NOTE)).toBeVisible()
-  })
-})
-
-/**
- * Wei as the owner's "Set spend limit…" leaves him: the limit is on his
- * membership of the organization, which the roster does not carry and a
- * member may not read, and Platform sets no limit for everyone.
- */
-const WEI_LIMITED_ALONE = organizationMember({
-  ...WEI,
-  workspaces: [
-    {
-      workspace_id: PLATFORM,
-      workspace_member_id: "wm-wei",
-      workspace_name: "Platform",
-      role: "member",
-      ceiling: null,
-    },
-  ],
-})
-
-describe("MemberHome, a limit set on the member alone", () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-    window.localStorage.clear()
-  })
-
-  it("says it is not shown to them, and that it refused them, rather than none", async () => {
-    await renderMemberHome({
-      windowCost: 41,
-      periodCost: 41,
-      member: WEI_LIMITED_ALONE,
-      defaults: [],
-      refusalMessage: "Member has exceeded budget limit",
+  it("shows a limit set on them alone, with what is left of it", async () => {
+    const asked = await renderMemberHome({
+      windowCost: 2,
+      periodCost: 2,
+      own: [
+        ownSpendCeiling({
+          scope_id: "om-wei",
+          budget_id: "b-wei",
+          max_budget: 30,
+          current_spend: 12.5,
+        }),
+      ],
     })
-    expect(
-      await screen.findByText(
-        "A limit set on you refused requests in the last 30 days.",
-      ),
-    ).toBeVisible()
+    expect(await screen.findByText("$17.50 left this week")).toBeVisible()
     expect(screen.getByText("Your limit")).toBeVisible()
-    expect(screen.getByText("Not shown")).toBeVisible()
-    expect(screen.getByText("Only owners and admins see it")).toBeVisible()
-    expect(screen.queryByText("None")).toBeNull()
-    expect(screen.queryByText(/No spend limit on you/)).toBeNull()
+    expect(screen.getByText(formatUsd(30))).toBeVisible()
+    expect(screen.getByText("Set on you by an owner or admin.")).toBeVisible()
+    // Their own limits, never the organization's list of everyone's.
+    const paths = asked.map((url) => url.pathname)
+    expect(paths.some((path) => path.endsWith("/spend-ceilings/mine"))).toBe(
+      true,
+    )
+    expect(paths.some((path) => path.endsWith("/spend-ceilings"))).toBe(false)
   })
 
-  it("does not read a workspace's or a key's refusal as a limit on them", async () => {
+  it("says the workspace's limit for each person is everyone's", async () => {
     await renderMemberHome({
-      windowCost: 41,
-      periodCost: 41,
-      member: WEI_LIMITED_ALONE,
-      defaults: [],
-      refusalMessage: "Workspace has exceeded budget limit",
+      windowCost: 2,
+      periodCost: 2,
+      own: [
+        ownSpendCeiling({
+          scope_type: "workspace_member",
+          scope_id: "wm-wei",
+          budget_id: "b-weekly",
+          max_budget: 40,
+          current_spend: 41,
+        }),
+      ],
     })
-    expect(await screen.findByText(UNSEEN_LIMIT_NOTE)).toBeVisible()
-    expect(screen.getByText("None for everyone in Platform")).toBeVisible()
-    expect(screen.queryByText(/A limit set on you refused/)).toBeNull()
-    expect(screen.queryByText("None")).toBeNull()
+    expect(await screen.findByText("Used up this week")).toBeVisible()
+    expect(
+      screen.getByText("Everyone in Platform has this limit."),
+    ).toBeVisible()
+  })
+
+  it("shows a cap on requests alone, not none", async () => {
+    await renderMemberHome({
+      windowCost: 2,
+      periodCost: 2,
+      own: [
+        ownSpendCeiling({
+          scope_id: "om-wei",
+          max_budget: null,
+          request_limit: 100,
+          current_requests: 60,
+        }),
+      ],
+    })
+    expect(await screen.findByText("40 left this week")).toBeVisible()
+    expect(screen.getByText("100 requests")).toBeVisible()
+    expect(screen.queryByText("None set on you")).toBeNull()
+  })
+
+  it("says a dollar limit is used up once its request cap is", async () => {
+    await renderMemberHome({
+      windowCost: 2,
+      periodCost: 2,
+      own: [
+        ownSpendCeiling({
+          scope_id: "om-wei",
+          max_budget: 30,
+          current_spend: 5,
+          request_limit: 10,
+          current_requests: 10,
+        }),
+      ],
+    })
+    expect(await screen.findByText("Used up this week")).toBeVisible()
+    expect(screen.getByText(formatUsd(30))).toBeVisible()
+    expect(screen.queryByText(/left this week/)).toBeNull()
+  })
+
+  it("says none is set on them when none is", async () => {
+    await renderMemberHome({ windowCost: 2, periodCost: 2, own: [] })
+    expect(await screen.findByText("None set on you")).toBeVisible()
+    expect(screen.getByText("None")).toBeVisible()
+    expect(screen.queryByText("Not shown")).toBeNull()
+  })
+
+  it("says the limit could not be loaded, not none, without the caller's roster row", async () => {
+    await renderMemberHome({
+      windowCost: 2,
+      periodCost: 2,
+      member: organizationMember({ organization_member_id: "om-someone" }),
+      own: [],
+    })
+    await vi.waitFor(() =>
+      expect(screen.getAllByText("Could not load").length).toBe(1),
+    )
+    expect(screen.queryByText("None set on you")).toBeNull()
+  })
+
+  it("says the limit could not be loaded when its read fails", async () => {
+    await renderMemberHome({ windowCost: 2, periodCost: 2, own: "error" })
+    await vi.waitFor(
+      () => expect(screen.getAllByText("Could not load").length).toBe(1),
+      { timeout: 4000 },
+    )
+    expect(screen.queryByText("None set on you")).toBeNull()
   })
 })
 
@@ -391,6 +579,30 @@ describe("MemberHome, sessions", () => {
       await findRowMenuItem(user, /See its sessions/, table),
     ).not.toBeNull()
     expect(screen.queryByText("Failures")).toBeNull()
+  })
+})
+
+describe("MemberHome, who paid", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  it("keeps the request count on Tokens once the split and the cache share both take a subline", async () => {
+    await renderMemberHome({
+      windowCost: 2,
+      periodCost: 2,
+      hosted: 0.5,
+      cached: 250,
+    })
+    expect(
+      await screen.findByText(
+        `${formatUsd(0.5)} hosted · ${formatUsd(1.5)} own keys`,
+      ),
+    ).toBeVisible()
+    expect(
+      screen.getByText(/^1 requests? · 25\.0% of input from cache$/),
+    ).toBeVisible()
   })
 })
 
@@ -464,27 +676,21 @@ describe("MemberHome, the window", () => {
     window.localStorage.clear()
   })
 
-  it("ends every read of yesterday at midnight, refusals and sessions included", async () => {
+  it("ends every read of yesterday at midnight, sessions included", async () => {
     const asked = await renderMemberHome({
       windowCost: 41,
       periodCost: 41,
-      member: WEI_LIMITED_ALONE,
-      defaults: [],
-      refusalMessage: "Member has exceeded budget limit",
       hasTraces: true,
       url: "/?period=yesterday",
     })
-    expect(
-      await screen.findByText("A limit set on you refused requests yesterday."),
-    ).toBeVisible()
-    expect(screen.getByText("Spent yesterday")).toBeVisible()
+    expect(await screen.findByText("Spent yesterday")).toBeVisible()
     expect(screen.getByText("yesterday in Platform")).toBeVisible()
     const reads = asked.filter(
       (url) =>
         url.searchParams.has("start_date") || url.searchParams.has("start"),
     )
-    // The window, the one before it, the refusals and the session count.
-    expect(reads.length).toBeGreaterThanOrEqual(4)
+    // The window, the one before it and the session count.
+    expect(reads.length).toBeGreaterThanOrEqual(3)
     for (const url of reads) {
       expect(
         url.searchParams.get("end_date") ?? url.searchParams.get("end"),

@@ -1,10 +1,10 @@
 """Running model-generated code in a sandbox.
 
 The seam between the gateway's code-execution tool and whatever actually runs
-the code. Two implementations ship in the core: the published
+the code. The core ships the published
 `code-execution protocol <../../docs/code-execution-protocol.md>`_ spoken over
-HTTP to a backend the operator runs, and a hosted provider driven through its
-own SDK in this process. That second one is what the port exists for
+HTTP to a backend the operator runs, and hosted providers (E2B, boxd) driven
+through their own SDKs in this process. Those are what the port exists for
 (``ARCHITECTURE.md``, rule 7): a deployment that cannot run the reference
 container with the isolation untrusted code needs should not have to stand up
 a translating service to use a hosted sandbox instead.
@@ -129,12 +129,14 @@ class CodeExecutionSession(Protocol):
         """
         ...
 
-    async def execute(self, code: str, *, timeout_s: float) -> ResultBlock:
-        """Run ``code`` and return the contract's result block.
+    async def execute(self, code: str, *, language: str, timeout_s: float) -> ResultBlock:
+        """Run ``code``, written in ``language``, and return the contract's result block.
 
-        A program that fails is a successful execution reported through
-        ``return_code`` and ``stderr``. Only a sandbox that could not run it at
-        all raises :class:`SandboxNotReachableError`.
+        ``language`` is one of :attr:`CodeExecutionPort.languages`; the caller
+        refuses any other before a session is asked. A program that fails is a
+        successful execution reported through ``return_code`` and ``stderr``.
+        Only a sandbox that could not run it at all raises
+        :class:`SandboxNotReachableError`.
         """
         ...
 
@@ -165,6 +167,15 @@ class CodeExecutionPort(Protocol):
     @property
     def label(self) -> str:
         """Where code runs, for a span or a log line. Never a credential."""
+        ...
+
+    @property
+    def languages(self) -> tuple[str, ...]:
+        """The languages a session runs code in, as the code-execution tool's ``language`` values.
+
+        Lowercase names, such as ``python``. The model is offered exactly these,
+        and a call naming any other is refused before it reaches a session.
+        """
         ...
 
     def open_session(
@@ -201,7 +212,8 @@ class CodeExecutionPort(Protocol):
 
         ``image`` is the workspace's pinned image or the deployment's, in the
         vocabulary of the published protocol (a container image reference). An
-        adapter whose provider has no such notion, or names its workspaces in a
-        vocabulary of its own, ignores it.
+        adapter whose provider names its workspaces in a vocabulary of its own
+        reads it in that one (an E2B template, a boxd snapshot), and one whose
+        provider has no such notion ignores it.
         """
         ...

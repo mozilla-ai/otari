@@ -116,12 +116,12 @@ const x: Access = "blocked"
 const TABLE: readonly [string, readonly Access[]][] = [
   // Workspace pages.
   ["/", [o, o, o, o, o, o]],
-  ["/sessions", [o, o, o, o, o, o]],
+  ["/traces", [o, o, o, o, o, o]],
   ["/requests", [o, o, o, o, o, o]],
   ["/people", [o, o, o, o, o, o]],
   ["/people/some-person", [o, o, o, o, o, o]],
-  ["/rules", [o, o, o, o, o, o]],
-  ["/rules/some-rule", [o, o, o, o, o, o]],
+  ["/guardrails", [o, o, o, o, o, o]],
+  ["/guardrails/some-guardrail", [o, o, o, o, o, o]],
   ["/routing", [o, o, o, o, o, o]],
   ["/routing/coding", [o, o, o, o, o, o]],
   ["/models", [o, o, o, o, o, o]],
@@ -129,9 +129,10 @@ const TABLE: readonly [string, readonly Access[]][] = [
   ["/tools", [o, o, o, o, o, o]],
   ["/tools/web-search", [o, o, o, o, o, o]],
   ["/tools/code-execution", [o, o, o, o, o, o]],
-  ["/tools/mcp-servers", [o, o, o, o, o, o]],
-  ["/tools/mcp-servers/some-server", [o, o, o, o, o, o]],
-  ["/tools/guardrails", [o, o, x, x, x, x]],
+  ["/mcp-servers", [o, o, o, o, o, o]],
+  ["/mcp-servers/some-server", [o, o, o, o, o, o]],
+  // A redirect into Guardrails, so it opens as Tools does.
+  ["/tools/guardrails", [o, o, o, o, o, o]],
   ["/mcp-connections/callback", [o, o, o, o, o, o]],
   ["/keys", [o, o, o, o, o, o]],
   ["/members", [o, o, o, o, o, o]],
@@ -145,6 +146,7 @@ const TABLE: readonly [string, readonly Access[]][] = [
   ["/organization/sso", [o, o, x, x, x, x]],
   ["/organization/provider-keys", [o, o, x, x, x, x]],
   ["/organization/web-search-keys", [o, o, x, x, x, x]],
+  ["/organization/mcp-servers", [o, o, x, x, x, x]],
   ["/organization/guardrails", [o, o, x, x, x, x]],
   ["/organization/pricing", [o, o, x, x, x, x]],
   ["/budgets", [o, o, x, x, x, x]],
@@ -157,6 +159,7 @@ const TABLE: readonly [string, readonly Access[]][] = [
   ["/admin/accounts", [o, x, x, x, x, x]],
   ["/admin/hosted-providers", [o, x, x, x, x, x]],
   ["/admin/recommender", [o, x, x, x, x, x]],
+  ["/admin/budgets", [o, x, x, x, x, x]],
   ["/admin/web-search", [o, x, x, x, x, x]],
   ["/admin/code-execution", [o, x, x, x, x, x]],
   // Redirects that stay.
@@ -189,8 +192,6 @@ describe("who may open which page", () => {
   })
 
   it("prefers the exact entry over the one whose subtree contains it", () => {
-    // Guardrails sits under Tools by address and asks more than Tools does.
-    expect(requirementFor(at("/tools/guardrails").route ?? "")).toBe("manager")
     expect(requirementFor(at("/tools/web-search").route ?? "")).toBeUndefined()
     // A workspace's own page asks less than the list it sits under.
     expect(requirementFor(at("/workspaces").route ?? "")).toBe("manager")
@@ -248,7 +249,7 @@ describe("an address written another way", () => {
     ["/Playground", [o, o, o, x, o, o]],
     ["/Settings", [o, x, x, x, x, x]],
     ["/Admin/accounts", [o, x, x, x, x, x]],
-    ["/tools/Guardrails", [o, o, x, x, x, x]],
+    ["/tools/Guardrails", [o, o, o, o, o, o]],
     ["/Workspaces", [o, o, x, x, x, x]],
     ["/Workspaces/ws-data", [o, o, x, x, o, x]],
     ["/organization/members/", [o, o, x, x, x, x]],
@@ -293,8 +294,11 @@ describe("an operator who does not manage the organization", () => {
     )
   })
 
-  it("opens Budgets, which serves an operator the deployment's budgets", () => {
-    expect(routeAccess(at("/budgets"), operatorMember)).toBe("open")
+  it("opens the deployment's budgets, not the organization's", () => {
+    // Spend & budgets is the organization's own page, whoever opens it
+    // (otari#2099); the deployment's budgets are a deployment page.
+    expect(routeAccess(at("/admin/budgets"), operatorMember)).toBe("open")
+    expect(routeAccess(at("/budgets"), operatorMember)).toBe("blocked")
   })
 })
 
@@ -312,14 +316,13 @@ describe("while the caller is still being read", () => {
       "/workspaces/ws-data",
       "/settings",
       "/playground",
-      "/tools/guardrails",
     ]) {
       expect(routeAccess(at(path), loading), path).toBe("pending")
     }
   })
 
   it("opens an ungated page straight away", () => {
-    expect(routeAccess(at("/sessions"), loading)).toBe("open")
+    expect(routeAccess(at("/traces"), loading)).toBe("open")
   })
 
   it("waits for the selected workspace before the Playground", () => {
@@ -365,7 +368,7 @@ describe("when the caller could not be read", () => {
       answer: "no-organization",
       selectedWorkspaceRole: null,
     }
-    for (const address of ["/people", "/rules", "/keys", "/sessions"]) {
+    for (const address of ["/people", "/guardrails", "/keys", "/traces"]) {
       expect(routeAccess(at(address), outside), address).toBe("blocked")
     }
     // Pages no rail row governs, such as the caller's own account, still open.

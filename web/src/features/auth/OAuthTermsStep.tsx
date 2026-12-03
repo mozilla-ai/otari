@@ -1,9 +1,7 @@
-import { useState } from "react"
-
 import { OAuthContinueRows } from "./OAuthContinueRows"
 import { isOAuthProvider, oauthProviderLabel } from "./oauthProviders"
 import { PublicAuthLayout, PublicAuthLink } from "./PublicAuthLayout"
-import { TermsAcceptanceField } from "./TermsAcceptanceField"
+import { TermsNotice } from "./TermsNotice"
 
 /**
  * What the callback page shows when the gateway refused a sign-in that would
@@ -26,7 +24,6 @@ export function OAuthTermsStep({
   /** The page the refused sign-in started from, which the second attempt keeps. */
   returnRoute: string
 }) {
-  const [isAccepted, setIsAccepted] = useState(false)
   const label = oauthProviderLabel(provider)
 
   return (
@@ -36,18 +33,15 @@ export function OAuthTermsStep({
       footer={<PublicAuthLink to={returnRoute}>Back to sign in</PublicAuthLink>}
     >
       <div className="flex flex-col gap-3">
-        <TermsAcceptanceField
-          termsUrl={termsUrl}
-          isAccepted={isAccepted}
-          onChange={setIsAccepted}
-        />
         {isOAuthProvider(provider) ? (
-          <OAuthContinueRows
-            providers={[provider]}
-            termsAccepted
-            returnRoute={returnRoute}
-            isDisabled={!isAccepted}
-          />
+          <>
+            <OAuthContinueRows
+              providers={[provider]}
+              termsAccepted
+              returnRoute={returnRoute}
+            />
+            <TermsNotice termsUrl={termsUrl} action="continuing" />
+          </>
         ) : null}
       </div>
     </PublicAuthLayout>

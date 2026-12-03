@@ -1,6 +1,6 @@
 """Deployment-wide account administration.
 
-Thin composition over `gateway.services.tenancy.deployment_user_service`, which
+Thin composition over `gateway.services.identity`'s deployment user service, which
 carries the whole of the reasoning: who counts as an operator, why a refusal is a
 404, and which two changes are guarded against locking a deployment out of
 itself.
@@ -157,8 +157,8 @@ async def hand_over_bootstrap_operator(
 
     Refused with 400 when the caller is another operator, when the current password is
     missing or wrong, for a session whose account has no password, and for a target that
-    is the caller, deactivated, not an operator, or without an unblocked email address that
-    is verified rather than only vouched for, and a password.
+    is the caller, deactivated, not an operator, or without an unblocked email address the
+    owner proved rather than one an organization recorded, and a password.
 
     The master key keeps working and now acts as the new bootstrap operator, including
     resetting their password, so rotate it when whoever held it should no longer.
@@ -186,8 +186,8 @@ async def issue_password_link(
     Where this deployment can mail links, the link goes to the account's address and is not returned, the
     same as "Forgot your password?". Where it cannot, or the send fails, the response carries the link for
     you to pass on, which is how a member who forgot their password gets back in on a deployment without
-    mail. A password chosen through a link that was not mailed records the address as vouched for rather
-    than proven. A new link replaces any earlier reset link for the account.
+    mail. A password chosen through a link that was not mailed leaves the address verified rather
+    than proved. A new link replaces any earlier reset link for the account.
 
     Refused with 409 for a deactivated account, one with no address, one that has no password and signs in
     with a provider or a passkey (its owner adds a password once signed in), and, where open_signup is
@@ -223,8 +223,9 @@ async def block_email(
 
     A blocked address cannot sign up, be added to or invited into an organization, or sign in by password,
     passkey or provider, and nothing is mailed to it for signup, verification or a password reset. Every
-    existing account the entry matches has its dashboard sessions ended now; the account itself is kept, so
-    removing the entry lets it sign in again. API keys are not affected.
+    existing account the entry matches has its dashboard sessions ended now, and its API keys are refused with 401
+    while the entry stands. The account and its keys are kept, so removing the entry lets it sign in and its keys
+    work again, unless another entry, such as its domain, still matches it.
 
     Refused with 400 for a value that is neither an address nor a domain, or one that would block your own
     address or the deployment's bootstrap operator's, and with 409 for one already blocked.

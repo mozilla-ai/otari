@@ -41,11 +41,13 @@ from gateway.services.mcp_loop_messages import MCP_ACTIVITY_ID_PREFIX, MCP_CLIEN
 from gateway.services.tools import WEB_FETCH_HEADER, WEB_FETCH_TOOL_NAME, WEB_SEARCH_HEADER, WEB_SEARCH_TOOL_NAME
 from gateway.types.normalization_target import NormalizationTarget
 
-from .conftest import MODEL_NAME
+from .conftest import MODEL_NAME, serve_search_tools
 
 _CONTEXT_MANAGEMENT = {"edits": [{"type": "compact_20260112", "trigger": {"type": "input_tokens", "value": 50_000}}]}
 _BETAS = ["compact-2026-01-12"]
 _AUTOMATIC_CACHE_CONTROL = {"type": "ephemeral", "ttl": "1h"}
+# A search tool the deployment runs, so a search keyword is one it could run itself.
+_SEARCH_URL = "http://127.0.0.1:9999/search"
 
 
 def _text_response(
@@ -367,7 +369,7 @@ def test_mcp_client_beta_is_removed_for_translated_provider(
         resp = client.post(
             f"{API_ROOT}/messages?beta=true",
             json={
-                "model": "openai:gpt-4o",
+                "model": "mistral:mistral-small-latest",
                 "messages": [{"role": "user", "content": "Use the MCP beta"}],
                 "max_tokens": 100,
             },
@@ -540,7 +542,12 @@ def test_mcp_servers_dispatches_through_anthropic_tool_loop(
     seen: dict[str, Any] = {}
 
     async def fake_loop(
-        *, completion_kwargs: Any, pool: Any, max_iterations: int, native_tools: frozenset[str] = frozenset()
+        *,
+        completion_kwargs: Any,
+        pool: Any,
+        max_iterations: int,
+        native_tools: frozenset[str] = frozenset(),
+        use_budget: Any = None,
     ) -> MessageResponse:
         seen["completion_kwargs"] = completion_kwargs
         seen["pool"] = pool
@@ -608,7 +615,12 @@ def test_web_search_replay_is_stripped_when_interception_is_off(
     captured: dict[str, Any] = {}
 
     async def fake_loop(
-        *, completion_kwargs: Any, pool: Any, max_iterations: int, native_tools: frozenset[str] = frozenset()
+        *,
+        completion_kwargs: Any,
+        pool: Any,
+        max_iterations: int,
+        native_tools: frozenset[str] = frozenset(),
+        use_budget: Any = None,
     ) -> MessageResponse:
         captured.update(completion_kwargs)
         return _text_response("ok")
@@ -651,7 +663,12 @@ def test_code_execution_dispatches_through_sandbox_backend(
     pool_seen: list[Any] = []
 
     async def fake_loop(
-        *, completion_kwargs: Any, pool: Any, max_iterations: int, native_tools: frozenset[str] = frozenset()
+        *,
+        completion_kwargs: Any,
+        pool: Any,
+        max_iterations: int,
+        native_tools: frozenset[str] = frozenset(),
+        use_budget: Any = None,
     ) -> MessageResponse:
         pool_seen.append(pool)
         return _text_response("via-sandbox-loop")
@@ -701,7 +718,12 @@ def test_managed_web_tool_dispatches_through_the_gateways_web_backend(
     pool_seen: list[Any] = []
 
     async def fake_loop(
-        *, completion_kwargs: Any, pool: Any, max_iterations: int, native_tools: frozenset[str] = frozenset()
+        *,
+        completion_kwargs: Any,
+        pool: Any,
+        max_iterations: int,
+        native_tools: frozenset[str] = frozenset(),
+        use_budget: Any = None,
     ) -> MessageResponse:
         pool_seen.append(pool)
         return _text_response("via-web-search-loop")
@@ -783,11 +805,9 @@ def test_provider_code_execution_passes_through_to_upstream(
 def test_provider_web_tool_passes_through_to_upstream(
     client: TestClient,
     api_key_header: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
     tool_type: str,
 ) -> None:
     """Provider-native web declarations pass through to Anthropic."""
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
     captured: dict[str, Any] = {}
 
     async def fake_amessages(**kwargs: Any) -> MessageResponse:
@@ -882,7 +902,12 @@ def test_code_execution_allows_an_unrelated_caller_function(
     monkeypatch.setenv("OTARI_SANDBOX_URL", "http://127.0.0.1:9999/sandbox")
 
     async def fake_loop(
-        *, completion_kwargs: Any, pool: Any, max_iterations: int, native_tools: frozenset[str] = frozenset()
+        *,
+        completion_kwargs: Any,
+        pool: Any,
+        max_iterations: int,
+        native_tools: frozenset[str] = frozenset(),
+        use_budget: Any = None,
     ) -> MessageResponse:
         return _text_response()
 
@@ -932,7 +957,12 @@ def test_max_tool_iterations_exceeded_returns_422_anthropic_body(
     from gateway.services.mcp_loop_messages import MaxToolIterationsExceeded
 
     async def fake_loop(
-        *, completion_kwargs: Any, pool: Any, max_iterations: int, native_tools: frozenset[str] = frozenset()
+        *,
+        completion_kwargs: Any,
+        pool: Any,
+        max_iterations: int,
+        native_tools: frozenset[str] = frozenset(),
+        use_budget: Any = None,
     ) -> MessageResponse:
         raise MaxToolIterationsExceeded(f"Exceeded max_tool_iterations={max_iterations}")
 
@@ -1359,7 +1389,12 @@ def test_stream_mcp_servers_dispatches_through_tool_loop_stream(
     seen: dict[str, Any] = {}
 
     async def fake_loop_stream(
-        *, completion_kwargs: Any, pool: Any, max_iterations: int, native_tools: frozenset[str] = frozenset()
+        *,
+        completion_kwargs: Any,
+        pool: Any,
+        max_iterations: int,
+        native_tools: frozenset[str] = frozenset(),
+        use_budget: Any = None,
     ) -> AsyncIterator[MessageStreamEvent]:
         seen["pool"] = pool
         seen["max_iterations"] = max_iterations
@@ -1559,7 +1594,12 @@ def test_stream_code_execution_dispatches_through_sandbox(
     pool_seen: list[Any] = []
 
     async def fake_loop_stream(
-        *, completion_kwargs: Any, pool: Any, max_iterations: int, native_tools: frozenset[str] = frozenset()
+        *,
+        completion_kwargs: Any,
+        pool: Any,
+        max_iterations: int,
+        native_tools: frozenset[str] = frozenset(),
+        use_budget: Any = None,
     ) -> AsyncIterator[MessageStreamEvent]:
         pool_seen.append(pool)
         yield _stream_message_stop()
@@ -1703,7 +1743,10 @@ def test_intercept_routes_provider_keywords_to_the_gateway_backend(
     cap = tool_entry.get("max_uses")
     budget = budgets_seen[0]
     if cap is None:
-        assert budget is None
+        # With no max_uses, the budget carries only the search and fetch calls the request shares.
+        for _ in range(20):
+            budget.record(WEB_SEARCH_TOOL_NAME, "results")
+        assert not budget.exhausted(WEB_SEARCH_TOOL_NAME), "an uncapped declaration got a max_uses"
     else:
         # The cap arrived by value, not just as "some budget": spending it exactly
         # ``max_uses`` times is what exhausts it.
@@ -1727,7 +1770,12 @@ def test_intercept_emits_native_blocks_only_for_a_native_declaration(
     seen: list[frozenset[str]] = []
 
     async def fake_loop(
-        *, completion_kwargs: Any, pool: Any, max_iterations: int, native_tools: frozenset[str] = frozenset()
+        *,
+        completion_kwargs: Any,
+        pool: Any,
+        max_iterations: int,
+        native_tools: frozenset[str] = frozenset(),
+        use_budget: Any = None,
     ) -> MessageResponse:
         seen.append(native_tools)
         return _text_response("ok")
@@ -1767,9 +1815,10 @@ def test_intercept_off_still_forwards_provider_keywords(
     client: TestClient,
     api_key_header: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
+    test_config: GatewayConfig,
 ) -> None:
     """The default: a configured backend alone does not change who runs the search."""
-    monkeypatch.setenv("OTARI_WEB_SEARCH_URL", "http://127.0.0.1:9999/search")
+    serve_search_tools(monkeypatch, test_config, {"searxng": {"provider": "searxng", "api_base": _SEARCH_URL}})
     monkeypatch.delenv("OTARI_WEB_SEARCH_INTERCEPT", raising=False)
     captured: dict[str, Any] = {}
 
@@ -1843,22 +1892,21 @@ def test_auto_claims_a_search_keyword_the_provider_cannot_run_with_native_blocks
 
 @pytest.mark.parametrize(
     ("backend_url", "header"),
-    [(None, "auto"), ("http://127.0.0.1:9999/search", None)],
+    [(None, "auto"), (_SEARCH_URL, None)],
     ids=["auto-without-a-backend", "backend-without-the-header"],
 )
 def test_a_search_keyword_the_provider_cannot_run_is_forwarded(
     client: TestClient,
     api_key_header: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
+    test_config: GatewayConfig,
     backend_url: str | None,
     header: str | None,
 ) -> None:
     """With nothing to run it on, or no header asking for `auto`, the keyword passes
     through as it always has."""
-    if backend_url is None:
-        monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
-    else:
-        monkeypatch.setenv("OTARI_WEB_SEARCH_URL", backend_url)
+    if backend_url is not None:
+        serve_search_tools(monkeypatch, test_config, {"searxng": {"provider": "searxng", "api_base": backend_url}})
     monkeypatch.delenv("OTARI_WEB_SEARCH_INTERCEPT", raising=False)
     captured: dict[str, Any] = {}
 
@@ -1905,10 +1953,11 @@ def test_the_header_cannot_hand_an_intercepted_search_to_the_provider(
     client: TestClient,
     api_key_header: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
+    test_config: GatewayConfig,
 ) -> None:
     """Interception puts every search under the workspace policy and tool pricing,
     so `Otari-Web-Search: provider` is refused rather than letting a caller opt out."""
-    monkeypatch.setenv("OTARI_WEB_SEARCH_URL", "http://127.0.0.1:9999/search")
+    serve_search_tools(monkeypatch, test_config, {"searxng": {"provider": "searxng", "api_base": _SEARCH_URL}})
     monkeypatch.setenv("OTARI_WEB_SEARCH_INTERCEPT", "true")
     forwarded = AsyncMock()
 
@@ -1936,7 +1985,6 @@ def test_intercept_without_a_backend_forwards_rather_than_400s(
 ) -> None:
     """Interception with nothing to intercept *to* must not turn a request the
     provider would have served into a 400."""
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
     monkeypatch.setenv("OTARI_WEB_SEARCH_INTERCEPT", "true")
     captured: dict[str, Any] = {}
 
@@ -1964,9 +2012,10 @@ def test_intercept_never_claims_a_caller_function_named_web_search(
     client: TestClient,
     api_key_header: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
+    test_config: GatewayConfig,
 ) -> None:
     """The caller's own tool stays theirs to dispatch, so it must reach the provider."""
-    monkeypatch.setenv("OTARI_WEB_SEARCH_URL", "http://127.0.0.1:9999/search")
+    serve_search_tools(monkeypatch, test_config, {"searxng": {"provider": "searxng", "api_base": _SEARCH_URL}})
     monkeypatch.setenv("OTARI_WEB_SEARCH_INTERCEPT", "true")
     captured: dict[str, Any] = {}
 
@@ -2004,7 +2053,12 @@ def test_intercept_retargets_a_forced_tool_choice(
     seen: list[Any] = []
 
     async def fake_loop(
-        *, completion_kwargs: Any, pool: Any, max_iterations: int, native_tools: frozenset[str] = frozenset()
+        *,
+        completion_kwargs: Any,
+        pool: Any,
+        max_iterations: int,
+        native_tools: frozenset[str] = frozenset(),
+        use_budget: Any = None,
     ) -> MessageResponse:
         seen.append(completion_kwargs.get("tool_choice"))
         return _text_response("ok")

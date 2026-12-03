@@ -6,8 +6,6 @@ import type {
   UsageCount,
   UsageEntry,
   UsageFilters,
-  UsageGroupBy,
-  UsageGroupedSeries,
   UsageSummary,
 } from "@/client"
 import { ApiError, apiFetch } from "@/shared/api/client"
@@ -51,6 +49,8 @@ function usageParams(filters: UsageFilters): URLSearchParams {
   if (filters.source_label) params.set("source_label", filters.source_label)
   if (filters.tool) params.set("tool", filters.tool)
   if (filters.priced !== undefined) params.set("priced", String(filters.priced))
+  if (filters.deployment_paid !== undefined)
+    params.set("deployment_paid", String(filters.deployment_paid))
   return params
 }
 
@@ -394,39 +394,6 @@ export function useUsageSummary(
   })
 }
 
-// A per-group time series for the stacked analytics chart (top groups by spend
-// plus an "other" fold). Only fetched while a group-by dimension is active, so
-// the ungrouped view costs nothing extra. Caching mirrors useUsageSummary.
-export function useUsageGroupedSeries(
-  filters: UsageFilters,
-  bucket: UsageBucket,
-  groupBy: UsageGroupBy | null,
-  enabled = true,
-  usageScope: UsageScope = "caller",
-) {
-  const scope = useUsageScope(usageScope)
-  return useQuery({
-    queryKey: [USAGE, "series", scope.base, filters, bucket, groupBy],
-    meta: workspaceMeta(filters.workspace_id),
-    queryFn: () => {
-      const params = usageParams(filters)
-      params.set("bucket", bucket)
-      params.set("group_by", groupBy as string)
-      return apiFetch<UsageGroupedSeries>(
-        `${scope.base}/series?${params.toString()}`,
-      )
-    },
-    enabled: enabled && groupBy !== null && scope.isReady,
-    placeholderData: keepPreviousData,
-    staleTime: 30_000,
-    // A 404 is version skew (a gateway older than this dashboard, e.g. not yet
-    // restarted onto the build that ships it); retrying cannot fix that, and
-    // the page falls back to the ungrouped view with a notice instead.
-    retry: (failureCount, error) =>
-      !(error instanceof ApiError && error.status === 404) && failureCount < 3,
-  })
-}
-
 /**
  * Requests the gateway refused since `start`, by person, or only `userId`'s
  * when one is named. The gateway records its own refusals with the status it
@@ -587,4 +554,50 @@ export function useModelSummariesBy(
       staleTime: 30_000,
     })),
   })
+}
+
+/** Where a Playground request is recorded (`PLAYGROUND_USAGE_ENDPOINT`). */
+const PLAYGROUND_ENDPOINT = "/v1/playground/chat/completions"
+/** Usage this gateway served (`SERVED_HERE_SLUG`). */
+const SERVED_HERE = "gateway"
+
+function countPath(workspaceId: string | undefined, endpoint?: string): string {
+  const params = new URLSearchParams({
+    ...(workspaceId ? { workspace_id: workspaceId } : {}),
+    source: SERVED_HERE,
+    status: "success",
+  })
+  if (endpoint) params.set("endpoint", endpoint)
+  return `/organizations/me/usage/count?${params.toString()}`
+}
+
+/**
+ * Whether any workspace the caller can read has served a request: every
+ * workspace for an owner or admin, the caller's own for anyone else.
+ *
+ * Keyed by the selected workspace although the count spans them all, so each
+ * workspace, and so each organization, decides on a read of its own rather
+ * than on one taken before a request landed somewhere else.
+ */
+export function useOrganizationHasRequests(
+  workspaceId: string | undefined,
+  enabled: boolean,
+): { hasRequests: boolean | undefined } {
+  const query = useQuery({
+    queryKey: [USAGE, "first-request", "organization", workspaceId],
+    meta: workspaceMeta(workspaceId),
+    queryFn: async () => {
+      const [served, playground] = await Promise.all([
+        apiFetch<UsageCount>(countPath(undefined)),
+        apiFetch<UsageCount>(countPath(undefined, PLAYGROUND_ENDPOINT)),
+      ])
+      return served.total - playground.total > 0
+    },
+    enabled: enabled && workspaceId !== undefined,
+    retry: false,
+    staleTime: 60_000,
+  })
+  // A count that cannot be read is not taken to mean an organization that never
+  // sent a request: the first run is offered only on a read that says so.
+  return { hasRequests: query.isError ? true : query.data }
 }

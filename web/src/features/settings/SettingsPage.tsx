@@ -1,4 +1,12 @@
-import { AlertDialog, Button, buttonVariants, Input } from "@heroui/react"
+import {
+  AlertDialog,
+  Button,
+  buttonVariants,
+  Input,
+  Label,
+  TextField,
+} from "@heroui/react"
+import { useQueryClient } from "@tanstack/react-query"
 import { Fragment, useEffect, useRef, useState } from "react"
 import type { ConfigField, UpdateSettingsRequest } from "@/client"
 import { CONCEALED_SECRET, CopyField } from "@/design-system/actions/CopyField"
@@ -22,7 +30,15 @@ import {
   useHostedProviders,
   useReencryptHostedProviders,
 } from "@/shared/api/hostedProviders"
-import { useSettings, useUpdateSettings } from "@/shared/api/settings"
+import {
+  countryDatabaseQuery,
+  mailSettingsQuery,
+  maintenanceModeQuery,
+  useSettings,
+  useUpdateSettings,
+} from "@/shared/api/settings"
+import { updateCheckQuery } from "@/shared/api/updateCheck"
+import { useSurfaces } from "@/shared/hooks/useDeployment"
 
 // A single settable field maps onto one key of UpdateSettingsRequest. The keys
 // come from the backend's `settable` marking, so cast at this one boundary.
@@ -363,10 +379,11 @@ function MasterKeyRotationDialog({
   masterKey?: string
   error: Error | null
   isPending: boolean
-  onRegenerate: () => void
+  onRegenerate: (password: string) => void
   onClose: () => void
 }) {
   const keyRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
+  const [password, setPassword] = useState("")
 
   useEffect(() => {
     if (masterKey === undefined) return
@@ -415,6 +432,22 @@ function MasterKeyRotationDialog({
                   The replacement key will be shown once. Save it before closing
                   the next screen.
                 </p>
+                <TextField
+                  value={password}
+                  onChange={setPassword}
+                  type="password"
+                  isRequired
+                  className="flex flex-col gap-1"
+                >
+                  <Label className="text-body">Your current password</Label>
+                  <Input autoComplete="current-password" />
+                </TextField>
+                <p className="text-caption">
+                  Regenerating hands this browser the deployment master key, so
+                  the gateway asks for the same proof the bootstrap handover
+                  does. An account with no password cannot rotate from here;
+                  rotate with the master key instead.
+                </p>
                 <ErrorBanner error={error} />
               </>
             )}
@@ -436,7 +469,8 @@ function MasterKeyRotationDialog({
                 <Button
                   variant="danger"
                   isPending={isPending}
-                  onPress={onRegenerate}
+                  isDisabled={password === ""}
+                  onPress={() => onRegenerate(password)}
                 >
                   Regenerate key
                 </Button>
@@ -457,9 +491,11 @@ function MasterKeyRow({ source }: { source: "configured" | "generated" }) {
 
   // Rotation revokes every dashboard session server-side and re-mints this
   // tab's session cookie on the response, so no client-side credential swap
-  // is needed; the dialog only has to reveal the new key once.
-  const rotate = () =>
-    rotateMasterKey.mutate(undefined, {
+  // is needed; the dialog only has to reveal the new key once. It hands this
+  // session the deployment credential, so the gateway asks for the caller's
+  // password, which the dialog collects before the request goes out.
+  const rotate = (password: string) =>
+    rotateMasterKey.mutate(password, {
       onSuccess: (result) => {
         setNewKey(result.master_key)
       },
@@ -621,6 +657,21 @@ export function SettingsPage() {
 
   const data = settings.data
   const isPending = updateSettings.isPending
+  // The cards below the config groups wait for the groups to answer, since no
+  // placeholder can reserve a list whose length only the server knows. Their
+  // reads start here, beside the settings read, so waiting costs no round trip;
+  // a prefetch, so the page does not re-render on their polls. A retry means
+  // the settings read is in trouble, and the cards stop waiting for it.
+  const isSettingsPending =
+    settings.isPending && !data && settings.failureCount === 0
+  const queryClient = useQueryClient()
+  const checksForUpdates = useSurfaces()("update_check")
+  useEffect(() => {
+    void queryClient.prefetchQuery(mailSettingsQuery)
+    void queryClient.prefetchQuery(maintenanceModeQuery)
+    void queryClient.prefetchQuery(countryDatabaseQuery)
+    if (checksForUpdates) void queryClient.prefetchQuery(updateCheckQuery)
+  }, [queryClient, checksForUpdates])
 
   const [search, setSearch] = useState("")
   const [settableOnly, setSettableOnly] = useState(false)
@@ -701,7 +752,7 @@ export function SettingsPage() {
         <p className="text-sm text-muted">No settings match your search.</p>
       ) : null}
 
-      {settings.isLoading ? <PageLoading /> : null}
+      {isSettingsPending ? <PageLoading /> : null}
 
       {showRules && rulesAfter === -1 ? <RateLimitsCard /> : null}
 
@@ -725,12 +776,14 @@ export function SettingsPage() {
         <SecurityKeysSection masterKeySource={data.master_key_source} />
       ) : null}
 
-      <MailDeliveryCard />
-
-      <MaintenanceModeCard />
-
-      <CountryDatabaseCard />
-      <UpdateCheckCard />
+      {isSettingsPending ? null : (
+        <>
+          <MailDeliveryCard />
+          <MaintenanceModeCard />
+          <CountryDatabaseCard />
+          <UpdateCheckCard />
+        </>
+      )}
 
       {data ? (
         <p className="pt-6 text-xs text-subtle">

@@ -14,7 +14,7 @@ version = "0.0.0"
 description = "otari, an OpenAI-compatible AI gateway"
 requires-python = ">=3.13"
 dependencies = [
-    "any-llm-sdk[all]>=1.53.0",
+    "any-llm-sdk[all]>=1.56.1",
     # The web search and web fetch libraries, workspace members at any-search/
     # and any-fetch/. Each may not import the gateway back.
     "any-fetch",
@@ -67,6 +67,11 @@ dependencies = [
     # is IDNA2003 and folds `faß.de` into `fass.de`, which would let a proof
     # taken on one domain admit addresses at another.
     "idna>=3.10",
+    # Reads the country of a request's address from a MaxMind-format country
+    # file, for the provider country gate. A core dependency because the file
+    # can be uploaded from the dashboard, where a missing reader has no fix
+    # short of rebuilding the deployment.
+    "maxminddb>=3.0",
     # Pinned to one minor line, not just below the next major. The major
     # ceiling is #689: mcp 2.0 removed
     # `mcp.client.streamable_http.streamablehttp_client`, which
@@ -147,6 +152,12 @@ e2b = [
     "e2b>=2.57.0",
     "e2b-code-interpreter>=2.11.1",
 ]
+# Hosted sandboxes on boxd's isolated cloud machines, selected with
+# `sandbox_provider: boxd`; the adapter imports the SDK only then. The floor is
+# the release the adapter was written and tested against.
+boxd = [
+    "boxd>=0.3.7",
+]
 # A rate-limit store every gateway process shares (`rate_limit_store: redis`),
 # so a limit holds across replicas rather than per process. The adapter imports
 # the client only when that store is selected.
@@ -161,13 +172,9 @@ redis = [
 metrics = [
     "prometheus-client>=0.20.0",
 ]
-# Reads the country of a request's address from a MaxMind-format file
-# (`client_country_database`), for the provider country gate. Only that
-# setting imports it, and the gateway refuses to start without it when the
-# setting is on. The Docker image installs it.
-geoip = [
-    "maxminddb>=3.0",
-]
+# Empty: maxminddb is a core dependency now. Kept so an install that still
+# names `gateway[geoip]` resolves.
+geoip = []
 
 [dependency-groups]
 dev = [
@@ -176,9 +183,6 @@ dev = [
     # that pin the exposed metric families need the real library, and mypy checks
     # gateway.metrics against it rather than against its no-op fallback.
     "prometheus-client>=0.20.0",
-    # The geoip extra, for the same reason: the country lookup tests read a
-    # real MaxMind-format file.
-    "maxminddb>=3.0",
     # Validating payloads against the published code-execution contract
     # (docs/public/code-execution-openapi.yaml), in its conformance script and
     # the test that keeps the spec and the doc in agreement. Nothing at runtime
@@ -363,6 +367,17 @@ ignore_missing_imports = true
 # The E2B SDK ships no stubs and is an optional extra, so it is absent from the
 # default environment the type check runs in.
 module = ["e2b", "e2b.*", "e2b_code_interpreter", "e2b_code_interpreter.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Tinfoil's SDK ships no py.typed; the Tinfoil relay verifies enclaves through it.
+module = ["tinfoil", "tinfoil.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# The boxd SDK is an optional extra, absent from the default environment the
+# type check runs in; the adapter drives it through an untyped namespace.
+module = ["boxd", "boxd.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

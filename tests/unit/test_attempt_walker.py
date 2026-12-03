@@ -6,13 +6,17 @@ response. The tests pin that boundary, ordering, and exhausted-plan status.
 """
 
 import asyncio
+import errno
+import logging
+import os
+import ssl
 import uuid
 from typing import Any, Literal, cast
 
 import httpx
 import pytest
 from any_llm import LLMProvider
-from any_llm.exceptions import ContextLengthExceededError
+from any_llm.exceptions import ContextLengthExceededError, UnsupportedParameterError
 from fastapi import HTTPException
 
 from _unavailable_model_support import reporter_with_null_listener
@@ -20,9 +24,11 @@ from gateway.api.routes._attempts import (
     ALL_ATTEMPTS_FAILED_DETAIL,
     ALL_ATTEMPTS_TIMED_OUT_DETAIL,
     EMPTY_PLAN_DETAIL,
+    LOCKED_IN_DETAIL,
     CandidateCannotServe,
     all_attempts_rejected_detail,
     classify_local_attempt_error,
+    failure_cause,
     no_attempt_served_detail,
     prompt_too_long_for_every_attempt_detail,
     request_too_large_for_every_attempt_detail,
@@ -34,10 +40,13 @@ from gateway.core.error_codes import (
     CONTEXT_LENGTH_EXCEEDED,
     REQUEST_TOO_LARGE,
     STRUCTURED_OUTPUT_FAILED,
+    UPSTREAM_RATE_LIMITED,
     error_code_of,
 )
+from gateway.log_config import logger as gateway_logger
 from gateway.services.mcp_loop import MaxToolIterationsExceeded
 from gateway.services.sandbox_backend import SandboxNotReachableError, SandboxUnavailableError
+from gateway.services.web_retrieval_network import PinnedTransportError
 from gateway.types.attempt import Attempt
 
 
@@ -195,6 +204,30 @@ async def test_locked_in_failure_does_not_advance() -> None:
             [_http_error(503), "ok"],
             lock_in=True,
         )
+
+
+@pytest.mark.asyncio
+async def test_a_locked_in_failure_says_why_the_backups_were_not_tried() -> None:
+    """The status and code stay the provider's, so a client retrying on them is unaffected (#3198)."""
+    with pytest.raises(HTTPException) as unrouted:
+        await _walk([_attempt(1, "a")], [_http_error(429)])
+    with pytest.raises(HTTPException) as locked_in:
+        await _walk([_attempt(1, "a"), _attempt(2, "b")], [_http_error(429), "ok"], lock_in=True)
+
+    assert locked_in.value.status_code == 429
+    assert error_code_of(locked_in.value.headers) == UPSTREAM_RATE_LIMITED
+    assert locked_in.value.detail == f"{unrouted.value.detail} {LOCKED_IN_DETAIL}"
+
+
+@pytest.mark.asyncio
+async def test_a_locked_in_failure_on_the_last_candidate_answers_as_the_provider_did() -> None:
+    """No backup was left to try, so there is nothing to explain."""
+    with pytest.raises(HTTPException) as unrouted:
+        await _walk([_attempt(1, "a")], [_http_error(429)])
+    with pytest.raises(HTTPException) as locked_in:
+        await _walk([_attempt(1, "a")], [_http_error(429)], lock_in=True)
+
+    assert locked_in.value.detail == unrouted.value.detail
 
 
 @pytest.mark.asyncio
@@ -438,9 +471,68 @@ async def test_single_attempt_exhaustion_keeps_the_classified_status() -> None:
 @pytest.mark.asyncio
 async def test_timeout_exhaustion_is_504() -> None:
     with pytest.raises(HTTPException) as exc_info:
-        await _walk([_attempt(1, "a"), _attempt(2, "b")], [_http_error(503), asyncio.TimeoutError()])
+        await _walk([_attempt(1, "a"), _attempt(2, "b")], [asyncio.TimeoutError(), asyncio.TimeoutError()])
     assert exc_info.value.status_code == 504
     assert exc_info.value.detail == ALL_ATTEMPTS_TIMED_OUT_DETAIL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "detail"),
+    [
+        (
+            _Rejection(400, "no seed argument"),
+            "The last candidate timed out; the 1 earlier candidate refused the request.",
+        ),
+        (
+            UnsupportedParameterError("response_format", "bedrock"),
+            "The last candidate timed out; the 1 earlier candidate refused the request.",
+        ),
+        (_http_error(503), "The last candidate timed out; the 1 earlier candidate failed for another reason."),
+        (
+            _StructuredOutputFailure(),
+            "The last candidate timed out; the 1 earlier candidate failed for another reason.",
+        ),
+        (_http_error(401), "The last candidate timed out; the 1 earlier candidate failed for another reason."),
+        (_http_error(404), "The last candidate timed out; the 1 earlier candidate failed for another reason."),
+    ],
+    ids=["400", "unsupported-parameter", "503", "structured-output", "credential-401", "unknown-model-404"],
+)
+async def test_a_timeout_after_another_failure_does_not_claim_every_candidate_timed_out(
+    first: Exception, detail: str
+) -> None:
+    """#2983: a caller read "all timed out" and retried a request the first candidate refused."""
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(1, "a"), _attempt(2, "b")], [first, asyncio.TimeoutError()])
+    assert exc_info.value.status_code == 504
+    assert exc_info.value.detail == detail
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_after_several_mixed_failures_counts_each_kind() -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk(
+            [_attempt(1, "a"), _attempt(2, "b"), _attempt(3, "c")],
+            [_Rejection(400, "bad"), _http_error(503), asyncio.TimeoutError()],
+        )
+    assert exc_info.value.status_code == 504
+    assert exc_info.value.detail == (
+        "The last candidate timed out; of the 2 earlier candidates, "
+        "1 refused the request and 1 failed for another reason."
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_timeout_in_a_mixed_plan_is_counted_as_a_timeout() -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk(
+            [_attempt(1, "a"), _attempt(2, "b"), _attempt(3, "c"), _attempt(4, "d")],
+            [asyncio.TimeoutError(), _Rejection(400, "bad"), _http_error(503), asyncio.TimeoutError()],
+        )
+    assert exc_info.value.detail == (
+        "The last candidate timed out; of the 3 earlier candidates, "
+        "1 refused the request, 1 timed out and 1 failed for another reason."
+    )
 
 
 @pytest.mark.asyncio
@@ -981,3 +1073,161 @@ async def test_a_skip_after_the_last_candidate_called_is_recorded_when_the_walk_
         )
 
     assert skipped == [("b", "b is full")]
+
+
+# ---------------------------------------------------------------------------
+# What the operator's log says about a failed attempt
+# ---------------------------------------------------------------------------
+
+
+class _SDKConnectionError(Exception):
+    """A provider SDK's connection error: a fixed message, the reason on ``__cause__``."""
+
+
+def _wrapped(cause: BaseException) -> _SDKConnectionError:
+    try:
+        try:
+            raise cause
+        except BaseException as transport_error:
+            raise _SDKConnectionError("Connection error.") from transport_error
+    except _SDKConnectionError as sdk_error:
+        return sdk_error
+
+
+_REFUSED = "endpoint refused: destination resolves to a private address"
+
+
+def _wrapped_transport_failure(reason: str = _REFUSED) -> _SDKConnectionError:
+    return _wrapped(PinnedTransportError(reason))
+
+
+def test_failure_cause_names_the_gateways_own_refusal_an_sdk_wrapped() -> None:
+    assert failure_cause(_wrapped_transport_failure()) == f"PinnedTransportError: {_REFUSED}"
+
+
+def test_failure_cause_follows_any_llms_original_exception() -> None:
+    exc = RuntimeError("wrapped")
+    exc.original_exception = _wrapped_transport_failure()  # type: ignore[attr-defined]
+
+    assert failure_cause(exc) == f"PinnedTransportError: {_REFUSED}"
+
+
+def test_failure_cause_names_a_socket_error_by_its_errno_alone() -> None:
+    exc = _wrapped(ConnectionResetError(errno.ECONNRESET, "invalid request: confidential acquisition plan"))
+
+    assert failure_cause(exc) == f"ConnectionResetError: ECONNRESET {os.strerror(errno.ECONNRESET)}"
+
+
+def test_failure_cause_names_an_unknown_errno_by_its_number() -> None:
+    assert failure_cause(OSError(-2, "invalid request: confidential acquisition plan")) == "OSError: errno -2"
+
+
+def test_failure_cause_names_a_tls_error_by_its_reason() -> None:
+    tls_error = ssl.SSLError(1, "certificate verify failed: confidential")
+    tls_error.reason = "CERTIFICATE_VERIFY_FAILED"
+
+    assert failure_cause(_wrapped(tls_error)) == "SSLError: CERTIFICATE_VERIFY_FAILED"
+
+
+def test_failure_cause_of_a_tls_error_with_no_reason_is_its_type() -> None:
+    assert failure_cause(_wrapped(ssl.SSLError(1, "constructed by hand"))) == "SSLError"
+
+
+@pytest.mark.asyncio
+async def test_a_tls_error_with_no_reason_still_advances_to_the_next_candidate() -> None:
+    chosen, result = await _walk(
+        [_attempt(1, "gpt-5-mini"), _attempt(2, "claude-haiku-4-5", instance="anthropic")],
+        [ssl.SSLError(1, "constructed by hand"), "ok"],
+    )
+
+    assert chosen.position == 2
+    assert result == "ok"
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError("Invalid prompt: confidential acquisition plan"),
+        _http_error(400),
+        httpx.ConnectError("invalid request: confidential acquisition plan"),
+        OSError("invalid request: confidential acquisition plan"),
+    ],
+)
+def test_failure_cause_logs_no_free_text_but_the_gateways_own(exc: BaseException) -> None:
+    """A provider's error text can echo the request, so none of it reaches the log."""
+    assert failure_cause(exc) == type(exc).__name__
+
+
+def test_failure_cause_of_an_exception_with_no_message_is_its_type() -> None:
+    assert failure_cause(TimeoutError()) == "TimeoutError"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_attempt_logs_why_it_failed(caplog: pytest.LogCaptureFixture) -> None:
+    gateway_logger.addHandler(caplog.handler)
+    caplog.set_level(logging.WARNING, logger="gateway")
+    try:
+        await _walk(
+            [_attempt(1, "gpt-5-mini"), _attempt(2, "claude-haiku-4-5", instance="anthropic")],
+            [_wrapped_transport_failure(), "ok"],
+        )
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    [line] = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Attempt failed")]
+    assert "error=conn_err" in line
+    assert line.endswith(f"cause=PinnedTransportError: {_REFUSED}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exc", "cause"),
+    [
+        (RuntimeError("Invalid prompt: confidential acquisition plan"), "RuntimeError"),
+        (httpx.ConnectError("invalid request: confidential acquisition plan"), "ConnectError"),
+        (
+            _wrapped(PermissionError(errno.EACCES, "invalid request: confidential acquisition plan")),
+            f"PermissionError: EACCES {os.strerror(errno.EACCES)}",
+        ),
+    ],
+)
+async def test_a_failed_attempt_never_logs_echoed_request_text(
+    caplog: pytest.LogCaptureFixture, exc: BaseException, cause: str
+) -> None:
+    gateway_logger.addHandler(caplog.handler)
+    caplog.set_level(logging.WARNING, logger="gateway")
+    try:
+        await _walk(
+            [_attempt(1, "gpt-5-mini"), _attempt(2, "claude-haiku-4-5", instance="anthropic")],
+            [exc, "ok"],
+        )
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    [line] = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Attempt failed")]
+    assert "confidential" not in line
+    assert line.endswith(f"cause={cause}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failures", "expected_level"),
+    [
+        ([_http_error(402), _http_error(402)], logging.WARNING),
+        ([_http_error(503), httpx.ConnectError("refused")], logging.WARNING),
+        ([_http_error(503), RuntimeError("unclassified")], logging.ERROR),
+    ],
+)
+async def test_exhaustion_is_logged_as_an_error_only_when_a_failure_is_unclassified(
+    caplog: pytest.LogCaptureFixture, failures: list[Exception], expected_level: int
+) -> None:
+    """Providers that all failed are a warning; a failure nobody could classify may be the gateway's and is an error."""
+    gateway_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.DEBUG, logger=gateway_logger.name), pytest.raises(HTTPException):
+            await _walk([_attempt(1, "a"), _attempt(2, "b")], failures)
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    [record] = [r for r in caplog.records if r.getMessage().startswith("All attempts failed")]
+    assert record.levelno == expected_level

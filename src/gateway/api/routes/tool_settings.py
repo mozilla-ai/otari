@@ -20,7 +20,7 @@ gated, mirroring the other management routers.
 * ``POST /api/v1/tool-settings/{service}/test`` structurally validates a (typically
   unsaved) URL and probes it for reachability, returning ``{ok, reason}``.
 * ``PUT`` and ``DELETE /api/v1/tool-settings/sandbox/credential`` store and clear
-  the key a hosted sandbox provider (``sandbox_provider: e2b``) leases with. A
+  the key a hosted sandbox provider (``sandbox_provider: e2b`` or ``boxd``) leases with. A
   stored key wins over the provider's environment variable and reaches every
   worker without a restart, so rotating it needs no redeploy. The key is never
   returned: the GET reports only where it comes from and its last four characters.
@@ -51,6 +51,7 @@ from gateway.api.deps import (
     verify_catalog_reader,
     verify_master_key,
 )
+from gateway.api.deps._deployment_access import deployment_administration_access
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import database_error
 from gateway.core.config import GatewayConfig
@@ -67,7 +68,6 @@ from gateway.services.guardrail_catalog import (
     cached_guardrail_catalog,
 )
 from gateway.services.runtime_settings_service import SettingValue
-from gateway.services.tenancy.deployment_user_service import DeploymentAdministrationAccess
 from gateway.services.tool_settings_service import (
     GUARDRAILS_URL,
     SERVICE_URL_FIELD,
@@ -151,7 +151,7 @@ class ToolSettingsResponse(BaseModel):
     sandbox_provider: SandboxProvider | None = Field(
         default=None,
         description=(
-            "What runs generated code: 'protocol' (a sandbox at sandbox_url) or 'e2b'. Set at startup, "
+            "What runs generated code: 'protocol' (a sandbox at sandbox_url), 'e2b' or 'boxd'. Set at startup, "
             "not editable here. Null for a reader who does not operate the deployment."
         ),
     )
@@ -262,7 +262,7 @@ async def get_tool_settings(
     a session reads everything only while it operates the deployment, and
     otherwise gets the fields without the service endpoints in them.
     """
-    include_urls = session_identity is None or await DeploymentAdministrationAccess(db).has_administration_access(
+    include_urls = session_identity is None or await deployment_administration_access(db).has_administration_access(
         session_identity
     )
     return _current_fields(config, include_urls=include_urls)
@@ -387,9 +387,9 @@ async def set_sandbox_credential(
 ) -> SandboxCredentialPublic:
     """Store the key this deployment's hosted sandbox provider leases sandboxes with.
 
-    Wins over the provider's environment variable (``E2B_API_KEY``), on this
-    worker at once and on every other within 30 seconds, so a rotated key needs
-    no redeploy. Refused for the ``protocol`` provider, which takes no key of
+    Wins over the provider's environment variable (``E2B_API_KEY`` or
+    ``BOXD_API_KEY``), on this worker at once and on every other within 30
+    seconds, so a rotated key needs no redeploy. Refused for the ``protocol`` provider, which takes no key of
     its own. Operator-gated.
     """
     provider = config.effective_sandbox_provider()

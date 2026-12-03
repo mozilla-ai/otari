@@ -7,7 +7,6 @@ import { useSignup } from "@/shared/api/auth"
 import { ApiError, createSession } from "@/shared/api/client"
 import { navigateTo } from "@/shared/helpers/appLocation"
 import {
-  MAX_PASSWORD_BYTES,
   MIN_PASSWORD_LENGTH,
   newPasswordProblem,
 } from "@/shared/helpers/password"
@@ -35,7 +34,7 @@ import {
   PublicAuthLink,
 } from "./PublicAuthLayout"
 import { rememberSignInAddress } from "./signInAddress"
-import { TermsAcceptanceField } from "./TermsAcceptanceField"
+import { TermsNotice } from "./TermsNotice"
 
 /**
  * `/signup`: register an address, or claim one an admin already added.
@@ -64,16 +63,12 @@ import { TermsAcceptanceField } from "./TermsAcceptanceField"
  * written in the conditional the server's own message uses, and nothing here
  * branches on what came back.
  *
- * Its terms checkbox is here, conditionally, because the objection to it was
- * that a deployment publishing no terms has nothing to link to; `terms_url`
- * answers that, and the server has carried `terms_accepted` and its
- * `terms_accepted_at` column throughout. Where there is a document, accepting
- * it is required, which is what makes the recorded acceptance mean anything.
- * It gates the provider rows as well as the address form, because a provider
- * sign-up creates the account just as the form does, and the gateway refuses
- * one without the acceptance (`terms_not_accepted`). With providers on offer
- * it therefore sits above them, the one box for every way in on the card; with
- * none it stays in the form, above the button it gates.
+ * Where the deployment publishes terms, a notice under the ways in says that
+ * signing up accepts them, and every way in sends `terms_accepted`: the
+ * address form and the provider rows alike, since a provider sign-up creates
+ * the account just as the form does and the gateway refuses one without the
+ * acceptance (`terms_not_accepted`). It sits under the last way in on the card,
+ * the button when the form is open and the email row when it is folded.
  *
  * `?email=…` prefills the address for a link that names an invited one
  * (otari#835); the accept-invitation page sets a first password itself, so
@@ -106,18 +101,13 @@ export function SignupPage({ route }: { route: string }) {
   const [didOpenForm, setDidOpenForm] = useState(false)
   const [email, setEmail] = useState(() => invitedEmail ?? "")
   const [password, setPassword] = useState("")
-  const [isTermsAccepted, setIsTermsAccepted] = useState(false)
   const [pendingProvider, setPendingProvider] = useState<string>()
   const [providerError, setProviderError] = useState<unknown>(null)
 
   const problem = newPasswordProblem(password, "")
-  const isComplete =
-    email.trim() !== "" &&
-    password !== "" &&
-    (terms_url === null || isTermsAccepted)
+  const isComplete = email.trim() !== "" && password !== ""
   const canSubmit = isComplete && problem === null
   const isBusy = signup.isPending || pendingProvider !== undefined
-  const awaitsTerms = terms_url !== null && !isTermsAccepted
 
   // A refusal describes a call that is no longer the one being made, so typing
   // clears it. Never while one is in flight: `reset()` returns the observer to
@@ -143,11 +133,9 @@ export function SignupPage({ route }: { route: string }) {
       {
         email: email.trim(),
         password,
-        // Present only where a document was actually shown. Omitted rather than
-        // sent as `false` on a deployment that published none, so the column
-        // records an acceptance of something rather than a decision about a
-        // checkbox nobody saw. The box below is required, so reaching here with
-        // terms published means it was ticked.
+        // Present only where the notice was shown. Omitted rather than sent as
+        // `false` on a deployment that published none, so the column records
+        // an acceptance of something.
         ...(terms_url !== null ? { terms_accepted: true } : {}),
         ...(invite !== null ? { invite } : {}),
       },
@@ -202,7 +190,7 @@ export function SignupPage({ route }: { route: string }) {
    * the outcome once there is one.
    */
   const startProvider = async (provider: OAuthProvider) => {
-    if (isBusy || awaitsTerms) {
+    if (isBusy) {
       return
     }
     setProviderError(null)
@@ -238,13 +226,11 @@ export function SignupPage({ route }: { route: string }) {
     }
   }
 
-  // One checkbox holds the providers and the form alike.
   const terms =
     terms_url === null ? null : (
-      <TermsAcceptanceField
+      <TermsNotice
         termsUrl={terms_url}
-        isAccepted={isTermsAccepted}
-        onChange={setIsTermsAccepted}
+        action={open_signup ? "signing up" : "claiming your account"}
       />
     )
 
@@ -278,7 +264,7 @@ export function SignupPage({ route }: { route: string }) {
               layout={isFormOpen ? "two-up" : "stacked"}
               verb="Sign up"
               pendingProvider={pendingProvider}
-              isDisabled={signup.isPending || awaitsTerms}
+              isDisabled={signup.isPending}
               onSelect={(provider) => void startProvider(provider)}
             />
             {providerError ? (
@@ -333,11 +319,9 @@ export function SignupPage({ route }: { route: string }) {
               }}
               autoComplete="new-password"
               canReveal
-              description={`At least ${MIN_PASSWORD_LENGTH} characters, and at most ${MAX_PASSWORD_BYTES} bytes.`}
+              description={`At least ${MIN_PASSWORD_LENGTH} characters.`}
               errorMessage={problem ?? undefined}
             />
-
-            {terms}
 
             <ErrorBanner error={signup.error} />
 
@@ -362,6 +346,7 @@ export function SignupPage({ route }: { route: string }) {
                   ? "Create account"
                   : "Claim account"}
             </Button>
+            {terms}
           </form>
         ) : (
           <AuthMethodRow
@@ -376,7 +361,7 @@ export function SignupPage({ route }: { route: string }) {
           </AuthMethodRow>
         )}
         {isFormOpen || terms === null ? null : (
-          <div className="pt-3">{terms}</div>
+          <div className="pt-4">{terms}</div>
         )}
       </div>
     </PublicAuthLayout>

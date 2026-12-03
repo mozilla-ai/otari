@@ -89,6 +89,29 @@ describe("HostedProviderPage", () => {
     })
   })
 
+  it("marks a private provider TEE and leaves an ordinary one unmarked", async () => {
+    mockApi({
+      providers: [
+        hostedProvider({ provider: "tinfoil", private_inference: true }),
+        hostedProvider(),
+      ],
+    })
+    await renderProviderPage("tinfoil")
+
+    expect(
+      await screen.findByText("TEE, through the relay"),
+    ).toBeInTheDocument()
+    expect(screen.getByText("Private inference")).toBeInTheDocument()
+  })
+
+  it("shows no private inference setting for an ordinary provider", async () => {
+    mockApi({ providers: [hostedProvider()] })
+    await renderProviderPage("openai")
+
+    expect(await screen.findByText("Zero data retention")).toBeInTheDocument()
+    expect(screen.queryByText("Private inference")).not.toBeInTheDocument()
+  })
+
   it("marks a provider declared zero data retention and lets an edit lift it", async () => {
     const requests = mockApi({
       providers: [hostedProvider({ zero_data_retention: true })],
@@ -729,7 +752,7 @@ describe("HostedProviderPage", () => {
       await screen.findByText("No hosted provider named nope"),
     ).toBeInTheDocument()
     expect(
-      screen.getByRole("link", { name: "← Hosted providers" }),
+      screen.getByRole("link", { name: "Hosted providers" }),
     ).toHaveAttribute("href", "/admin/hosted-providers")
   })
 
@@ -940,6 +963,107 @@ describe("HostedProviderPage", () => {
           body: { vendor: "DeepSeek", enabled: true, only_unpriced: false },
         }),
       ])
+    })
+
+    it("marks the models a provider no longer lists, and shows only those when asked", async () => {
+      const requests = mockApi({
+        providers: [together()],
+        models: [
+          ...routed(),
+          hostedModel({
+            id: "d2",
+            model: "deepseek-ai/DeepSeek-V2",
+            vendor: "DeepSeek",
+            delisted_since: "2026-11-11T00:00:00Z",
+          }),
+        ],
+      })
+      const user = userEvent.setup()
+      await renderProviderPage("together")
+
+      // Once in the provider's summary, once on the vendor's row.
+      expect(await screen.findAllByText("1 delisted")).toHaveLength(2)
+      await user.click(
+        within(
+          screen.getByRole("radiogroup", {
+            name: "Serving models on together",
+          }),
+        ).getByText("Delisted"),
+      )
+
+      // The filter's own label and the model's badge.
+      expect(await screen.findAllByText("Delisted")).toHaveLength(2)
+      expect(screen.getByText("deepseek-ai/DeepSeek-V2")).toBeInTheDocument()
+      await waitFor(() =>
+        expect(
+          screen.queryByText("deepseek-ai/DeepSeek-V3.2"),
+        ).not.toBeInTheDocument(),
+      )
+      expect(
+        hostedRequests(requests, "GET").some((request) =>
+          request.url.includes("delisted=true"),
+        ),
+      ).toBe(true)
+    })
+
+    it("removes a vendor's delisted models only once the confirm is pressed", async () => {
+      const requests = mockApi({
+        providers: [together()],
+        models: [
+          ...routed(),
+          hostedModel({
+            id: "d2",
+            model: "deepseek-ai/DeepSeek-V2",
+            vendor: "DeepSeek",
+            delisted_since: "2026-11-11T00:00:00Z",
+          }),
+        ],
+      })
+      const removals = () =>
+        hostedRequests(requests, "POST").filter((request) =>
+          request.url.includes("/models/remove-delisted"),
+        )
+      const user = userEvent.setup()
+      await renderProviderPage("together")
+
+      await user.click(
+        await screen.findByRole("button", { name: "More for DeepSeek" }),
+      )
+      await user.click(
+        await screen.findByRole("menuitem", {
+          name: "Remove delisted models…",
+        }),
+      )
+      const dialog = await screen.findByRole("alertdialog")
+      expect(dialog).toHaveTextContent("1 model by DeepSeek on together")
+      expect(removals()).toHaveLength(0)
+
+      await user.click(within(dialog).getByRole("button", { name: "Remove" }))
+
+      expect(
+        await screen.findByText("Removed 1 delisted model."),
+      ).toBeInTheDocument()
+      expect(removals()).toEqual([
+        expect.objectContaining({ body: { vendor: "DeepSeek" } }),
+      ])
+    })
+
+    it("offers no removal on a vendor whose models the provider all lists", async () => {
+      mockApi({ providers: [together()], models: routed() })
+      const user = userEvent.setup()
+      await renderProviderPage("together")
+
+      await user.click(
+        await screen.findByRole("button", { name: "More for Alibaba" }),
+      )
+
+      await screen.findByRole("menuitem", { name: "Serve all models" })
+      expect(
+        screen.queryByRole("menuitem", { name: "Remove delisted models…" }),
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole("button", { name: "Remove delisted…" }),
+      ).not.toBeInTheDocument()
     })
 
     it("puts one custom price back on the default from its row", async () => {

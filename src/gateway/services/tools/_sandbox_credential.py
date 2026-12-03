@@ -32,7 +32,7 @@ SANDBOX_CREDENTIAL_CACHE_TTL_SECONDS = 30.0
 
 # The environment variable each hosted provider's SDK reads its key from, which
 # is also where a deployment that stores none gets it.
-SANDBOX_KEY_ENV: dict[SandboxProvider, str] = {SandboxProvider.E2B: "E2B_API_KEY"}
+SANDBOX_KEY_ENV: dict[SandboxProvider, str] = {SandboxProvider.E2B: "E2B_API_KEY", SandboxProvider.BOXD: "BOXD_API_KEY"}
 
 
 @dataclass(frozen=True)

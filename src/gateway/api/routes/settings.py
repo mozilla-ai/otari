@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
+    HostedProviderServiceDep,
     IdentityServiceDep,
     get_config,
     get_db,
@@ -30,9 +31,10 @@ from gateway.api.deps import (
 )
 from gateway.api.routes._helpers import database_error
 from gateway.core.config import GatewayConfig
-from gateway.core.database import DATABASE_ERRORS
+from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.settings_view import derive_view
 from gateway.core.surface import Surface
+from gateway.log_config import logger
 from gateway.models.tenancy import User as TenancyUser
 from gateway.services.dashboard_session_service import (
     apply_session_cookie,
@@ -48,6 +50,7 @@ from gateway.services.master_key_service import (
     stage_generated_master_key_rotation,
 )
 from gateway.services.runtime_settings_service import (
+    DEFAULT_PRICING,
     SETTABLE_KEYS,
     SettingValue,
     apply_override,
@@ -152,6 +155,20 @@ class RotateMasterKeyResponse(BaseModel):
     master_key: str = Field(description="The new plaintext master key. Store it now; it is never returned again.")
 
 
+class RotateMasterKeyRequest(BaseModel):
+    """The proof a session-authenticated master-key rotation has to supply.
+
+    Only read when the caller authenticated with the dashboard session cookie. A request
+    carrying the master key is the deployment credential already, so it needs no further proof.
+    """
+
+    current_password: str | None = Field(
+        default=None,
+        max_length=1024,
+        description="The caller's current password. Required for a session-authenticated rotation.",
+    )
+
+
 def _scalar_type_name(annotation: Any) -> Literal["bool", "int", "float", "str", "list"]:
     """Map a config field's annotation to a display type, unwrapping Optional."""
     origin = typing.get_origin(annotation)
@@ -236,12 +253,14 @@ async def update_settings(
     request: UpdateSettingsRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    hosted: HostedProviderServiceDep,
 ) -> GatewaySettings:
     """Persist and apply runtime setting changes.
 
     Each provided field is stored as an override (winning over config/env) and
     applied to the running gateway immediately. Operator-gated: these change
-    how the gateway meters and lists models.
+    how the gateway meters and lists models. Turning default pricing on also
+    serves the hosted models that were held off for want of a rate it now gives.
     """
     # Every field on the request maps 1:1 onto a settable key. Use the set of
     # fields actually present in the body (not a None check) so an explicit
@@ -265,6 +284,15 @@ async def update_settings(
         # leaves this worker metering or listing against an unpersisted value.
         for key, value in normalized.items():
             apply_override(config, key, value)
+        if normalized.get(DEFAULT_PRICING) is True:
+            try:
+                await hosted.serve_models_defaults_price()
+            except Exception as exc:
+                # The setting is committed and applied, so the change stands; the next start serves them instead.
+                logger.warning(
+                    "Default pricing is on, but the hosted models it prices could not be switched on yet: %s",
+                    describe_database_error(exc),
+                )
 
     return _current_settings(config)
 
@@ -278,6 +306,7 @@ async def rotate_master_key(
     authenticated_key: Annotated[str | None, Depends(verify_master_key)],
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
     identities: IdentityServiceDep,
+    body: RotateMasterKeyRequest | None = None,
 ) -> RotateMasterKeyResponse:
     """Regenerate the database-backed master key and invalidate the old one.
 
@@ -296,6 +325,19 @@ async def rotate_master_key(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This gateway uses a configured master key; change OTARI_MASTER_KEY or config.yml and restart.",
+        )
+    if authenticated_key is None:
+        # A session must not mint itself the deployment credential: the rotated key passes the
+        # ``by_master_key`` step-up on the bootstrap handover and on the bootstrap operator's
+        # password link, so a session is held to the proof the handover asks for.
+        if session_identity is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the bootstrap operator may rotate the master key.",
+            )
+        await identities.confirm_master_key_rotation(
+            actor=session_identity,
+            current_password=body.current_password if body is not None else None,
         )
     # A cookie-authenticated caller has no raw key to hash; the stored hash is
     # the same value, so the rotation CAS still rejects a concurrent rotation.

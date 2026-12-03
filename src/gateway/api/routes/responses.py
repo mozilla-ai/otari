@@ -1,6 +1,7 @@
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable
+from functools import partial
 from typing import Annotated, Any
 
 from any_llm import LLMProvider
@@ -28,13 +29,20 @@ from gateway.api.deps import (
 )
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import responses_targets
-from gateway.api.routes._helpers import routing_signal, with_retry_hint
+from gateway.api.routes._helpers import USER_MISMATCH_METADATA_DETAIL, routing_signal, with_retry_hint
 from gateway.api.routes._idempotency import IdempotencyGuardDep, IdempotentReplay
-from gateway.api.routes._normalize import normalize_request_messages, sandbox_requested
+from gateway.api.routes._normalize import (
+    interpreter_copies_step,
+    interpreter_file_ids,
+    normalize_request_messages,
+    resolve_interpreter_files,
+    sandbox_requested,
+)
 from gateway.api.routes._pipeline import (
     DeclaredTools,
     ToolBackends,
     ToolContext,
+    domain_error,
     prepare_gateway_tools,
     release_reservation,
     resolve_dispatch_provider,
@@ -72,7 +80,7 @@ from gateway.services.mcp_loop_responses import (
     responses_tool_loop_stream,
 )
 from gateway.services.pricing import PriceFacts
-from gateway.services.provider_kwargs import apply_endpoint_defaults
+from gateway.services.provider_kwargs import ProviderAccounts, apply_endpoint_defaults
 from gateway.services.providers import aresponses
 from gateway.services.tool_format import inject_purpose_hints_responses, openai_to_responses_tools
 from gateway.services.tools import (
@@ -95,7 +103,6 @@ router = APIRouter(tags=["responses"])
 USAGE_ENDPOINT = "/v1/responses"
 
 _MASTER_KEY_USER_REQUIRED = "When using master key, 'user' field is required in request body"
-_USER_FORBIDDEN = "'user' field does not match the authenticated API key's user"
 _CODEX_CLIENT_METADATA_FIELD = "client_metadata"
 _CODEX_INPUT_METADATA_FIELD = "internal_chat_message_metadata_passthrough"
 _CODEX_EXTRA_BODY_FIELD = "_codex_extra_body"
@@ -432,7 +439,12 @@ class _ResponsesAdapter:
 
 def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:
     """Put the carried end-user identifier in the field this call's provider reads."""
-    return with_upstream_user(kwargs, lambda out, identifier: responses_user_fields(out.get("provider"), identifier))
+    return with_upstream_user(
+        kwargs,
+        lambda out, identifier, overrides: responses_user_fields(
+            out.get("provider"), identifier, model=out.get("model"), overrides=overrides
+        ),
+    )
 
 
 _ADAPTER = _ResponsesAdapter()
@@ -467,8 +479,14 @@ async def create_response(
     # Uploads the normalizer found for the code-execution sandbox, handed to the
     # sandbox session once the billed user and workspace are resolved.
     sandbox_inputs: list[StagedFile] = []
+    interpreter_inputs: list[StagedFile] = []
 
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
+        interpreter_inputs.extend(
+            await resolve_interpreter_files(
+                interpreter_file_ids(request_body.tools), files=files, target=target, config=config
+            )
+        )
         # Resolve uploaded file/image blocks into the Responses input payload
         # before the cost estimate. A no-op when the request has no attachments.
         request_body.input, stats = await normalize_request_messages(
@@ -527,7 +545,7 @@ async def create_response(
             + len(str(getattr(request_body, "instructions", "") or "")),
             estimate_max_output_tokens=max_output_tokens,
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
-            user_forbidden_detail=_USER_FORBIDDEN,
+            user_forbidden_detail=USER_MISMATCH_METADATA_DETAIL,
             streaming=bool(request_body.stream),
             routing_signal=lambda: routing_signal(raw_request),
             normalize_messages=_normalize,
@@ -615,7 +633,7 @@ async def create_response(
         input_payload, codex_extra_body = _codex_extra_body(request_fields.pop("input"), client_metadata)
         request_fields.pop("stream", None)
         request_fields.pop("model", None)
-        bind_upstream_user(request_fields, ctx.upstream_user)
+        bind_upstream_user(request_fields, ctx.upstream_user, overrides=config.model_end_user_fields)
 
         # What gets merged with per-attempt creds; it includes ``provider`` and
         # ``input_data`` so each attempt has the full call shape.
@@ -627,6 +645,15 @@ async def create_response(
         return base_request_fields
 
     base_request_fields = tool_ctx.build_request_fields(_request_fields)
+    prepare_kwargs = None
+    if interpreter_inputs:
+        assert files is not None and config.provider_account_pepper is not None
+        prepare_kwargs = interpreter_copies_step(
+            files=files,
+            inputs=interpreter_inputs,
+            accounts=ProviderAccounts(pepper=config.provider_account_pepper, workspace_id=ctx.workspace_id),
+            render=partial(domain_error, _ADAPTER),
+        )
     stream = bool(request_body.stream)
 
     # ------------------------------------------------------------------
@@ -645,6 +672,7 @@ async def create_response(
             model=model,
             display_model=resolved.alias,
             base_request_fields=base_request_fields,
+            prepare_kwargs=prepare_kwargs,
             response=response,
         )
 
@@ -664,6 +692,7 @@ async def create_response(
         model=model,
         display_model=resolved.alias,
         base_request_fields=base_request_fields,
+        prepare_kwargs=prepare_kwargs,
     )
 
     body = response_body(result)

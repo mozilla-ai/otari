@@ -12,7 +12,7 @@ For the model behind scopes and periods, see [Budgets](budgets.md).
 
 ## Create a budget
 
-1. From the dashboard, open **Organization** and select **Spend & budgets**.
+1. From the dashboard, open the account menu in the bottom-left corner and choose **Organization settings**, then select **Spend & budgets**.
 2. Click **Add budget**.
 3. Fill in the dialog:
    1. **Name**: Give it a name (optional)

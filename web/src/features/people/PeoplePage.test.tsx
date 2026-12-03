@@ -1,7 +1,8 @@
 import { Outlet } from "@tanstack/react-router"
 import { screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { OrganizationMember } from "@/client"
+import type { MailReadiness, OrganizationMember } from "@/client"
 import { PeoplePage } from "@/features/people/PeoplePage"
 import { API_ROOT } from "@/shared/api/client"
 import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
@@ -45,7 +46,7 @@ const MEMBERS = [person("Wei", "ws-platform"), person("Hana", "ws-mobile")]
 async function renderPeople(
   role: Role,
   selected = "ws-platform",
-  { hasTraces = true } = {},
+  { hasTraces = true, mail = "delivers" as MailReadiness } = {},
 ) {
   window.localStorage.setItem("otari.dashboard.selectedWorkspace", selected)
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -85,9 +86,10 @@ async function renderPeople(
     shell: (
       <Provider>
         <DeploymentProvider
-          value={bootstrap(
-            hasTraces ? { surfaces: [...SURFACES, "traces"] } : {},
-          )}
+          value={bootstrap({
+            mail,
+            ...(hasTraces ? { surfaces: [...SURFACES, "traces"] } : {}),
+          })}
         >
           <SelectedWorkspaceProvider>
             <Outlet />
@@ -117,6 +119,22 @@ describe("People", () => {
     expect(await within(table).findByText("Wei")).toBeVisible()
     expect(within(table).queryByText("Hana")).toBeNull()
   })
+
+  it.each([
+    ["delivers", /They get an email with an invitation link/],
+    ["none", /reaches an inbox, so you get a link to share/],
+  ] as const)(
+    "says how an invitee is reached when mail is %s",
+    async (mail, wording) => {
+      await renderPeople("owner", "ws-platform", { mail })
+
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: "Invite people" }))
+
+      expect(await screen.findByText(wording)).toBeInTheDocument()
+    },
+  )
 
   it("links the organization's Members page for an owner", async () => {
     await renderPeople("owner")
@@ -150,7 +168,7 @@ describe("People", () => {
     expect(
       within(table).queryByRole("columnheader", { name: "Sessions" }),
     ).toBeNull()
-    expect(screen.queryByText(/sessions/i)).toBeNull()
+    expect(screen.queryByText(/traces/i)).toBeNull()
   })
 
   for (const role of ["member", "viewer"] as const) {

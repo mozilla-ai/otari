@@ -9,6 +9,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query"
 import type {
+  AcceptedMembership,
   AcceptInvitationRequest,
   AcceptInvitationResult,
   BulkInviteOrganizationMembersRequest,
@@ -247,7 +248,7 @@ export function useOrganizationMemberships() {
         "/organizations/me/memberships",
       ),
     staleTime: 60_000,
-    // Same guard as `useUsageGroupedSeries` and `useInFlightRequests`: a
+    // Same guard as `useInFlightRequests`: a
     // gateway older than this bundle does not serve this route (the process may
     // not have restarted onto the build that ships it), which no retry fixes;
     // the switcher falls back to stating the one organization the context names.
@@ -545,7 +546,7 @@ export function useAcceptPendingMembership() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (organizationMemberId: string) =>
-      apiFetch<AcceptInvitationResult>(
+      apiFetch<AcceptedMembership>(
         `/organizations/me/pending-memberships/${encodeURIComponent(
           organizationMemberId,
         )}/accept`,

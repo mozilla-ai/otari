@@ -5,6 +5,7 @@ from enum import StrEnum
 
 from fastapi import status
 
+from gateway.core.error_codes import MEMBER_ADDRESS_UNPROVEN
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyError,
@@ -100,6 +101,13 @@ class AccountDeletionLastOwnerError(TenancyConflictError):
         )
 
 
+class AccountDeletionMembershipsChangedError(TenancyConflictError):
+    """The account gained an organization membership during deletion."""
+
+    def __init__(self) -> None:
+        super().__init__("Your organization memberships changed during account deletion. Try again.")
+
+
 class NotAnOrganizationMemberError(TenancyValidationError):
     def __init__(self, user_id: object):
         super().__init__(f"User {user_id} is not an active member of this organization")
@@ -135,20 +143,26 @@ class OrganizationMemberAddressUnresolvedError(TenancyConflictError):
 
 
 class OrganizationMemberAddressUnprovenError(TenancyConflictError):
-    """An address another organization vouched for, added or invited by a different one.
+    """An address only another organization recorded, added or invited by a different one.
 
     A password chosen through an invitation link is the inviting organization's
     word for the address, and that organization's admins held the link. Letting a
     second organization take it as a member would hand them its access.
 
     The message says what would lift the refusal and nothing about the other
-    organization, which is another tenant's business.
+    organization, which is another tenant's business. It names the address rather
+    than the caller, because the refusal is about somebody else's account: an
+    admin who reads it otherwise tries to reset their own password.
     """
+
+    error_code = MEMBER_ADDRESS_UNPROVEN
 
     def __init__(self, identifier: object):
         super().__init__(
-            f"{identifier} cannot be added to or invited into this organization until whoever holds it proves "
-            "the address, by signing in with a provider or by resetting its password by email"
+            f"{identifier} has an account here whose address nobody has proved yet, so this organization "
+            "cannot add or invite it. Nothing about your own account needs to change: ask the person who "
+            f'holds {identifier} to sign in with a provider, or to choose a password through "Forgot your '
+            'password?", and then invite them again.'
         )
 
 
@@ -543,6 +557,17 @@ class WorkspaceActivationUnavailableError(TenancyConflictError):
     """
 
 
+class WorkspaceActivationSpendIdentityRevokedError(TenancyConflictError):
+    """The caller's spend identity was revoked by an operator, so the guide issues them no key.
+
+    ``DELETE /api/v1/users`` soft-deletes it and switches off every key it holds. Issuing a
+    key would revive it, so the guide answers as the member key route and the Playground do.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("Your spend identity has been deactivated on this deployment; ask an operator to restore it.")
+
+
 class WorkspaceAlreadyActivatedError(TenancyConflictError):
     """A request in this workspace has already succeeded, so the guide is finished.
 
@@ -563,6 +588,7 @@ class SignupRegistrationUnresolvedError(TenancyError):
 
 __all__ = [
     "AccountDeletionLastOwnerError",
+    "AccountDeletionMembershipsChangedError",
     "AddressAlreadyInvitedError",
     "DefaultOrganizationDeletionError",
     "DirectMemberAddUnavailableError",

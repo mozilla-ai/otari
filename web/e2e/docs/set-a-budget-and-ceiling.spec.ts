@@ -2,7 +2,7 @@ import { expect, type Page, test } from "@playwright/test"
 
 import { API_ROOT } from "@/shared/api/client"
 
-import { authHeaders, expectOk, nav } from "../helpers"
+import { authHeaders, expectOk, nav, openAccountMenu } from "../helpers"
 import { call, docScreenshot, listed } from "./fixtures"
 
 const ADMIN = "dana@example.com"
@@ -11,9 +11,9 @@ const BUDGET = "Engineering monthly"
 const CEILING = "Whole organization"
 
 /**
- * Sign in as an organization admin, which is who docs/set-a-budget-and-ceiling.md is written
- * for: the master key signs in as the deployment operator, and an operator's
- * Spend & budgets is the deployment-wide page instead (`BudgetsPage`).
+ * Sign in as an organization admin, which is who docs/set-a-budget-and-ceiling.md
+ * is written for. The master key signs in as the deployment operator, whose
+ * screenshots would show the operator's rail around the same page.
  */
 async function signInAsAdmin(page: Page): Promise<void> {
   const invited = await page.request.post(
@@ -40,7 +40,7 @@ async function signInAsAdmin(page: Page): Promise<void> {
   await page.getByLabel("Email").fill(ADMIN)
   await page.getByLabel("Password").fill(ADMIN_PASSWORD)
   await page.getByRole("button", { name: "Sign in", exact: true }).click()
-  await expect(nav(page).getByRole("link", { name: "Home" })).toBeVisible()
+  await expect(nav(page).getByRole("link", { name: "Activity" })).toBeVisible()
 }
 
 /**
@@ -83,7 +83,8 @@ async function cleanUp(page: Page): Promise<void> {
 test("create a budget and a spend ceiling", async ({ page }) => {
   try {
     await signInAsAdmin(page)
-    await page.getByRole("link", { name: "Organization", exact: true }).click()
+    const menu = await openAccountMenu(page)
+    await menu.getByRole("link", { name: "Organization settings" }).click()
     await nav(page).getByRole("link", { name: "Spend & budgets" }).click()
 
     await page.getByRole("button", { name: "Add budget" }).click()

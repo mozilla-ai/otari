@@ -85,6 +85,11 @@ function Breakdown({ rows }: { rows: [string, string | undefined][] }) {
 const DOTTED =
   "underline decoration-dotted decoration-control-border underline-offset-4"
 
+// The figures only the spans can give a session's line, each as wide as it
+// usually reads ("4 models", "12 tool calls"), so the line wraps where it will
+// once they land rather than growing a row under the tabs.
+const PENDING_FIGURE_WIDTHS = ["w-[8ch]", "w-[12ch]"]
+
 const STATUS_TITLE: Record<Observation["level"], string> = {
   ERROR: "Error",
   WARNING: "Warning",
@@ -320,8 +325,18 @@ export function TracePeek({
   const headingRef = useRef<HTMLHeadingElement>(null)
   const backRef = useRef<HTMLButtonElement>(null)
   const navRef = useRef<HTMLDivElement>(null)
-  const summary = summarizeTrace(trace)
   const loaded = trace.gateway !== undefined
+  // Until the spans arrive, the list row's totals stand in for theirs.
+  const fromSpans = summarizeTrace(trace)
+  const summary =
+    loaded || !trace.listed
+      ? fromSpans
+      : {
+          ...fromSpans,
+          ...trace.listed,
+          totalTokens:
+            trace.listed.promptTokens + trace.listed.completionTokens,
+        }
   // Below md one pane shows at a time: picking a row (the session's included)
   // shows what it opened, and Back returns to the tree.
   const [selection, setSelection] = useState<{
@@ -464,7 +479,7 @@ export function TracePeek({
         latencyMs: summary.latencyMs,
         // The total the session recorded, which At a glance heads its Cost
         // band with, rather than a sum of the spans on screen.
-        totalCost: trace.gateway?.cost ?? 0,
+        totalCost: trace.gateway?.cost ?? trace.listed?.cost ?? 0,
         promptTokens: summary.promptTokens,
         completionTokens: summary.completionTokens,
         cachedTokens: summary.cachedTokens,
@@ -573,8 +588,11 @@ export function TracePeek({
                 : trace.harness}
             </span>
           ) : null}
-          {/* Until the spans arrive there is nothing to measure. */}
-          {loaded ? <span>{formatDuration(shown.latencyMs)}</span> : null}
+          {/* Until the spans arrive there is nothing to measure, unless the
+              list row said. */}
+          {loaded || trace.listed ? (
+            <span>{formatDuration(shown.latencyMs)}</span>
+          ) : null}
           {shown.totalCost > 0 ? (
             // A session's spend reads in cents, as At a glance says it; a
             // span's own cost keeps the four places its row shows.
@@ -635,6 +653,14 @@ export function TracePeek({
           {!observation && trace.gateway ? (
             <SessionCounts stats={trace.gateway.stats} />
           ) : null}
+          {loaded || error
+            ? null
+            : PENDING_FIGURE_WIDTHS.map((width) => (
+                <span key={width} className="flex items-center">
+                  {"\u200b"}
+                  <Skeleton className={`h-2.5 ${width}`} />
+                </span>
+              ))}
         </div>
       </div>
 

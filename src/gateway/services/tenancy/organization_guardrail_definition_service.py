@@ -67,6 +67,7 @@ from gateway.exceptions.guardrails_exceptions import (
     OrganizationGuardrailDefinitionAlreadyExistsError,
     OrganizationGuardrailDefinitionArgumentsError,
     OrganizationGuardrailDefinitionCheckFailedError,
+    OrganizationGuardrailDefinitionCredentialRequiredError,
     OrganizationGuardrailDefinitionInUseError,
     OrganizationGuardrailDefinitionLimitReachedError,
     OrganizationGuardrailDefinitionNotFoundError,
@@ -78,7 +79,7 @@ from gateway.exceptions.guardrails_exceptions import (
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.log_config import logger
 from gateway.models.guardrails import OrganizationGuardrailDefinition
-from gateway.models.secret_fields import REDACTED_VALUE, restore_redacted_values
+from gateway.models.secret_fields import REDACTED_VALUE, changes_beside_secrets, restore_redacted_values
 from gateway.models.tenancy import User
 from gateway.repositories.tenancy import OrganizationGuardrailDefinitionRepository
 from gateway.services.guardrail_catalog import (
@@ -132,7 +133,7 @@ _BEDROCK_KEY_PAIR = ("aws_access_key_id", "aws_secret_access_key")
 # subdomain per resource.
 _VENDOR_HOSTS: dict[str, frozenset[str]] = {
     # any-guardrail 0.7.7 sets no default endpoint and Alinia publishes no API
-    # host (the vendor site, alinia.ai, and mozilla.ai's integration post use a
+    # host (the vendor site, alinia.ai, and Mozilla AI's integration post use a
     # placeholder), so no address a definition names can be checked against one.
     GuardrailName.ALINIA.value: frozenset(),
     # any-guardrail 0.7.7 default ``https://api.lakera.ai/v2/guard``; the regional
@@ -223,6 +224,11 @@ class OrganizationGuardrailDefinitionUpdate(BaseModel):
     Changing ``guardrail_name`` without sending ``create_kwargs`` re-splits the
     stored arguments under the new class, because the plain/secret split is the
     old class's answer and would otherwise go stale.
+
+    A stored credential is kept through ``***`` only while ``guardrail_name``
+    and every argument that is not a credential, but a top-level number or
+    switch, stay as they were: an edit that changes any of them and sends
+    ``***`` is refused, so the credentials are typed again.
     """
 
     # Same reason as the create body: the derived `"guardrail_name": "string"`
@@ -872,6 +878,21 @@ def _arguments_after(
     return restore_redacted_values(request.create_kwargs, stored) or {}
 
 
+def _keeps_stored_secrets(
+    definition: OrganizationGuardrailDefinition, request: OrganizationGuardrailDefinitionUpdate
+) -> bool:
+    """Whether the arguments an edit leaves keep a stored secret its caller did not send again.
+
+    The two ways `_arguments_after` carries one: a ``***`` sent back, and a change of guardrail
+    with nothing sent, which merges the stored secrets into the new class's arguments.
+    """
+    if definition.encrypted_create_secrets is None:
+        return False
+    if request.create_kwargs is None:
+        return True
+    return any(value == REDACTED_VALUE for value in request.create_kwargs.values())
+
+
 def _public(
     definition: OrganizationGuardrailDefinition, *, build_state: GuardrailBuildState, build_refusal: str | None = None
 ) -> OrganizationGuardrailDefinitionPublic:
@@ -1042,7 +1063,8 @@ class OrganizationGuardrailDefinitionService:
         organization_id = await self._manageable_organization_id(user)
 
         async with self._uow:
-            definition = await self._definitions.get_in_organization(definition_id, organization_id)
+            # Locked: an edit that moved the guardrail meanwhile must be what this one decides against.
+            definition = await self._definitions.get_in_organization(definition_id, organization_id, for_update=True)
             if definition is None:
                 raise OrganizationGuardrailDefinitionNotFoundError(definition_id)
 
@@ -1051,13 +1073,29 @@ class OrganizationGuardrailDefinitionService:
             if arguments is not None:
                 spec = _definable_spec(guardrail_name)
                 _validate_arguments(spec, arguments)
+                # The stored credentials were entered beside the guardrail and the arguments it had, and
+                # nobody is shown them, so they do not stay through a change of either: the edit enters
+                # them again. Any text among the arguments can decide where a vendor client sends them (an
+                # endpoint, a host, a model), so only a number or a switch may change beside them.
+                # Refused before any new address is looked up.
+                plain_after, _ = _split_by_secret_flag(spec, arguments)
+                moves = guardrail_name != definition.guardrail_name or changes_beside_secrets(
+                    definition.create_kwargs, plain_after
+                )
+                if moves and _keeps_stored_secrets(definition, request):
+                    logger.warning(
+                        "Organization guardrail definition edit refused reason=stored_secrets_elsewhere id=%s",
+                        definition.id,
+                    )
+                    raise OrganizationGuardrailDefinitionCredentialRequiredError
                 # Inside the block, which holds a snapshot open across a DNS
                 # lookup. Deliberate: the arguments to check are the ones this
                 # request leaves the row with, and those are merged from the
                 # stored columns, so checking outside would mean a second
-                # transaction and a re-read with a window between them. No row
-                # is locked here, and an admin write is not the path that pays
-                # for a held snapshot.
+                # transaction and a re-read with a window between them. The
+                # row's lock is held across it, which blocks only another edit
+                # of this definition, and an admin write is not the path that
+                # pays for that.
                 await _validate_argument_urls(arguments)
                 plain, secrets = _split_by_secret_flag(spec, arguments)
                 definition.create_kwargs = plain

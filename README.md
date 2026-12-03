@@ -63,13 +63,23 @@ http://localhost:8000/setup#key=otari-mk-...
 It is shown only once and carries your master key, so treat it like one.
 ```
 
-Open it and choose the email and password you will sign in with. Then add a
-provider on the dashboard's **Hosted providers** page and enable default
-pricing there. The key in the link is the gateway's master key, so keep the
-link private.
+Open it and choose the email and password you will sign in with. The key in
+the link is the gateway's master key, so keep the link private. The dashboard
+then walks you to a first request:
 
-Create an API key in the dashboard, from the setup guide on the **Overview** or
-on the **API keys** page, and send a request with it:
+1. **Welcome to Otari** asks for a name for the workspace your API keys and
+   requests live in.
+2. Choose where models come from: **Connect otari.ai** for its hosted
+   open-weight models, or **No, I'll bring my own keys** to add a provider and
+   its API key. **I'll do this later** on the provider key screen leaves the
+   gateway with no provider; **Activity** shows how to add one, and accepting
+   **Enable default pricing** there lets its models serve.
+3. **What will you use Otari for?** offers a coding agent or your own product,
+   then hands you an API key and a command to paste. The page says **It
+   worked** once the request lands.
+
+From then on, create API keys on the **API keys** page and send requests with
+them, naming a model the **Models** page lists:
 
 ```bash
 curl http://localhost:8000/api/v1/chat/completions \

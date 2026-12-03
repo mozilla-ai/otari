@@ -213,6 +213,7 @@ function storedProvider(name: string, decryptable = true): HostedProvider {
     has_api_key: true,
     api_key_last4: "1234",
     decryptable,
+    private_inference: false,
     serves_unlisted_models: false,
     zero_data_retention: false,
     shadows_config: false,
@@ -358,6 +359,42 @@ describe("SettingsPage", () => {
     expect(screen.getByText("Rate limit rules")).toBeInTheDocument()
   })
 
+  it("holds the cards under the config groups until the groups answer, reading them meanwhile", async () => {
+    let answerSettings: (response: Response) => void = () => {}
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input) => {
+        const url = String(input)
+        if (url.includes(`${API_ROOT}/settings/mail`)) {
+          return jsonResponse(MAIL_SETTINGS)
+        }
+        if (url.includes(`${API_ROOT}/settings/country-database`)) {
+          return jsonResponse(NO_COUNTRY_DATABASE)
+        }
+        if (url.endsWith(`${API_ROOT}/settings`)) {
+          return new Promise<Response>((resolve) => {
+            answerSettings = resolve
+          })
+        }
+        return jsonResponse([])
+      })
+
+    renderWithClient(<SettingsPage />)
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([input]) =>
+          String(input).includes(`${API_ROOT}/settings/mail`),
+        ),
+      ).toBe(true),
+    )
+    expect(screen.queryByText("Email delivery")).not.toBeInTheDocument()
+
+    answerSettings(jsonResponse(SETTINGS))
+
+    expect(await screen.findByText("Email delivery")).toBeInTheDocument()
+  })
+
   it("reflects the current settings on its switches", async () => {
     mockApi()
 
@@ -414,7 +451,19 @@ describe("SettingsPage", () => {
     expect(
       screen.getByRole("alertdialog", { name: "Regenerate master key?" }),
     ).toBeInTheDocument()
+    // Regeneration hands this session the deployment master key, so the gateway
+    // asks for the caller's password and the dialog will not submit without it.
+    await user.type(
+      screen.getByLabelText("Your current password"),
+      "hunter2-hunter2",
+    )
     await user.click(screen.getByRole("button", { name: "Regenerate key" }))
+    const rotateCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).includes("master-key/rotate"),
+    )
+    expect(JSON.parse(String(rotateCall?.[1]?.body))).toEqual({
+      current_password: "hunter2-hunter2",
+    })
 
     // Concealed until it is asked for, so the replacement key is not on screen
     // for anyone who happens to be looking at it (otari-ai#2111).

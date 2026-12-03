@@ -62,6 +62,7 @@ async def test_migrated_key_authenticates_when_its_hash_is_on_a_row() -> None:
         # Recent enough that the throttled ``last_used_at`` bump is skipped, so
         # the test never reaches a real session.
         last_used_at=datetime.now(UTC),
+        user_id=None,
     )
 
     verified = await _verify_and_update_api_key(_db_returning(api_key), MIGRATED_KEY, KEY_FORMAT)

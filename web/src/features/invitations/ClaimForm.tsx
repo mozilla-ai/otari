@@ -3,10 +3,9 @@ import { useState } from "react"
 import type { InvitationPreview } from "@/client"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { AuthPasswordField, AuthTextField } from "@/features/auth/AuthFields"
-import { TermsAcceptanceField } from "@/features/auth/TermsAcceptanceField"
+import { TermsNotice } from "@/features/auth/TermsNotice"
 import type { useAcceptInvitation } from "@/shared/api/organizations"
 import {
-  MAX_PASSWORD_BYTES,
   MIN_PASSWORD_LENGTH,
   newPasswordProblem,
 } from "@/shared/helpers/password"
@@ -14,10 +13,10 @@ import { useDeployment } from "@/shared/hooks/useDeployment"
 
 // Accepts and sets the first password in one call, for an address that has
 // never signed in. Kept apart from `SignupPage`: that form ends in a
-// verification email, and this one ends ready to sign in. The published terms
-// gate the provider way in as well: that sign-in is the address's first, which
-// the gateway refuses without them, so the accept carries the acceptance on to
-// the page that offers the providers.
+// verification email, and this one ends ready to sign in. The terms notice
+// covers the provider way in as well: that sign-in is the address's first,
+// which the gateway refuses without the acceptance, so the accept carries it on
+// to the page that offers the providers.
 export function ClaimForm({
   token,
   preview,
@@ -33,15 +32,10 @@ export function ClaimForm({
   const [fullName, setFullName] = useState("")
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
-  const [isTermsAccepted, setIsTermsAccepted] = useState(false)
 
   const problem = newPasswordProblem(password, confirmPassword)
-  const awaitsTerms = terms_url !== null && !isTermsAccepted
   const canSubmit =
-    password !== "" &&
-    confirmPassword !== "" &&
-    problem === null &&
-    !awaitsTerms
+    password !== "" && confirmPassword !== "" && problem === null
 
   const submit = () => {
     if (!canSubmit || accept.isPending) return
@@ -76,7 +70,7 @@ export function ClaimForm({
         value={password}
         onChange={setPassword}
         autoComplete="new-password"
-        description={`At least ${MIN_PASSWORD_LENGTH} characters, and at most ${MAX_PASSWORD_BYTES} bytes.`}
+        description={`At least ${MIN_PASSWORD_LENGTH} characters.`}
         errorMessage={problem ?? undefined}
       />
       <AuthPasswordField
@@ -85,14 +79,6 @@ export function ClaimForm({
         onChange={setConfirmPassword}
         autoComplete="new-password"
       />
-      {terms_url !== null ? (
-        <TermsAcceptanceField
-          termsUrl={terms_url}
-          isAccepted={isTermsAccepted}
-          onChange={setIsTermsAccepted}
-        />
-      ) : null}
-
       <ErrorBanner error={accept.error} />
 
       <Button
@@ -108,7 +94,7 @@ export function ClaimForm({
         <Button
           variant="ghost"
           fullWidth
-          isDisabled={accept.isPending || awaitsTerms}
+          isDisabled={accept.isPending}
           onPress={() =>
             accept.mutate({
               token,
@@ -118,6 +104,9 @@ export function ClaimForm({
         >
           Accept and sign in with a provider instead
         </Button>
+      ) : null}
+      {terms_url !== null ? (
+        <TermsNotice termsUrl={terms_url} action="accepting" />
       ) : null}
     </form>
   )

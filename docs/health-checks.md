@@ -85,8 +85,10 @@ because its provider refused to serve it (see
 [Hosted providers](hosted-providers.md)). A run that meets that refusal
 switches the model off itself and leaves it out of the run's alert.
 
-Alerts need outgoing mail: the `smtp_*` settings, `mail_from_email` and
-`public_base_url` (see [Mail](configuration.md#mail)). When no address receives
+Alerts need outgoing mail that reaches a recipient: the `smtp_*` settings,
+`mail_from_email` and `public_base_url` (see [Mail](configuration.md#mail)).
+Where a deployment cannot deliver a link, nobody on the list hears about a
+failure, and the Health page says so. When a send fails and no address receives
 an alert, the next run sends it again. An address added later hears about the
 next change, not earlier history.
 

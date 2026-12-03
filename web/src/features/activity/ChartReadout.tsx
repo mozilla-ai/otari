@@ -45,7 +45,8 @@ export function ChartReadout({
 }) {
   if (reading === null) {
     return (
-      <span className="inline-flex items-center gap-4">
+      // The chips' line height, so the line keeps its height when they land.
+      <span className="inline-flex h-5 items-center gap-4">
         <Skeleton className="h-3 w-24" />
         <Skeleton className="h-3 w-16" />
       </span>

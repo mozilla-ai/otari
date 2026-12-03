@@ -84,19 +84,22 @@ class OrganizationGuardrailDefinitionRepository(BaseRepository[OrganizationGuard
         return list(result.scalars().all())
 
     async def get_in_organization(
-        self, definition_id: uuid.UUID, organization_id: uuid.UUID
+        self, definition_id: uuid.UUID, organization_id: uuid.UUID, *, for_update: bool = False
     ) -> OrganizationGuardrailDefinition | None:
         """One definition, or None when it belongs to another organization.
 
         The tenant predicate is in the query rather than checked on the row
         afterwards, so a foreign id cannot be distinguished from an absent one.
+        ``for_update`` locks the row until the transaction ends, for an edit
+        that decides against what it read.
         """
-        result = await self.db.execute(
-            select(OrganizationGuardrailDefinition).where(
-                OrganizationGuardrailDefinition.id == definition_id,
-                OrganizationGuardrailDefinition.organization_id == organization_id,
-            )
+        statement = select(OrganizationGuardrailDefinition).where(
+            OrganizationGuardrailDefinition.id == definition_id,
+            OrganizationGuardrailDefinition.organization_id == organization_id,
         )
+        if for_update:
+            statement = statement.with_for_update()
+        result = await self.db.execute(statement)
         return result.scalar_one_or_none()
 
     async def add_unless_name_taken(self, definition: OrganizationGuardrailDefinition) -> bool:
@@ -181,6 +184,6 @@ class OrganizationGuardrailDefinitionRepository(BaseRepository[OrganizationGuard
         await self.db.execute(
             update(OrganizationGuardrail)
             .where(OrganizationGuardrail.organization_id.in_(list(organization_ids)))
-            .values(encrypted_credential=None)
+            .values(encrypted_credential=None, encrypted_validate_kwargs=None)
             .execution_options(synchronize_session=False)
         )

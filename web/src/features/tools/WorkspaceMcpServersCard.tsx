@@ -9,9 +9,10 @@ import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
+import { Chip } from "@/design-system/indicators/Chip"
 import { Dot } from "@/design-system/indicators/Dot"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
-import { canManageWorkspace } from "@/features/organization/roles"
+import { canManage, canManageWorkspace } from "@/features/organization/roles"
 import { McpCatalogDialog } from "@/features/tools/McpCatalogDialog"
 import { McpConnectionNoticeBanner } from "@/features/tools/McpConnectionNoticeBanner"
 import { McpKeyScopeNotice } from "@/features/tools/McpKeyScopeNotice"
@@ -30,8 +31,17 @@ import { toolNoun } from "@/features/tools/mcpAccess"
 import { AVAILABILITY, availabilityOf } from "@/features/tools/mcpAvailability"
 import type { CatalogPick } from "@/features/tools/mcpCatalog"
 import { hasToolListing } from "@/features/tools/mcpServerHealth"
+import {
+  asWorkspaceUses,
+  isOrganizationServer,
+} from "@/features/tools/mcpWorkspaceView"
 import { useMcpServerCheck } from "@/features/tools/useMcpServerCheck"
 import { WorkspaceRequestMcpServers } from "@/features/tools/WorkspaceRequestMcpServers"
+import {
+  type McpServerScope,
+  workspaceMcpScope,
+} from "@/shared/api/mcpServerScope"
+import { useCreateOrganizationMcpServer } from "@/shared/api/organizationMcpServers"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {
   useCreateWorkspaceMcpServer,
@@ -66,7 +76,7 @@ import { useSurfaces } from "@/shared/hooks/useDeployment"
  * How many tools a server exposes, never their names: the allow-list's length
  * where it has one, else what its last tool listing counted, else "All".
  */
-function toolsLabel(server: WorkspaceMcpServer): string {
+export function toolsLabel(server: WorkspaceMcpServer): string {
   const count =
     server.allowed_tools?.length ??
     (hasToolListing(server.health) ? server.health.tool_count : null)
@@ -75,7 +85,7 @@ function toolsLabel(server: WorkspaceMcpServer): string {
 }
 
 /** Whether a Shared server's one account is set up, in the list's Connections column. */
-function SharedAccountCell({ server }: { server: WorkspaceMcpServer }) {
+export function SharedAccountCell({ server }: { server: WorkspaceMcpServer }) {
   const state = sharedAccountState(server)
   if (state === "not_set_up") {
     return (
@@ -146,8 +156,9 @@ function PersonalConnectionsCell({
 }
 
 /**
- * The selected workspace's MCP servers: the MCP servers view of Tools, whose
- * tab names it, so it draws no title of its own and leads with its controls.
+ * The selected workspace's MCP servers. The page titles it
+ * (`McpServersPage.tsx`), so it draws no title of its own and leads with its
+ * controls.
  */
 export function WorkspaceMcpServersCard() {
   const { selected, isLoading: workspaceLoading } = useSelectedWorkspace()
@@ -158,14 +169,18 @@ export function WorkspaceMcpServersCard() {
   // so any member who can see the workspace reads the table and only an owner
   // or admin gets the affordances that change it.
   const manages = canManageWorkspace(context.data, selected?.role)
+  // An organization owner or admin may add a server for every workspace
+  // instead, which the add form and the catalog ask them.
+  const managesOrganization = canManage(context.data)
   const workspaceId = selected ? selected.workspace_id : null
   const query = useWorkspaceMcpServers(workspaceId)
   const mine = useMyMcpConnections(manages ? workspaceId : null)
   const create = useCreateWorkspaceMcpServer()
+  const createForOrganization = useCreateOrganizationMcpServer()
   const remove = useDeleteWorkspaceMcpServer()
   const check = useMcpServerCheck({
-    workspaceId: selected?.workspace_id ?? "",
-    returnTo: "/tools/mcp-servers",
+    scope: workspaceMcpScope(selected?.workspace_id ?? ""),
+    returnTo: "/mcp-servers",
   })
   const navigate = useNavigate()
   // The workspace row carries the request-named servers switch; only a manager
@@ -205,7 +220,9 @@ export function WorkspaceMcpServersCard() {
     )
   }
 
-  const rows = query.data?.data ?? []
+  // An organization's server is listed as this workspace uses it, so one the
+  // workspace or the organization turned off here reads Off.
+  const rows = (query.data?.data ?? []).map(asWorkspaceUses)
   const connectedIds = new Set(
     (mine.data?.data ?? []).map((entry) => entry.server_id),
   )
@@ -215,6 +232,7 @@ export function WorkspaceMcpServersCard() {
   // 409 over a blank one. Same reset `PasskeysCard` does for the same reason.
   const openAdd = () => {
     create.reset()
+    createForOrganization.reset()
     setOpenCount((count) => count + 1)
     setDialogOpen(true)
   }
@@ -226,17 +244,32 @@ export function WorkspaceMcpServersCard() {
 
   const openServer = (serverId: string) =>
     void navigate({
-      to: "/tools/mcp-servers/$serverId",
+      to: "/mcp-servers/$serverId",
       params: { serverId },
     })
 
   // A new server opens on its own page, where its connection check, its
-  // access list and every later change live.
-  const submit = (draft: McpServerDraft) =>
+  // access list and every later change live: the organization's page for one
+  // added for the whole organization.
+  // The form shows one error, so the other target's earlier refusal is cleared first.
+  const submit = (draft: McpServerDraft, scope: McpServerScope) => {
+    if (scope.kind === "organization") {
+      create.reset()
+      createForOrganization.mutate(draft, {
+        onSuccess: (server) =>
+          void navigate({
+            to: "/organization/mcp-servers/$serverId",
+            params: { serverId: server.id },
+          }),
+      })
+      return
+    }
+    createForOrganization.reset()
     create.mutate(
       { workspaceId: selected.workspace_id, body: draft },
       { onSuccess: (server) => openServer(server.id) },
     )
+  }
 
   const columns: DataTableColumn<WorkspaceMcpServer>[] = [
     {
@@ -253,6 +286,7 @@ export function WorkspaceMcpServersCard() {
           />
           <span className="font-medium">{row.name}</span>
           <McpServerStatusDot name={row.name} health={row.health} />
+          {isOrganizationServer(row) ? <Chip>Organization</Chip> : null}
         </span>
       ),
     },
@@ -311,33 +345,45 @@ export function WorkspaceMcpServersCard() {
     columns.push({
       id: "actions",
       header: "",
-      cell: (row) => (
-        <RowActionRow>
-          <RowAction
-            icon={FiActivity}
-            label={
-              row.credential_mode === "per_user"
-                ? "Check this server (opens a sign-in, connects nothing)"
-                : "Check this server"
-            }
-            ariaLabel={`Check ${row.name}`}
-            isDisabled={check.isRunning(row.id)}
-            onPress={() => check.run(row)}
-          />
-          <RowAction
-            icon={FiChevronRight}
-            label="Manage"
-            ariaLabel={`Manage ${row.name}`}
-            onPress={() => openServer(row.id)}
-          />
-          <RowAction
-            icon={FiTrash2}
-            label="Delete…"
-            isDestructive
-            onPress={() => openDelete(row)}
-          />
-        </RowActionRow>
-      ),
+      // An organization's server is checked and deleted by the organization,
+      // so its row only opens its page.
+      cell: (row) =>
+        isOrganizationServer(row) ? (
+          <RowActionRow>
+            <RowAction
+              icon={FiChevronRight}
+              label="Manage"
+              ariaLabel={`Manage ${row.name}`}
+              onPress={() => openServer(row.id)}
+            />
+          </RowActionRow>
+        ) : (
+          <RowActionRow>
+            <RowAction
+              icon={FiActivity}
+              label={
+                row.credential_mode === "per_user"
+                  ? "Check this server (opens a sign-in, connects nothing)"
+                  : "Check this server"
+              }
+              ariaLabel={`Check ${row.name}`}
+              isDisabled={check.isRunning(row.id)}
+              onPress={() => check.run(row)}
+            />
+            <RowAction
+              icon={FiChevronRight}
+              label="Manage"
+              ariaLabel={`Manage ${row.name}`}
+              onPress={() => openServer(row.id)}
+            />
+            <RowAction
+              icon={FiTrash2}
+              label="Delete…"
+              isDestructive
+              onPress={() => openDelete(row)}
+            />
+          </RowActionRow>
+        ),
     })
   }
 
@@ -355,7 +401,7 @@ export function WorkspaceMcpServersCard() {
   return (
     <section className="flex flex-col gap-2">
       {addButton ? <div className="flex justify-end">{addButton}</div> : null}
-      {manages && workspace.data ? (
+      {manages && (workspace.data || workspace.isPending) ? (
         <WorkspaceRequestMcpServers workspace={workspace.data} />
       ) : null}
 
@@ -410,9 +456,11 @@ export function WorkspaceMcpServersCard() {
         key={openCount}
         isOpen={isDialogOpen}
         onOpenChange={setDialogOpen}
-        workspaceId={selected.workspace_id}
-        isPending={create.isPending}
-        error={create.error}
+        scope={workspaceMcpScope(selected.workspace_id)}
+        canAddForOrganization={managesOrganization}
+        workspaceName={selected.name}
+        isPending={create.isPending || createForOrganization.isPending}
+        error={create.error ?? createForOrganization.error}
         onSubmit={submit}
       />
 
@@ -425,6 +473,7 @@ export function WorkspaceMcpServersCard() {
           workspaceName={selected.name}
           existing={rows}
           initialPicks={requestedPick ? [requestedPick] : undefined}
+          canAddForOrganization={managesOrganization}
           signInUnavailable={query.data?.sign_in_unavailable}
           onAddByUrl={() => {
             setCatalogOpen(false)

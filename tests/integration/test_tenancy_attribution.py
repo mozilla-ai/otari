@@ -8,16 +8,28 @@ that adding a member mints the owner row, that the id the roster reports is one
 rather than minting a second or resurrecting a clean one.
 """
 
+import asyncio
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_ROOT
+from gateway.models.api_keys import APIKey
 from gateway.models.users import User as GatewayUser
+from gateway.repositories.tenancy import OrganizationMemberRepository, UserRepository
+from gateway.repositories.users_repository import ensure_attribution_user, get_or_create_attribution_user
+from gateway.services.tenancy import OrganizationService
+
+from .conftest import _to_async_url
+from .tenancy_helpers import create_organization, membership_writes
+from .test_organization_invitation_repository import _backend_pid, _wait_until_one_backend_blocks_another
 
 
 def _add_member(client: TestClient, headers: dict[str, str], email: str) -> dict[str, Any]:
@@ -129,49 +141,145 @@ def test_re_adding_a_removed_member_reuses_the_same_row(
         session.close()
 
 
-def test_re_adding_revives_a_soft_deleted_row_without_clearing_its_spend(
+def test_re_adding_preserves_spend_identity_revocation(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
 ) -> None:
-    """Reviving restores the owner, not a clean slate.
-
-    Zeroing the counters here would make "remove then re-add" a way to clear
-    someone's spend against a budget, so the revive clears ``deleted_at`` and
-    leaves ``spend`` alone.
-    """
+    """Membership restoration cannot restore spend, clear counters, or reactivate existing keys."""
     created = _add_member(client, master_key_header, "ada@example.com")
     attribution_user_id = created["attribution_user_id"]
+    budget = client.post(
+        f"{API_ROOT}/budgets",
+        json={"max_budget": 100.0, "budget_duration_sec": 60},
+        headers=master_key_header,
+    )
+    assert budget.status_code == 200, budget.text
+    budget_id = budget.json()["budget_id"]
+    keyed = client.post(
+        f"{API_ROOT}/keys",
+        json={"key_name": "ada-original", "user_id": attribution_user_id},
+        headers=master_key_header,
+    )
+    assert keyed.status_code == 200, keyed.text
+    key_id = keyed.json()["id"]
 
     session = db_session_factory()
     try:
         row = session.get(GatewayUser, attribution_user_id)
         assert row is not None
         row.spend = Decimal("12.5")
+        row.budget_id = budget_id
         session.commit()
     finally:
         session.close()
 
     deleted = client.delete(f"{API_ROOT}/users/{attribution_user_id}", headers=master_key_header)
     assert deleted.status_code == 204, deleted.text
+    revoked = _gateway_user(db_session_factory, attribution_user_id)
+    assert revoked is not None and revoked.deleted_at is not None
     assert _roster_row(client, master_key_header, "ada@example.com")["attribution_user_id"] is None
 
     member_id = _roster_row(client, master_key_header, "ada@example.com")["organization_member_id"]
-    client.delete(f"{API_ROOT}/organizations/me/members/{member_id}", headers=master_key_header)
+    removed = client.delete(f"{API_ROOT}/organizations/me/members/{member_id}", headers=master_key_header)
+    assert removed.status_code == 200, removed.text
     re_added = _add_member(client, master_key_header, "ada@example.com")
 
-    assert re_added["attribution_user_id"] == attribution_user_id
+    assert re_added["user_id"] == created["user_id"]
+    assert re_added["attribution_user_id"] is None
+    assert _roster_row(client, master_key_header, "ada@example.com")["attribution_user_id"] is None
     row = _gateway_user(db_session_factory, attribution_user_id)
     assert row is not None
-    assert row.deleted_at is None
-    assert row.spend == 12.5
+    assert row.deleted_at == revoked.deleted_at
+    assert row.spend == Decimal("12.5")
+    assert row.budget_id == budget_id
+    session = db_session_factory()
+    try:
+        key = session.get(APIKey, key_id)
+        assert key is not None
+        assert key.is_active is False
+    finally:
+        session.close()
 
-    keyed = client.post(
+    refused = client.post(
         f"{API_ROOT}/keys",
         json={"key_name": "ada-again", "user_id": attribution_user_id},
         headers=master_key_header,
     )
-    assert keyed.status_code == 200, keyed.text
+    assert refused.status_code == 404, refused.text
+
+
+@pytest.mark.asyncio
+async def test_claiming_an_address_cannot_restore_revoked_spend_by_founding_an_organization(
+    async_db: AsyncSession,
+) -> None:
+    original = await create_organization(async_db, slug="original")
+    identity = await UserRepository(async_db).create_local_identity(
+        full_name="Invitee", active_organization_id=original.id, email="ada@example.com"
+    )
+    owner_id = str(identity.id)
+    revoked_at = datetime.now(UTC)
+    async_db.add(GatewayUser(user_id=owner_id, deleted_at=revoked_at, spend=Decimal("12.5")))
+    await async_db.commit()
+    service = OrganizationService(async_db, **membership_writes(async_db))
+
+    assert await service.provision_tenancy_for_claim(identity, open_signup=True, full_name="Ada")
+
+    assert identity.active_organization_id is not None
+    assert identity.active_organization_id != original.id
+    membership = await OrganizationMemberRepository(async_db).get_by_organization_and_user(
+        identity.active_organization_id, identity.id
+    )
+    assert membership is not None and membership.status == "active"
+    async_db.expire_all()
+    owner = await async_db.get(GatewayUser, owner_id)
+    assert owner is not None
+    assert owner.deleted_at == revoked_at
+    assert owner.spend == Decimal("12.5")
+
+
+@pytest.mark.asyncio
+async def test_intentional_owner_restoration_still_preserves_spend(async_db: AsyncSession) -> None:
+    async_db.add(GatewayUser(user_id="restorable", deleted_at=datetime.now(UTC), spend=Decimal("12.5")))
+    await async_db.commit()
+
+    await get_or_create_attribution_user(async_db, user_id="restorable", alias="Restored")
+    await async_db.commit()
+
+    async_db.expire_all()
+    owner = await async_db.get(GatewayUser, "restorable")
+    assert owner is not None
+    assert owner.deleted_at is None
+    assert owner.spend == Decimal("12.5")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_provisioning_adopts_a_concurrent_insert_without_changing_it(postgres_url: str, revoked: bool) -> None:
+    engine = create_async_engine(_to_async_url(postgres_url))
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    deleted_at = datetime.now(UTC) if revoked else None
+    try:
+        async with sessions() as inserting, sessions() as provisioning, sessions() as watcher:
+            inserting.add(GatewayUser(user_id="raced", alias="Original", deleted_at=deleted_at, spend=Decimal("12.5")))
+            await inserting.flush()
+            holder = await _backend_pid(inserting)
+            waiter = await _backend_pid(provisioning)
+            pending = asyncio.create_task(ensure_attribution_user(provisioning, user_id="raced", alias="Replacement"))
+            # Committing only once the insert is waiting is what puts the conflict inside the SAVEPOINT.
+            await _wait_until_one_backend_blocks_another(watcher, blocked=waiter, by=holder)
+            await inserting.commit()
+            owner = await asyncio.wait_for(pending, timeout=10)
+            assert owner.deleted_at == deleted_at
+            assert owner.spend == Decimal("12.5")
+            assert owner.alias == "Original"
+            await provisioning.commit()
+        async with sessions() as checking:
+            stored = await checking.get(GatewayUser, "raced")
+            assert stored is not None
+            assert stored.deleted_at == deleted_at
+    finally:
+        await engine.dispose()
 
 
 def test_the_membership_context_carries_the_callers_workspaces(

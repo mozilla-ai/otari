@@ -6,6 +6,7 @@ import { RefreshButton } from "@/design-system/actions/RefreshButton"
 import { DataTable } from "@/design-system/data/DataTable"
 import {
   PAGE_SIZE_OPTIONS,
+  rowsOnPageOf,
   TablePagination,
 } from "@/design-system/data/TablePagination"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -17,6 +18,7 @@ import { PageIntro } from "@/design-system/layout/PageIntro"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { ActivityTimeline } from "@/features/activity/ActivityTimeline"
 import { useObserveScope } from "@/features/observe/useObserveScope"
+import { useViewWorkspace } from "@/features/observe/viewWorkspace"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {
   DEFAULT_TRACE_SORT,
@@ -37,7 +39,6 @@ import {
   SESSION_PRESETS,
 } from "@/shared/helpers/timeRange"
 import { useUrlState } from "@/shared/helpers/urlState"
-import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDebounced } from "@/shared/hooks/useDebounced"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
@@ -133,7 +134,7 @@ export function SessionsPage({ embedded = false }: { embedded?: boolean }) {
 
 function SessionsPageContent({ embedded }: { embedded: boolean }) {
   const url = useUrlState(URL_DEFAULTS, { untracked: UNTRACKED })
-  const { selected: workspace } = useSelectedWorkspace()
+  const workspaceId = useViewWorkspace() ?? ""
   // Said on the page as well as in the workspace's settings, because a manager
   // turns it on and a member may never have opted in themselves.
   const workspaces = useWorkspaces()
@@ -143,7 +144,7 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
     ? (workspaces.data ?? []).filter(
         (candidate) =>
           candidate.trace_content_enabled &&
-          (workspace ? candidate.id === workspace.workspace_id : true),
+          (workspaceId ? candidate.id === workspaceId : true),
       )
     : []
   const keepsContent = keeping.length > 0
@@ -216,7 +217,7 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
 
   const search = useDebounced(query.trim().slice(0, SEARCH_MAX_LENGTH))
   const base: Omit<TraceFilters, "start"> = {
-    workspaceId: workspace?.workspace_id ?? "",
+    workspaceId,
     q: search,
     userIds: userFilters,
     apiKeyIds: apiKeyFilters,
@@ -321,6 +322,11 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
   const win = custom ?? { start: chartStart, end: now }
 
   const rows = traces.data?.items ?? []
+  const isListLoading = traces.isPending && !traces.data
+  // The count usually lands before the page, so the page is drawn at its size.
+  const expectedRows = isListLoading
+    ? rowsOnPageOf(count.data?.count, page, pageSize)
+    : undefined
   const withMarks = anyHarnessMark(rows)
   const tableColumns = useMemo(
     () => columns(peekId, withMarks),
@@ -405,10 +411,10 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
       {/* Below md the panel covers the page, which then takes no focus or
           presses until it closes. */}
       <div className="flex flex-col" inert={open !== null && isMobile}>
-        {embedded ? null : <PageIntro title="Sessions" />}
+        {embedded ? null : <PageIntro title="Traces" />}
         {keepsContent ? (
           <InfoBanner>
-            {workspace ? "This workspace keeps" : "Your workspaces keep"} what
+            {workspaceId ? "This workspace keeps" : "Your workspaces keep"} what
             your sessions were about: the prompts and tool calls your agents
             send{keepsToolOutput ? ", and what each tool returned" : ""}. Otari
             shows yours only to you, unless you share a session.{" "}
@@ -486,7 +492,8 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
               getRowKey={(session) => session.trace_id}
               sortDescriptor={sortDescriptor}
               onSortChange={onSortChange}
-              isLoading={traces.isPending && !traces.data}
+              isLoading={isListLoading}
+              loadingRows={expectedRows}
               emptyContent={
                 search
                   ? `No sessions in this window match “${search}”.`
@@ -503,7 +510,7 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
             page={page}
             pageSize={pageSize}
             total={count.data?.count ?? null}
-            rowsOnPage={rows.length}
+            rowsOnPage={expectedRows ?? rows.length}
             onPageChange={(nextPage) => url.patch({ page: nextPage })}
             onPageSizeChange={(size) => url.patch({ size, page: 0 })}
             pageSizeOptions={PAGE_SIZE_OPTIONS}

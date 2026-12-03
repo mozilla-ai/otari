@@ -21,7 +21,18 @@ foundations, components with their states, and the page archetypes as artboards.
 ## Runtime contract
 
 `src/main.tsx` fetches unauthenticated `GET /api/v1/bootstrap` before mounting
-React. Do not guess a deployment when that request fails.
+React. Do not guess a deployment when that request fails: `app/boot.ts` keeps
+retrying it with backoff, and `app/DeploymentGate.tsx` shows the failure in the
+sign-in shell's frame and mounts `App` once an attempt answers. A redirect is
+followed once, deliberately: one that lands on the bootstrap (a canonical host,
+HTTPS) opens the dashboard, and one that lands on a page that is not JSON is
+something in front of the gateway asking this browser to sign in, which the
+screen says, with a Reload. A followed redirect whose fetch fails is a sign-in
+only if its destination answers a `no-cors` read (it is up and refused to
+share, as a cross-origin sign-in page does); if nothing answers, the gateway is
+unreachable. Either way the loader keeps asking in the background, quietly on
+the sign-in screen, because a host that answered without CORS reads the same
+as a sign-in page from here and only it recovers on its own.
 
 A gateway older than a bootstrap field does not send it, whatever the generated
 type promises, so `App` completes the payload once through
@@ -80,12 +91,11 @@ through the explicit overlay seams.
 - `surface`, the deployment topology
 - `capability`, the installed or entitled feature
 - `operatorOnly`, deployment-wide authority
-- `requires`, an organization owner or admin (`manager`), someone who may
-  run things in the selected workspace (`contributor`), or either a manager or
-  the deployment's operator (`manager-or-operator`, Spend & budgets); a row on
-  the organization rail is a manager's without saying so
+- `requires`, an organization owner or admin (`manager`) or someone who may
+  run things in the selected workspace (`contributor`); a row on the
+  organization rail is a manager's without saying so
 - `reachableWithoutOrganization`, an opt-in for the few rows a signed-in
-  caller with no organization can use (Home today); every other row,
+  caller with no organization can use (Activity today); every other row,
   overlay rows included, is hidden from that caller, and from every caller
   until `GET /v1/organizations/me` has answered
 
@@ -106,9 +116,9 @@ page the caller may not open is not drawn; a feature asks
 shell.
 
 The workspace and organization rails have separate registries. A sidebar item
-points to a real page, never a redirect. A few destinations have no row of
-their own (`OFF_RAIL_ITEMS`) and select the row that stands for them: Routing
-and the workspace's guardrails select Rules, and the workspace roster People.
+points to a real page, never a redirect. A destination with no row of its
+own (`OFF_RAIL_ITEMS`) selects the row that stands for it: the workspace
+roster selects People.
 `/playground`, `/account`, and `/invitations` are chrome destinations and do
 not belong in a rail.
 
@@ -123,12 +133,15 @@ request snippets show when the API has a host of its own),
 `features/auth/overlayPublicAuthFields.tsx` (a control above the address on the
 pages that post one), `features/auth/overlayAuthShellSlot.tsx` (a control in the
 header of the public auth pages), `features/auth/overlayLoginRefusalHint.tsx` (a
-line under the password field after a refused sign-in), `app/nav/overlayAccountMenuRows.tsx` (extra
+line under the password field after a refused sign-in), `features/auth/overlaySignInReason.ts`
+(the reason the sign-in card gives in place of its default description, such as
+an invitation's organization), `app/nav/overlayAccountMenuRows.tsx` (extra
 rows in the account menu), and `app/nav/overlayAccountBadge.tsx` (the mark on
-the account control, the person's avatar here). Three more carry account state
+the account control, the person's avatar here). Four more carry account state
 into the chrome: `app/overlayShellBanner.tsx` (a band above the header on every
 signed-in page), `app/nav/overlayMobileWalletSlot.tsx` (a balance in the mobile
-header, where the top bar's wallet slot is hidden), and
+header, where the top bar's wallet slot is hidden), `app/nav/overlaySidebarFooterSlot.tsx`
+(a control at the foot of the sidebar, above the account band), and
 `features/playground/overlayErrorAction.tsx` (an action under a failed
 Playground turn, given the refusal's status and error code). One more adds to
 an owner's Home: `features/home/overlayHomeAccount.tsx` (a figure in place of
@@ -189,6 +202,12 @@ tracks the `lts/*` alias, so `@types/node` follows the image at 26. Keep shared
 React Aria dependencies on the version HeroUI resolves, and approve required
 install scripts in `pnpm-workspace.yaml`.
 
+`pnpm-lock.yaml` records the package manager that wrote it under
+`packageManagerDependencies`, and an entry for the standalone `@pnpm/exe`
+distribution is not what the pinned pnpm writes: the dashboard job's diff check
+then fails on a lockfile hunk nobody meant to commit. Commit the lockfile as the
+pinned pnpm writes it; the job names the entry when it differs.
+
 The React Compiler runs through the configured Babel pass. Avoid reflexive
 `useMemo`, `useCallback`, and `React.memo`; effects still need correct
 dependencies and cleanup.
@@ -208,7 +227,7 @@ and publishes it to Pages from `main`. `STORYBOOK_BASE_PATH` is what makes the
 published build resolve its assets under `/<repo>/`, since the merged
 `vite.config.ts` carries the app's own `base: "/"`.
 
-The dashboard bundles no documentation. Its Documentation links open `docs_url`
+The dashboard bundles no documentation. Its Docs links open `docs_url`
 where a deployment sets one and `https://docs.otari.ai/` otherwise
 (`web/src/shared/helpers/docs.ts`).
 
@@ -216,7 +235,8 @@ The PWA manifest is generated at build time by `web/pwaManifest.ts`, which
 prefixes `id`, `start_url`, `scope`, and each icon path with Vite's resolved
 `base` and rewrites the `index.html` link (#857). Do not add a static manifest
 to `public/pwa/`; only the icons live there. The plugin is a standalone module
-so the otari-ai superset build imports it rather than copying it.
+so the otari-ai superset build imports it rather than copying it, and passes
+its own `description` as an option.
 
 Regenerate the icons with `pnpm --dir web run icons:generate`
 (`web/scripts/generate-pwa-icons.mjs`). It rasterizes the mark through
@@ -234,12 +254,13 @@ pnpm --dir web run build
 ```
 
 **`nav[aria-label="Sidebar"]` is not the whole rail.** The scope band above it
-(the workspace switcher, the back row) and the footer below it (the Organization
-switch, the account control) are siblings of the landmark inside the `<aside>`,
-not children of it. A query scoped to the landmark misses them while they sit
-visibly in the rail, and the failure reads as the element not rendering rather
-than as the query looking in the wrong place. Query the page for anything in the
-band or the footer.
+(the workspace switcher, the back row) and the account band below it are
+siblings of the landmark inside the `<aside>`, not children of it. A query
+scoped to the landmark misses them while they sit visibly in the rail, and the
+failure reads as the element not rendering rather than as the query looking in
+the wrong place. Query the page for anything in either band. The account menu is
+a popover, and while it is open it hides the rest of the page from the
+accessibility tree, so read the rail before opening it.
 
 **After resolving a conflict, go looking by name for every fix that landed in
 that file since the merge base.** A conflict resolution reverts a review fix more

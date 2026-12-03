@@ -39,10 +39,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
+from gateway.api.routes._attempts import LOCKED_IN_DETAIL
 from gateway.core.config import (
     API_KEY_HEADER,
     API_ROOT,
     ATTEMPT_COUNT_HEADER,
+    DEPLOYMENT_PAID_HEADER,
     FALLBACK_HEADER,
     MODEL_HEADER,
     PROVIDER_HEADER,
@@ -57,6 +59,7 @@ from gateway.core.error_codes import (
     ERROR_STATUS_HEADER,
     ERROR_TAG_HEADER,
     PROVIDER_ERROR,
+    UPSTREAM_RATE_LIMITED,
 )
 from gateway.models.routing import RoutingConfig
 from gateway.services import catalog as selectors
@@ -125,7 +128,8 @@ def routing_config(postgres_url: str) -> GatewayConfig:
         require_pricing=False,
         model_discovery=False,
         providers={
-            "openai": {"api_key": "sk-openai"},
+            # The /v1/messages tests here mock amessages, which only the chat-completions path calls.
+            "openai": {"api_key": "sk-openai", "messages_api": "completions"},
             "anthropic": {"api_key": "sk-ant"},
         },
         routing=RoutingConfig.model_validate(
@@ -188,14 +192,15 @@ def _awaited_model(mock: AsyncMock) -> str:
     return model
 
 
-def _served_by(resp: Any) -> tuple[str | None, str | None, str | None, str | None]:
-    """The serving instance and model, attempt count and fallback flag a response's headers carry."""
+def _served_by(resp: Any) -> tuple[str | None, str | None, str | None, str | None, str | None]:
+    """The serving instance and model, attempt count, fallback and deployment-paid flags a response's headers carry."""
     headers = resp.headers
     return (
         headers.get(PROVIDER_HEADER),
         headers.get(MODEL_HEADER),
         headers.get(ATTEMPT_COUNT_HEADER),
         headers.get(FALLBACK_HEADER),
+        headers.get(DEPLOYMENT_PAID_HEADER),
     )
 
 
@@ -221,7 +226,7 @@ def test_policy_routes_to_its_default_target(client: TestClient) -> None:
     # The body names the policy, and only the headers name the model behind it.
     assert resp.json()["model"] == "fast"
     assert _awaited_model(mock) == "openai:gpt-5-mini"
-    assert _served_by(resp) == ("openai", "gpt-5-mini", "1", "false")
+    assert _served_by(resp) == ("openai", "gpt-5-mini", "1", "false", "false")
     # Billing keys on the resolved target.
     rows = _usage_rows(client)
     assert len(rows) == 1
@@ -275,7 +280,7 @@ def test_a_plain_model_names_the_instance_and_model_that_served_it(
 
     assert resp.status_code == 200, resp.text
     # A name a header cannot carry is left out rather than failing a response the provider gave.
-    assert _served_by(resp) == ("openai", header, "1", "false")
+    assert _served_by(resp) == ("openai", header, "1", "false", "false")
     assert int(resp.headers[RESPONSE_DURATION_HEADER]) >= 0
     timing = _server_timing(resp)
     assert list(timing) == ["otari", "upstream", "total"]
@@ -300,7 +305,7 @@ def test_a_failed_request_names_no_serving_instance(client: TestClient) -> None:
         resp = _chat(client, "fast")
 
     assert resp.status_code == 502
-    assert _served_by(resp) == (None, None, None, None)
+    assert _served_by(resp) == (None, None, None, None, None)
     assert RESPONSE_DURATION_HEADER not in resp.headers
     assert SERVER_TIMING_HEADER not in resp.headers
 
@@ -331,7 +336,7 @@ def test_failover_serves_the_next_candidate_and_bills_it_once(client: TestClient
     # Relabeled to the policy, so a fallover is invisible to the caller's code.
     assert resp.json()["model"] == "fast"
     # ...but not to a caller reading the headers, which name what served it.
-    assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "2", "true")
+    assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "2", "true", "false")
 
     # Two rows: the attempt that served, plus the failure the policy absorbed.
     rows = _usage_rows(client)
@@ -357,6 +362,9 @@ def test_failover_serves_the_next_candidate_and_bills_it_once(client: TestClient
     # Both belong to one request, which is what makes the history reconstructable.
     assert served[0]["request_group_id"] == absorbed[0]["request_group_id"]
     assert served[0]["request_group_id"] is not None
+    # Every attempt keeps the name the caller sent, the policy, beside what it ran.
+    assert served[0]["requested_model"] == "fast"
+    assert absorbed[0]["requested_model"] == "fast"
 
 
 def test_a_local_adapter_fault_still_fails_over(client: TestClient) -> None:
@@ -422,7 +430,7 @@ def test_an_empty_completion_fails_over_to_the_next_candidate(client: TestClient
     assert resp.status_code == 200, resp.text
     assert calls == ["openai:gpt-5-mini", "anthropic:claude-haiku-4-5"]
     assert resp.json()["choices"][0]["message"]["content"] == "hello"
-    assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "2", "true")
+    assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "2", "true", "false")
     rows = _usage_rows(client)
     absorbed = [r for r in rows if r["status"] == "absorbed"]
     assert [r["model"] for r in absorbed] == ["gpt-5-mini"]
@@ -530,7 +538,7 @@ def test_streaming_fails_over_before_any_bytes_are_flushed(client: TestClient) -
     assert resp.status_code == 200
     assert calls == ["openai:gpt-5-mini", "anthropic:claude-haiku-4-5"]
     # The walk runs before the stream opens, so the headers already know who serves it.
-    assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "2", "true")
+    assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "2", "true", "false")
     # Chunks are relabeled to the policy name too.
     assert '"model":"fast"' in body.replace(" ", "")
 
@@ -566,7 +574,7 @@ def test_streaming_fails_over_when_the_stream_fails_on_its_first_read(client: Te
 
     assert resp.status_code == 200
     assert calls == ["openai:gpt-5-mini", "anthropic:claude-haiku-4-5"]
-    assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "2", "true")
+    assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "2", "true", "false")
     assert '"error"' not in body
 
 
@@ -1890,7 +1898,7 @@ def test_messages_endpoint_fails_over(client: TestClient, stream: bool) -> None:
 
     assert resp.status_code == 200, resp.text
     assert calls == ["openai:gpt-5-mini", "anthropic:claude-haiku-4-5"]
-    assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "2", "true")
+    assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "2", "true", "false")
 
 
 def test_responses_endpoint_fails_over(client: TestClient) -> None:
@@ -1920,7 +1928,7 @@ def test_responses_endpoint_fails_over(client: TestClient) -> None:
 
     assert resp.status_code == 200, resp.text
     assert calls == ["openai:gpt-5-mini", "anthropic:claude-haiku-4-5"]
-    assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "2", "true")
+    assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "2", "true", "false")
 
 
 # Each format's reasoning hint, as a request carries it and as the provider call is sent it.
@@ -2252,6 +2260,30 @@ def test_a_locked_in_tool_loop_cannot_fail_over_and_still_owes_for_its_searches(
     assert user["spend"] == pytest.approx(0.01)
 
 
+def test_a_rate_limit_after_lock_in_keeps_its_code_and_says_why_no_backup_was_tried(
+    client: TestClient,
+    serve_search_on_fake: Callable[..., None],
+) -> None:
+    """A 429 on the second round of a tool loop is the caller's 429, explained (#3198)."""
+    _create_user(client)
+    _serve_priced_searches(client, serve_search_on_fake)
+    scripted: list[ChatCompletion | Exception] = [_tool_completion("gpt-5-mini", tool_call=True), _http_error(429)]
+
+    async def scripted_provider(**_kwargs: Any) -> ChatCompletion:
+        nxt = scripted.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
+
+    with patch("gateway.services.mcp_loop.acompletion", new=scripted_provider):
+        resp = _chat(client, "fast", tools=[{"type": "otari_web_search"}])
+
+    assert resp.status_code == 429, resp.text
+    assert not scripted, "the fallback candidate should never have been called"
+    assert resp.json()["code"] == UPSTREAM_RATE_LIMITED
+    assert resp.json()["detail"].endswith(LOCKED_IN_DETAIL)
+
+
 # ---------------------------------------------------------------------------
 # A catalog ID falls back across its offerings
 # ---------------------------------------------------------------------------
@@ -2339,6 +2371,60 @@ def test_a_catalog_id_reaches_the_offering_a_key_may_use(catalog_client: TestCli
     assert resp.status_code == 200, resp.text
     assert _awaited_model(mock) == "anthropic:m1-b"
     assert [(r["model"], r["selection_reason"]) for r in _usage_rows(catalog_client)] == [("m1-b", "catalog")]
+
+
+def test_a_stored_policy_may_name_a_catalog_id(catalog_client: TestClient) -> None:
+    """A policy accepts the name a request accepts, and dispatches to the offering that name resolves to."""
+    _create_user(catalog_client)
+    created = catalog_client.post(
+        f"{API_ROOT}/routing/policies",
+        json={"name": "by-catalog-id", "spec": _spec(_CATALOG_ID, ["anthropic:claude-haiku-4-5"])},
+        headers=HEADERS,
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["spec"]["select"] == [{"default": _CATALOG_ID}]
+
+    with patch("gateway.api.routes.chat.acompletion", new=AsyncMock(return_value=_completion("m1-a"))) as mock:
+        resp = _chat(catalog_client, "by-catalog-id")
+
+    assert resp.status_code == 200, resp.text
+    assert _awaited_model(mock) == "openai:m1-a"
+
+
+def test_a_one_target_policy_on_a_catalog_id_resolves_on_a_non_completion_endpoint(catalog_client: TestClient) -> None:
+    _create_user(catalog_client)
+    created = catalog_client.post(
+        f"{API_ROOT}/routing/policies", json={"name": "embed", "spec": _spec(_CATALOG_ID)}, headers=HEADERS
+    )
+    assert created.status_code == 200, created.text
+    embedding_response = CreateEmbeddingResponse(
+        data=[Embedding(embedding=[0.1, 0.2], index=0, object="embedding")],
+        model="m1-a",
+        object="list",
+        usage=Usage(prompt_tokens=5, total_tokens=5),
+    )
+
+    with patch(
+        "gateway.api.routes.embeddings.aembedding", new_callable=AsyncMock, return_value=embedding_response
+    ) as mock:
+        resp = catalog_client.post(
+            f"{API_ROOT}/embeddings", json={"model": "embed", "input": "hello", "user": "test-user"}, headers=HEADERS
+        )
+
+    assert resp.status_code == 200, resp.text
+    assert mock.await_args is not None
+    assert (mock.await_args.kwargs["provider"], mock.await_args.kwargs["model"]) == ("openai", "m1-a")
+    assert resp.json()["model"] == "embed"
+
+
+def test_a_stored_policy_may_not_name_an_id_the_catalog_does_not_know(catalog_client: TestClient) -> None:
+    refused = catalog_client.post(
+        f"{API_ROOT}/routing/policies",
+        json={"name": "by-unknown-id", "spec": _spec("acme/m2")},
+        headers=HEADERS,
+    )
+    assert refused.status_code == 400, refused.text
+    assert "acme" in refused.json()["detail"]
 
 
 _LEGACY_ID = "openai/gpt-x"

@@ -9,7 +9,6 @@ are in test_invitee_membership_inbox.py, because every one of them needs a
 second identity, and what is here is the route wiring.
 """
 
-import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -20,10 +19,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
+from _mail_support import RecordingTransport, configure_mail
 from gateway.core.config import API_ROOT, GatewayConfig
-from gateway.log_config import logger as gateway_logger
 from gateway.models.tenancy import Invitation, Organization, OrganizationMember, User
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
+from gateway.services.mail import MailEnvelope
+from gateway.services.mail.transports import SmtpTransport
 
 
 def _invite(
@@ -67,32 +68,23 @@ def test_invite_emails_the_accept_link_when_a_transport_is_configured(
     master_key_header: dict[str, str],
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The other half of the optional-mail design: configured, the message goes out.
 
-    Uses the console transport rather than a patched smtplib, so the whole path
-    an operator's SMTP deployment takes runs for real (readiness, rendering,
-    the off-loaded send) and only the socket is replaced. The gateway logger
-    does not propagate, hence the explicit handler.
+    Reads the envelope the transport was handed, so readiness, rendering and the
+    off-loaded send all run and only the socket is replaced.
     """
-    monkeypatch.setattr(test_config, "mail_transport", "console")
-    monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
-    gateway_logger.addHandler(caplog.handler)
-    caplog.set_level(logging.INFO, logger="gateway")
-    try:
-        result = _invite(client, master_key_header, email="mailed@example.com")
-    finally:
-        gateway_logger.removeHandler(caplog.handler)
+    delivered = _mail_on(test_config, monkeypatch)
+
+    result = _invite(client, master_key_header, email="mailed@example.com")
 
     assert result["mail_sent"] is True
     # Delivered, so the link went to the mailbox alone and not back to the inviter.
     assert result["accept_link"] is None
-    assert "You're invited to join" in caplog.text
+    assert [envelope.to for envelope in delivered] == ["mailed@example.com"]
+    assert "You're invited to join" in delivered[0].message.text
     # Absolute, because it has to mean something outside a browser.
-    assert "https://otari.example.com/accept-invitation#token=" in caplog.text
-    # The recipient is redacted in the log line even on the success path.
-    assert "mailed@example.com" not in caplog.text
+    assert "https://otari.example.com/accept-invitation#token=" in delivered[0].message.text
 
 
 def test_invite_is_not_emailed_without_a_public_base_url(
@@ -100,9 +92,10 @@ def test_invite_is_not_emailed_without_a_public_base_url(
     master_key_header: dict[str, str],
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
+    recorded_mail: RecordingTransport,
 ) -> None:
     """A relative accept link is useless in an inbox, so a transport alone is not enough."""
-    monkeypatch.setattr(test_config, "mail_transport", "console")
+    configure_mail(monkeypatch, test_config)
     monkeypatch.setattr(test_config, "public_base_url", None)
 
     result = _invite(client, master_key_header, email="relative@example.com")
@@ -176,13 +169,7 @@ def test_accepting_mints_the_attribution_user_so_the_member_can_own_a_key(
     client: TestClient,
     master_key_header: dict[str, str],
 ) -> None:
-    """An accepted invitee must be offerable as a key owner, the same as a member added directly.
-
-    ``create_active_organization_member_for_user`` calls
-    ``get_or_create_attribution_user`` before it commits; ``accept_invitation``
-    did not, which would have left an accepted invitee's roster row with no
-    ``attribution_user_id`` and no key of their own possible.
-    """
+    """A new invitee gets a spend identity on acceptance, just like a directly added member."""
     result = _invite(client, master_key_header, email="nadia@example.com")
     accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": _token_from(result["accept_link"])})
     assert accept.status_code == 200, accept.text
@@ -288,14 +275,14 @@ def test_a_shared_link_lets_the_invitee_set_a_password_and_sign_in_without_mail(
     token = _token_from(result["accept_link"])
 
     preview = client.post(f"{API_ROOT}/invitations/validate", json={"token": token})
-    assert preview.json()["needs_password"] is True
+    assert preview.json()["next_step"] == "set_password"
 
     accept = client.post(
         f"{API_ROOT}/invitations/accept",
         json={"token": token, "password": PASSWORD, "full_name": "Grace Hopper"},
     )
     assert accept.status_code == 200, accept.text
-    assert accept.json()["password_set"] is True
+    assert accept.json()["next_step"] == "sign_in"
 
     signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "grace@example.com", "password": PASSWORD})
     assert signed_in.status_code == 200, signed_in.text
@@ -337,8 +324,7 @@ def test_accepting_without_a_password_still_works_and_sets_none(
     accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": _token_from(result["accept_link"])})
 
     assert accept.status_code == 200, accept.text
-    assert accept.json()["password_set"] is False
-    assert accept.json()["verification_pending"] is False
+    assert accept.json()["next_step"] == "use_another_way_in"
     signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "hedy@example.com", "password": PASSWORD})
     assert signed_in.status_code == 401
 
@@ -351,17 +337,63 @@ def test_accepting_after_an_unverified_signup_says_the_address_still_needs_verif
 ) -> None:
     """Accepting does not verify (whoever signed up may not hold the mailbox), so the page has to say so."""
     result = _invite(client, master_key_header, email="hedy@example.com")
-    monkeypatch.setattr(test_config, "mail_transport", "console")
-    monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
+    _mail_on(test_config, monkeypatch)
     signed_up = client.post(f"{API_ROOT}/auth/signup", json={"email": "hedy@example.com", "password": PASSWORD})
     assert signed_up.status_code == 200, signed_up.text
 
     accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": _token_from(result["accept_link"])})
 
     assert accept.status_code == 200, accept.text
-    assert accept.json()["verification_pending"] is True
+    assert accept.json()["next_step"] == "verify_email"
+    assert accept.json()["ways_in"] == ["password_reset"]
     signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "hedy@example.com", "password": PASSWORD})
     assert signed_in.status_code == 403
+
+
+def test_the_preview_does_not_tell_an_unverified_signup_it_can_sign_in(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A password on an address nobody has verified opens no session, so the page has to offer a way in."""
+    result = _invite(client, master_key_header, email="hedy@example.com")
+    _mail_on(test_config, monkeypatch)
+    signed_up = client.post(f"{API_ROOT}/auth/signup", json={"email": "hedy@example.com", "password": PASSWORD})
+    assert signed_up.status_code == 200, signed_up.text
+
+    token = _token_from(result["accept_link"])
+    preview = client.post(f"{API_ROOT}/invitations/validate", json={"token": token}).json()
+
+    assert (preview["next_step"], preview["ways_in"]) == ("verify_email", ["password_reset"])
+
+
+def test_an_unverified_signup_is_not_sent_to_a_verification_link_no_mailbox_received(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_mail: RecordingTransport,
+) -> None:
+    """A verification link nobody can receive is no way in, so naming it would strand the invitee.
+
+    The signup happens while mail delivers and the deployment stops delivering afterwards, which is
+    the state an operator reaches by changing a setting rather than one signup can create itself.
+    """
+    result = _invite(client, master_key_header, email="hedy@example.com")
+    configure_mail(monkeypatch, test_config)
+    monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
+    signed_up = client.post(f"{API_ROOT}/auth/signup", json={"email": "hedy@example.com", "password": PASSWORD})
+    assert signed_up.status_code == 200, signed_up.text
+    monkeypatch.setattr(test_config, "mail_transport", "none")
+
+    token = _token_from(result["accept_link"])
+    preview = client.post(f"{API_ROOT}/invitations/validate", json={"token": token}).json()
+
+    assert (preview["next_step"], preview["ways_in"]) == ("use_another_way_in", [])
+    accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": token})
+    assert accepted.status_code == 200, accepted.text
+    assert (accepted.json()["next_step"], accepted.json()["ways_in"]) == ("use_another_way_in", [])
 
 
 def test_a_forwarded_link_cannot_set_a_password_on_an_address_that_can_already_sign_in(
@@ -379,7 +411,7 @@ def test_a_forwarded_link_cannot_set_a_password_on_an_address_that_can_already_s
     db_session.commit()
 
     preview = client.post(f"{API_ROOT}/invitations/validate", json={"token": token})
-    assert preview.json()["needs_password"] is False
+    assert preview.json()["next_step"] == "sign_in"
 
     refused = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "password": PASSWORD})
     assert refused.status_code == 400, refused.text
@@ -389,9 +421,10 @@ def test_a_forwarded_link_cannot_set_a_password_on_an_address_that_can_already_s
     assert _roster_row(client, master_key_header, "ida@example.com")["status"] == "invited"
     accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": token})
     assert accept.status_code == 200, accept.text
+    assert (accept.json()["next_step"], accept.json()["ways_in"]) == ("sign_in", [])
 
 
-def test_a_link_claim_is_recorded_as_vouched_rather_than_proven(
+def test_a_link_claim_is_verified_rather_than_proved(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session: Session,
@@ -408,7 +441,7 @@ def test_a_link_claim_is_recorded_as_vouched_rather_than_proven(
     assert invitee is not None
     db_session.refresh(invitee)
     assert invitee.email_verified_at is not None
-    assert invitee.email_vouched_at is not None
+    assert invitee.email_proven_at is None
 
 
 def test_a_link_from_another_organization_cannot_claim_an_address_already_on_a_roster(
@@ -434,7 +467,7 @@ def test_a_link_from_another_organization_cannot_claim_an_address_already_on_a_r
     token = _token_from(_invite(client, master_key_header, email="kay@example.com")["accept_link"])
 
     preview = client.post(f"{API_ROOT}/invitations/validate", json={"token": token})
-    assert preview.json()["needs_password"] is False
+    assert preview.json()["next_step"] == "use_another_way_in"
     refused = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "password": PASSWORD})
     assert refused.status_code == 400, refused.text
 
@@ -450,12 +483,12 @@ def test_a_link_from_another_organization_cannot_claim_an_address_already_on_a_r
     assert accept.status_code == 200, accept.text
 
 
-def test_an_address_another_organization_vouched_for_cannot_be_added_until_it_is_proven(
+def test_an_address_another_organization_only_recorded_cannot_be_added_until_it_is_proved(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session: Session,
 ) -> None:
-    """Pre-claiming: vouch for an address nobody holds yet, then wait for a real organization to add it.
+    """Pre-claiming: record an address nobody holds yet, then wait for a real organization to add it.
 
     Mallory invites a fresh address and chooses its password through her own
     link. The deployment's organization adding or inviting that address later
@@ -484,9 +517,9 @@ def test_an_address_another_organization_vouched_for_cannot_be_added_until_it_is
     )
     assert invited.status_code == 409, invited.text
 
-    # Once the address is proven (a reset by email, a provider sign-in), it is an ordinary identity.
+    # Once the address is proved (a reset by email, a provider sign-in), it is an ordinary identity.
     identity = db_session.query(User).filter(col(User.email) == "lin@example.com").one()
-    identity.email_vouched_at = None
+    identity.email_proven_at = identity.email_verified_at
     db_session.add(identity)
     db_session.commit()
     added = client.post(
@@ -806,14 +839,7 @@ def test_accepting_from_the_inbox_activates_the_membership(
         headers=master_key_header,
     )
     assert response.status_code == 200, response.text
-    assert response.json() == {
-        "organization_name": "Second",
-        "role": "member",
-        "password_set": False,
-        "verification_pending": False,
-        "can_sign_in": True,
-        "ways_in": [],
-    }
+    assert response.json() == {"organization_name": "Second", "role": "member"}
 
     db_session.refresh(membership)
     db_session.refresh(invitation)
@@ -936,8 +962,7 @@ def test_bulk_invite_emails_every_address_when_a_transport_is_configured(
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(test_config, "mail_transport", "console")
-    monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
+    _mail_on(test_config, monkeypatch)
 
     result = _bulk_invite(client, master_key_header, [f"mailed{n}@example.com" for n in range(7)])
 
@@ -945,6 +970,63 @@ def test_bulk_invite_emails_every_address_when_a_transport_is_configured(
     assert result["failed"] == []
     assert all(row["mail_sent"] is True for row in result["invited"])
     assert all(row["accept_link"] is None for row in result["invited"])
+
+
+def _address_a_first_organization_recorded(db_session: Session, email: str) -> User:
+    """An identity a first organization recorded, in the state an invitation link's password leaves.
+
+    Verified, so it can sign in, and never proved, so a second organization may not take it. Built
+    directly because the real route to this state is accepting an invitation with a password, which
+    the API client cannot reach as the one operator identity. No organization of its own: the refusal
+    reads the identity alone, and a second organization row would trip the bootstrap's foreign-tenancy
+    guard before the route runs.
+    """
+    identity = User(email=email)
+    db_session.add(identity)
+    db_session.commit()
+    identity.email_verified_at = datetime.now(UTC)
+    identity.email_proven_at = None
+    db_session.add(identity)
+    db_session.commit()
+    return identity
+
+
+def test_inviting_a_recorded_address_says_who_has_to_prove_it(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    """The refusal is about the invited address, so the inviter is told their own account is not at fault."""
+    _address_a_first_organization_recorded(db_session, "recorded@example.com")
+
+    response = client.post(
+        f"{API_ROOT}/organizations/me/member-invitations",
+        json={"email": "recorded@example.com", "role": "owner"},
+        headers=master_key_header,
+    )
+
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["code"] == "member_address_unproven"
+    assert "recorded@example.com" in body["detail"]
+    # Read as an instruction about the caller's own account, this refusal sends an admin to reset
+    # their password, which is what the wording exists to prevent.
+    assert "your own account" in body["detail"]
+
+
+def test_a_bulk_invite_carries_the_recorded_address_code(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    """A refused address in a batch answers the same code the single invite does, so a client maps one value."""
+    _address_a_first_organization_recorded(db_session, "recorded@example.com")
+
+    result = _bulk_invite(client, master_key_header, ["recorded@example.com", "fresh@example.com"])
+
+    assert [row["email"] for row in result["invited"]] == ["fresh@example.com"]
+    assert len(result["failed"]) == 1
+    assert result["failed"][0]["code"] == "member_address_unproven"
 
 
 def test_bulk_invite_refuses_an_empty_list(client: TestClient, master_key_header: dict[str, str]) -> None:
@@ -1042,7 +1124,7 @@ def test_revoking_a_stale_invitation_leaves_an_active_member_active(
 def test_a_revoked_invitation_elsewhere_does_not_stop_a_link_setting_a_first_password(
     client: TestClient, master_key_header: dict[str, str]
 ) -> None:
-    """Only a live membership in another organization vouches for the address."""
+    """Only a live membership in another organization counts for the address."""
     first = _invite(client, master_key_header, email="ada@example.com")
     revoked = client.delete(
         f"{API_ROOT}/organizations/me/member-invitations/{first['invitation_id']}", headers=master_key_header
@@ -1053,7 +1135,7 @@ def test_a_revoked_invitation_elsewhere_does_not_stop_a_link_setting_a_first_pas
     _switch(client, master_key_header, created.json()["id"])
     token = _token_from(_invite(client, master_key_header, email="ada@example.com")["accept_link"])
 
-    assert client.post(f"{API_ROOT}/invitations/validate", json={"token": token}).json()["needs_password"] is True
+    assert client.post(f"{API_ROOT}/invitations/validate", json={"token": token}).json()["next_step"] == "set_password"
     accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "password": PASSWORD})
     assert accept.status_code == 200, accept.text
 
@@ -1083,8 +1165,7 @@ def test_a_refused_first_password_offers_the_provider_and_the_reset_this_deploym
     _switch(client, master_key_header, created.json()["id"])
     # Invited while no mail goes out, so the link comes back to share; the ways in are switched on afterwards.
     token = _token_from(_invite(client, master_key_header, email="kay@example.com")["accept_link"])
-    monkeypatch.setattr(test_config, "mail_transport", "console")
-    monkeypatch.setattr(test_config, "public_base_url", "https://gw.example.com")
+    _mail_on(test_config, monkeypatch)
     monkeypatch.setattr(test_config, "oauth_google_client_id", "google-id")
     monkeypatch.setattr(test_config, "oauth_google_client_secret", "google-secret")
 
@@ -1186,9 +1267,18 @@ def test_an_organization_name_with_a_control_character_is_refused(
 # ---------- invitation mail limits ----------
 
 
-def _mail_on(test_config: GatewayConfig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(test_config, "mail_transport", "console")
+def _mail_on(test_config: GatewayConfig, monkeypatch: pytest.MonkeyPatch) -> list[MailEnvelope]:
+    """Configure a deployment whose email reaches the invitee, and collect what it delivers.
+
+    Only the socket is replaced, so readiness, rendering and the off-loaded send all run.
+    """
+    delivered: list[MailEnvelope] = []
+    monkeypatch.setattr(test_config, "mail_transport", "smtp")
+    monkeypatch.setattr(test_config, "smtp_host", "smtp.example.test")
+    monkeypatch.setattr(test_config, "mail_from_email", "otari@example.test")
     monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
+    monkeypatch.setattr(SmtpTransport, "deliver", lambda self, envelope: delivered.append(envelope))
+    return delivered
 
 
 def test_an_organization_over_its_invitation_mail_limit_gets_the_links_instead(
@@ -1375,6 +1465,44 @@ def test_a_deactivated_invitee_cannot_use_a_link_issued_before_the_deactivation(
     assert _roster_row(client, master_key_header, "dee@example.com")["status"] == "invited"
 
 
+def test_a_deployment_that_cannot_deliver_hands_the_invite_link_back_rather_than_claiming_a_send(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An invitation it carries reached no mailbox, so it is hand-carried."""
+    monkeypatch.setattr(test_config, "mail_transport", "none")
+    monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
+
+    result = _invite(client, master_key_header, email="undelivered@example.com")
+
+    assert result["mail_sent"] is False
+    assert result["accept_link"] is not None
+
+
+def test_a_deployment_that_cannot_deliver_offers_no_password_reset_as_a_way_in(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reset link that reaches no mailbox is no way in, so the page must not offer one."""
+    _invite(client, master_key_header, email="new@example.com")
+    created = client.post(f"{API_ROOT}/organizations", json={"name": "Second"}, headers=master_key_header)
+    _switch(client, master_key_header, created.json()["id"])
+    token = _token_from(_invite(client, master_key_header, email="new@example.com")["accept_link"])
+
+    monkeypatch.setattr(test_config, "oauth_google_client_id", "google-id")
+    monkeypatch.setattr(test_config, "oauth_google_client_secret", "google-secret")
+    monkeypatch.setattr(test_config, "mail_transport", "none")
+    monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
+
+    preview = client.post(f"{API_ROOT}/invitations/validate", json={"token": token}).json()
+
+    assert (preview["next_step"], preview["ways_in"]) == ("use_another_way_in", ["provider"])
+
+
 def test_two_organizations_inviting_one_new_address_tell_it_how_to_get_in(
     client: TestClient,
     master_key_header: dict[str, str],
@@ -1388,7 +1516,7 @@ def test_two_organizations_inviting_one_new_address_tell_it_how_to_get_in(
     token = _token_from(_invite(client, master_key_header, email="new@example.com")["accept_link"])
 
     preview = client.post(f"{API_ROOT}/invitations/validate", json={"token": token}).json()
-    assert (preview["needs_password"], preview["can_sign_in"], preview["ways_in"]) == (False, False, [])
+    assert (preview["next_step"], preview["ways_in"]) == ("use_another_way_in", [])
 
     monkeypatch.setattr(test_config, "oauth_google_client_id", "google-id")
     monkeypatch.setattr(test_config, "oauth_google_client_secret", "google-secret")
@@ -1398,7 +1526,7 @@ def test_two_organizations_inviting_one_new_address_tell_it_how_to_get_in(
 
     accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": token})
     assert accepted.status_code == 200, accepted.text
-    assert accepted.json()["can_sign_in"] is False
+    assert accepted.json()["next_step"] == "use_another_way_in"
     assert accepted.json()["ways_in"] == ["provider", "password_reset"]
 
 
@@ -1409,10 +1537,10 @@ def test_an_invitee_who_can_already_sign_in_is_told_so(
     claimed = client.post(
         f"{API_ROOT}/invitations/accept", json={"token": _token_from(first["accept_link"]), "password": PASSWORD}
     )
-    assert claimed.json()["can_sign_in"] is True
-    # Proven since, as a reset by email would, so another organization may invite it.
+    assert claimed.json()["next_step"] == "sign_in"
+    # Proved since, as a reset by email would, so another organization may invite it.
     identity = db_session.execute(select(User).where(col(User.email) == "kim@example.com")).scalar_one()
-    identity.email_vouched_at = None
+    identity.email_proven_at = identity.email_verified_at
     db_session.commit()
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Second"}, headers=master_key_header)
     _switch(client, master_key_header, created.json()["id"])
@@ -1420,10 +1548,10 @@ def test_an_invitee_who_can_already_sign_in_is_told_so(
 
     preview = client.post(f"{API_ROOT}/invitations/validate", json={"token": token}).json()
 
-    assert (preview["needs_password"], preview["can_sign_in"], preview["ways_in"]) == (False, True, [])
+    assert (preview["next_step"], preview["ways_in"]) == ("sign_in", [])
 
 
-def test_the_refusal_for_an_address_vouched_elsewhere_does_not_mention_the_other_organization(
+def test_the_refusal_for_an_address_recorded_elsewhere_does_not_mention_the_other_organization(
     client: TestClient, master_key_header: dict[str, str]
 ) -> None:
     home = client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).json()["organization"]["id"]
