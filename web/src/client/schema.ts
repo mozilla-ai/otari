@@ -24888,6 +24888,8 @@ export interface components {
              * @default false
              */
             deployment_paid: boolean;
+            /** Dispatch Ms */
+            dispatch_ms?: number | null;
             enclave_attestation?: components["schemas"]["EnclaveAttestationRecord"] | null;
             /** Endpoint */
             endpoint: string;

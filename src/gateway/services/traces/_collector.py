@@ -61,6 +61,8 @@ class LlmCall:
     policy_name: str | None = None
     selection_reason: str | None = None
     attempt_position: int | None = None
+    # How long the gateway took before its first provider attempt, so the span starts at the dispatch.
+    dispatch_ms: int | None = None
 
 
 def identifier_or_none(value: object) -> str | None:
@@ -203,6 +205,8 @@ class RequestTrace:
         """
         ended = call.ended
         started = ended - timedelta(milliseconds=call.latency_ms) if call.latency_ms is not None else None
+        if started is not None and call.dispatch_ms is not None:
+            started = min(started + timedelta(milliseconds=call.dispatch_ms), ended)
         if started is not None:
             # Latency is rounded to the millisecond, so a call that began with its
             # step can read as starting a fraction of one before it. The start never
@@ -233,7 +237,9 @@ class RequestTrace:
                 error_class=None if call.status == _SUCCESS else (_status_class(call.status_code) or "provider_error"),
                 start_time=started,
                 end_time=ended,
-                duration_ms=call.latency_ms,
+                # From the endpoints as stored, which the dispatch offset moved: the
+                # same span cannot describe two durations.
+                duration_ms=call.latency_ms if started is None else _elapsed_ms(started, ended),
                 model=identifier_or_none(call.model),
                 provider=identifier_or_none(call.provider),
                 input_tokens=call.input_tokens,

@@ -512,6 +512,19 @@ describe("RequestDetail", () => {
     expect(field("Time to first token")).toContain("420 ms")
     expect(field("Throughput")).toContain("87 tok/s")
   })
+
+  it("shows how long Otari took before it called the provider", async () => {
+    mockApi()
+    renderPage(
+      <RequestDetail entry={entry({ ttft_ms: 90272, dispatch_ms: 38 })} />,
+    )
+    await flushRouter()
+
+    const label = screen.getByText("Time to dispatch", {
+      selector: "span.text-overline",
+    })
+    expect(label.parentElement?.textContent).toContain("38 ms")
+  })
 })
 
 describe("enclavePlatform", () => {

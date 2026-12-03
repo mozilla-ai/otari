@@ -343,6 +343,19 @@ def test_an_llm_call_never_starts_before_its_step() -> None:
     assert llm.start_time >= step.start_time
 
 
+def test_an_llm_call_starts_when_the_gateway_dispatched_it() -> None:
+    """The gateway's time before the provider call shows as a gap between the step and the llm span."""
+    trace = _trace()
+    trace.record_llm_call(_llm_call(_usage_row(timestamp=_T0 + timedelta(seconds=3), latency_ms=3000, dispatch_ms=40)))
+
+    step, llm = trace.finish(status_code=200, completed=True).spans
+
+    assert step.start_time == _T0
+    assert llm.start_time == _T0 + timedelta(milliseconds=40)
+    # The span describes the provider's time only, so its duration matches its endpoints.
+    assert llm.duration_ms == 2960
+
+
 def test_an_llm_call_that_ended_before_its_step_began_never_starts_after_it_ends() -> None:
     """A wall clock stepped back between the two readings must not turn the span inside out."""
     trace = _trace()
