@@ -155,8 +155,8 @@ and approve. Otari marks the client as unverified, because it registered itself.
 The client is given an access token that lasts an hour and works only through
 `/mcp` (the management API refuses it with `401`), and a refresh token it uses
 to get the next one until the time you picked runs out. The sign-in appears
-under **Access tokens** on your **Account** page as `Claude Code (MCP)`, where
-deleting it signs the client out. Sign-ins count toward the 50 tokens you can
+under **Access tokens** on your **Account** page, named after the client, such
+as `Claude Code (MCP)` or `pi (MCP)`; deleting it signs the client out. Sign-ins count toward the 50 tokens you can
 hold.
 
 ### Turn the server off
