@@ -19,8 +19,10 @@ from gateway.api.deps import get_config, get_db
 from gateway.container import build_container
 from gateway.core.config import GatewayConfig
 from gateway.exceptions import TenancyError
-from gateway.models.tenancy import Organization
+from gateway.exceptions.organizations_exceptions import NotAuthorizedError, OrganizationNotFoundError
+from gateway.models.tenancy import DashboardSession, Organization
 from gateway.ports.billing_port import NO_TOOLS, BilledModel, InsufficientFundsError, ToolUse
+from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from northrouter_billing import routes as billing_routes
 from northrouter_billing.adapter import NorthRouterBillingAdapter, post_ledger
 from northrouter_billing.models import (
@@ -40,6 +42,7 @@ from northrouter_billing.routes import (
     expire_lot,
     get_account,
     get_my_account,
+    get_my_free_credit,
     grant_funds,
 )
 from northrouter_billing.settings import BillingSettings, load_settings
@@ -717,6 +720,120 @@ async def test_me_account_shows_public_free_credit_summary(db: AsyncSession) -> 
     internal = await get_account(BillingReader(org_id, True), db, _settings())
     assert internal["free_credit"]["nearest_expiry"] == soon.isoformat()
     assert internal["free_credit"]["nearest_expiry_amount"] == "4.500000"
+
+
+@pytest.mark.asyncio
+async def test_member_reads_aggregate_free_credit_without_lot_details(db: AsyncSession) -> None:
+    org_id, member, _workspace, _key = await seed_tenancy_org(db, role="member")
+    nr_org = await NorthRouterBillingAdapter(db).ensure_org(org_id)
+    soon = datetime.now(UTC) + timedelta(days=2)
+    await _lot(db, nr_org, "3", expires_at=soon, source_ref="private-one")
+    await _lot(db, nr_org, "1.5", expires_at=soon, source_ref="private-two")
+    await _lot(db, nr_org, "4", expires_at=soon + timedelta(days=30))
+    await _lot(db, nr_org, "10")
+
+    credit = await get_my_free_credit(member, db)
+
+    assert credit == {
+        "balance": "18.500000",
+        "nearest_expiry": soon.isoformat(),
+        "nearest_expiry_amount": "4.500000",
+    }
+    assert set(credit) == {"balance", "nearest_expiry", "nearest_expiry_amount"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["owner", "admin"])
+async def test_managers_also_read_member_free_credit(db: AsyncSession, role: str) -> None:
+    org_id, user, _workspace, _key = await seed_tenancy_org(db, role=role)
+    nr_org = await NorthRouterBillingAdapter(db).ensure_org(org_id)
+    await _lot(db, nr_org, "6")
+
+    assert await get_my_free_credit(user, db) == {
+        "balance": "6.000000",
+        "nearest_expiry": None,
+        "nearest_expiry_amount": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_member_free_credit_with_no_lots_is_zero(db: AsyncSession) -> None:
+    org_id, member, _workspace, _key = await seed_tenancy_org(db, role="member")
+    await NorthRouterBillingAdapter(db).ensure_org(org_id)
+
+    assert await get_my_free_credit(member, db) == {
+        "balance": "0.000000",
+        "nearest_expiry": None,
+        "nearest_expiry_amount": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_member_free_credit_excludes_expired_and_sums_nearest_expiry(db: AsyncSession) -> None:
+    org_id, member, _workspace, _key = await seed_tenancy_org(db, role="member")
+    nr_org = await NorthRouterBillingAdapter(db).ensure_org(org_id)
+    soon = datetime.now(UTC) + timedelta(days=2)
+    await _lot(db, nr_org, "100", expires_at=datetime.now(UTC) - timedelta(days=1))
+    await _lot(db, nr_org, "7")
+    await _lot(db, nr_org, "2", expires_at=soon)
+    await _lot(db, nr_org, "3", expires_at=soon)
+    await _lot(db, nr_org, "4", expires_at=soon + timedelta(days=30))
+
+    assert await get_my_free_credit(member, db) == {
+        "balance": "16.000000",
+        "nearest_expiry": soon.isoformat(),
+        "nearest_expiry_amount": "5.000000",
+    }
+
+
+@pytest.mark.asyncio
+async def test_member_free_credit_returns_404_when_billing_is_not_provisioned(db: AsyncSession) -> None:
+    _org_id, member, _workspace, _key = await seed_tenancy_org(db, role="member")
+
+    with pytest.raises(OrganizationNotFoundError) as raised:
+        await get_my_free_credit(member, db)
+
+    assert raised.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_member_free_credit_refuses_user_without_active_membership(db: AsyncSession) -> None:
+    _org_id, user, _workspace, _key = await seed_tenancy_org(db, member_status="none")
+
+    with pytest.raises(NotAuthorizedError) as raised:
+        await get_my_free_credit(user, db)
+
+    assert raised.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_member_free_credit_route_requires_session_and_returns_aggregate(db: AsyncSession) -> None:
+    org_id, member, _workspace, _key = await seed_tenancy_org(db, role="member")
+    nr_org = await NorthRouterBillingAdapter(db).ensure_org(org_id)
+    soon = datetime.now(UTC) + timedelta(days=2)
+    await _lot(db, nr_org, "3", expires_at=soon)
+    await _lot(db, nr_org, "1.5", expires_at=soon)
+    expected = {
+        "balance": "4.500000",
+        "nearest_expiry": soon.isoformat(),
+        "nearest_expiry_amount": "4.500000",
+    }
+    session_token = "dashboard-free-credit-session-token"
+    db.add(
+        DashboardSession(
+            user_id=member.id,
+            token_hash=hash_session_token(session_token),
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+        )
+    )
+    await db.commit()
+
+    async with _client(db) as client:
+        assert (await client.get("/api/v1/nr/billing/me/free-credit")).status_code == 401
+        client.cookies.set(SESSION_COOKIE_NAME, session_token)
+        response = await client.get("/api/v1/nr/billing/me/free-credit")
+        assert response.status_code == 200
+        assert response.json() == expected
 
 
 @pytest.mark.asyncio

@@ -844,6 +844,28 @@ async def get_my_account(
     return account
 
 
+@billing_router.get("/me/free-credit")
+async def get_my_free_credit(
+    identity: Annotated[TenancyUser, Depends(get_current_identity)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """Return the member-visible organization free-credit read for the NorthRouter dashboard."""
+    organizations = OrganizationService(db, membership_listener=None)
+    active_org = await organizations.get_active_organization_for_user(identity)
+    membership = await organizations.members.get_active_by_organization_and_user(active_org.id, identity.id)
+    if membership is None:
+        raise NotAuthorizedError
+    org = await db.scalar(select(NrOrg).where(NrOrg.otari_org_id == active_org.id))
+    if org is None:
+        raise OrganizationNotFoundError(active_org.id)
+    credit = await _free_credit(db, org.id, datetime.now(UTC))
+    return {
+        "balance": credit["balance"],
+        "nearest_expiry": credit["nearest_expiry"],
+        "nearest_expiry_amount": credit["nearest_expiry_amount"],
+    }
+
+
 async def _free_credit(db: AsyncSession, org_id: uuid.UUID, now: datetime) -> dict[str, Any]:
     """Return the unexpired positive lots and their customer-safe aggregate."""
     lots = list(
