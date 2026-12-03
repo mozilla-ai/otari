@@ -98,7 +98,7 @@ from gateway.services.pricing_service import ResolvedPricing
 from gateway.services.routing import CompiledPlan
 from gateway.services.tenancy.workspace_mcp_server_service import RequestMcpServers
 from gateway.services.tool_usage import ToolUsageTally
-from gateway.services.tools import MAX_USES_EXCEEDED_ERROR, WEB_FETCH_TOOL_NAME
+from gateway.services.tools import WEB_FETCH_TOOL_NAME
 from gateway.services.tools._mcp_admission import (
     MCP_SERVER_NAME_COLLIDES_WITH_STORED_DETAIL,
     MCP_SERVER_NAMES_NOT_UNIQUE_DETAIL,
@@ -2574,9 +2574,10 @@ async def test_max_uses_caps_the_fetch_calls_of_a_fetch_only_request(
 ) -> None:
     tool_ctx, results = await _fetch_twice(monkeypatch, max_uses=max_uses)
 
-    read, refused = results[:max_uses], results[max_uses:]
-    assert all(result.endswith("---\npage") for result in read)
-    assert refused == [MAX_USES_EXCEEDED_ERROR] * (2 - max_uses)
+    # Once the declared uses are spent the loop withholds the tool and ends on a last round,
+    # so the second fetch is never run and the model reads back only the uses it was given.
+    assert len(results) == max_uses
+    assert all(result.endswith("---\npage") for result in results)
     assert tool_ctx.tally.meters().get(WEB_FETCH_TOOL_NAME, {}).get("billed", 0) == max_uses
 
 
