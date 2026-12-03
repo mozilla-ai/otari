@@ -9,7 +9,11 @@ import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { Field } from "@/design-system/forms/Field"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import { BudgetExemptToggle } from "@/features/keys/BudgetExemptToggle"
-import { ExpiryFields, toDatetimeLocal } from "@/features/keys/ExpiryFields"
+import {
+  ExpiryFields,
+  expiryToSend,
+  toDatetimeLocal,
+} from "@/features/keys/ExpiryFields"
 import { expiryWasCapped } from "@/features/keys/expiryCap"
 import {
   ceilingLabel,
@@ -173,7 +177,7 @@ export function EditKeyForm({
     if (isSaving || isBlocked) return
     const shared = {
       key_name: keyName.trim() || null,
-      expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
+      expires_at: expiryToSend(expiresAt, apiKey.expires_at),
       allowed_models: allowedModels ?? null,
       allowed_tools: allowedTools ?? null,
       scopes,

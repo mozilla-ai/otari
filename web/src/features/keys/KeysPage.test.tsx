@@ -17,6 +17,7 @@ import {
   OpenCreateKeyContext,
 } from "@/features/keys/openCreateKey"
 import { API_ROOT } from "@/shared/api/client"
+import { formatDateTimeMinutes } from "@/shared/helpers/format"
 import {
   SelectedWorkspaceProvider,
   useSelectedWorkspace,
@@ -87,6 +88,8 @@ interface Api {
    * let a key live past it: a later expiry, or none on a key that has one.
    */
   expiryCap?: string
+  /** Lists the keys as they were before any write, as a list read that lags a save. */
+  staleList?: boolean
 }
 
 /** The gateway as a caller sees it, with keys a write changes. */
@@ -163,7 +166,7 @@ function mockApi(opts: Api = {}) {
           "workspace_id",
         )
         return json(
-          list.filter(
+          (opts.staleList ? (opts.keys ?? []) : list).filter(
             (key) => !workspaceId || key.workspace_id === workspaceId,
           ),
         )
@@ -1377,8 +1380,43 @@ describe("KeysPage", () => {
         expect(screen.queryAllByText("ci-bot")).toHaveLength(0)
       })
 
-      it("says nothing of it when a save keeps the key's expiry", async () => {
-        capped()
+      it("names the expiry the save stored before the list reads it", async () => {
+        const cap = inDays(60)
+        mockApi({
+          keys: [
+            ownedKey({
+              id: "key-1",
+              key_name: "ci-bot",
+              expires_at: inDays(30),
+            }),
+          ],
+          expiryCap: cap,
+          staleList: true,
+        })
+        const user = userEvent.setup()
+        await renderPage()
+
+        const dialog = await editKey(user)
+        fireEvent.change(within(dialog).getByLabelText("Expires"), {
+          target: { value: inDays(365).slice(0, 10) },
+        })
+        await user.click(within(dialog).getByRole("button", { name: "Save" }))
+
+        expect(
+          await screen.findByText(
+            new RegExp(`expires ${formatDateTimeMinutes(cap)}`),
+          ),
+        ).toBeVisible()
+      })
+
+      it("sends a renamed key's expiry back as stored, and says nothing of it", async () => {
+        const expiry = inDays(30)
+        const fetchMock = mockApi({
+          keys: [
+            ownedKey({ id: "key-1", key_name: "ci-bot", expires_at: expiry }),
+          ],
+          expiryCap: inDays(60),
+        })
         const user = userEvent.setup()
         await renderPage()
 
@@ -1387,6 +1425,9 @@ describe("KeysPage", () => {
         await user.click(within(dialog).getByRole("button", { name: "Save" }))
 
         await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(
+          bodyOf(calls(fetchMock, "PATCH", "/keys/key-1")[0]).expires_at,
+        ).toBe(expiry)
         expect(
           screen.queryByText(/This deployment limits how long a key may live/),
         ).toBeNull()
