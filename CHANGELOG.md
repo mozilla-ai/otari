@@ -4,6 +4,33 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.63.0](https://github.com/mozilla-ai/otari/releases/tag/v0.63.0) - 2026-12-03
+
+
+
+### Bug Fixes
+
+- **pricing:** Apply the models.dev batch price to batch lines by [@jigjigjig](https://github.com/jigjigjig) ([`88c035f`](https://github.com/mozilla-ai/otari/commit/88c035f7c0d6ce955362ac25dd493a945b9b423f))
+- **release:** Find the draft Release with gh release view, which the REST list can miss in [#3736](https://github.com/mozilla-ai/otari/pull/3736) by [@jigjigjig](https://github.com/jigjigjig) ([`4ad892f`](https://github.com/mozilla-ai/otari/commit/4ad892f483626bfc881ba9f8a8614ad6234c1928))
+- **tinfoil:** Keep Tinfoil out of the catalog and hosted dispatch outside the relay in [#3738](https://github.com/mozilla-ai/otari/pull/3738) by [@agpituk](https://github.com/agpituk) ([`2b7f6d4`](https://github.com/mozilla-ai/otari/commit/2b7f6d4bddc80af2fa798d6ee5528a7e86d773d0))
+- **budgets:** Keep a ceiling's scope and budget inside the caller's organization in [#3694](https://github.com/mozilla-ai/otari/pull/3694) by [@daavoo](https://github.com/daavoo) ([`17d0bcb`](https://github.com/mozilla-ai/otari/commit/17d0bcbaade7d69c4ffc38292f0eacc3c88fa017))
+- **messages:** Drop safeguards for models bridged to chat completions in [#3676](https://github.com/mozilla-ai/otari/pull/3676) by [@daavoo](https://github.com/daavoo) ([`9d21f52`](https://github.com/mozilla-ai/otari/commit/9d21f52d8d865f1fbdb5d14adea4a0d381a085a2))
+- **ci:** Repair the dashboard lockfile check and explain its failure in [#3742](https://github.com/mozilla-ai/otari/pull/3742) by [@claude[bot]](https://github.com/claude[bot]) ([`4205ba6`](https://github.com/mozilla-ai/otari/commit/4205ba601dfa7d47d00be0461820158bc0e14b0c))
+- **routing:** Accept a catalog id as a pi candidate by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`4ec60c2`](https://github.com/mozilla-ai/otari/commit/4ec60c2a21b4a0176bde8bafa43cb72df5f15ab8))
+- **routing:** Price a subagent outcome that names a catalog id in [#3747](https://github.com/mozilla-ai/otari/pull/3747) by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`836e512`](https://github.com/mozilla-ai/otari/commit/836e512eee301283732ac79628e46010146de79d))
+
+
+### Features
+
+- Let members see the spend limit set on them in [#3734](https://github.com/mozilla-ai/otari/pull/3734) by [@jigjigjig](https://github.com/jigjigjig) ([`a75f4e9`](https://github.com/mozilla-ai/otari/commit/a75f4e9cf54ccf311eb493264a02019c675d65e6))
+- **auth:** Accept the terms with the press, under a notice, instead of a checkbox in [#3735](https://github.com/mozilla-ai/otari/pull/3735) by [@jigjigjig](https://github.com/jigjigjig) ([`8835b51`](https://github.com/mozilla-ai/otari/commit/8835b51d812bb09949ab5dbd329469a542f40ea6))
+- **tinfoil:** Group relayed requests by session, with traces that hold no content in [#3729](https://github.com/mozilla-ai/otari/pull/3729) by [@agpituk](https://github.com/agpituk) ([`a6961d2`](https://github.com/mozilla-ai/otari/commit/a6961d2437e7fb38c49fefd7206e926f5e7065f1))
+- **usage:** Record Otari's time before dispatch on each usage row in [#3688](https://github.com/mozilla-ai/otari/pull/3688) by [@daavoo](https://github.com/daavoo) ([`7313747`](https://github.com/mozilla-ai/otari/commit/7313747ea3ffbf971c7c462eb4885da59e9687e0))
+- **models:** List private offerings beside the models they serve in [#3745](https://github.com/mozilla-ai/otari/pull/3745) by [@agpituk](https://github.com/agpituk) ([`a1aea66`](https://github.com/mozilla-ai/otari/commit/a1aea6664d9980a8f7e3bf0ac5b4a78dc29f3aa2))
+- **web:** Show the pi setup steps on the savings empty state by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`b900bea`](https://github.com/mozilla-ai/otari/commit/b900bea100bcf29c95dccc9e5f36d76a3a9f162f))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.62.0...v0.63.0
 ## [0.62.0](https://github.com/mozilla-ai/otari/releases/tag/v0.62.0) - 2026-12-02
 
 
