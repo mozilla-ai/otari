@@ -321,15 +321,20 @@ def container_copies_step(
 
 
 def interpreter_file_ids(tools: list[dict[str, Any]] | None) -> list[str]:
-    """Original file references in OpenAI automatic Code Interpreter containers."""
-    return [
-        file_id
-        for tool in tools or []
-        if tool.get("type") == "code_interpreter"
-        and isinstance(container := tool.get("container"), dict)
-        and container.get("type") == "auto"
-        for file_id in container.get("file_ids", [])
-    ]
+    """Collect original references from automatic containers, omitting explicit nulls."""
+    ids: list[str] = []
+    for tool in tools or []:
+        container = tool.get("container")
+        if tool.get("type") != "code_interpreter" or not isinstance(container, dict) or container.get("type") != "auto":
+            continue
+        file_ids = container.get("file_ids")
+        if file_ids is None:
+            container.pop("file_ids", None)
+            continue
+        if not isinstance(file_ids, list) or any(not isinstance(file_id, str) for file_id in file_ids):
+            raise ProviderAttachmentRefusedError("code_interpreter.container.file_ids must be an array of strings")
+        ids.extend(file_ids)
+    return ids
 
 
 async def resolve_interpreter_files(

@@ -175,11 +175,40 @@ def test_staging_refusals_do_not_upload_or_infer(
     upload.assert_not_called()
 
 
-@pytest.mark.parametrize("container", [{"type": "auto"}, {"type": "auto", "file_ids": []}])
+@pytest.mark.parametrize("file_ids", [42, {}, [{}], [42], "file-upstream"])
+def test_invalid_file_lists_are_rejected(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    file_ids: Any,
+) -> None:
+    with patch("gateway.api.routes.responses.aresponses") as inference:
+        result = client.post(
+            f"{API_ROOT}/responses",
+            headers=api_key_header,
+            json={
+                "model": "openai:gpt-4o",
+                "input": "Read it",
+                "tools": [{"type": "code_interpreter", "container": {"type": "auto", "file_ids": file_ids}}],
+            },
+        )
+    assert result.status_code == 400, result.text
+    assert "code_interpreter.container.file_ids must be an array of strings" in result.json()["detail"]
+    inference.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("container", "forwarded"),
+    [
+        ({"type": "auto"}, {"type": "auto"}),
+        ({"type": "auto", "file_ids": []}, {"type": "auto", "file_ids": []}),
+        ({"type": "auto", "file_ids": None}, {"type": "auto"}),
+    ],
+)
 def test_empty_or_omitted_file_list_keeps_existing_path(
     client: TestClient,
     api_key_header: dict[str, str],
     container: dict[str, Any],
+    forwarded: dict[str, Any],
 ) -> None:
     reply = Response.model_construct(id="resp-test", model="gpt-4o", output=[], usage=None)
     with (
@@ -196,7 +225,7 @@ def test_empty_or_omitted_file_list_keeps_existing_path(
             },
         )
     assert result.status_code == 200, result.text
-    assert inference.call_args.kwargs["tools"][0]["container"] == container
+    assert inference.call_args.kwargs["tools"][0]["container"] == forwarded
     upload.assert_not_called()
 
 

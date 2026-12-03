@@ -234,6 +234,7 @@ Content-Type: application/json
 ```
 
 Use live Otari file IDs the caller can read; raw upstream IDs are refused.
+Give `file_ids` as an array of strings. An omitted or null value attaches no files.
 This requires OpenAI's native executor (`provider`, or `auto` when native).
 OpenAI copies expire after at most 30 days, subject to the lifetime rules above.
 
