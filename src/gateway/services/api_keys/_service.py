@@ -46,6 +46,11 @@ def _as_utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
+def _at_utc(moment: datetime | None) -> datetime | None:
+    """``moment`` on the UTC clock; SQLite stores a datetime's wall clock and drops its offset."""
+    return None if moment is None else _as_utc(moment).astimezone(UTC)
+
+
 def _lengthens_life(current: datetime | None, requested: datetime | None) -> bool:
     """Whether moving a key's expiry from ``current`` to ``requested`` lets it live longer; None is no expiry."""
     if current is None:
@@ -97,10 +102,10 @@ class ApiKeyService:
 
         ``max_api_key_lifetime_days`` bounds a minted API key's lifetime: the ceiling is
         ``created_at`` plus that many days. An ask past the ceiling is clamped to it, an
-        ask naming no expiry gets the ceiling, and an ask within it is stored as the
-        instant it names, at UTC, with no ceiling reported back. Unset, the default,
-        nothing moves. The cap governs writes: lowering it leaves already-issued keys on
-        the expiry they were given.
+        ask naming no expiry gets the ceiling, and an ask within it is stored as asked,
+        with no ceiling reported back. Unset, the default, nothing moves. The cap governs
+        writes: lowering it leaves already-issued keys on the expiry they were given.
+        Whatever it returns is the instant asked or the ceiling, on the UTC clock.
 
         The second element is the ceiling that was applied, or None: the caller echoes
         it in the ``Otari-Key-Lifetime-Capped`` response header.
@@ -111,14 +116,13 @@ class ApiKeyService:
                 caller sent as a renewal. An ask already within the ceiling is the
                 caller's own expiry, stands as it arrived, and cannot raise this.
         """
+        requested = _at_utc(requested)
         days = config.max_api_key_lifetime_days
         if days is None:
             return requested, None
         ceiling = _as_utc(created_at) + timedelta(days=days)
-        if requested is not None:
-            requested_utc = _as_utc(requested)
-            if requested_utc <= ceiling:
-                return requested_utc.astimezone(UTC), None
+        if requested is not None and requested <= ceiling:
+            return requested, None
         # The ask becomes the ceiling; storing a ceiling already past would kill the key
         # on what reads as a renewal, so a cap the key has outlived refuses the write.
         if ceiling <= _as_utc(now):
@@ -134,13 +138,14 @@ class ApiKeyService:
         Only an update that lets the key live longer meets the cap: an expiry later than
         the stored one, or none on a key that has one. It is capped as
         :meth:`cap_key_expiry` caps it, from the key's creation. An update that keeps or
-        shortens the key's life is stored as asked, so a client that sends a key's stored
-        expiry back with an edit to another field changes nothing, even on a key older
-        than the cap.
+        shortens the key's life is stored as asked, on the UTC clock, so a client that
+        sends a key's stored expiry back with an edit to another field changes nothing,
+        even on a key older than the cap.
 
         Raises:
             KeyLifetimeCapPassedError: as :meth:`cap_key_expiry` does.
         """
+        requested = _at_utc(requested)
         if not _lengthens_life(key.expires_at, requested):
             return requested, None
         return ApiKeyService.cap_key_expiry(config, requested, created_at=key.created_at, now=now)
