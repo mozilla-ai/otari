@@ -1,5 +1,5 @@
 import { Outlet } from "@tanstack/react-router"
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -259,6 +259,7 @@ function bodyOf(call: unknown[] | undefined): Record<string, unknown> {
 
 describe("KeysPage", () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
     window.localStorage.clear()
   })
@@ -350,6 +351,71 @@ describe("KeysPage", () => {
         new URL(urls[0], "http://localhost").searchParams.get("workspace_id"),
       ).toBe(WORKSPACE_ID)
     })
+
+    it.each([true, false])(
+      "shows a failed workspace lookup and recovers on Retry without an unscoped read (operator=%s)",
+      async (deploymentOperator) => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        let failContext = true
+        let release = () => {}
+        const held = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        const fetchMock = mockApi({
+          deploymentOperator,
+          keys: [apiKey({ key_name: "platform-agent", user_id: ME })],
+        })
+        const answer = fetchMock.getMockImplementation() as typeof fetch
+        fetchMock.mockImplementation(async (input, init) => {
+          if (String(input) === `${API_ROOT}/organizations/me`) {
+            if (failContext) {
+              return json({ detail: "Workspace lookup unavailable" }, 503)
+            }
+            await held
+          }
+          return answer(input, init)
+        })
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+        await renderPage()
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3500)
+        })
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "Workspace lookup unavailable",
+        )
+        expect(
+          fetchMock.mock.calls.filter(
+            ([url]) => String(url) === `${API_ROOT}/organizations/me`,
+          ),
+        ).toHaveLength(3)
+        expect(screen.queryByRole("grid", { name: "API keys" })).toBeNull()
+        expect(screen.queryByText("No API keys yet.")).toBeNull()
+        const keyUrls = () =>
+          fetchMock.mock.calls
+            .map(([url]) => String(url))
+            .filter((url) => KEYS_URL.test(url))
+        expect(keyUrls()).toEqual([])
+
+        failContext = false
+        await user.click(screen.getByRole("button", { name: "Retry" }))
+        expect(keyUrls()).toEqual([])
+        expect(screen.queryByText("No API keys yet.")).toBeNull()
+
+        release()
+        expect(await rowOf("platform-agent")).toBeVisible()
+        expect(screen.queryByRole("alert")).toBeNull()
+        expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+        expect(keyUrls()).toHaveLength(1)
+        const base = deploymentOperator ? "/keys" : "/organizations/me/keys"
+        expect(keyUrls()[0]).toContain(`${API_ROOT}${base}?`)
+        expect(
+          new URL(keyUrls()[0], "http://localhost").searchParams.get(
+            "workspace_id",
+          ),
+        ).toBe(WORKSPACE_ID)
+      },
+    )
 
     it("keeps the all-workspaces view for a caller without a workspace selection", async () => {
       const fetchMock = mockApi({

@@ -312,14 +312,20 @@ export function KeysPage() {
   const navigate = useNavigate()
 
   const { isOperator, isSettled: isCallerKnown } = useDeploymentOperator()
-  const context = useOrganizationContext().data
+  const organization = useOrganizationContext()
+  const context = organization.data
   const me = useCurrentOwnerId()
   const deployment = useDeployment()
-  const { selected: workspace, select } = useSelectedWorkspace()
+  const {
+    selected: workspace,
+    select,
+    isUnknown: isWorkspaceUnknown,
+  } = useSelectedWorkspace()
   const canCreate = useCanCreateKey()
   const isManager = useIsOrganizationManager()
   const openCreateKey = useOpenCreateKey()
-  const workspaceId = useNarrowingWorkspace()
+  const narrowingWorkspace = useNarrowingWorkspace()
+  const workspaceId = organization.isPending ? null : narrowingWorkspace
   const keys = useKeys(workspaceId || undefined, workspaceId !== null)
   const filterRef = useRef<HTMLDivElement>(null)
   const {
@@ -622,6 +628,13 @@ export function KeysPage() {
           ) : null}
         </div>
 
+        {isWorkspaceUnknown ? (
+          <div className="flex flex-col items-start gap-3">
+            <ErrorBanner error={organization.error} />
+            <Button onPress={() => organization.refetch()}>Retry</Button>
+          </div>
+        ) : null}
+
         {/* Whenever a read failed, a refetch over cached rows included. */}
         <ErrorBanner
           error={
@@ -634,7 +647,7 @@ export function KeysPage() {
           {/* Which lanes there are (Owner, Budget) is the caller's answer, so the
               table waits for it: placeholder rows under guessed lanes would
               re-flow every column when the answer lands. */}
-          {isCallerKnown ? (
+          {isCallerKnown && !isWorkspaceUnknown ? (
             <DataTable
               ariaLabel="API keys"
               columns={columns}
