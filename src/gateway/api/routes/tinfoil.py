@@ -256,6 +256,7 @@ async def tinfoil_relay(
     # The session a client names travels in plaintext headers, beside the model, so a sealed
     # request groups with the rest of its session as any other request does.
     session = resolve_session(raw_request.headers, session_label=None, tags=None)
+    source_label = _session_trace_id(session, workspace_id, user_id, api_key_id)
     rate_limit_info = await check_rate_limit(raw_request, user_id)
     country_gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
 
@@ -277,9 +278,18 @@ async def tinfoil_relay(
             status_code=status_code,
             started_at=started_at,
             request_id=request_id,
-            source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
+            source_label=source_label,
         )
         return HTTPException(status_code=status_code, detail=detail, headers=headers)
+
+    async def refuse_country(exc: CountryNotServedError) -> HTTPException:
+        refused = country_not_supported(exc.gate, selector)
+        return await refuse(
+            str(refused.detail),
+            refused.status_code,
+            provider=resolved.instance,
+            headers=dict(refused.headers) if refused.headers else None,
+        )
 
     try:
         resolved = resolve_provider_selector(config, selector, user_id, workspace_id=workspace_id, tinfoil_relay=True)
@@ -328,13 +338,7 @@ async def tinfoil_relay(
     try:
         ensure_provider_country(config, country_gate, resolved.instance)
     except CountryNotServedError as exc:
-        refused = country_not_supported(exc.gate, selector)
-        raise await refuse(
-            str(refused.detail),
-            refused.status_code,
-            provider=resolved.instance,
-            headers=dict(refused.headers) if refused.headers else None,
-        ) from exc
+        raise await refuse_country(exc) from exc
     # Where nothing declared serves Tinfoil, the deployment's own hosted provider may, paid for by the
     # organization's funds rather than a key it brought.
     try:
@@ -355,13 +359,7 @@ async def tinfoil_relay(
             headers=error_headers(MODEL_NOT_ALLOWED),
         ) from exc
     except CountryNotServedError as exc:
-        refused = country_not_supported(exc.gate, selector)
-        raise await refuse(
-            str(refused.detail),
-            refused.status_code,
-            provider=resolved.instance,
-            headers=dict(refused.headers) if refused.headers else None,
-        ) from exc
+        raise await refuse_country(exc) from exc
     except Exception as exc:
         logger.error("ModelProviderPort failed to resolve a credential for %s: %s", label, describe_port_error(exc))
         raise await refuse(
@@ -505,7 +503,7 @@ async def tinfoil_relay(
             counts_toward_budget=not budget_exempt,
             request_group_id=request_id,
             deployment_paid=deployment_paid,
-            source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
+            source_label=source_label,
             **outcome,
         )
 
@@ -726,11 +724,8 @@ def _max_output_tokens(requested: str | None, cap: int) -> int:
         return cap
     try:
         asked = int(requested)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"{MAX_OUTPUT_TOKENS_HEADER} must be a positive integer",
-        ) from exc
+    except ValueError:
+        asked = 0
     if asked <= 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
