@@ -17,9 +17,11 @@ from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.media_types import guess_mime_type
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.files_exceptions import (
+    AttachedFileUnavailableError,
     EmptyUploadError,
     FileNotServedError,
     FileStorageError,
+    ProviderUploadDisabledError,
     ReservedPurposeError,
     UnknownPageCursorError,
     UploadTooLargeError,
@@ -380,6 +382,29 @@ class FileService:
     def provider_holds_copies(self, provider: LLMProvider) -> bool:
         """Whether ``provider``'s own code execution can be given an attached file as a copy."""
         return provider_holds_copies(provider)
+
+    @staticmethod
+    def require_provider_uploads(config: GatewayConfig) -> None:
+        """Refuse provider copies when the deployment cannot name or store them."""
+        if not config.files_provider_upload_enabled or config.provider_account_pepper is None:
+            raise ProviderUploadDisabledError
+
+    async def prepare_provider_attachments(self, ids: Sequence[str], scope: FileScope) -> list[StagedFile]:
+        """Authorize and probe every original before a provider copy can be uploaded."""
+        if not ids:
+            return []
+        self.require_provider_uploads(self._config)
+        attachments = []
+        for file_id in dict.fromkeys(ids):
+            staged = await self.staged_upload(file_id, scope)
+            if staged is None:
+                raise AttachedFileUnavailableError(file_id)
+            try:
+                await self.probe_staged_upload(staged)
+            except FILE_STORE_ERRORS as exc:
+                raise AttachedFileUnavailableError(file_id) from exc
+            attachments.append(staged)
+        return attachments
 
     async def provider_file_ids(
         self, files: Sequence[StagedFile], account: ProviderAccount, credential: ResolvedCredential

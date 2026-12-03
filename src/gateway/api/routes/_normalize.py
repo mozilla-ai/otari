@@ -33,12 +33,10 @@ from gateway.exceptions.files_exceptions import (
     NoCandidateHoldsCopiesError,
     ProviderAttachmentError,
     ProviderAttachmentRefusedError,
-    ProviderUploadDisabledError,
     ProviderUploadFailedError,
 )
 from gateway.log_config import logger
 from gateway.models.tools import CodeExecutor
-from gateway.ports.file_storage_port import FILE_STORE_ERRORS
 from gateway.services.content_normalizer import (
     NormalizationStats,
     WireFormat,
@@ -345,24 +343,10 @@ async def resolve_interpreter_files(
         return []
     if not target.may_read_files:
         raise KeyScopeMissingError(KeyScope.FILES_READ, "attaching a stored file")
-    if not config.files_provider_upload_enabled or config.provider_account_pepper is None:
-        raise ProviderUploadDisabledError
-    staged_files = []
-    for file_id in dict.fromkeys(ids):
-        staged = (
-            await files.staged_upload(file_id, FileScope(target.file_user_id, target.file_workspace_id))
-            if files is not None and target.file_user_id is not None
-            else None
-        )
-        if staged is None:
-            raise AttachedFileUnavailableError(file_id)
-        assert files is not None
-        try:
-            await files.probe_staged_upload(staged)
-        except FILE_STORE_ERRORS as exc:
-            raise AttachedFileUnavailableError(file_id) from exc
-        staged_files.append(staged)
-    return staged_files
+    if files is None or target.file_user_id is None:
+        FileService.require_provider_uploads(config)
+        raise AttachedFileUnavailableError(ids[0])
+    return await files.prepare_provider_attachments(ids, FileScope(target.file_user_id, target.file_workspace_id))
 
 
 def interpreter_copies_step(
