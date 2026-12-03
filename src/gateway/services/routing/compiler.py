@@ -542,6 +542,7 @@ def _resolve_candidates(
                 kwargs=resolved.kwargs,
                 display_model=display_model,
                 selection_reason=selection_reason,
+                deployment_paid=resolved.deployment_paid,
             )
         )
 
