@@ -682,10 +682,12 @@ the request is refused only when no attempt can run. A
 request that also declares `otari_code_execution` decides every attempt alike
 instead, running the code on the sandbox unless every model runs it natively.
 
-An `anthropic-beta` header, and a `context_management` field (which configures
-one of those betas), is dropped rather than refused against a model its
-provider serves with no Messages API of its own (any non-Claude model on
-Bedrock, say, or a Bedrock Claude request that sets `output_format`).
+An `anthropic-beta` header, a `context_management` field (which configures
+one of those betas), and a `safeguards` field (Claude Code's auto-mode tool
+checks) are dropped rather than refused against a model its provider serves
+with no Messages API of its own (any non-Claude model on Bedrock, say, or a
+Bedrock Claude request that sets `output_format`). Claude Code judges the tool
+calls itself there.
 
 On Responses a claimed `code_interpreter` is answered with a
 `code_interpreter_call` item per run, in the order the calls ran among the
