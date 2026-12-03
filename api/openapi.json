@@ -3018,7 +3018,7 @@
         "description": "A new entry, and how many existing accounts it now blocks.",
         "properties": {
           "blocked_account_count": {
-            "description": "How many existing accounts the entry matches. Their dashboard sessions were ended.",
+            "description": "How many existing accounts the entry matches. Their dashboard sessions were ended, and their API keys are refused while the entry stands.",
             "title": "Blocked Account Count",
             "type": "integer"
           },
@@ -36693,7 +36693,7 @@
         ]
       },
       "post": {
-        "description": "Block an address, or a domain and its subdomains, from holding an account on this deployment.\n\nA blocked address cannot sign up, be added to or invited into an organization, or sign in by password,\npasskey or provider, and nothing is mailed to it for signup, verification or a password reset. Every\nexisting account the entry matches has its dashboard sessions ended now; the account itself is kept, so\nremoving the entry lets it sign in again. API keys are not affected.\n\nRefused with 400 for a value that is neither an address nor a domain, or one that would block your own\naddress or the deployment's bootstrap operator's, and with 409 for one already blocked.",
+        "description": "Block an address, or a domain and its subdomains, from holding an account on this deployment.\n\nA blocked address cannot sign up, be added to or invited into an organization, or sign in by password,\npasskey or provider, and nothing is mailed to it for signup, verification or a password reset. Every\nexisting account the entry matches has its dashboard sessions ended now, and its API keys are refused with 401\nwhile the entry stands. The account and its keys are kept, so removing the entry lets it sign in and its keys\nwork again, unless another entry, such as its domain, still matches it.\n\nRefused with 400 for a value that is neither an address nor a domain, or one that would block your own\naddress or the deployment's bootstrap operator's, and with 409 for one already blocked.",
         "operationId": "admin-block_email",
         "requestBody": {
           "content": {
