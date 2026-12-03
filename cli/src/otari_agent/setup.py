@@ -30,6 +30,7 @@ import time
 import urllib.parse
 import webbrowser
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -39,10 +40,22 @@ import httpx
 CLIENT_ID = "otari-cli"
 KEYCHAIN_SERVICE = "Otari"
 API_ROOT = "/api/v1"
-DEFAULT_LIMIT = "10"
+HOSTED_URL = "https://api.otari.ai"
 DEFAULT_EXPIRATION = "30-days"
 EXPIRATIONS = ("1-hour", "1-day", "7-days", "30-days", "90-days", "180-days", "1-year", "never")
+_LIFETIMES = {
+    "1-hour": timedelta(hours=1),
+    "1-day": timedelta(days=1),
+    "7-days": timedelta(days=7),
+    "30-days": timedelta(days=30),
+    "90-days": timedelta(days=90),
+    "180-days": timedelta(days=180),
+    "1-year": timedelta(days=365),
+}
 APPROVAL_TIMEOUT_SEC = 300
+# How often the wait says how long is left.
+WAIT_TICK_SEC = 30
+NO_LIMIT_LINE = "No spending limit on this key"
 # The first request to a model that has to be loaded can take a while.
 TEST_TIMEOUT_SEC = 180
 TEST_MESSAGE = "Reply with one short sentence that says the setup worked."
@@ -237,10 +250,25 @@ def _origin(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
+def _clock(seconds: float) -> str:
+    whole = max(0, int(seconds + 0.999))
+    return f"{whole // 60}m {whole % 60:02d}s"
+
+
 def _approve(
-    client: httpx.Client, url: str, *, limit: str, expiration: str, open_browser: bool, say: Any
+    client: httpx.Client,
+    url: str,
+    *,
+    limit: str | None,
+    expiration: str,
+    open_browser: bool,
+    say: Any,
+    issued: dict[str, Any] | None = None,
 ) -> tuple[str, list[str], str]:
-    """Run the browser approval and return the key, its scopes and the page that manages it."""
+    """Run the browser approval and return the key, its scopes and the page that manages it.
+
+    `issued`, when given, receives the token response's `expires_in` (seconds) if the gateway sends one.
+    """
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     state = secrets.token_urlsafe(24)
@@ -255,7 +283,7 @@ def _approve(
                 "state": state,
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
-                "limit": limit,
+                **({"limit": limit} if limit else {}),
                 "expiration": expiration,
             }
         )
@@ -263,10 +291,18 @@ def _approve(
         say("Approve the key in your browser:")
         say(f"  {link}")
         if open_browser:
-            webbrowser.open(link)
-        say(f"Waiting for your approval (up to {APPROVAL_TIMEOUT_SEC // 60} minutes)...")
-        if not approval.done.wait(APPROVAL_TIMEOUT_SEC):
-            raise SetupError("No approval arrived in time. Run otari setup again when you are ready.")
+            with contextlib.suppress(Exception):
+                webbrowser.open(link)
+        say(f"Waiting for your approval. {_clock(APPROVAL_TIMEOUT_SEC)} left.")
+        deadline = time.monotonic() + APPROVAL_TIMEOUT_SEC
+        while not approval.done.wait(max(0.0, min(WAIT_TICK_SEC, deadline - time.monotonic()))):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise SetupError(
+                    f"Approval timed out after {_clock(APPROVAL_TIMEOUT_SEC)}. Nothing was created. "
+                    "Run otari setup again for a new link."
+                )
+            say(f"  Still waiting for your approval. {_clock(left)} left.")
     finally:
         # Let the page finish sending before the listener goes away.
         time.sleep(0.2)
@@ -278,7 +314,7 @@ def _approve(
         raise SetupError("The approval did not come from this setup run. Nothing was stored.")
     if "error" in params:
         if params["error"] == "access_denied":
-            raise SetupError("You declined in the browser. Nothing was created.")
+            raise SetupError("Approval denied in the browser. Nothing was created.")
         raise SetupError(f"Otari refused the approval: {params['error']}.")
     if params.get("iss", "").rstrip("/") != _origin(url):
         sender = params.get("iss") or "an unnamed server"
@@ -296,6 +332,8 @@ def _approve(
     if response.status_code != httpx.codes.OK:
         raise SetupError("Otari did not issue the key. Run otari setup again.")
     body = response.json()
+    if issued is not None and body.get("expires_in"):
+        issued["expires_in"] = int(body["expires_in"])
     return body["access_token"], str(body.get("scope", "")).split(), str(body.get("manage_url", ""))
 
 
@@ -349,23 +387,54 @@ def _usd(amount: float) -> str:
     return f"${amount:.6f}"
 
 
-def _key_limit(client: httpx.Client, url: str, key: str) -> tuple[float, float] | None:
-    """Return (remaining, limit) in USD for the key's own spending limit."""
-    response = client.get(f"{url}{API_ROOT}/key/budget", headers=_auth(key))
-    if response.status_code != httpx.codes.OK:
-        return None
-    for limit in response.json().get("limits", []):
+def _budget(client: httpx.Client, url: str, key: str) -> tuple[int, dict[str, Any]]:
+    """The key's own budget (status code, body); status 0 when Otari cannot be reached."""
+    try:
+        response = client.get(f"{url}{API_ROOT}/key/budget", headers=_auth(key))
+    except httpx.HTTPError:
+        return 0, {}
+    body: Any = {}
+    with contextlib.suppress(ValueError):
+        body = response.json()
+    return response.status_code, body if isinstance(body, dict) else {}
+
+
+def _own_cap(budget: dict[str, Any]) -> dict[str, Any] | None:
+    for limit in budget.get("limits", []):
         if limit.get("scope") == "api_token" and limit.get("limit_usd") is not None:
-            return float(limit["remaining_usd"]), float(limit["limit_usd"])
+            return dict(limit)
     return None
 
 
+def _key_limit(client: httpx.Client, url: str, key: str) -> tuple[float, float] | None:
+    """Return (remaining, limit) in USD for the key's own spending limit."""
+    status, body = _budget(client, url, key)
+    cap = _own_cap(body) if status == httpx.codes.OK else None
+    return None if cap is None else (float(cap["remaining_usd"]), float(cap["limit_usd"]))
+
+
 def _limit_line(client: httpx.Client, url: str, key: str) -> str | None:
-    found = _key_limit(client, url, key)
-    if found is None:
+    status, body = _budget(client, url, key)
+    if status != httpx.codes.OK:
         return None
-    remaining, limit = found
-    return f"{_usd(remaining)} of {_usd(limit)} left on this key"
+    cap = _own_cap(body)
+    if cap is None:
+        return NO_LIMIT_LINE
+    return f"{_usd(float(cap['remaining_usd']))} of {_usd(float(cap['limit_usd']))} left on this key"
+
+
+def _spent_usd(client: httpx.Client, url: str, key: str, budget: dict[str, Any]) -> float | None:
+    """Dollars this key has spent: its cap's use, else its last 30 days of requests."""
+    cap = _own_cap(budget)
+    if cap is not None and cap.get("used_usd") is not None:
+        return float(cap["used_usd"])
+    try:
+        response = client.get(f"{url}{API_ROOT}/key/usage/summary", headers=_auth(key))
+        if response.status_code == httpx.codes.OK:
+            return float(response.json()["totals"]["cost"])
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return None
+    return None
 
 
 def _asks_for_other_key(client: httpx.Client, url: str, key: str, limit: str, expiration_given: bool) -> str | None:
@@ -560,23 +629,84 @@ def _read_manifest() -> dict[str, Any]:
     return loaded if isinstance(loaded, dict) else {}
 
 
-def _write_manifest(url: str, configured: list[Configured], model: str | None) -> None:
+def _write_manifest(
+    url: str, configured: list[Configured], model: str | None, *, expires_at: str | None = None
+) -> None:
     files = sorted({str(path) for item in configured for path in item.files})
-    _write_private(_manifest_path(), json.dumps({"url": url, "model": model, "files": files}, indent=2) + "\n")
+    document = {"url": url, "model": model, "files": files, "expires_at": expires_at}
+    _write_private(_manifest_path(), json.dumps(document, indent=2) + "\n")
+
+
+def _expiry_for(expiration: str, issued: dict[str, Any]) -> str | None:
+    """When the key is expected to stop working: the gateway's word, else the lifetime asked for."""
+    if issued.get("expires_in"):
+        lifetime: timedelta | None = timedelta(seconds=int(issued["expires_in"]))
+    else:
+        lifetime = _LIFETIMES.get(expiration)
+    return None if lifetime is None else (datetime.now(UTC) + lifetime).isoformat(timespec="seconds")
+
+
+def _expiry_line(expires_at: str | None) -> str | None:
+    if not expires_at:
+        return None
+    try:
+        moment = datetime.fromisoformat(expires_at)
+    except ValueError:
+        return None
+    days = (moment - datetime.now(UTC)).days
+    when = moment.strftime("%Y-%m-%d")
+    return f"Expires {when}" + (f" (in {days} days)" if days > 0 else "")
+
+
+def _expired(expires_at: str | None) -> bool:
+    try:
+        return bool(expires_at) and datetime.fromisoformat(str(expires_at)) <= datetime.now(UTC)
+    except ValueError:
+        return False
+
+
+def _configured_tools() -> list[str]:
+    present = {
+        "Claude Code": _claude_settings(),
+        "Codex": _codex_profile(),
+        "OpenCode": _opencode_config(),
+    }
+    return [label for label, path in present.items() if path.exists()]
+
+
+def _written_files(store: KeyStore, configured: list[Configured]) -> list[Path]:
+    """Every file `otari setup` leaves on this machine, the key file only where there is no Keychain."""
+    paths = [path for item in configured for path in item.files]
+    if not store.uses_keychain:
+        paths.append(store._file)  # noqa: SLF001
+    paths.append(_manifest_path())
+    return paths
 
 
 # --------------------------------------------------------------------------- commands
 
 
 def _resolve_url(url: str | None) -> str:
-    resolved = url or os.environ.get("OTARI_URL") or _read_manifest().get("url")
-    if not resolved:
-        raise SetupError("Say which Otari to set up with --url, for example --url https://api.otari.ai.")
+    resolved = url or os.environ.get("OTARI_URL") or _read_manifest().get("url") or HOSTED_URL
     return str(resolved).rstrip("/")
 
 
+def _read_adopted_key() -> str:
+    """The key to adopt, from piped stdin or a hidden prompt; never from an argument, never echoed."""
+    if sys.stdin.isatty():
+        key = click.prompt("Otari API key (input hidden)", hide_input=True, default="", show_default=False)
+    else:
+        key = sys.stdin.read()
+    key = key.strip()
+    if not key:
+        raise SetupError("No key was given. Pipe it in, for example: pbpaste | otari setup --key")
+    return key
+
+
 @click.command("setup")
-@click.option("--url", help="The Otari API address. Also read from OTARI_URL.")
+@click.option(
+    "--url", help="The Otari API address. Also read from OTARI_URL. Default: the last one used, else otari.ai (US)."
+)
 @click.option(
     "--tool",
     "tools",
@@ -584,7 +714,7 @@ def _resolve_url(url: str | None) -> str:
     type=click.Choice([tool.id for tool in TOOLS]),
     help="Configure only this tool. Repeat for several. Default: every supported tool installed here.",
 )
-@click.option("--limit", default=DEFAULT_LIMIT, show_default=True, help="Spending limit in USD to suggest for the key.")
+@click.option("--limit", default=None, help="Spending limit in USD to suggest for the key. Default: no limit.")
 @click.option(
     "--expiration",
     default=DEFAULT_EXPIRATION,
@@ -594,6 +724,12 @@ def _resolve_url(url: str | None) -> str:
 )
 @click.option("--model", help="The model the tools start on. Default: the first coding model your workspace serves.")
 @click.option("--new-key", is_flag=True, help="Ask for a new key even if a working one is stored.")
+@click.option(
+    "--key",
+    "adopt",
+    is_flag=True,
+    help="Use a key you already have, read from stdin or a hidden prompt, instead of asking for a new one.",
+)
 @click.option("--no-browser", is_flag=True, help="Print the approval link without opening it.")
 @click.option("--no-test", is_flag=True, help="Skip the test request.")
 @click.option("--yes", is_flag=True, help="Accepted for scripts and agents. The command never asks a question.")
@@ -601,10 +737,11 @@ def _resolve_url(url: str | None) -> str:
 def setup(
     url: str | None,
     tools: tuple[str, ...],
-    limit: str,
+    limit: str | None,
     expiration: str,
     model: str | None,
     new_key: bool,
+    adopt: bool,
     no_browser: bool,
     no_test: bool,
     yes: bool,
@@ -612,11 +749,15 @@ def setup(
 ) -> None:
     """Connect this machine's coding tools to Otari with one browser approval.
 
-    Creates a key with a spending limit you approve, stores it in your Keychain,
-    writes a settings file for each coding tool found, and sends one test
-    request. Your existing settings for those tools are left as they are.
+    Creates a key (with the spending limit you approve, if any), stores it in
+    your Keychain, writes a settings file for each coding tool found, and sends
+    one test request. Your existing settings for those tools are left as they
+    are. Run again later and it says "Already connected" without a new key.
     """
     del yes
+    if adopt and new_key:
+        raise click.UsageError("--key and --new-key cannot be used together.")
+    adopted = _read_adopted_key() if adopt else None
     base = _resolve_url(url)
     store = KeyStore(base)
 
@@ -634,37 +775,69 @@ def setup(
 
         say("Otari setup")
         say()
-        stored = store.load()
-        working = stored is not None and _key_works(client, base, stored)
-        key = None if new_key else stored
-        reused = key is not None and working
-        replaced = working and new_key
-        if reused and key is not None:
-            source = click.get_current_context().get_parameter_source
-            unset = click.core.ParameterSource.DEFAULT
-            mismatch = _asks_for_other_key(
-                client,
-                base,
-                key,
-                limit if source("limit") is not unset else "",
-                source("expiration") is not unset,
-            )
-            if mismatch:
-                say(f"{mismatch}, so this asks for a new key.")
-                say("The stored key keeps working until you approve the new one.")
-                reused, replaced = False, True
+        previous = _read_manifest()
+        key: str | None
+        expires_at: str | None = None
         manage_url = ""
-        if reused:
-            say(f"Using the key already stored in {store.where}.")
-        else:
-            _require_cli_app(client, base)
-            key, _scopes, manage_url = _approve(
-                client, base, limit=limit, expiration=expiration, open_browser=not no_browser, say=say
-            )
+        reused = replaced = False
+        if adopted is not None:
+            status, _ = _budget(client, base, adopted)
+            if status != httpx.codes.OK:
+                raise SetupError(
+                    f"Otari at {base} did not accept that key (answered {status or 'nothing'}). Nothing was stored."
+                )
+            key = adopted
             store.save(key)
-            say(f"Approved. The key ending in {key[-4:]} is stored in {store.where}.")
-            if replaced:
-                say("  The key it replaced is still active. Revoke it in the dashboard if you no longer need it.")
+            say(f"The key ending in {key[-4:]} is stored in {store.where}.")
+        else:
+            stored = store.load()
+            working = stored is not None and _key_works(client, base, stored)
+            if stored is not None and not working:
+                if _expired(previous.get("expires_at")):
+                    say(f"The stored key expired on {str(previous['expires_at'])[:10]}, so this asks for a new one.")
+                else:
+                    say("Otari no longer accepts the stored key (revoked or expired), so this asks for a new one.")
+            key = None if new_key else stored
+            reused = key is not None and working
+            replaced = working and new_key
+            if reused and key is not None:
+                unset = click.core.ParameterSource.DEFAULT
+                mismatch = _asks_for_other_key(
+                    client,
+                    base,
+                    key,
+                    limit or "",
+                    click.get_current_context().get_parameter_source("expiration") is not unset,
+                )
+                if mismatch:
+                    say(f"{mismatch}, so this asks for a new key.")
+                    say("The stored key keeps working until you approve the new one.")
+                    reused, replaced = False, True
+            if reused:
+                expires_at = previous.get("expires_at")
+                say(f"Already connected to {base}.")
+                say(f"  Key stored in {store.where}.")
+                if (line := _expiry_line(expires_at)) is not None:
+                    say(f"  {line}")
+            else:
+                _require_cli_app(client, base)
+                issued: dict[str, Any] = {}
+                key, _scopes, manage_url = _approve(
+                    client,
+                    base,
+                    limit=limit,
+                    expiration=expiration,
+                    open_browser=not no_browser,
+                    say=say,
+                    issued=issued,
+                )
+                store.save(key)
+                expires_at = _expiry_for(expiration, issued)
+                say(f"Approved. The key ending in {key[-4:]} is stored in {store.where}.")
+                if (line := _expiry_line(expires_at)) is not None:
+                    say(f"  {line}")
+                if replaced:
+                    say("  The key it replaced is still active. Revoke it in the dashboard if you no longer need it.")
         assert key is not None  # noqa: S101
         limit_line = _limit_line(client, base, key)
         if limit_line:
@@ -694,7 +867,11 @@ def setup(
                 say("  Your own settings for these tools were not changed.")
                 if otari != "otari":
                     say("  To shorten those commands, install otari: uv tool install otari-agent")
-        _write_manifest(base, configured, offered[0] if offered else None)
+        _write_manifest(base, configured, offered[0] if offered else None, expires_at=expires_at)
+        written = _written_files(store, configured)
+        say("Files written")
+        for path in written:
+            say(f"  {path}")
         say()
 
         result: TestResult | None = None
@@ -703,14 +880,11 @@ def setup(
             result = _test_request(client, base, key, offered[0])
             if result.ok:
                 say(f'  It worked. The model replied: "{result.reply[:200]}"')
-                details = []
                 if result.cost_usd is not None:
-                    details.append(f"cost {_usd(result.cost_usd)}")
+                    say(f"  Cost {_usd(result.cost_usd)}")
                 after = _limit_line(client, base, key)
                 if after:
-                    details.append(after)
-                if details:
-                    say("  " + ", ".join(details))
+                    say(f"  {after}")
             else:
                 say(f"  The test request failed: {result.error}")
             say()
@@ -725,7 +899,10 @@ def setup(
                     "url": base,
                     "key_stored_in": store.where,
                     "key_reused": reused,
+                    "already_connected": reused,
                     "limit": limit_line,
+                    "expires_at": expires_at,
+                    "files_written": [str(path) for path in written],
                     "model": offered[0] if offered else None,
                     "configured": [
                         {
@@ -814,18 +991,113 @@ def logout(url: str | None) -> None:
     base = _resolve_url(url)
     store = KeyStore(base)
     key = store.load()
+    removed: list[Path] = []
     if key is not None:
         with contextlib.suppress(httpx.HTTPError), httpx.Client(timeout=30) as client:
             client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key})
+        if not store.uses_keychain and store._file.exists():  # noqa: SLF001
+            removed.append(store._file)  # noqa: SLF001
         store.forget()
         click.echo("The key is revoked and removed from this machine.")
-    for name in _read_manifest().get("files", []):
+        if store.uses_keychain:
+            click.echo(f"  Removed from {store.where}")
+    candidates = [Path(name) for name in _read_manifest().get("files", [])] + [_manifest_path()]
+    for path in candidates:
         with contextlib.suppress(FileNotFoundError):
-            Path(name).unlink()
-    with contextlib.suppress(FileNotFoundError):
-        _manifest_path().unlink()
+            path.unlink()
+            removed.append(path)
     for folder in (_state_dir() / "keys", _state_dir()):
         # Only when empty: anything else in there is not this command's to remove.
         with contextlib.suppress(OSError):
             folder.rmdir()
-    click.echo("Removed the settings files otari setup wrote.")
+    if removed:
+        click.echo("Files removed")
+        for path in removed:
+            click.echo(f"  {path}")
+    else:
+        click.echo("No files from otari setup were found.")
+
+
+@click.command("status")
+@click.option("--url", help="The Otari API address. Default: the one the last setup used.")
+@click.option("--json", "as_json", is_flag=True, help="Print one JSON object.")
+def status(url: str | None, as_json: bool) -> None:
+    """Show whether this machine is connected to Otari, and what the key can still spend.
+
+    Makes no paid request. Exits 0 when connected and 1 when no key is stored or
+    Otari rejects it.
+    """
+    manifest = _read_manifest()
+    base = url or os.environ.get("OTARI_URL") or manifest.get("url")
+    base = str(base).rstrip("/") if base else ""
+    store = KeyStore(base) if base else None
+    key = store.load() if store else None
+    report: dict[str, Any] = {
+        "connected": False,
+        "url": base or None,
+        "key_stored": key is not None,
+        "key_stored_in": store.where if store and key is not None else None,
+        "limit_usd": None,
+        "remaining_usd": None,
+        "spent_usd": None,
+        "expires_at": manifest.get("expires_at"),
+        "tools": _configured_tools(),
+        "problem": None,
+    }
+    lines: list[str] = []
+    if not base or key is None or store is None:
+        report["problem"] = "no_key"
+        lines.append(f"Not connected: no key is stored{f' for {base}' if base else ''}.")
+    else:
+        with httpx.Client(timeout=30, follow_redirects=False) as client:
+            code, budget = _budget(client, base, key)
+            if code == 0:
+                report["problem"] = "unreachable"
+                lines.append(f"Could not reach Otari at {base}.")
+            elif code in (httpx.codes.UNAUTHORIZED, httpx.codes.FORBIDDEN):
+                if _expired(report["expires_at"]):
+                    report["problem"] = "key_expired"
+                    lines.append(f"The stored key expired on {str(report['expires_at'])[:10]}.")
+                else:
+                    report["problem"] = "key_rejected"
+                    lines.append("Otari rejected the stored key (revoked or expired).")
+            elif code != httpx.codes.OK:
+                report["problem"] = "unexpected_answer"
+                lines.append(f"Otari answered {code} when asked about the key.")
+            else:
+                report["connected"] = True
+                cap = _own_cap(budget)
+                if cap is not None:
+                    report["limit_usd"] = float(cap["limit_usd"])
+                    report["remaining_usd"] = float(cap["remaining_usd"])
+                report["spent_usd"] = _spent_usd(client, base, key, budget)
+                if _expired(report["expires_at"]):
+                    # The server still accepts it: the approval page changed the lifetime.
+                    report["expires_at"] = None
+    if report["connected"]:
+        spent = report["spent_usd"]
+        if report["limit_usd"] is None:
+            limit = NO_LIMIT_LINE + (f" ({_usd(spent)} spent in the last 30 days)" if spent is not None else "")
+        else:
+            limit = f"{_usd(report['remaining_usd'])} of {_usd(report['limit_usd'])} left" + (
+                f" ({_usd(spent)} spent)" if spent is not None else ""
+            )
+        lines = [
+            "Connected",
+            f"  Address  {base}",
+            f"  Key      stored in {report['key_stored_in']}",
+            f"  Limit    {limit}",
+        ]
+        if (expiry := _expiry_line(report["expires_at"])) is not None:
+            lines.append(f"  {expiry.replace('Expires ', 'Expires  ', 1)}")
+        lines.append(f"  Tools    {', '.join(report['tools']) or 'none configured'}")
+    else:
+        lines.append("Run otari setup" + (f" --url {base}" if base and report["problem"] != "no_key" else "") + ".")
+        if base:
+            lines.insert(1, f"  Address  {base}")
+    if as_json:
+        click.echo(json.dumps(report))
+    else:
+        click.echo("\n".join(lines))
+    if not report["connected"]:
+        raise click.exceptions.Exit(1)
