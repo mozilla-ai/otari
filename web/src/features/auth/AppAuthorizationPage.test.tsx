@@ -111,6 +111,10 @@ it("shows the app, permission boundaries and the sole workspace before explicit 
   ).toBeVisible()
   expect(screen.getByText(/revoke access anytime/)).toBeVisible()
   expect(assign).not.toHaveBeenCalled()
+  // No suggested limit: the field starts empty ("No limit") and approval sets none.
+  const noLimit = screen.getByRole("textbox", { name: "Spending limit (USD)" })
+  expect(noLimit).toHaveValue("")
+  expect(noLimit).toHaveAttribute("placeholder", "No limit")
   await userEvent.click(screen.getByRole("button", { name: "Allow access" }))
   await waitFor(() =>
     expect(assign).toHaveBeenCalledWith(expect.stringContaining("?code=grant")),
@@ -124,6 +128,7 @@ it("shows the app, permission boundaries and the sole workspace before explicit 
     scopes: ["inference:run"],
     expiration: "never",
   })
+  expect(JSON.parse(String(call?.[1]?.body))).not.toHaveProperty("limit")
 })
 
 it("starts from the limit and expiry the app suggests and sends what the person approves", async () => {
