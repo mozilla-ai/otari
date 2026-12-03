@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -320,6 +321,11 @@ class FileService:
     async def read_bytes(self, staged: StagedFile) -> bytes:
         """The whole of a staged upload's bytes."""
         return await self._file_store.get(staged.storage_ref)
+
+    async def probe_staged_upload(self, staged: StagedFile) -> None:
+        """Check that the blob opens and its first chunk can be read."""
+        async with aclosing(self._file_store.get_stream(staged.storage_ref)) as chunks:
+            await anext(chunks, None)
 
     async def discard(self, file_id: str, scope: FileScope) -> None:
         """Stop serving the file and give its bytes back.

@@ -132,11 +132,12 @@ def test_unknown_upstream_id_never_reaches_inference(
     inference.assert_not_called()
 
 
-@pytest.mark.parametrize("reason", ["disabled", "pepper", "otari", "foreign"])
+@pytest.mark.parametrize("reason", ["disabled", "pepper", "otari", "foreign", "missing_blob"])
 def test_staging_refusals_do_not_upload_or_infer(
     client: TestClient,
     api_key_header: dict[str, str],
     tmp_file_store: None,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     reason: str,
 ) -> None:
@@ -150,11 +151,17 @@ def test_staging_refusals_do_not_upload_or_infer(
         from gateway.services.files import FileService
 
         monkeypatch.setattr(FileService, "staged_upload", AsyncMock(return_value=None))
+    elif reason == "missing_blob":
+        next(tmp_path.rglob(file_id)).unlink()
     else:
         monkeypatch.setattr(config, "sandbox_url", "http://sandbox.invalid")
     with (
         patch("gateway.api.routes.responses.aresponses") as inference,
         patch("gateway.services.files.FileService.provider_file_ids", new_callable=AsyncMock) as upload,
+        patch.object(LocalDirFileStore, "get", autospec=True, side_effect=LocalDirFileStore.get) as read,
+        patch.object(
+            LocalDirFileStore, "get_stream", autospec=True, side_effect=LocalDirFileStore.get_stream
+        ) as stream,
     ):
         result = client.post(
             f"{API_ROOT}/responses",
@@ -171,6 +178,12 @@ def test_staging_refusals_do_not_upload_or_infer(
     assert result.status_code == 400, result.text
     if reason == "otari":
         assert "remove container.file_ids" in result.text
+    elif reason == "missing_blob":
+        assert f"Attached file {file_id} does not exist" in result.text
+    elif reason in {"disabled", "pepper"}:
+        assert "This deployment does not upload attached files" in result.text
+        read.assert_not_called()
+        stream.assert_not_called()
     inference.assert_not_called()
     upload.assert_not_called()
 

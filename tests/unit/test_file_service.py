@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncGenerator, AsyncIterator, Collection
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -440,6 +440,28 @@ async def test_bytes_that_will_not_read_back_are_a_storage_failure(read_error: E
 
     with pytest.raises(FileStorageError):
         await _service(store, files).content("file-1", FileScope(user_id="u1", workspace_id=_WORKSPACE))
+
+
+@pytest.mark.asyncio
+async def test_staged_upload_probe_reads_one_chunk_and_closes(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _MemoryStore()
+    closed = False
+
+    async def get_stream(storage_ref: str) -> AsyncGenerator[bytes, None]:
+        nonlocal closed
+        assert storage_ref == "blob-1"
+        try:
+            yield b"first chunk"
+            pytest.fail("The probe read past the first chunk")
+        finally:
+            closed = True
+
+    monkeypatch.setattr(store, "get_stream", get_stream)
+    service = _service(store, _StubFiles(rows=[_row()]))
+    staged = await service.staged_upload("file-1", FileScope(user_id="u1", workspace_id=_WORKSPACE))
+    assert staged is not None
+    await service.probe_staged_upload(staged)
+    assert closed
 
 
 @pytest.mark.asyncio

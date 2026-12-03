@@ -345,6 +345,8 @@ async def resolve_interpreter_files(
         return []
     if not target.may_read_files:
         raise KeyScopeMissingError(KeyScope.FILES_READ, "attaching a stored file")
+    if not config.files_provider_upload_enabled or config.provider_account_pepper is None:
+        raise ProviderUploadDisabledError
     staged_files = []
     for file_id in dict.fromkeys(ids):
         staged = (
@@ -356,12 +358,10 @@ async def resolve_interpreter_files(
             raise AttachedFileUnavailableError(file_id)
         assert files is not None
         try:
-            await files.read_bytes(staged)
+            await files.probe_staged_upload(staged)
         except FILE_STORE_ERRORS as exc:
             raise AttachedFileUnavailableError(file_id) from exc
         staged_files.append(staged)
-    if not config.files_provider_upload_enabled or config.provider_account_pepper is None:
-        raise ProviderUploadDisabledError
     return staged_files
 
 
