@@ -5,7 +5,6 @@ import type {
   TraceSpan,
 } from "@/client"
 
-/** A session as the list gives it, which is also a session's summary plus its models. */
 export function traceSummary(
   overrides: Partial<TraceListItem> = {},
 ): TraceListItem {

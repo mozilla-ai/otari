@@ -75,9 +75,21 @@ def _catalog_maker(catalog_id: str) -> str | None:
 
 
 def _own_maker(model_id: str, key: str) -> str | None:
-    """The maker an id the catalog does not serve names, from its org segment or its family, else None."""
+    """The maker an id the catalog does not serve names, from its org segment or its family, else None.
+
+    An id that is its own group (:func:`_own_identity`) may be someone's own
+    model, so a lab's name inside it credits nobody.
+    """
+    if key.startswith("raw:"):
+        return None
     vendor = infer_vendor(_PUBLIC_PATH.sub("", model_id), key)
     return vendor_slug(vendor) if vendor else None
+
+
+def _named_by_org(model_id: str) -> bool:
+    """Whether an id's org segment names its maker, which outranks reading one off the model's family."""
+    org, slash, _ = _PUBLIC_PATH.sub("", model_id).rpartition("/")
+    return bool(slash) and org_vendor(org) is not None
 
 
 class ModelNames:
@@ -138,6 +150,7 @@ class ModelNames:
 
         names: dict[str, ModelName] = {}
         names_by_key: dict[str, list[str]] = {}
+        makers_by_key: dict[str, list[tuple[bool, str]]] = {}
         for model_id in ids:
             key, name = own[model_id]
             # Whether a key is one model's is the whole catalog's answer, not this read's.
@@ -147,11 +160,16 @@ class ModelNames:
                 names[model_id] = ModelName(group=model[0], name=model[1], maker=_catalog_maker(model[0]))
             else:
                 names_by_key.setdefault(key, []).append(name)
+                if (maker := _own_maker(model_id, key)) is not None:
+                    makers_by_key.setdefault(key, []).append((_named_by_org(model_id), maker))
         for model_id in ids:
             key = own[model_id][0]
             if model_id not in names:
+                # One maker per group, whatever order its spellings arrive in: an
+                # org segment's word over a family guess, then the least slug.
+                makers = sorted(makers_by_key.get(key, ()), key=lambda found: (not found[0], found[1]))
                 names[model_id] = ModelName(
-                    group=f"id:{key}", name=min(names_by_key[key]), maker=_own_maker(model_id, key)
+                    group=f"id:{key}", name=min(names_by_key[key]), maker=makers[0][1] if makers else None
                 )
         return names
 
