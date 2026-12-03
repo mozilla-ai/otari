@@ -306,7 +306,12 @@ parent's, which reads high for a subagent type that sets a model of its own.
 The harness that asks picks the candidates: Claude Code chooses among
 `agent_recommender_candidates`, its own `haiku`, `sonnet` and `opus` aliases by
 default, and pi, through [pi-otari](https://github.com/mozilla-ai/pi-otari),
-among the Otari model ids it sends with the request. Either way the
+among the models it sends with the request. It names each one as a request
+would: by its catalog ID (`moonshotai/kimi-k3`), which is what `GET /models`
+lists, or pinned to a provider (`deepinfra:moonshotai/Kimi-K3`). A bare name
+with no vendor is refused, so a model the catalog lists under one is not yet a
+candidate. An outcome on
+a catalog ID is priced at the offering a request by that ID tries first. Either way the
 recommendation is billed to the caller, and nothing else is dispatched: the
 harness runs the subagent with its own provider credentials.
 
