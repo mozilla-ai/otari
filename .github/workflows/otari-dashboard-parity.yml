@@ -43,10 +43,22 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Two jobs over a gateway each, run side by side: the docs flows take as long
+  # as every other flow together, and need only the seed, not the parity specs.
   e2e:
+    name: e2e (${{ matrix.suite }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: flows
+            browsers: chromium webkit
+          - suite: docs
+            browsers: chromium
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,19 +91,26 @@ jobs:
       working-directory: web
       run: pnpm install --frozen-lockfile
 
-    # Two engines: the models spec runs in WebKit as well, because whether focus
-    # scrolls a clipped ancestor is engine behavior (see the `parity-webkit`
-    # project in web/playwright.config.ts).
+    # The flows need WebKit as well, because whether focus scrolls a clipped
+    # ancestor is engine behavior (see the `parity-webkit` project in
+    # web/playwright.config.ts). The limit is for a stalled apt mirror, which
+    # otherwise holds the job until GitHub's six-hour default.
     - name: Install Playwright browsers
       working-directory: web
-      run: pnpm exec playwright install --with-deps chromium webkit
+      timeout-minutes: 5
+      run: pnpm exec playwright install --with-deps ${{ matrix.browsers }}
 
-    # `pnpm run e2e` builds the bundle first (see web/package.json), so a local run
-    # and CI serve the same freshly built dashboard. It names every project it
-    # runs: a project left out of that list is silently dropped from the run.
+    # `vite build` without `pnpm run build`'s `tsc -b`, which only type-checks
+    # and is otari-dashboard.yml's job.
+    - name: Build the dashboard
+      working-directory: web
+      run: pnpm exec vite build
+
+    # `pnpm run e2e` runs both suites in turn; web/src/e2eProjects.test.ts
+    # checks that between them they name every project.
     - name: Run end-to-end tests
       working-directory: web
-      run: pnpm run e2e
+      run: pnpm run e2e:${{ matrix.suite }}
 
     # The suite writes a Playwright trace for any test that fails
     # (`trace: "retain-on-failure"`), which is the only way to see what the browser
@@ -102,7 +121,7 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: playwright-traces
+        name: playwright-traces-${{ matrix.suite }}
         path: web/test-results/
         retention-days: 7
         if-no-files-found: ignore
