@@ -14,6 +14,7 @@ import {
 } from "@/design-system/data/TablePagination"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
+import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { DismissChip } from "@/design-system/indicators/DismissChip"
 import { PageIntro } from "@/design-system/layout/PageIntro"
@@ -22,6 +23,7 @@ import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { limitLabel } from "@/features/budgets/organizationBudget"
 import { EditKeyForm } from "@/features/keys/EditKeyForm"
 import { EndUsersDialog } from "@/features/keys/EndUsersDialog"
+import { EXPIRY_CAPPED_NOTE } from "@/features/keys/expiryCap"
 import { FederationRulesDialog } from "@/features/keys/FederationRulesDialog"
 import {
   ceilingLabel,
@@ -75,6 +77,7 @@ import { useUsageSummary } from "@/shared/api/usage"
 import { useWorkspaces } from "@/shared/api/workspaces"
 import {
   formatDate,
+  formatDateTimeMinutes,
   formatRelative,
   formatTokens,
   formatUsd,
@@ -339,6 +342,12 @@ export function KeysPage() {
   const deleteKey = useDeleteKey()
 
   const [editing, setEditing] = useState<ApiKey>()
+  // The last key whose edit the deployment's key lifetime cap moved earlier, as the
+  // save returned it. The note shows while the list still holds the key.
+  const [cappedSave, setCappedSave] = useState<ApiKey>()
+  const capped = keys.data?.some((key) => key.id === cappedSave?.id)
+    ? cappedSave
+    : undefined
   const [pendingRegenerate, setPendingRegenerate] = useState<ApiKey>()
   const [regenerated, setRegenerated] = useState<{
     title: string
@@ -422,7 +431,10 @@ export function KeysPage() {
   )
 
   const run = (key: ApiKey, id: KeyMenuId) => {
-    if (id === "edit") setEditing(key)
+    if (id === "edit") {
+      setCappedSave(undefined)
+      setEditing(key)
+    }
     if (id === "disable" || id === "enable") {
       updateKey.mutate(
         { id: key.id, body: { is_active: id === "enable" } },
@@ -624,6 +636,12 @@ export function KeysPage() {
           }
         />
         <ErrorBanner error={updateKey.error} />
+        {capped ? (
+          <InfoBanner>
+            {EXPIRY_CAPPED_NOTE}, so <code>{capped.key_name ?? capped.id}</code>{" "}
+            expires {formatDateTimeMinutes(capped.expires_at)}.
+          </InfoBanner>
+        ) : null}
 
         <TableScrollFrame className="otari-keys-table">
           {/* Which lanes there are (Owner, Budget) is the caller's answer, so the
@@ -670,6 +688,7 @@ export function KeysPage() {
           isDeploymentWide={isOperator}
           apiKey={editing}
           onClose={() => setEditing(undefined)}
+          onExpiryCapped={setCappedSave}
         />
       ) : null}
 

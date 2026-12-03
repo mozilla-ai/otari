@@ -9,7 +9,12 @@ import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { Field } from "@/design-system/forms/Field"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import { BudgetExemptToggle } from "@/features/keys/BudgetExemptToggle"
-import { ExpiryFields, toDatetimeLocal } from "@/features/keys/ExpiryFields"
+import {
+  ExpiryFields,
+  expiryToSend,
+  toDatetimeLocal,
+} from "@/features/keys/ExpiryFields"
+import { expiryWasCapped } from "@/features/keys/expiryCap"
 import {
   ceilingLabel,
   draftFor,
@@ -48,17 +53,23 @@ import { useUsers } from "@/shared/api/users"
  * `isDeploymentWide` is the operator's surface, which names any key's owner
  * and may exempt a key from budget; a member's body is the member surface's
  * narrower shape.
+ *
+ * `onExpiryCapped` hears of a save whose expiry the deployment's key lifetime
+ * cap moved earlier, with the key as saved, so the page can say so once the
+ * form has closed.
  */
 export function EditKeyForm({
   isOpen,
   isDeploymentWide,
   apiKey,
   onClose,
+  onExpiryCapped,
 }: {
   isOpen: boolean
   isDeploymentWide: boolean
   apiKey: ApiKey
   onClose: () => void
+  onExpiryCapped?: (saved: ApiKey) => void
 }) {
   const update = useUpdateKey()
   const keyBudgets = useKeyBudgets(isDeploymentWide)
@@ -166,7 +177,7 @@ export function EditKeyForm({
     if (isSaving || isBlocked) return
     const shared = {
       key_name: keyName.trim() || null,
-      expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
+      expires_at: expiryToSend(expiresAt, apiKey.expires_at),
       allowed_models: allowedModels ?? null,
       allowed_tools: allowedTools ?? null,
       scopes,
@@ -185,7 +196,10 @@ export function EditKeyForm({
     update.mutate(
       { id: apiKey.id, body },
       {
-        onSuccess: () => {
+        onSuccess: (saved) => {
+          if (expiryWasCapped(shared.expires_at, saved.expires_at)) {
+            onExpiryCapped?.(saved)
+          }
           if (!budgetChanged) return onClose()
           // A refusal stays on the form, reported through `applyError`.
           keyBudgets
@@ -229,7 +243,7 @@ export function EditKeyForm({
         label="Expires"
         value={expiresAt}
         onChange={setExpiresAt}
-        description="Blank clears the expiry."
+        description="Blank clears the expiry, unless the deployment limits how long a key may live."
       />
       {showBudget ? (
         <KeyBudgetField

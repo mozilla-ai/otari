@@ -77,7 +77,7 @@ from gateway.repositories.users_repository import (
     lock_live_users,
     provision_attribution_users,
 )
-from gateway.services.api_keys import key_refusal
+from gateway.services.api_keys import ApiKeyService, key_refusal
 from gateway.services.tenancy import authorization
 from gateway.services.tenancy.organization_service import OrganizationService
 from gateway.types.key_scope import DEFAULT_KEY_SCOPES, KeyScopeSet
@@ -720,6 +720,9 @@ class WorkspaceActivationService:
         operator or a revocation; a service key is the organization's. Each is left
         as it stands, except that one an earlier guide switched back on despite its
         ``disabled_reason`` is switched off again.
+
+        A new key expires at the deployment's ``max_api_key_lifetime_days`` cap. A
+        rotation changes only the secret, so the key keeps its creation and expiry.
         """
         # Null after someone deleted it from the Keys page, which is a legitimate thing to do:
         # ``api_key_id`` is ``SET NULL``, so the next press mints a fresh row.
@@ -741,6 +744,8 @@ class WorkspaceActivationService:
             # Issued before the guide recorded it, or not: the caller made it.
             record.self_service = True
             return record, False
+        now = datetime.now(UTC)
+        expires_at, _ceiling = ApiKeyService.cap_key_expiry(self.config, None, created_at=now, now=now)
         record = APIKey(
             id=str(uuid.uuid4()),
             workspace_id=workspace_id,
@@ -755,6 +760,8 @@ class WorkspaceActivationService:
             # Made by the caller for themselves, which is what a demotion to viewer and a
             # deactivation switch off.
             self_service=True,
+            created_at=now,
+            expires_at=expires_at,
         )
         self.db.add(record)
         # Written before the state row names it: nothing tells the flush that
