@@ -140,7 +140,6 @@ REQUEST_USAGE_HEADER = "X-Tinfoil-Request-Usage-Metrics"
 # An EHBP request's encapsulated key: an X25519 public key, 32 bytes as lowercase hex.
 _ENCAPSULATED_KEY = re.compile(r"[0-9a-f]{64}")
 ENCAPSULATED_KEY_HEADER = "Ehbp-Encapsulated-Key"
-RESPONSE_NONCE_HEADER = "Ehbp-Response-Nonce"
 # EHBP's own unsealed answer when the client encrypted to a key the enclave no longer holds.
 _KEY_CONFIG_PROBLEM_TYPE = "urn:ietf:params:ehbp:error:key-config"
 _MAX_PROBLEM_BYTES = 16 * 1024
