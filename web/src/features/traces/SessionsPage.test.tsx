@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ScopedBudget } from "@/client"
 import { SessionsPage } from "@/features/traces/SessionsPage"
 import { jsonResponse, mockApi, renderPage } from "@/tests/activity"
-import { scopedBudget } from "@/tests/fixtures"
+import { organizationMember, scopedBudget } from "@/tests/fixtures"
 import {
   gateSummary,
   traceDetail,
@@ -300,6 +300,50 @@ describe("SessionsPage", () => {
         name: "Kimi K2.6, and 1 other model: DeepSeek V4.1 Flash",
       }),
     ).toBeInTheDocument()
+  })
+
+  it("names who ran a session on hover in the table, and beside the avatar on a phone", async () => {
+    const theo = organizationMember({
+      user_id: "theo",
+      attribution_user_id: "theo",
+      email: "theo.okafor@example.com",
+      full_name: "Theo Okafor",
+    })
+    mockApi({
+      members: [theo],
+      traces: [
+        traceSummary({ trace_id: "t-theo", user_id: "theo" }),
+        traceSummary({ trace_id: "t-svc", user_id: "svc-nightly-export" }),
+      ],
+    })
+
+    const { unmount } = renderPage(<SessionsPage />, "/traces")
+    const sessions = await screen.findByRole("grid", { name: "Sessions" })
+    await within(sessions).findByText("Theo Okafor")
+    // The table shows the avatar alone; the name is read out, not drawn.
+    expect(within(sessions).getByText("Theo Okafor")).toHaveClass("sr-only")
+    expect(screen.queryByText("theo.okafor@example.com")).toBeNull()
+    unmount()
+
+    const realMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: true,
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia
+    try {
+      renderPage(<SessionsPage />, "/traces")
+      const name = await screen.findByText("Theo Okafor")
+      expect(name).not.toHaveClass("sr-only")
+      expect(screen.getByText("svc-nightly-export")).not.toHaveClass("truncate")
+    } finally {
+      window.matchMedia = realMatchMedia
+    }
   })
 
   it("says why a span has no input, and links how to keep it where it could be kept", async () => {
