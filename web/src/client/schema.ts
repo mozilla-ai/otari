@@ -3354,6 +3354,12 @@ export interface paths {
          *     Aliases and routing policies are listed beside the models. An
          *     `instance:model` selector still pins a request to one provider, and
          *     GET /api/v1/catalog/models/{model_id} lists the offerings of a model.
+         *
+         *     A model a provider serves inside attested enclaves lists those offerings in
+         *     `private_inference`: a client calls one through its `relay`, with the request
+         *     encrypted for the enclave, and a plain request never reaches it. A model only
+         *     such offerings serve is marked `private_only`. They are listed where the
+         *     caller's organization allows private inference.
          */
         get: operations["models-list_models"];
         put?: never;
@@ -12352,6 +12358,8 @@ export interface components {
              */
             price_source?: ("organization" | "deployment" | "defaults") | null;
             pricing?: components["schemas"]["ModelPricingInfo"] | null;
+            /** @description Set where the provider serves the model inside attested enclaves: the client calls the `relay` with the request encrypted for the enclave, Otari cannot read it, and a plain request never reaches it. Whether a workspace may use it is its organization's private inference setting. */
+            private_inference?: components["schemas"]["PrivateInference"] | null;
             /**
              * Provider
              * @description The provider instance the selector names.
@@ -16027,6 +16035,9 @@ export interface components {
          *     nobody declared it. ``regions`` lists the regions it serves from, in the
          *     order they are tried, and is empty for a provider that serves from its own
          *     connection alone. ``models`` counts its offered models, on the list only.
+         *     ``private_inference`` is true for a provider Otari serves only through its
+         *     relay, to a client that encrypts for an attested enclave; it follows from the
+         *     implementation and the name the relay serves, and nothing sets it.
          */
         HostedProviderPublic: {
             /** Api Base */
@@ -16060,6 +16071,8 @@ export interface components {
             name: string;
             /** Privacy Url */
             privacy_url?: string | null;
+            /** Private Inference */
+            readonly private_inference: boolean;
             /** Provider */
             provider: string;
             /** Regions */
@@ -18425,6 +18438,10 @@ export interface components {
              * @default none
              */
             pricing_source: string;
+            /** Private Inference */
+            private_inference?: components["schemas"]["PrivateOffering"][] | null;
+            /** Private Only */
+            private_only?: boolean | null;
             reasoning?: components["schemas"]["ModelReasoning"] | null;
             /** Release Date */
             release_date?: string | null;
@@ -21356,6 +21373,32 @@ export interface components {
             output_price_per_million?: number | null;
         };
         /**
+         * PrivateInference
+         * @description How a client uses this offering privately: it encrypts for the enclave, and Otari cannot read it.
+         */
+        PrivateInference: {
+            /**
+             * Model
+             * @description The model as the provider names it, which the relay request carries.
+             */
+            model: string;
+            /**
+             * Protocol
+             * @description How the client verifies the enclave and encrypts each request: `ehbp` for Tinfoil.
+             */
+            protocol: string;
+            /**
+             * Provider
+             * @description The private provider, such as `tinfoil`.
+             */
+            provider: string;
+            /**
+             * Relay
+             * @description Where the client sends the encrypted request, such as `/api/v1/tinfoil/`.
+             */
+            relay: string;
+        };
+        /**
          * PrivateInferenceUpdateRequest
          * @description Whether the organization's members may use private inference.
          *
@@ -21365,6 +21408,38 @@ export interface components {
         PrivateInferenceUpdateRequest: {
             /** Enabled */
             enabled: boolean | null;
+        };
+        /**
+         * PrivateOffering
+         * @description One private offering of a listed model.
+         */
+        PrivateOffering: {
+            /**
+             * Model
+             * @description The model as the provider names it, which the relay request carries.
+             */
+            model: string;
+            pricing?: components["schemas"]["ModelPricingInfo"] | null;
+            /**
+             * Protocol
+             * @description How the client verifies the enclave and encrypts each request: `ehbp` for Tinfoil.
+             */
+            protocol: string;
+            /**
+             * Provider
+             * @description The private provider, such as `tinfoil`.
+             */
+            provider: string;
+            /**
+             * Relay
+             * @description Where the client sends the encrypted request, such as `/api/v1/tinfoil/`.
+             */
+            relay: string;
+            /**
+             * Selector
+             * @description The offering's `instance:model` selector.
+             */
+            selector: string;
         };
         /**
          * ProviderCapabilitiesSchema

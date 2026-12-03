@@ -44,8 +44,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from any_llm import LLMProvider
-
+from gateway.core.private_inference import is_private_provider
 from gateway.services.catalog._dated import undated_spellings
 from gateway.services.model_identity import own_providers_for_vendor_slug
 
@@ -60,6 +59,8 @@ class OfferingRow:
     provider_type: str
     """The any-llm provider the instance dispatches to."""
     input_rate: float | None
+    private: bool = False
+    """Whether it is served only through a private provider's relay, as the listing decides it."""
 
 
 Identities = Mapping[str, tuple[str, tuple[str, ...]]]
@@ -380,8 +381,8 @@ def _ranked(
 def _build_maps(
     offerings: Sequence[OfferingRow], identities: Identities, *, own: frozenset[str] = frozenset()
 ) -> _Maps:
-    # Tinfoil is served only through its relay, to a client that encrypts, so no catalog ID reaches it.
-    offerings = [row for row in offerings if row.provider_type.lower() != LLMProvider.TINFOIL.value]
+    # A private provider serves only through its relay, to a client that encrypts, so no catalog ID reaches it.
+    offerings = [row for row in offerings if not row.private and not is_private_provider(row.provider_type)]
     full = frozenset(row.selector for row in offerings)
     rates = {row.selector: row.input_rate for row in offerings}
     serves = {row.selector: {row.instance.lower(), row.provider_type.lower()} for row in offerings}
