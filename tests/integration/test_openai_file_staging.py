@@ -10,8 +10,9 @@ from fastapi.testclient import TestClient
 from openai.types.responses import Response
 
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
-from gateway.core.config import API_ROOT
+from gateway.core.config import API_KEY_HEADER, API_ROOT
 
+from .conftest import ALL_KEY_SCOPES
 from .test_provider_file_upload import _upload_file
 
 
@@ -132,7 +133,44 @@ def test_unknown_upstream_id_never_reaches_inference(
     inference.assert_not_called()
 
 
-@pytest.mark.parametrize("reason", ["disabled", "pepper", "otari", "foreign", "missing_blob"])
+def test_another_users_attachment_is_refused_before_upload_or_inference(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    tmp_file_store: None,
+) -> None:
+    file_id = _upload_file(client, api_key_header)
+    other = client.post(
+        f"{API_ROOT}/keys",
+        headers=master_key_header,
+        json={"key_name": "other", "user_id": "other-user", "scopes": ALL_KEY_SCOPES},
+    )
+    assert other.status_code == 200, other.text
+    other_key = other.json()
+    assert other_key["user_id"] != api_key_obj["user_id"]
+
+    with (
+        patch("gateway.api.routes.responses.aresponses") as inference,
+        patch("gateway.services.files.FileService.provider_file_ids", new_callable=AsyncMock) as upload,
+    ):
+        result = client.post(
+            f"{API_ROOT}/responses",
+            headers={API_KEY_HEADER: f"Bearer {other_key['key']}", "Otari-Code-Execution": "provider"},
+            json={
+                "model": "openai:gpt-4o",
+                "input": "Read it",
+                "tools": [{"type": "code_interpreter", "container": {"type": "auto", "file_ids": [file_id]}}],
+            },
+        )
+
+    assert result.status_code == 400, result.text
+    assert result.json()["detail"] == f"Attached file {file_id} does not exist, or holds no bytes here"
+    upload.assert_not_called()
+    inference.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["disabled", "pepper", "otari", "missing_blob"])
 def test_staging_refusals_do_not_upload_or_infer(
     client: TestClient,
     api_key_header: dict[str, str],
@@ -147,10 +185,6 @@ def test_staging_refusals_do_not_upload_or_infer(
         monkeypatch.setattr(config, "files_provider_upload_enabled", False)
     elif reason == "pepper":
         monkeypatch.setattr(config, "provider_account_pepper", None)
-    elif reason == "foreign":
-        from gateway.services.files import FileService
-
-        monkeypatch.setattr(FileService, "staged_upload", AsyncMock(return_value=None))
     elif reason == "missing_blob":
         next(tmp_path.rglob(file_id)).unlink()
     else:
