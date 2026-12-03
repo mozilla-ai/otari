@@ -7,10 +7,12 @@ from datetime import UTC, datetime
 from gateway.core.address_proof import record_address
 from gateway.exceptions.identity_exceptions import (
     InvalidEmailError,
+    OAuthAccountSignsInAnotherWayError,
     OAuthEmailMissingError,
     OAuthEmailNotVerifiedError,
     OAuthIdentityUnknownError,
 )
+from gateway.log_config import logger
 from gateway.models.identity import AddressAuthority, EmailAssertion, ProviderIdentity
 from gateway.models.tenancy import SignInMeans
 from gateway.ports.identity_provider_port import IdentityProviderPort, IdentityResolution
@@ -51,15 +53,22 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
         The new account has its own organization and workspace.
         No verification email is sent, because the provider has already verified the address.
 
+        An account that already exists is reached only where this provider is how it signs in. That is an
+        account nobody had claimed, or one that names this provider and holds no password, which is an account
+        from before the provider's own id for the person was stored. Any other account is refused: holding a
+        password, naming another provider or naming none are each a way in this sign-in has not proved, and the
+        address is not one. Refusing an account that holds a password is what keeps a second method from
+        becoming a second credential on one account.
+
         A successful call then stages these changes on the account:
 
         - It records ``provider`` if the account names none.
           An account that already names a provider keeps it.
         - It marks an unverified address verified, which lets a deployment with no mail admit a member.
-          Verifying the address also removes its password, its pending email verification and reset tokens,
-          its sessions and its passkeys, and ``password_removed`` says whether there was a password.
+          A proof arriving on an address nobody had proved retires what was set before it: any password,
+          the pending email verification and reset tokens, the sessions and the passkeys, and
+          ``password_removed`` says whether there was a password.
           The provider confirms who owns the address, not who set a password on it while it was unverified.
-          A password on an address that is already verified is kept.
         - It sets ``full_name`` if the account has none, and on an unverified address replaces it,
           since whoever signed up chose that name rather than the provider's verified owner.
 
@@ -76,6 +85,7 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
         organization added and nobody had claimed.
 
         Raises:
+            OAuthAccountSignsInAnotherWayError: If the account holding the address signs in some other way.
             OAuthEmailMissingError: If the provider returned no address.
             OAuthEmailNotVerifiedError: If the provider did not verify the address.
             OAuthIdentityUnknownError: If a tenant can set the provider's email claim,
@@ -119,6 +129,16 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
             raise OAuthIdentityUnknownError(label)
 
         first_claim = identity.sign_in_means is SignInMeans.NONE
+        # Read under the lock taken above and before the stamp below, so a credential the account
+        # gained since the first read decides this rather than being overwritten. Refused ahead of
+        # the provisioning below, which commits, so a refused sign-in founds no organization.
+        signs_in_with_this_provider = identity.oauth_provider == external.provider and identity.hashed_password is None
+        if not (created or first_claim or signs_in_with_this_provider):
+            # Named for the deployment operator, who is the one who can restore a way in.
+            logger.warning(
+                "Refused a %s sign-in to account %s, which signs in another way", external.provider, identity.id
+            )
+            raise OAuthAccountSignsInAnotherWayError(label)
         if not created and await self._organizations.provision_tenancy_for_claim(
             identity,
             open_signup=self._open_signup,

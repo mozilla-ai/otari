@@ -393,6 +393,28 @@ class OAuthIdentityUnknownError(TenancyError):
         )
 
 
+class OAuthAccountSignsInAnotherWayError(TenancyError):
+    """The account holding the address does not sign in through the provider presenting it.
+
+    401, and named, for the reason ``OAuthEmailNotVerifiedError`` gives: the provider has confirmed
+    that the person at the browser holds the address, so the reason tells them about their own
+    account and nobody else's.
+
+    ``OAuthIdentityUnknownError`` cannot stand in for it. That message says the address is not
+    registered and asks an administrator to add it, and neither half is true here: the account
+    exists, and adding the address restores nothing. A deployment operator restores the sign-in,
+    which is why this names them rather than an organization's administrator.
+    """
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+
+    def __init__(self, provider: str) -> None:
+        super().__init__(
+            f"The account for that address does not sign in with {provider}. "
+            "Sign in the way it already does, or ask whoever administers this deployment to restore it."
+        )
+
+
 class SsoIdentityNotAdmittedError(TenancyError):
     """No organization both proves the address's email domain and holds a connection to its issuer.
 
