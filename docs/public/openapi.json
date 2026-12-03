@@ -45478,6 +45478,9 @@
               }
             }
           },
+          "409": {
+            "description": "The change would let a key older than max_api_key_lifetime_days live longer."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -49918,6 +49921,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The change would let a key older than max_api_key_lifetime_days live longer."
           },
           "422": {
             "content": {
