@@ -101,7 +101,8 @@ Embeddings and the Responses API travel the same way, on
 `POST /api/v1/tinfoil/embeddings` and `POST /api/v1/tinfoil/responses`.
 any-llm reaches both. Tinfoil's Python SDK reaches embeddings as
 `client.embeddings` and the Responses API through its OpenAI client, as
-`client.client.responses`, with the same `extra_headers`.
+`client.client.responses`. Each takes the same headers, with `X-Tinfoil-Model`
+set to that request's own model.
 
 ## 4. Keep a record of the enclave
 
