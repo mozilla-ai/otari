@@ -19,6 +19,7 @@ from gateway.api.deps import (
     verify_catalog_reader,
 )
 from gateway.api.key_scopes import key_scope
+from gateway.api.routes._helpers import private_inference_allowed
 from gateway.core.config import GatewayConfig
 from gateway.core.surface import Surface
 from gateway.models.api_keys import APIKey
@@ -61,7 +62,6 @@ from gateway.services.pricing_service import latest_price_version
 from gateway.services.provider_kwargs import normalize_pricing_key
 from gateway.services.selector_index_service import answered_by_listing, models_by_identity
 from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
-from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
 
 if TYPE_CHECKING:
     pass
@@ -284,38 +284,9 @@ async def _listing(
         organization_id=organization_id,
         alias_targets=catalog.alias_targets,
         slug_providers=slug_providers,
-        private_inference_allowed=await _private_inference_allowed(
+        private_inference_allowed=await private_inference_allowed(
             db, organizations, auth, session_identity, workspace_id
         ),
-    )
-
-
-async def _private_inference_allowed(
-    db: AsyncSession,
-    organizations: OrganizationService,
-    auth: tuple[APIKey | None, bool],
-    session_identity: TenancyUser | None,
-    workspace_id: uuid.UUID | None,
-) -> bool:
-    """Whether the caller's workspace may use private inference, as the relay decides it; false where unknown.
-
-    The workspace is the one the listing was scoped to: the key's own, whatever the query names, the default one
-    for the master key, or the one a session narrowed the listing to, which the scope has already checked it may
-    see. Its organization is the one the relay asks.
-    """
-    api_key = auth[0] if auth else None
-    if api_key is not None:
-        workspace_id = api_key.workspace_id
-    elif session_identity is None:
-        workspace_id = await resolve_workspace_id(db, None)
-    if workspace_id is None:
-        return False
-    organization_id = await organization_for_workspace_id(db, workspace_id)
-    if organization_id is None:
-        return False
-    return (
-        await organizations.private_inference_refusal(organization_id=organization_id, workspace_id=workspace_id)
-        is None
     )
 
 

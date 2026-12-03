@@ -49,6 +49,7 @@ from gateway.api.deps import (
     verify_catalog_reader_or_public,
 )
 from gateway.api.key_scopes import key_scope
+from gateway.api.routes._helpers import private_inference_allowed
 from gateway.core.config import HOSTED_OFFERING_INSTANCE, GatewayConfig
 from gateway.core.metered_pricing import effective_rates
 from gateway.core.private_inference import PrivateInference, is_private_provider, private_route
@@ -470,6 +471,7 @@ async def _group(
     session_identity: TenancyUser | None,
     hosted_providers: HostedProviderService,
     org_provider_keys: OrgProviderKeyService,
+    organizations: OrganizationService,
     workspace_id: uuid.UUID | None = None,
 ) -> _Grouped:
     """The merged catalog's offerings grouped into models, each priced at the viewer's rate.
@@ -497,14 +499,16 @@ async def _group(
     )
     hosted_locations = await viewer_data_locations(hosted_providers, organization_id, narrowing_workspace)
     slug_providers = await org_provider_keys.slug_providers(organization_id) if organization_id is not None else {}
+    private_allowed = await private_inference_allowed(db, organizations, caller, session_identity, workspace_id)
     seeds: list[OfferingSeed] = []
     offerings: dict[str, _Offering] = {}
     for obj in real:
         seed, metadata, instance, model_id, provider_type = offering_seed(config, catalog, obj, slug_providers)
         implementation = offering_implementation(instance, provider_type)
         route = private_route(implementation, instance)
-        if route is None and is_private_provider(implementation):
-            # Its relay serves another instance, so neither a plain nor a private request reaches it.
+        if is_private_provider(implementation) and (route is None or not private_allowed):
+            # Its relay serves another instance, or the caller's workspace may not use private inference:
+            # no request of theirs reaches it.
             continue
         credential = _get_credential(
             config,
@@ -741,6 +745,7 @@ async def list_catalog(
     model_provider: RequestSessionModelProviderPortDep,
     hosted_providers: HostedProviderServiceDep,
     org_provider_keys: OrgProviderKeyServiceDep,
+    organizations: OrganizationServiceDep,
     query: Annotated[CatalogQuery, Query()],
 ) -> CatalogResponse:
     """The models this caller may use, one entry each however many providers serve it.
@@ -761,6 +766,7 @@ async def list_catalog(
         session_identity=session_identity,
         hosted_providers=hosted_providers,
         org_provider_keys=org_provider_keys,
+        organizations=organizations,
         workspace_id=query.workspace_id,
     )
     models = [
@@ -823,6 +829,7 @@ async def get_catalog_model(
         session_identity=session_identity,
         hosted_providers=hosted_providers,
         org_provider_keys=org_provider_keys,
+        organizations=organizations,
         workspace_id=workspace_id,
     )
     identity = next((identity for identity in grouped.identities.values() if identity.id == model_id), None)
@@ -907,6 +914,7 @@ async def list_catalog_providers(
     model_provider: RequestSessionModelProviderPortDep,
     hosted_providers: HostedProviderServiceDep,
     org_provider_keys: OrgProviderKeyServiceDep,
+    organizations: OrganizationServiceDep,
     workspace_id: Annotated[
         uuid.UUID | None,
         Query(description="For a signed-in caller, only the providers a request billed to this workspace may call."),
@@ -928,6 +936,7 @@ async def list_catalog_providers(
         session_identity=session_identity,
         hosted_providers=hosted_providers,
         org_provider_keys=org_provider_keys,
+        organizations=organizations,
         workspace_id=workspace_id,
     )
     summaries = sorted(
@@ -947,6 +956,7 @@ async def get_catalog_provider(
     model_provider: RequestSessionModelProviderPortDep,
     hosted_providers: HostedProviderServiceDep,
     org_provider_keys: OrgProviderKeyServiceDep,
+    organizations: OrganizationServiceDep,
     workspace_id: Annotated[
         uuid.UUID | None,
         Query(description="For a signed-in caller, only the models a request billed to this workspace may call."),
@@ -968,6 +978,7 @@ async def get_catalog_provider(
         session_identity=session_identity,
         hosted_providers=hosted_providers,
         org_provider_keys=org_provider_keys,
+        organizations=organizations,
         workspace_id=workspace_id,
     )
     found = (await _provider_summaries(grouped, hosted_providers)).get(name)
