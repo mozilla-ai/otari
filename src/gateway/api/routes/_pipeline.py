@@ -231,9 +231,11 @@ from gateway.schemas.inference import SettledCost
 from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE, DroppedCandidateRecord, RoutingPlanRecord
 from gateway.services.api_keys import names_end_user, resolve_user_id
 from gateway.services.budgets import (
+    CLI_CLIENT_ID,
     ZERO,
     BudgetScopeRequest,
     EstimateInputs,
+    KeyRefusalHint,
     PricingLookup,
     ReservationHandle,
     end_user_fields,
@@ -2015,6 +2017,14 @@ async def move_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) ->
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=BUDGETS_UNAVAILABLE_DETAIL) from exc
 
 
+def _key_refusal_hint(api_key: APIKey | None, config: GatewayConfig) -> KeyRefusalHint:
+    """How a refusal on this key's own spending limit tells its holder to raise it."""
+    return KeyRefusalHint(
+        cli_key=api_key is not None and (api_key.metadata_ or {}).get("oauth_client_id") == CLI_CLIENT_ID,
+        dashboard_url=config.ui_link("/keys") if config.effective_ui_base_url else None,
+    )
+
+
 def spend_ceiling_refusal(exc: SpendCeilingExceededError) -> HTTPException:
     """Render a spend ceiling's refusal as the 403 a reservation it refuses answers with."""
     return HTTPException(
@@ -2979,6 +2989,7 @@ async def resolve_request_context(
         estimated_tokens=estimated_tokens,
         budget_limits=None if budget_exempt else await _budget_minute_limits(uow, db, user_id, config.budget_strategy),
     ) or open_rate_limit_grant(raw_request)
+    key_refusal_hint = _key_refusal_hint(api_key, config)
     # Reserve first so user/blocked/budget rejections (404/403) take
     # precedence over the missing-pricing rejection (402); refund if we
     # then reject for missing pricing.
@@ -3007,7 +3018,9 @@ async def resolve_request_context(
                     model_is_free=is_free_pricing(gate_pricing) and estimate == 0,
                     reservation_ttl_sec=config.budget_reservation_ttl_sec,
                     reserved_output_tokens=estimate_inputs.get_reserved_output_tokens(gate_pricing),
+                    key_refusal_hint=key_refusal_hint,
                 )
+                reservation.key_refusal_hint = key_refusal_hint
                 break
             except HTTPException as budget_refusal:
                 if plan is None or plan.automatic is None or error_code_of(budget_refusal.headers) != BUDGET_EXCEEDED:

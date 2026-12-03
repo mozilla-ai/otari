@@ -28,20 +28,23 @@ from gateway.models.budgets import (
     MAX_COUNT_LIMIT,
     RESERVATION_RELEASED,
     RESERVATION_SETTLED,
+    SCOPE_API_TOKEN,
     Budget,
     BudgetResetLog,
 )
 from gateway.models.money import to_usd
 from gateway.models.pricing import MAX_REPORTED_UNITS, ModelPricing
 from gateway.models.users import User
-from gateway.repositories.budgets import ApplicableCeiling, HeldAmounts
+from gateway.repositories.budgets import ApplicableCeiling, HeldAmounts, ScopedBudgetRepository
 from gateway.repositories.users_repository import get_active_user
 from gateway.services.budgets import _ledger as ledger
 from gateway.services.budgets._periods import budget_window
 from gateway.services.budgets._refusals import (
     BlockedAxis,
+    KeyRefusalHint,
     blocked_on,
     end_user_fields,
+    key_limit_detail,
     refusal_detail,
     user_subject,
 )
@@ -340,6 +343,28 @@ def _blocked_axis(
     return BlockedAxis("budget")
 
 
+async def _scoped_refusal_detail(
+    db: AsyncSession,
+    refused: ApplicableBudget,
+    blocked: BlockedAxis,
+    *,
+    new_request: bool,
+    reserved_output_tokens: int | None,
+    hint: KeyRefusalHint | None,
+) -> str:
+    """The detail of a refusal by a scoped ceiling, which names the limit and the way on when a key's own refused."""
+    if refused.scope_type == SCOPE_API_TOKEN:
+        usage = await ScopedBudgetRepository(db).get_usage(refused.budget_id)
+        detail = key_limit_detail(
+            blocked, limit=None if usage is None else usage.max_budget, new_request=new_request, hint=hint
+        )
+        if detail is not None:
+            return detail
+    return refusal_detail(
+        refused.subject, blocked, new_request=new_request, reserved_output_tokens=reserved_output_tokens
+    )
+
+
 def _budget_exceeded(
     detail: str,
     blocked: BlockedAxis,
@@ -408,6 +433,8 @@ class ReservationHandle:
     reservation_id: str | None = None
     # The time to live of a ledger row written for this reservation after admission.
     reservation_ttl_sec: int = DEFAULT_RESERVATION_TTL_SEC
+    # What a refusal on the key's own limit says about raising it, which a top-up of this hold repeats.
+    key_refusal_hint: KeyRefusalHint | None = None
     # Every ceiling on the request's scopes, whichever provider it caps, so a fallback finds its own without a query.
     # It has no default, so a construction site cannot leave out the ceilings a fallback must pass.
     scope_ceilings: tuple[ApplicableCeiling, ...] = field(kw_only=True)
@@ -857,6 +884,7 @@ async def reserve_budget(
     reservation_ttl_sec: int = DEFAULT_RESERVATION_TTL_SEC,
     record_reservation: bool = True,
     reserved_output_tokens: int | None = None,
+    key_refusal_hint: KeyRefusalHint | None = None,
 ) -> ReservationHandle:
     """Atomically pre-debit an estimated cost against every budget that applies.
 
@@ -872,6 +900,7 @@ async def reserve_budget(
     The scoped ceilings are held first and released if the per-user gate refuses, so a refused request leaves no hold.
     ``record_reservation=False`` writes no ledger row, for a top-up whose request already has one.
     ``reserved_output_tokens`` is the output allowance ``estimate`` was priced at, for a refusal to name.
+    ``key_refusal_hint`` is how a refusal by the calling key's own limit tells its holder to raise it.
 
     NOTE: The caller must pass the returned handle to :func:`reconcile_reservation` or :func:`refund_reservation`.
     """
@@ -1015,11 +1044,13 @@ async def reserve_budget(
                 new_request=new_request,
             )
             raise _budget_exceeded(
-                refusal_detail(
-                    refused.subject,
+                await _scoped_refusal_detail(
+                    db,
+                    refused,
                     blocked,
                     new_request=new_request,
                     reserved_output_tokens=reserved_output_tokens,
+                    hint=key_refusal_hint,
                 ),
                 blocked,
                 budget_scope=refused.scope_type,
@@ -1440,7 +1471,11 @@ async def increase_reservation(
                 new_request=False,
             )
             raise _budget_exceeded(
-                refusal_detail(refused.subject, blocked, new_request=False), blocked, budget_scope=refused.scope_type
+                await _scoped_refusal_detail(
+                    db, refused, blocked, new_request=False, reserved_output_tokens=None, hint=handle.key_refusal_hint
+                ),
+                blocked,
+                budget_scope=refused.scope_type,
             )
         # Recorded here, next to the hold it describes, and before the per-user
         # call below can refuse: what the caller's refund releases is what the
