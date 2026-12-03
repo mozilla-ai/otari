@@ -626,7 +626,7 @@ def test_a_sealed_refusal_says_its_reason_is_with_the_client(
 
     [row] = _rows(db_session_factory)
     assert row.error_message is not None
-    assert "sealed to the client" in row.error_message
+    assert "encrypted for the client" in row.error_message
 
 
 def test_an_unexpected_failure_after_the_hold_releases_it(

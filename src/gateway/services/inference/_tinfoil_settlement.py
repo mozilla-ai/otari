@@ -25,8 +25,8 @@ if TYPE_CHECKING:
     from gateway.services.providers import RelayedResponse, TinfoilUsage
 
 _SEALED_REFUSAL_NOTE = (
-    "Tinfoil refused the request ({status}); its reason is sealed to the client. "
-    "A model header that differs from the encrypted request is a common cause."
+    "Tinfoil refused the request ({status}). Its reason is encrypted for the client, which shows it; "
+    "Otari cannot read it."
 )
 
 
