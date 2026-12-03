@@ -13,9 +13,11 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail, token_in
-from gateway.core.config import API_ROOT, GatewayConfig
+from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
+
+from .conftest import ALL_KEY_SCOPES
 
 PASSWORD = "a-real-password"  # pragma: allowlist secret
 _TOKEN_IN_LINK = re.compile(r"token=([\w-]+)")
@@ -204,6 +206,47 @@ def test_a_blocked_account_cannot_sign_in_until_it_is_unblocked(
     assert client.delete(f"{_BLOCKED}/{entry['id']}", headers=master_key_header).status_code == 204
     allowed = client.post(f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": PASSWORD})
     assert allowed.status_code == 200, allowed.text
+
+
+def _key_for(client: TestClient, master_key_header: dict[str, str], user_id: str) -> dict[str, str]:
+    """A key owned by ``user_id``, as the header that presents it."""
+    made = client.post(
+        f"{API_ROOT}/keys", json={"user_id": user_id, "scopes": ALL_KEY_SCOPES}, headers=master_key_header
+    )
+    assert made.status_code == 200, made.text
+    return {API_KEY_HEADER: made.json()["key"]}
+
+
+def test_a_blocked_accounts_keys_stop_until_the_entry_is_removed_and_no_others_do(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    organization_id: uuid.UUID,
+) -> None:
+    farmed_id, _ = _session_for(db_session_factory, organization_id=organization_id, email="a@mail.spam.example")
+    other_id, _ = _session_for(db_session_factory, organization_id=organization_id, email="c@notspam.example")
+    farmed = _key_for(client, master_key_header, str(farmed_id))
+    other = _key_for(client, master_key_header, str(other_id))
+    service = _key_for(client, master_key_header, "a-service-user")
+    for headers in (farmed, other, service):
+        assert client.get(f"{API_ROOT}/key/budget", headers=headers).status_code == 200
+
+    entry = _block(client, master_key_header, "spam.example")
+
+    refused = client.get(f"{API_ROOT}/key/budget", headers=farmed)
+    assert refused.status_code == 401, refused.text
+    assert "blocked" in refused.json()["detail"]
+    completion = client.post(
+        f"{API_ROOT}/chat/completions",
+        json={"model": "openai:gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]},
+        headers=farmed,
+    )
+    assert completion.status_code == 401, completion.text
+    assert client.get(f"{API_ROOT}/key/budget", headers=other).status_code == 200
+    assert client.get(f"{API_ROOT}/key/budget", headers=service).status_code == 200
+
+    assert client.delete(f"{_BLOCKED}/{entry['id']}", headers=master_key_header).status_code == 204
+    assert client.get(f"{API_ROOT}/key/budget", headers=farmed).status_code == 200
 
 
 def test_signup_resend_and_reset_send_nothing_to_a_blocked_address(

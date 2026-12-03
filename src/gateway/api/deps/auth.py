@@ -16,6 +16,7 @@ from gateway.api.deps._base import (
     UnitOfWorkDep,
     get_config,
     get_container,
+    get_unit_of_work,
 )
 from gateway.api.deps._deployment_access import deployment_administration_access
 from gateway.api.key_scopes import UndeclaredKeyScope, declared_key_scope
@@ -43,6 +44,7 @@ from gateway.repositories.api_keys import ApiKeyRepository, FederationRuleReposi
 from gateway.repositories.identity import (
     BlockedEmailRepository,
     DashboardSessionRepository,
+    IdentityRepositories,
     PersonalAccessTokenRepository,
 )
 from gateway.repositories.tenancy import OrganizationMemberRepository, UserRepository
@@ -57,7 +59,7 @@ from gateway.services.api_keys import (
     unverified_issuer,
 )
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, resolve_dashboard_session
-from gateway.services.identity import EmailBlocklist, PersonalAccessTokenService
+from gateway.services.identity import EmailBlocklist, KeyOwnerBlocklist, PersonalAccessTokenService
 from gateway.services.master_key_service import hash_master_key, is_generated_master_key, load_master_key_hash
 from gateway.services.secret_box import configured_secret_keys
 from gateway.services.workspace_scope import (
@@ -194,17 +196,32 @@ async def _verify_and_update_api_key(db: AsyncSession, token: str, key_format: A
     if not api_key:
         raise _invalid_api_key("invalid_key")
 
-    return await _admit_api_key(api_key)
+    return await _admit_api_key(db, api_key)
 
 
-async def _admit_api_key(api_key: APIKey) -> APIKey:
-    """The checks a key passes once found, shared so a secret, an identity token and an access token admit alike."""
+async def _admit_api_key(db: AsyncSession, api_key: APIKey) -> APIKey:
+    """The checks a key passes once found, shared so a secret, an identity token and an access token admit alike.
+
+    A key whose owner's address the email blocklist matches is refused for as long as the entry stands; nothing
+    on the key changes, so removing the entry admits it again.
+    """
     now = datetime.now(UTC)
     refusal = key_refusal(api_key, now)
     if refusal is not None:
         reason, detail = refusal
         record_auth_failure(reason)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
+    try:
+        owner_blocked = await build_key_owner_blocklist(get_unit_of_work(db)).blocks(api_key.user_id)
+    except DATABASE_ERRORS as exc:
+        raise _authentication_unavailable("db_error") from exc
+    if owner_blocked:
+        record_auth_failure("blocked_owner")
+        # The caller holds a valid key, so it may say what is wrong, as a blocked sign-in does.
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This API key's account is blocked on this deployment. Contact its operator.",
+        )
 
     last_used_at = _as_utc(api_key.last_used_at)
     should_update_last_used = (
@@ -267,7 +284,7 @@ async def _verify_federated_token(request: Request, db: AsyncSession, token: str
         ",".join(match.rule_ids),
         api_key.id,
     )
-    return await _admit_api_key(api_key)
+    return await _admit_api_key(db, api_key)
 
 
 async def _verify_access_token(db: AsyncSession, token: str, config: GatewayConfig) -> APIKey:
@@ -294,7 +311,7 @@ async def _verify_access_token(db: AsyncSession, token: str, config: GatewayConf
         raise _authentication_unavailable("db_error") from exc
     if api_key is None:
         raise _invalid_api_key("federation_rule_gone")
-    return await _admit_api_key(api_key)
+    return await _admit_api_key(db, api_key)
 
 
 async def _verify_credential(request: Request, db: AsyncSession, token: str, config: GatewayConfig) -> APIKey:
@@ -435,6 +452,11 @@ def _presented_access_token(request: Request) -> str | None:
     else:
         return None
     return token if token.startswith((PERSONAL_ACCESS_TOKEN_PREFIX, MCP_ACCESS_TOKEN_PREFIX)) else None
+
+
+def build_key_owner_blocklist(uow: UnitOfWork) -> KeyOwnerBlocklist:
+    """Build the check that refuses a key whose owner the email blocklist matches."""
+    return KeyOwnerBlocklist(uow, IdentityRepositories.on(uow))
 
 
 def build_personal_access_token_service(uow: UnitOfWork) -> PersonalAccessTokenService:

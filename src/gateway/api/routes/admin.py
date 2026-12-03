@@ -223,8 +223,9 @@ async def block_email(
 
     A blocked address cannot sign up, be added to or invited into an organization, or sign in by password,
     passkey or provider, and nothing is mailed to it for signup, verification or a password reset. Every
-    existing account the entry matches has its dashboard sessions ended now; the account itself is kept, so
-    removing the entry lets it sign in again. API keys are not affected.
+    existing account the entry matches has its dashboard sessions ended now, and its API keys are refused with 401
+    while the entry stands. The account and its keys are kept, so removing the entry lets it sign in and its keys
+    work again, unless another entry, such as its domain, still matches it.
 
     Refused with 400 for a value that is neither an address nor a domain, or one that would block your own
     address or the deployment's bootstrap operator's, and with 409 for one already blocked.
