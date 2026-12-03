@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/a6961d2437e7fb38c49fefd7206e926f5e7065f1/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/17d0bcbaade7d69c4ffc38292f0eacc3c88fa017/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
