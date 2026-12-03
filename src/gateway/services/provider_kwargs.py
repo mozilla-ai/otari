@@ -80,6 +80,7 @@ _INSTANCE_META_KEYS = (
     "messages_api",
     "request_fields",
     "sovereignty",
+    "deployment_paid",
     ENDPOINT_AUTH_HEADERS_KEY,
 )
 
@@ -116,6 +117,11 @@ def with_bedrock_read_timeout(client_args: Mapping[str, Any] | None) -> dict[str
         msg = f"Bedrock client_args.config must be a botocore Config or a mapping, not {type(config).__name__}."
         raise ValueError(msg)
     return args
+
+
+def config_provider_deployment_paid(config: GatewayConfig, instance: str) -> bool:
+    """Whether a config provider explicitly opts into deployment-paid funding."""
+    return config.providers.get(instance, {}).get("deployment_paid") is True
 
 
 # Providers whose any-llm client is built by an SDK that takes ``max_retries``
@@ -1005,6 +1011,7 @@ def resolve_provider_selector(
             model=model,
             kwargs=get_provider_kwargs(config, provider, instance=instance),
             alias=model_selector if alias is not None else None,
+            deployment_paid=config_provider_deployment_paid(config, instance),
         )
 
     if split is not None and (slug_provider := org_key_slug_provider(split[0], workspace_id)) is not None:

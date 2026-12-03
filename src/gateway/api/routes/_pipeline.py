@@ -1143,9 +1143,10 @@ async def _prepare_for_dispatch(
         return replace(resolved, kwargs={**resolved.kwargs, "client_args": client_args})
     served = await _serve_from_hosted_credential(ctx, resolved, model_selector, adapter=adapter, port=port)
     ctx.deployment_paid = served.deployment_paid
-    if served.deployment_paid:
+    if served.deployment_paid and ctx.credential_candidate is None:
         await _hold_at_deployment_paid_rate(ctx, served, adapter=adapter)
-    await _admit_or_refuse(ctx, served, adapter=adapter, billing=billing)
+    if ctx.credential_candidate is None:
+        await _admit_or_refuse(ctx, served, adapter=adapter, billing=billing)
     return served
 
 
@@ -1551,16 +1552,24 @@ def _hosted_candidate(
 
     async def _credential(attempt: Attempt) -> Attempt:
         candidate = ResolvedProvider(
-            instance=attempt.instance, provider=attempt.provider, model=attempt.model, kwargs=attempt.kwargs
+            instance=attempt.instance,
+            provider=attempt.provider,
+            model=attempt.model,
+            kwargs=attempt.kwargs,
+            deployment_paid=attempt.deployment_paid,
         )
         try:
-            served = await serve_on_hosted_provider(
-                ctx.config,
-                port,
-                candidate,
-                organization_id=ctx.organization_id,
-                workspace_id=ctx.workspace_id,
-                country_gate=ctx.country_gate,
+            served = (
+                candidate
+                if attempt.deployment_paid
+                else await serve_on_hosted_provider(
+                    ctx.config,
+                    port,
+                    candidate,
+                    organization_id=ctx.organization_id,
+                    workspace_id=ctx.workspace_id,
+                    country_gate=ctx.country_gate,
+                )
             )
         except HostedAccessDeniedError as exc:
             if ctx.plan is not None and ctx.plan.automatic is not None:
@@ -1585,10 +1594,14 @@ def _hosted_candidate(
         if served is None:
             ctx.deployment_charge = None
             return attempt
-        hosted = replace(
-            attempt, instance=served.instance, provider=served.provider, kwargs=served.kwargs, deployment_paid=True
+        hosted = (
+            attempt
+            if attempt.deployment_paid
+            else replace(
+                attempt, instance=served.instance, provider=served.provider, kwargs=served.kwargs, deployment_paid=True
+            )
         )
-        if ctx.plan is not None and ctx.plan.automatic is not None:
+        if not attempt.deployment_paid and ctx.plan is not None and ctx.plan.automatic is not None:
             ctx.plan.automatic.dispatched_as(attempt, hosted)
         await _grow_reservation(
             ctx,
@@ -2785,6 +2798,7 @@ async def resolve_request_context(
             model=head.model,
             kwargs=head.kwargs,
             alias=head.display_model,
+            deployment_paid=head.deployment_paid,
         )
     else:
         try:
@@ -3076,6 +3090,7 @@ async def resolve_request_context(
                     model=head.model,
                     kwargs=head.kwargs,
                     alias=head.display_model,
+                    deployment_paid=head.deployment_paid,
                 )
                 gate_resolved = await prices.resolve(db, gate_instance, gate_model)
                 gate_pricing = gate_resolved.pricing if gate_resolved is not None else None

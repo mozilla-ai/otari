@@ -524,6 +524,7 @@ providers:
 | `client_args` | Options for the provider's SDK client. See [Bedrock read timeout](#bedrock-read-timeout). |
 | `max_retries` | This instance's SDK retry count. See [Provider retries](#provider-retries). |
 | `messages_api` | `completions` or `responses`; unset, `responses` for OpenAI's own API and `completions` otherwise. See [Messages through the Responses API](#messages-through-the-responses-api). |
+| `deployment_paid` | Set to `true` to gate requests on deployment funding and charge the deployment; defaults to `false`. |
 | `credentials`, `project`, `location` | Vertex AI only: configure its client. |
 | Any other key | Passed to the provider's any-llm call as it is. |
 

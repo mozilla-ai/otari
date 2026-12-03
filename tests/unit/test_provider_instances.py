@@ -379,6 +379,32 @@ def test_resolve_named_instance_routes_to_implementation() -> None:
     assert resolved.kwargs["api_key"] == "home-token"
 
 
+def test_config_provider_deployment_paid_is_strict_and_not_forwarded() -> None:
+    for value, expected in ((True, True), (False, False), ("true", False), (1, False), (None, False)):
+        config = GatewayConfig(providers={"paid": {"provider_type": "openai", "api_key": "token"}})
+        if value is not None:
+            config.providers["paid"]["deployment_paid"] = value
+
+        resolved = resolve_provider_selector(config, "paid:gpt-4o")
+
+        assert resolved.deployment_paid is expected
+        assert "deployment_paid" not in resolved.kwargs
+
+
+def test_config_provider_alias_preserves_deployment_paid() -> None:
+    config = GatewayConfig(
+        providers={"paid": {"provider_type": "openai", "api_key": "token", "deployment_paid": True}},
+        aliases={"fast": "paid:gpt-4o"},
+    )
+
+    resolved = resolve_provider_selector(config, "fast")
+
+    assert resolved.instance == "paid"
+    assert resolved.alias == "fast"
+    assert resolved.deployment_paid is True
+    assert "deployment_paid" not in resolved.kwargs
+
+
 def test_resolve_two_instances_do_not_collide() -> None:
     config = GatewayConfig(
         providers={
@@ -420,12 +446,13 @@ def test_resolve_unknown_provider_raises() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_get_provider_kwargs_strips_provider_type_and_models() -> None:
+def test_get_provider_kwargs_strips_instance_metadata() -> None:
     config = GatewayConfig(
         providers={
             "home_lab": {
                 "provider_type": "openai",
                 "models": ["a", "b"],
+                "deployment_paid": True,
                 "api_base": "http://x/v1",
                 "api_key": "k",
             }
@@ -434,6 +461,7 @@ def test_get_provider_kwargs_strips_provider_type_and_models() -> None:
     kwargs = get_provider_kwargs(config, LLMProvider.OPENAI, instance="home_lab")
     assert "provider_type" not in kwargs
     assert "models" not in kwargs
+    assert "deployment_paid" not in kwargs
     assert kwargs == {"api_base": "http://x/v1", "api_key": "k"}
 
 

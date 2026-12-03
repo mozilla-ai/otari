@@ -194,6 +194,25 @@ def billed(
 
 
 @pytest.fixture
+def billed_config_provider_paid(
+    postgres_url: str, clean_database: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Generator[tuple[TestClient, ModuleType]]:
+    yield from _billed(
+        postgres_url,
+        tmp_path,
+        monkeypatch,
+        config_provider={"deployment_paid": True},
+    )
+
+
+@pytest.fixture
+def billed_config_provider_unpaid(
+    postgres_url: str, clean_database: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Generator[tuple[TestClient, ModuleType]]:
+    yield from _billed(postgres_url, tmp_path, monkeypatch, config_provider={})
+
+
+@pytest.fixture
 def billed_search(
     postgres_url: str, clean_database: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[tuple[TestClient, ModuleType]]:
@@ -232,7 +251,12 @@ def billed_sandbox(
 
 
 def _billed(
-    postgres_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **settings: Any
+    postgres_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    config_provider: dict[str, Any] | None = None,
+    **settings: Any,
 ) -> Generator[tuple[TestClient, ModuleType]]:
     name = next(_NAMES)
     (tmp_path / f"{name}.py").write_text(PROBE_BOOTSTRAP)
@@ -245,7 +269,14 @@ def _billed(
         require_pricing=False,
         model_discovery=False,
         # The gateway's own key for one provider, which the fleet must never displace.
-        providers={"anthropic": {"api_key": "sk-ant"}},
+        providers={
+            "anthropic": {"api_key": "sk-ant"},
+            **(
+                {"config_openai": {"provider_type": "openai", "api_key": "config-key", **config_provider}}
+                if config_provider is not None
+                else {}
+            ),
+        },
         routing=RoutingConfig.model_validate(
             {
                 "policies": {
@@ -395,6 +426,42 @@ def test_a_deployment_paid_completion_is_gated_then_charged_its_settled_cost(
     assert user["spend"] == pytest.approx(float(COST))
     assert user["reserved"] == pytest.approx(0.0)
     assert _deployment_paid_flags(db_session_factory) == [True]
+
+
+def test_a_config_provider_opted_into_deployment_paid_is_gated_and_charged(
+    billed_config_provider_paid: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = billed_config_provider_paid
+    _price(client, "config_openai:gpt-4o")
+    key = _key(client)
+
+    response, provider = _chat(client, key, "config_openai:gpt-4o")
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert provider.call_args.kwargs["api_key"] == "config-key"
+    (organization,) = {org for _, org in probe.GATES}
+    assert [gate for gate, _ in probe.GATES] == ["apply_due_credit", "require_funds_on_deposit"]
+    served = BilledModel(provider="openai", model="gpt-4o", open_weights=False, instance="config_openai")
+    assert probe.BILLED == [("gate", served), ("charge", served)]
+    assert probe.LEDGER == [("charge", organization, COST, "config_openai:gpt-4o", key["id"])]
+    assert _deployment_paid_flags(db_session_factory) == [True]
+
+
+def test_a_config_provider_without_the_opt_in_does_not_consult_billing(
+    billed_config_provider_unpaid: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = billed_config_provider_unpaid
+    _price(client, "config_openai:gpt-4o")
+    key = _key(client)
+
+    response, provider = _chat(client, key, "config_openai:gpt-4o")
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert provider.call_args.kwargs["api_key"] == "config-key"
+    assert probe.GATES == []
+    assert probe.BILLED == []
+    assert probe.LEDGER == []
+    assert _deployment_paid_flags(db_session_factory) == [False]
 
 
 def test_a_completion_over_its_organizations_concurrency_limit_waits_then_is_refused(

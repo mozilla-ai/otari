@@ -74,6 +74,18 @@ def test_a_resolvable_candidate_compiles(config: GatewayConfig) -> None:
     assert [attempt.model for attempt in plan.attempts] == ["gpt-5-mini"]
 
 
+def test_a_config_provider_opt_in_survives_policy_compilation() -> None:
+    config = GatewayConfig(
+        model_discovery=False,
+        providers={"paid": {"provider_type": "openai", "api_key": "token", "deployment_paid": True}},
+    )
+
+    plan = compile_policy(config, "paid-policy", _spec("paid:gpt-5-mini"))
+
+    assert len(plan.attempts) == 1
+    assert plan.attempts[0].deployment_paid is True
+
+
 def test_a_policy_guardrail_reads_and_acts_as_a_request_entry_does(config: GatewayConfig) -> None:
     spec = PolicySpec.model_validate(
         {
