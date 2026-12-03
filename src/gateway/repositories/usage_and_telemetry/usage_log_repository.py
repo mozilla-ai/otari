@@ -63,6 +63,7 @@ def new_usage_row(
     requested_model: str | None = None,
     cache_read_tokens: int | None = None,
     enclave_attestation: dict[str, Any] | None = None,
+    source_label: str | None = None,
 ) -> UsageLog:
     """A new usage row holding these values, with a fresh id and the current time."""
     return UsageLog(
@@ -88,6 +89,7 @@ def new_usage_row(
         requested_model=requested_model,
         cache_read_tokens=cache_read_tokens,
         enclave_attestation=enclave_attestation,
+        source_label=source_label,
     )
 
 

@@ -919,6 +919,11 @@ def _claimed_target(
     return resolve_static_policy_target(config, model_selector, user_id, workspace_id=workspace_id)
 
 
+def tinfoil_relay_only_detail(selector: str) -> str:
+    """Why ``selector`` is refused outside the Tinfoil relay."""
+    return f"'{selector}' is served only through the Tinfoil relay, to a client that encrypts its requests"
+
+
 def resolve_provider_selector(
     config: GatewayConfig,
     model_selector: str,
@@ -941,8 +946,7 @@ def resolve_provider_selector(
         config, model_selector, user_id, workspace_id=workspace_id, owned_endpoints=owned_endpoints
     )
     if resolved.provider == LLMProvider.TINFOIL and not tinfoil_relay:
-        msg = f"'{model_selector}' is served only through the Tinfoil relay, to a client that encrypts its requests"
-        raise ValueError(msg)
+        raise ValueError(tinfoil_relay_only_detail(model_selector))
     return resolved
 
 

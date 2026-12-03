@@ -53,8 +53,29 @@ const PERIOD_WORD: Record<LimitPeriod, string> = {
   calendar_month: "monthly",
 }
 
-export interface AppliedLimit {
-  ceiling: OrganizationSpendCeiling
+/**
+ * The fields of a ceiling a limit is read from, which a person's own ceilings
+ * carry as well as the organization's list.
+ */
+export type LimitCeiling = Pick<
+  OrganizationSpendCeiling,
+  | "id"
+  | "scope_type"
+  | "scope_id"
+  | "provider_key_id"
+  | "budget_id"
+  | "max_budget"
+  | "current_spend"
+  | "reset_alignment"
+  | "budget_duration_sec"
+  | "period_start"
+  | "period_end"
+>
+
+export interface AppliedLimit<
+  C extends LimitCeiling = OrganizationSpendCeiling,
+> {
+  ceiling: C
   max: number
   /** The ceiling's own count, which is what the gateway enforces. */
   spent: number
@@ -64,18 +85,22 @@ export interface AppliedLimit {
   origin?: string
 }
 
-export interface RowLimits {
+export interface RowLimits<C extends LimitCeiling = OrganizationSpendCeiling> {
   /** The limit closest to its cap: the one that bites first. */
-  binding: AppliedLimit | null
+  binding: AppliedLimit<C> | null
   /** The row's own limit, which is the one its dialog changes. */
-  own: AppliedLimit | null
+  own: AppliedLimit<C> | null
   /** Every limit that reaches this row. */
   count: number
   /** The limits could not be read, so none is not the same as no limit. */
   isUnknown?: boolean
 }
 
-export const NO_LIMITS: RowLimits = { binding: null, own: null, count: 0 }
+export const NO_LIMITS: RowLimits<never> = {
+  binding: null,
+  own: null,
+  count: 0,
+}
 
 export const UNKNOWN_LIMITS: RowLimits = { ...NO_LIMITS, isUnknown: true }
 
@@ -102,10 +127,10 @@ export function perWords(
   return `every ${days} days`
 }
 
-function applied(
-  ceiling: OrganizationSpendCeiling,
+function applied<C extends LimitCeiling>(
+  ceiling: C,
   origin?: string,
-): AppliedLimit | null {
+): AppliedLimit<C> | null {
   // $0 is a limit: nothing may be spent. Only a null amount caps nothing.
   const max = ceiling.max_budget
   if (max == null || ceiling.provider_key_id !== null) return null
@@ -124,7 +149,10 @@ export const usedShare = (limit: { spent: number; max: number }): number =>
 
 const share = usedShare
 
-function summarize(own: AppliedLimit | null, rest: AppliedLimit[]): RowLimits {
+function summarize<C extends LimitCeiling>(
+  own: AppliedLimit<C> | null,
+  rest: AppliedLimit<C>[],
+): RowLimits<C> {
   const all = own ? [own, ...rest] : rest
   if (all.length === 0) return NO_LIMITS
   const binding = all.reduce((worst, one) =>
@@ -138,10 +166,10 @@ function summarize(own: AppliedLimit | null, rest: AppliedLimit[]): RowLimits {
  * request that reaches it, so one whose period ended with nothing since still
  * carries last period's spend: read at `now` it has spent nothing.
  */
-export function resetEndedPeriods(
-  ceilings: readonly OrganizationSpendCeiling[],
+export function resetEndedPeriods<C extends LimitCeiling>(
+  ceilings: readonly C[],
   now: number,
-): OrganizationSpendCeiling[] {
+): C[] {
   return ceilings.map((one) =>
     one.period_end && Date.parse(one.period_end) < now && one.current_spend > 0
       ? { ...one, current_spend: 0 }
@@ -150,11 +178,11 @@ export function resetEndedPeriods(
 }
 
 /** A scope's own limit: the organization's, a workspace's or a key's. */
-export function limitsOn(
-  ceilings: readonly OrganizationSpendCeiling[],
+export function limitsOn<C extends LimitCeiling>(
+  ceilings: readonly C[],
   scope: LimitScope,
   scopeId: string | null | undefined,
-): RowLimits {
+): RowLimits<C> {
   if (!scopeId) return NO_LIMITS
   const own = ceilings
     .filter((one) => one.scope_type === scope && one.scope_id === scopeId)
@@ -168,10 +196,10 @@ export function limitsOn(
  * gives its members. The workspace ones are shared defaults, so they are shown
  * on the row and changed where the default is set.
  */
-export function limitsOnPerson(
-  ceilings: readonly OrganizationSpendCeiling[],
-  member: OrganizationMember,
-): RowLimits {
+export function limitsOnPerson<C extends LimitCeiling>(
+  ceilings: readonly C[],
+  member: Pick<OrganizationMember, "organization_member_id" | "workspaces">,
+): RowLimits<C> {
   const own = limitsOn(
     ceilings,
     "org_member",
@@ -189,7 +217,7 @@ export function limitsOnPerson(
         one.scope_type === "workspace_member" && places.has(one.scope_id),
     )
     .map((one) => applied(one, `in ${places.get(one.scope_id)}`))
-    .filter((one): one is AppliedLimit => one !== null)
+    .filter((one): one is AppliedLimit<C> => one !== null)
   return summarize(own, inherited)
 }
 
@@ -200,7 +228,7 @@ export function wholePct(fraction: number): string {
 }
 
 /** "$25.62 of $30.00 a week", the whole of a limit in one line. */
-export function limitLine(limit: AppliedLimit): string {
+export function limitLine(limit: AppliedLimit<LimitCeiling>): string {
   const per = limit.per ? ` ${limit.per}` : ""
   return `${formatUsd(limit.spent)} of ${formatUsd(limit.max)}${per}`
 }

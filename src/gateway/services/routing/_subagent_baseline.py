@@ -2,7 +2,7 @@
 
 A harness names models its own way: Claude Code by Anthropic's id, a
 ``<provider>:<model>`` id or one of three aliases, pi by its provider prefix, an Otari id and sometimes a thinking
-level. Pricing reads ``<provider>:<model>``. Pure: no lookup happens here, so
+level. An Otari id is ``<provider>:<model>`` or a catalog id, ``<vendor>/<model>``. Pure: no lookup happens here, so
 a key this returns may still have no rate.
 """
 
@@ -16,10 +16,15 @@ _VARIANT_SUFFIX = re.compile(r"\[[^\]]*\]$")
 _PI_PREFIX = "otari/"
 _PI_THINKING_LEVELS = frozenset({"off", "minimal", "low", "medium", "high", "xhigh"})
 _OTARI_MODEL_ID = re.compile(r"^[^:\s]+:\S+$")
+_CATALOG_ID = re.compile(r"^[^:/\s]+/[^:\s]+$")
 
 
 def model_key(harness: str, model: str) -> str | None:
-    """The ``<provider>:<model>`` a harness's model name is priced as, or None where it names none."""
+    """The Otari id a harness's model name is priced as, or None where it names none.
+
+    pi runs the models Otari lists, so its name may be a catalog id. Which
+    offering that id is priced at is the rate lookup's to say.
+    """
     if harness == CLAUDE_CODE:
         name = _VARIANT_SUFFIX.sub("", model.strip())
         if not name or name.lower() in _CLAUDE_CODE_ALIASES:
@@ -27,9 +32,13 @@ def model_key(harness: str, model: str) -> str | None:
         return name if _OTARI_MODEL_ID.match(name) else f"anthropic:{name}"
     name = model.strip().removeprefix(_PI_PREFIX)
     head, separator, level = name.rpartition(":")
-    if separator and level in _PI_THINKING_LEVELS and ":" in head:
+    if separator and level in _PI_THINKING_LEVELS and _names_a_model(head):
         name = head
-    return name if _OTARI_MODEL_ID.match(name) else None
+    return name if _names_a_model(name) else None
+
+
+def _names_a_model(name: str) -> bool:
+    return bool(_OTARI_MODEL_ID.match(name) or _CATALOG_ID.match(name))
 
 
 def baseline_key(harness: str, baseline_model: str, *, parent_model: str, ran_on: Iterable[str]) -> str | None:

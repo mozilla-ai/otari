@@ -21,6 +21,10 @@ from gateway.services.routing._subagent_baseline import baseline_key, model_key
         ("pi", "bedrock:anthropic.claude-haiku-5-v1:0", "bedrock:anthropic.claude-haiku-5-v1:0"),
         # Stripping the level would leave no model.
         ("pi", "openai:high", "openai:high"),
+        ("pi", "otari/moonshotai/kimi-k3", "moonshotai/kimi-k3"),
+        ("pi", "moonshotai/kimi-k3", "moonshotai/kimi-k3"),
+        ("pi", "otari/moonshotai/kimi-k3:high", "moonshotai/kimi-k3"),
+        ("pi", "otari/kimi-k3", None),
         ("pi", "unknown", None),
         ("pi", "gpt-5", None),
     ],

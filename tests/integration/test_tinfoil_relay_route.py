@@ -6,9 +6,10 @@ import time
 from collections.abc import AsyncGenerator, Callable, Generator, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -26,6 +27,7 @@ from gateway.services.providers import (
     TinfoilRelay,
     TinfoilRelayError,
 )
+from gateway.types.traces import TraceWrite
 
 from .conftest import build_test_client, declared_test_providers, shared_test_config
 
@@ -624,7 +626,7 @@ def test_a_sealed_refusal_says_its_reason_is_with_the_client(
 
     [row] = _rows(db_session_factory)
     assert row.error_message is not None
-    assert "sealed to the client" in row.error_message
+    assert "encrypted for the client" in row.error_message
 
 
 def test_an_unexpected_failure_after_the_hold_releases_it(
@@ -980,3 +982,71 @@ def test_a_key_rotation_answer_without_framing_is_not_relayed(
     response = _post(client, api_key_header)
 
     assert response.status_code == 502
+
+
+class _RecordingTraceWriter:
+    def __init__(self) -> None:
+        self.writes: list[TraceWrite] = []
+
+    def submit(self, trace: TraceWrite, *, truncated: int = 0) -> None:
+        self.writes.append(trace)
+
+
+def test_a_conversations_requests_share_its_session_and_their_traces_hold_no_content(
+    client: TestClient,
+    relay: FakeRelay,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = cast(FastAPI, client.app)
+    writer = _RecordingTraceWriter()
+    monkeypatch.setattr(app.state, "trace_writer", writer)
+    monkeypatch.setattr(app.state.config, "trace_capture_enabled", True)
+    session = _headers(api_key_header, **{"Otari-Conversation-Id": "pi-session-1"})
+
+    for _ in range(2):
+        response = client.post(f"{API_ROOT}/tinfoil/chat/completions", content=CIPHERTEXT, headers=session)
+        assert response.status_code == 200
+
+    rows = _rows(db_session_factory, expected=2)
+    [label] = {row.source_label for row in rows}
+    assert label is not None
+    assert [write.trace_id for write in writer.writes] == [label, label]
+    assert {write.session_source for write in writer.writes} == {"client"}
+    spans = [span for write in writer.writes for span in write.spans]
+    assert sorted(span.kind for span in spans) == ["llm", "llm", "step", "step"]
+    assert all(span.content == {} for span in spans)
+    assert all(write.content_generation is None for write in writer.writes)
+
+
+def test_a_request_naming_no_session_is_labeled_with_none(
+    client: TestClient, relay: FakeRelay, api_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    response = client.post(f"{API_ROOT}/tinfoil/chat/completions", content=CIPHERTEXT, headers=_headers(api_key_header))
+
+    assert response.status_code == 200
+    [row] = _rows(db_session_factory)
+    assert row.source_label is None
+
+
+def test_a_refused_request_keeps_its_session(
+    client: TestClient, relay: FakeRelay, api_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    named = {"Otari-Conversation-Id": "pi-session-1"}
+    served = client.post(
+        f"{API_ROOT}/tinfoil/chat/completions", content=CIPHERTEXT, headers=_headers(api_key_header, **named)
+    )
+    refused = client.post(
+        f"{API_ROOT}/tinfoil/chat/completions",
+        content=CIPHERTEXT,
+        headers=_headers(api_key_header, **named, **{"X-Tinfoil-Model": "no-such-model"}),
+    )
+
+    assert served.status_code == 200
+    # Refused for having no price, through the relay's own refusal path.
+    assert refused.status_code == 402
+    rows = _rows(db_session_factory, expected=2)
+    assert {row.status for row in rows} == {"success", "error"}
+    [label] = {row.source_label for row in rows}
+    assert label is not None

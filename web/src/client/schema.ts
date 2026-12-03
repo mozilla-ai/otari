@@ -3360,6 +3360,12 @@ export interface paths {
          *     Aliases and routing policies are listed beside the models. An
          *     `instance:model` selector still pins a request to one provider, and
          *     GET /api/v1/catalog/models/{model_id} lists the offerings of a model.
+         *
+         *     A model a provider serves inside attested enclaves lists those offerings in
+         *     `private_inference`: a client calls one through its `relay`, with the request
+         *     encrypted for the enclave, and a plain request never reaches it. A model only
+         *     such offerings serve is marked `private_only`. They are listed where the
+         *     caller's organization allows private inference.
          */
         get: operations["models-list_models"];
         put?: never;
@@ -5461,6 +5467,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/spend-ceilings/mine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Own Spend Ceilings
+         * @description List the ceilings on the caller themselves in this organization. Any role.
+         *
+         *     Their membership of the organization and of each of its workspaces they are in, which are the
+         *     person limits a request of theirs must pass. A workspace's, the organization's or a key's ceiling
+         *     is not listed, because its spend is not the caller's alone.
+         */
+        get: operations["organization-budgets-list_own_spend_ceilings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/spend-ceilings/{ceiling_id}": {
         parameters: {
             query?: never;
@@ -7189,8 +7219,9 @@ export interface paths {
          * Create Scoped Budget
          * @description Create a scoped budget.
          *
-         *     Answers 404 when the scope names nothing, rather than creating a ceiling
-         *     that can never bind.
+         *     Answers 404 when the scope names nothing, and when the scope or the budget
+         *     sits in another organization than the one this request acts in, rather than
+         *     creating a ceiling that can never bind or that another tenant can move.
          */
         post: operations["scoped-budgets-create_scoped_budget"];
         delete?: never;
@@ -10420,7 +10451,7 @@ export interface components {
             agent_type: string;
             /**
              * Candidates
-             * @description The models the subagent may be sent to, as Otari model ids (`<provider>:<model>`), each with what it is for (or null when the name says enough). Required for `pi`, refused for `claude-code`.
+             * @description The models the subagent may be sent to, each named as a request names it (a catalog id, `<vendor>/<model>`, or a pinned `<provider>:<model>`), with what it is for (or null when the name says enough). A bare name with neither separator is refused, also where the catalog lists a model under one. Required for `pi`, refused for `claude-code`.
              */
             candidates?: {
                 [key: string]: string | null;
@@ -12340,6 +12371,8 @@ export interface components {
              */
             price_source?: ("organization" | "deployment" | "defaults") | null;
             pricing?: components["schemas"]["ModelPricingInfo"] | null;
+            /** @description Set where the provider serves the model inside attested enclaves: the client calls the `relay` with the request encrypted for the enclave, Otari cannot read it, and a plain request never reaches it. Whether a workspace may use it is its organization's private inference setting. */
+            private_inference?: components["schemas"]["PrivateInference"] | null;
             /**
              * Provider
              * @description The provider instance the selector names.
@@ -16015,6 +16048,9 @@ export interface components {
          *     nobody declared it. ``regions`` lists the regions it serves from, in the
          *     order they are tried, and is empty for a provider that serves from its own
          *     connection alone. ``models`` counts its offered models, on the list only.
+         *     ``private_inference`` is true for a provider Otari serves only through its
+         *     relay, to a client that encrypts for an attested enclave; it follows from the
+         *     implementation and the name the relay serves, and nothing sets it.
          */
         HostedProviderPublic: {
             /** Api Base */
@@ -16048,6 +16084,8 @@ export interface components {
             name: string;
             /** Privacy Url */
             privacy_url?: string | null;
+            /** Private Inference */
+            readonly private_inference: boolean;
             /** Provider */
             provider: string;
             /** Regions */
@@ -18154,6 +18192,10 @@ export interface components {
             } | null;
             /** Prompt Cache Key */
             prompt_cache_key?: string | null;
+            /** Safeguards */
+            safeguards?: {
+                [key: string]: unknown;
+            }[] | null;
             /** Service Tier */
             service_tier?: string | null;
             /**
@@ -18409,6 +18451,10 @@ export interface components {
              * @default none
              */
             pricing_source: string;
+            /** Private Inference */
+            private_inference?: components["schemas"]["PrivateOffering"][] | null;
+            /** Private Only */
+            private_only?: boolean | null;
             reasoning?: components["schemas"]["ModelReasoning"] | null;
             /** Release Date */
             release_date?: string | null;
@@ -20522,6 +20568,60 @@ export interface components {
             ceilings: components["schemas"]["AllocationHealthResponse"] | null;
         };
         /**
+         * OwnSpendCeilingPublic
+         * @description A ceiling on the caller themselves, as they may read it whatever their role.
+         *
+         *     The figures an owner's list carries, less the ceiling's label, which is written for the
+         *     people who manage limits, and less ``manageable``, which answers a question only they ask.
+         *     ``budget_id`` stays so a member can tell their own ceiling from their workspace's default,
+         *     as the roster already lets them.
+         */
+        OwnSpendCeilingPublic: {
+            /** Budget Duration Sec */
+            budget_duration_sec: number | null;
+            /** Budget Id */
+            budget_id: string;
+            /** Current Requests */
+            current_requests: number;
+            /** Current Spend */
+            current_spend: number;
+            /** Current Tokens */
+            current_tokens: number;
+            /** Id */
+            id: string;
+            /** Max Budget */
+            max_budget: number | null;
+            /** Period End */
+            period_end: string | null;
+            /** Period Start */
+            period_start: string | null;
+            /** Provider Key Id */
+            provider_key_id: string | null;
+            /** Request Limit */
+            request_limit: number | null;
+            /** Reserved Requests */
+            reserved_requests: number;
+            /** Reserved Spend */
+            reserved_spend: number;
+            /** Reserved Tokens */
+            reserved_tokens: number;
+            /** Reset Alignment */
+            reset_alignment: string | null;
+            /** Scope Id */
+            scope_id: string;
+            /** Scope Type */
+            scope_type: string;
+            /** Token Limit */
+            token_limit: number | null;
+        };
+        /** OwnSpendCeilingsPublic */
+        OwnSpendCeilingsPublic: {
+            /** Count */
+            count: number;
+            /** Data */
+            data: components["schemas"]["OwnSpendCeilingPublic"][];
+        };
+        /**
          * PasskeySessionResponse
          * @description A dashboard session minted by a passkey (the token travels only in the cookie).
          *
@@ -21286,6 +21386,32 @@ export interface components {
             output_price_per_million?: number | null;
         };
         /**
+         * PrivateInference
+         * @description How a client uses this offering privately: it encrypts for the enclave, and Otari cannot read it.
+         */
+        PrivateInference: {
+            /**
+             * Model
+             * @description The model as the provider names it, which the relay request carries.
+             */
+            model: string;
+            /**
+             * Protocol
+             * @description How the client verifies the enclave and encrypts each request: `ehbp` for Tinfoil.
+             */
+            protocol: string;
+            /**
+             * Provider
+             * @description The private provider, such as `tinfoil`.
+             */
+            provider: string;
+            /**
+             * Relay
+             * @description Where the client sends the encrypted request, such as `/api/v1/tinfoil/`.
+             */
+            relay: string;
+        };
+        /**
          * PrivateInferenceUpdateRequest
          * @description Whether the organization's members may use private inference.
          *
@@ -21295,6 +21421,38 @@ export interface components {
         PrivateInferenceUpdateRequest: {
             /** Enabled */
             enabled: boolean | null;
+        };
+        /**
+         * PrivateOffering
+         * @description One private offering of a listed model.
+         */
+        PrivateOffering: {
+            /**
+             * Model
+             * @description The model as the provider names it, which the relay request carries.
+             */
+            model: string;
+            pricing?: components["schemas"]["ModelPricingInfo"] | null;
+            /**
+             * Protocol
+             * @description How the client verifies the enclave and encrypts each request: `ehbp` for Tinfoil.
+             */
+            protocol: string;
+            /**
+             * Provider
+             * @description The private provider, such as `tinfoil`.
+             */
+            provider: string;
+            /**
+             * Relay
+             * @description Where the client sends the encrypted request, such as `/api/v1/tinfoil/`.
+             */
+            relay: string;
+            /**
+             * Selector
+             * @description The offering's `instance:model` selector.
+             */
+            selector: string;
         };
         /**
          * ProviderCapabilitiesSchema
@@ -24824,6 +24982,8 @@ export interface components {
              * @default false
              */
             deployment_paid: boolean;
+            /** Dispatch Ms */
+            dispatch_ms?: number | null;
             enclave_attestation?: components["schemas"]["EnclaveAttestationRecord"] | null;
             /** Endpoint */
             endpoint: string;
@@ -35962,6 +36122,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "organization-budgets-list_own_spend_ceilings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnSpendCeilingsPublic"];
                 };
             };
         };

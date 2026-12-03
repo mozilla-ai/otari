@@ -90,6 +90,14 @@ function ProviderSettings({ provider }: { provider: HostedProvider }) {
   )
   const providerWide = (
     <>
+      {/* Follows from the provider's type, so it is shown and never edited. */}
+      {provider.private_inference ? (
+        <Setting label="Private inference">
+          <span title="Clients encrypt each request for the provider's attested enclave and send it through Otari's relay, so Otari cannot read it. Plain requests never reach this provider.">
+            TEE, through the relay
+          </span>
+        </Setting>
+      ) : null}
       <Setting label="Zero data retention">
         {provider.zero_data_retention ? "Declared" : "Not declared"}
       </Setting>

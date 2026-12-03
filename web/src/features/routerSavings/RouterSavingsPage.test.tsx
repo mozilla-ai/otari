@@ -182,7 +182,7 @@ describe("RouterSavingsPage", () => {
     ).toBeNull()
   })
 
-  it("shows how to install the plugin when a router is on and nothing was asked", async () => {
+  it("shows how to set up each coding agent when a router is on and nothing was asked", async () => {
     mockApi(
       subagentSavings({
         totals: { ...savingsAmounts(), no_outcome: 0, unpriced: 0 },
@@ -200,8 +200,21 @@ describe("RouterSavingsPage", () => {
       screen.getByText(/\/plugin install otari-router@otari/),
     ).toBeInTheDocument()
     expect(
-      screen.getByRole("link", { name: /Using pi instead/ }),
-    ).toHaveAttribute("href", expect.stringContaining("pi.md"))
+      screen.getByRole("link", { name: /Claude Code guide/ }),
+    ).toHaveAttribute("href", expect.stringContaining("claude-code.md"))
+    expect(screen.queryByText(/pi install/)).toBeNull()
+
+    await userEvent.click(screen.getByRole("button", { name: "pi" }))
+
+    expect(
+      screen.getByText("pi install npm:@mozilla-ai/pi-otari"),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/"candidates"/)).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: /pi guide/ })).toHaveAttribute(
+      "href",
+      expect.stringContaining("pi.md"),
+    )
+    expect(screen.queryByText(/\/plugin install/)).toBeNull()
   })
 
   it("says why there is no saving when no subagent has reported", async () => {

@@ -21,6 +21,47 @@ no key. Only routers Tinfoil publishes and the repository
 `tinfoilsh/confidential-model-router` may be asked about, and answers are cached
 for 10 seconds.
 
+## Listing private models
+
+`GET /api/v1/models` describes each model by an offering a plain request can
+use, and lists its private offerings in `private_inference`:
+
+```json
+{
+  "id": "openai/gpt-oss-120b",
+  "private_inference": [
+    {
+      "selector": "tinfoil:gpt-oss-120b",
+      "provider": "tinfoil",
+      "protocol": "ehbp",
+      "relay": "/api/v1/tinfoil/",
+      "model": "gpt-oss-120b",
+      "pricing": { "input_price_per_million": 0.1, "output_price_per_million": 0.5 }
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `selector` | The offering, as `tinfoil:<model>`. |
+| `provider` | The private provider. |
+| `protocol` | How the client verifies the enclave and encrypts: `ehbp` for Tinfoil. |
+| `relay` | Where the client sends the encrypted request. |
+| `model` | The model as the provider names it, which `X-Tinfoil-Model` carries. |
+| `pricing` | The offering's price, which can differ from the model's. |
+
+A model only private offerings serve is marked `"private_only": true`, so a
+client knows a plain request for it fails. Private offerings are listed only
+where the caller's organization allows private inference, and a Tinfoil
+provider under another name than `tinfoil` is listed nowhere, since the relay
+cannot reach it.
+
+The model's card, `GET /api/v1/catalog/models/{model_id}`, marks each private
+offering with the same `private_inference` object, and a hosted provider reports
+`"private_inference": true` where it serves this way. Both follow from the
+provider and are not settings.
+
 ## Request headers
 
 | Header | Required | Meaning |
@@ -29,6 +70,7 @@ for 10 seconds.
 | `X-Tinfoil-Model` | Yes | The model, which Otari prices and allow-lists. The enclave refuses a request whose body names another model. |
 | `X-Tinfoil-Enclave-Url` | Yes | The enclave the client verified: `https://inference.tinfoil.sh` or `https://router-<n>.tinfoil.sh`. The client's SDK sets it, and Otari does not send it on. |
 | `X-Tinfoil-Max-Output-Tokens` | No | The output limit, a positive integer. Otari sends the lower of this and `tinfoil_max_output_tokens` (16,384 by default), or that setting when it is absent. |
+| `Otari-Conversation-Id` | No | The session the request belongs to, as on Otari's other endpoints. Otari writes it on the request's usage row, so **Activity** can show a session's requests together. Where `trace_capture_enabled` is on, the session also appears in **Sessions**, and its trace records each request's timing, tokens and cost, never its content. |
 
 The enclave enforces `X-Tinfoil-Max-Output-Tokens` in place of the `max_tokens`
 inside the body, so a lower limit set only in the body does not apply. Otari also

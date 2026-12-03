@@ -9,7 +9,9 @@ that protects and what Otari still sees, see
 You need a deployment you run, a Tinfoil API key from the
 [Tinfoil dashboard](https://dash.tinfoil.sh), and a client that encrypts for
 the enclave: any-llm's `tinfoil` provider or Tinfoil's own SDK. A plain OpenAI
-client cannot, so Otari serves no `tinfoil:` model on `/api/v1/chat/completions`.
+client cannot, so Otari serves no `tinfoil:` model on `/api/v1/chat/completions`,
+and a catalog model id such as `openai/gpt-oss-120b` never reaches Tinfoil there,
+even where Tinfoil serves it too.
 
 ## 1. Give Otari your Tinfoil key
 
@@ -23,7 +25,8 @@ providers:
 
 Every private request uses this key. Without one, a
 [hosted provider](hosted-providers.md) for Tinfoil serves the request instead,
-charged to the organization's funds.
+charged to the organization's funds. Name it `tinfoil`: the relay serves only
+that name, and the provider's page then shows it as private inference.
 
 ## 2. Price each model
 
@@ -33,6 +36,11 @@ an unpriced Tinfoil model with `402 pricing_required`, even where
 `require_pricing` is off: it cannot read the request, so the budget hold is the
 only bound on what one spends. A budget-exempt key may still use an unpriced
 model on the deployment's own Tinfoil key, but never on a hosted provider.
+
+Each priced model is listed in `GET /api/v1/models` as a private way to call
+it, so a client that speaks the protocol, such as pi-otari, offers it without
+further setup; see
+[Listing private models](private-inference-reference.md#listing-private-models).
 
 ## 3. Send a request
 

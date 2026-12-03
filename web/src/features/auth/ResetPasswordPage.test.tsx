@@ -175,7 +175,9 @@ describe("ResetPasswordPage", () => {
     ).toBeNull()
   })
 
-  it("sends the terms only when ticked, since only a first password needs them", async () => {
+  it("sends the acceptance under the notice where terms are published", async () => {
+    // The gateway records it only for an account that has accepted none, so an
+    // ordinary reset carrying it changes nothing.
     redeem.mockResolvedValue(undefined as never)
     const user = userEvent.setup()
     renderPage("/reset-password?token=abc123", "https://example.com/terms")
@@ -188,49 +190,15 @@ describe("ResetPasswordPage", () => {
       screen.getByLabelText("Confirm new password"),
       "correct-horse",
     )
-    // An ordinary reset of an account that accepted them long ago goes through as it is.
-    expect(screen.getByRole("button", { name: "Set password" })).toBeEnabled()
+    expect(screen.queryByRole("checkbox")).toBeNull()
+    expect(
+      screen.getByText(/By setting a password, you agree to the/),
+    ).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Set password" }))
 
     await screen.findByRole("heading", { name: "Password updated" })
     const [, init] = redeem.mock.calls[0] ?? []
     expect(JSON.parse(String(init?.body))).toEqual({
-      token: "abc123",
-      new_password: "correct-horse",
-    })
-  })
-
-  it("shows the gateway's terms refusal for a first password, and goes through once they are ticked", async () => {
-    redeem
-      .mockRejectedValueOnce(
-        new ApiError(400, "Accept the terms of service to continue"),
-      )
-      .mockResolvedValueOnce(undefined as never)
-    const user = userEvent.setup()
-    renderPage("/reset-password?token=abc123", "https://example.com/terms")
-
-    await user.type(
-      await screen.findByLabelText("New password"),
-      "correct-horse",
-    )
-    await user.type(
-      screen.getByLabelText("Confirm new password"),
-      "correct-horse",
-    )
-    await user.click(screen.getByRole("button", { name: "Set password" }))
-
-    expect(
-      await screen.findByText("Accept the terms of service to continue"),
-    ).toBeInTheDocument()
-    await user.click(screen.getByLabelText("I accept the Terms of Service"))
-    expect(
-      screen.queryByText("Accept the terms of service to continue"),
-    ).toBeNull()
-    await user.click(screen.getByRole("button", { name: "Set password" }))
-
-    await screen.findByRole("heading", { name: "Password updated" })
-    const [, retry] = redeem.mock.calls[1] ?? []
-    expect(JSON.parse(String(retry?.body))).toEqual({
       token: "abc123",
       new_password: "correct-horse",
       terms_accepted: true,

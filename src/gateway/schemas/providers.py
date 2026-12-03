@@ -16,10 +16,11 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal, Self
 
-from pydantic import AwareDatetime, ValidationInfo, field_validator, model_validator
+from pydantic import AwareDatetime, ValidationInfo, computed_field, field_validator, model_validator
 from sqlmodel import Field, SQLModel
 
 from gateway.core.link_urls import normalize_link_url
+from gateway.core.private_inference import private_route
 from gateway.core.settings.inference import country_codes, data_location, data_locations
 from gateway.models.money import as_float
 from gateway.models.pricing import HostedPriceSource, ModelPricing, PriceSource
@@ -815,6 +816,9 @@ class HostedProviderPublic(SQLModel):
     nobody declared it. ``regions`` lists the regions it serves from, in the
     order they are tried, and is empty for a provider that serves from its own
     connection alone. ``models`` counts its offered models, on the list only.
+    ``private_inference`` is true for a provider Otari serves only through its
+    relay, to a client that encrypts for an attested enclave; it follows from the
+    implementation and the name the relay serves, and nothing sets it.
     """
 
     id: uuid.UUID | None = None
@@ -839,6 +843,11 @@ class HostedProviderPublic(SQLModel):
     models: HostedProviderModelSummary | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def private_inference(self) -> bool:
+        return private_route(self.provider, self.name) is not None
 
     @classmethod
     def from_row(
