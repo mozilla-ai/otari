@@ -105,8 +105,9 @@ from gateway.services.pricing_service import (
     normalize_effective_at,
     pricing_key_forms,
 )
-from gateway.services.providers import HostedProviderService, hosted_implementation
+from gateway.services.providers import HostedProviderService
 from gateway.services.selector_index_service import (
+    offering_implementation,
     offering_seed,
     real_offerings,
     rebuild_selector_index,
@@ -500,7 +501,7 @@ async def _group(
     offerings: dict[str, _Offering] = {}
     for obj in real:
         seed, metadata, instance, model_id, provider_type = offering_seed(config, catalog, obj, slug_providers)
-        implementation = hosted_implementation(instance) or provider_type
+        implementation = offering_implementation(instance, provider_type)
         route = private_route(implementation, instance)
         if route is None and is_private_provider(implementation):
             # Its relay serves another instance, so neither a plain nor a private request reaches it.

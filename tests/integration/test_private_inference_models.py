@@ -7,6 +7,7 @@ offerings serve. The model card marks each offering, and the hosted provider
 says whether it is private. Model discovery is stubbed.
 """
 
+import uuid
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import quote
@@ -15,6 +16,7 @@ import pytest
 from any_llm.types.model import Model
 from fastapi.testclient import TestClient
 
+from gateway.api.routes import models as models_route
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.services.model_discovery_service import ProviderDiscovery
 from gateway.services.secret_box import generate_secret_key
@@ -168,3 +170,32 @@ def test_a_private_provider_its_relay_does_not_serve_is_listed_nowhere(
     assert "private_inference" not in models["openai/gpt-oss-120b"]
     assert "meta/llama3-3-70b" not in models
     assert [offering["selector"] for offering in card.json()["offerings"]] == ["groq:openai/gpt-oss-120b"]
+
+
+def test_a_key_is_judged_by_its_own_workspace_whatever_the_query_names(
+    client: TestClient, master_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    allowed = uuid.uuid4()
+
+    async def only_the_other_workspace(
+        self: OrganizationService, *, workspace_id: uuid.UUID, **_: object
+    ) -> str | None:
+        return None if workspace_id == allowed else "Private inference is off for this organization"
+
+    async def any_workspace_has_an_organization(_db: object, _workspace_id: uuid.UUID) -> uuid.UUID:
+        return uuid.uuid4()
+
+    monkeypatch.setattr(OrganizationService, "private_inference_refusal", only_the_other_workspace)
+    # So the other workspace is judged on its policy alone, as one in another organization would be.
+    monkeypatch.setattr(models_route, "organization_for_workspace_id", any_workspace_has_an_organization)
+    _setup(client, master_key_header, {"tinfoil": "tinfoil", "groq": "groq"})
+    created = client.post(f"{API_ROOT}/keys", json={"key_name": "member"}, headers=master_key_header)
+    assert created.status_code == 200, created.text
+    key = {"Authorization": f"Bearer {created.json()['key']}"}
+
+    response = client.get(f"{API_ROOT}/models", params={"workspace_id": str(allowed)}, headers=key)
+
+    assert response.status_code == 200, response.text
+    models = {model["id"]: model for model in response.json()["data"]}
+    assert "private_inference" not in models["openai/gpt-oss-120b"]
+    assert "meta/llama3-3-70b" not in models

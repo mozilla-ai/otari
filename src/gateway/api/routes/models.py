@@ -299,13 +299,14 @@ async def _private_inference_allowed(
 ) -> bool:
     """Whether the caller's workspace may use private inference, as the relay decides it; false where unknown.
 
-    The workspace is the key's, the default one for the master key, or the one a session narrowed the listing to,
-    and its organization is the one the relay asks.
+    The workspace is the one the listing was scoped to: the key's own, whatever the query names, the default one
+    for the master key, or the one a session narrowed the listing to, which the scope has already checked it may
+    see. Its organization is the one the relay asks.
     """
     api_key = auth[0] if auth else None
-    if workspace_id is None and api_key is not None:
+    if api_key is not None:
         workspace_id = api_key.workspace_id
-    elif workspace_id is None and session_identity is None:
+    elif session_identity is None:
         workspace_id = await resolve_workspace_id(db, None)
     if workspace_id is None:
         return False
