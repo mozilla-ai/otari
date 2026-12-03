@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import BackgroundTasks, HTTPException, status
+from fastapi import BackgroundTasks
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -1008,8 +1008,9 @@ async def test_a_deployment_ceiling_created_during_a_workspace_delete_leaves_no_
 ) -> None:
     """A ceiling created through the operator's route must not outlive its scope either.
 
-    The route checks the scope exists and then inserts on a session of its own, so a
-    deletion committing between the two leaves a ceiling that nothing sweeps.
+    The route hands the write to the service, which takes the workspace lock before it
+    checks the scope and inserts. Called directly here, so the refusal arrives as the
+    domain error the HTTP layer turns into a 404.
     """
     owner, target, membership = await _seed_a_workspace_to_delete(async_db)
     budget_id = await create_budget(async_db, max_budget=10.0)
@@ -1021,8 +1022,8 @@ async def test_a_deployment_ceiling_created_during_a_workspace_delete_leaves_no_
         ready.set()
         return await create_scoped_budget(
             CreateScopedBudgetRequest(scope_type=scope_type, scope_id=scope_id, budget_id=budget_id),
-            session,
-            OrganizationService(session, membership_listener=None),
+            target.organization_id,
+            _budget_service(session),
         )
 
     race = await _race_a_workspace_delete(
@@ -1037,8 +1038,7 @@ async def test_a_deployment_ceiling_created_during_a_workspace_delete_leaves_no_
     assert [ceiling.scope_id for ceiling in ceilings if ceiling.scope_id in gone] == []
     # The negative above would pass on a create that never contended. These say it did.
     assert race.contended
-    assert isinstance(race.produced, HTTPException)
-    assert race.produced.status_code == status.HTTP_404_NOT_FOUND
+    assert isinstance(race.produced, OrganizationScopeNotFoundError)
 
 
 async def test_a_workspace_delete_sweeps_a_ceiling_that_won_the_lock(
