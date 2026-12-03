@@ -199,7 +199,9 @@ def test_chat_serves_a_prompt_cache_key_without_it_where_the_provider_has_none(
 
     assert response.status_code == 200, response.text
     assert "hi" in response.text
-    assert upstream.await_args.args[0].prompt_cache_key is None
+    call = upstream.await_args
+    assert call is not None
+    assert call.args[0].prompt_cache_key is None
 
 
 def test_chat_unknown_status_is_a_502_naming_only_the_upstream_status(
