@@ -137,9 +137,10 @@ class CreateOwnKeyRequest(BaseModel):
     expires_at: datetime | None = Field(
         default=None,
         description=(
-            "Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, a later "
-            "expiry is clamped to the key's creation plus that cap, and a key minted without one gets an "
-            "expiry at the cap; a clamped mint answers with the Otari-Key-Lifetime-Capped header."
+            "Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry "
+            "past the key's creation plus that cap is clamped to it, and a key minted without one gets an "
+            "expiry at the cap; either answers with the Otari-Key-Lifetime-Capped header. An expiry within "
+            "the cap is stored as sent, with no header."
         ),
     )
     allowed_models: list[str] | None = Field(
@@ -224,9 +225,9 @@ class UpdateOwnKeyRequest(BaseModel):
         description=(
             "New expiration timestamp, or null to clear it. Where the deployment sets "
             "max_api_key_lifetime_days, a change that lets the key live longer (a later expiry, or null "
-            "on a key that has one) is clamped to the key's creation plus that cap and answers with the "
-            "Otari-Key-Lifetime-Capped header, or 409 on a key older than the cap. The stored expiry "
-            "sent again, or an earlier one, is stored as sent."
+            "on a key that has one) reaches at most the key's creation plus that cap: past it, the change "
+            "is clamped to it and answers with the Otari-Key-Lifetime-Capped header, or 409 on a key older "
+            "than the cap. Any other expiry is stored as sent, with no header."
         ),
     )
     reject_user_mismatch: bool | None = None
@@ -311,8 +312,10 @@ async def create_own_key(
     workspace must be visible to the caller (a member of it, or an organization
     owner/admin, who see every workspace). A viewer of the workspace is refused
     with 403. The secret is returned once. Where the deployment sets
-    ``max_api_key_lifetime_days``, the expiry is clamped to that cap (a mint naming
-    none gets one at the cap), and the answer carries ``Otari-Key-Lifetime-Capped``.
+    ``max_api_key_lifetime_days``, an expiry past the key's creation plus that cap is
+    clamped to it, a mint naming none gets one at the cap, and either answers with
+    ``Otari-Key-Lifetime-Capped``. An expiry within the cap is stored as sent, with no
+    header.
 
     A service key is the organization's rather than the caller's: only an
     organization owner or admin may create one, its end-user budgets must be
@@ -428,8 +431,8 @@ async def create_own_key(
         owner = add_service_key_owner(db, alias=request.key_name or "Service key", creator=owner)
 
     api_key = key_format.mint()
-    # The deployment's lifetime cap, if set, binds what is stored, and the answer says
-    # so in ``Otari-Key-Lifetime-Capped``.
+    # The deployment's lifetime cap, if set, binds what is stored, and when it moves the
+    # expiry the answer says so in ``Otari-Key-Lifetime-Capped``.
     created_at = datetime.now(UTC)
     expires_at, capped_to = ApiKeyService.cap_key_expiry(
         config, request.expires_at, created_at=created_at, now=created_at
