@@ -70,7 +70,7 @@ describe("sessionMakers", () => {
       {
         key: "model:accounts/acme/models/tuned",
         label: "accounts/acme/models/tuned",
-        maker: "",
+        maker: null,
       },
       { key: "deepseek", label: "deepseek", maker: "deepseek" },
     ])

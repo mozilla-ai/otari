@@ -50,3 +50,18 @@ def test_an_id_that_names_its_owner_or_an_unknown_org_has_no_maker() -> None:
         "accounts/acme/models/llama-tuned": None,
         "acme/Llama-3.1-8B-Instruct": None,
     }
+
+
+def test_a_lab_named_inside_someones_own_model_credits_nobody() -> None:
+    assert _makers("accounts/acme/models/meta-llama-3-tuned", "acme/meta-llama-3-8b-tuned") == {
+        "accounts/acme/models/meta-llama-3-tuned": None,
+        "acme/meta-llama-3-8b-tuned": None,
+    }
+
+
+def test_every_spelling_of_one_model_gets_one_maker_whatever_the_order() -> None:
+    """An org segment that names the maker outranks the family the model's name looks like."""
+    spellings = ("nvidia/llama-3.1-nemotron-70b-instruct", "llama-3.1-nemotron-70b-instruct")
+    expected = dict.fromkeys(spellings, "nvidia")
+    assert _makers(*spellings) == expected
+    assert _makers(*reversed(spellings)) == expected

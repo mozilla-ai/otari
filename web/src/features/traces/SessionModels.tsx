@@ -9,9 +9,9 @@ const MAX_MAKERS = 3
 /** One mark per maker, in the order of their models, the main model's maker first. */
 export function sessionMakers(
   models: readonly SessionModel[],
-): { key: string; label: string; maker: string }[] {
+): { key: string; label: string; maker: string | null }[] {
   const seen = new Set<string>()
-  const makers: { key: string; label: string; maker: string }[] = []
+  const makers: { key: string; label: string; maker: string | null }[] = []
   for (const model of models) {
     // A model nobody can say who made stands alone, under its own name.
     const key = model.maker ?? `model:${model.model}`
@@ -20,7 +20,7 @@ export function sessionMakers(
     makers.push({
       key,
       label: model.maker ?? model.name,
-      maker: model.maker ?? "",
+      maker: model.maker,
     })
     if (makers.length === MAX_MAKERS) break
   }
@@ -39,14 +39,11 @@ export function modelsReadout(models: readonly SessionModel[]): string {
 }
 
 /**
- * One maker's mark, bare like the provider icon, on a knockout of the row's own
- * ground a little larger than the mark, so where marks overlap the one on top
- * cuts a gap into the one beneath instead of the two merging. `--row-ground`
- * follows the row through rest, hover and peeked. `isolate` paints each
- * knockout whole: without it every ground paints before any mark, and the mark
- * beneath shows through.
+ * A maker's mark on a knockout of the row's ground, so an overlapping mark cuts
+ * a gap into the one beneath instead of merging with it. `isolate` paints each
+ * knockout whole; without it every ground paints before any mark.
  */
-function MakerTile({ label, maker }: { label: string; maker: string }) {
+function MakerTile({ label, maker }: { label: string; maker: string | null }) {
   return (
     <span className="isolate flex size-[1.125rem] shrink-0 items-center justify-center bg-[var(--row-ground,var(--color-background))] text-foreground not-last:-ml-1">
       {maker && hasMakerMark(maker) ? (
@@ -66,10 +63,7 @@ function ModelList({ models }: { models: readonly SessionModel[] }) {
     <ul className="flex flex-col gap-1.5 py-0.5 [--row-ground:transparent]">
       {models.map((model) => (
         <li key={model.model} className="flex items-center gap-2">
-          <MakerTile
-            label={model.maker ?? model.name}
-            maker={model.maker ?? ""}
-          />
+          <MakerTile label={model.maker ?? model.name} maker={model.maker} />
           <span>{model.name}</span>
         </li>
       ))}

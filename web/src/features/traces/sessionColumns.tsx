@@ -101,7 +101,7 @@ export function columns(
       header: "Name",
       isRowHeader: true,
       cell: (session) => (
-        <span className="flex max-w-64 min-w-0 items-center gap-2">
+        <span className="flex min-w-0 items-center gap-2 md:max-w-64">
           {withMarks ? (
             <HarnessMark
               harness={session.harness}
