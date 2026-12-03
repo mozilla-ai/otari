@@ -8,6 +8,7 @@ never a bare 500, so callers can distinguish "key not found" (401) from
 "could not check the key right now" (503).
 """
 
+import uuid
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,7 +18,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.exc import OperationalError
 
 from gateway.adapters.api_key_format_adapter import DefaultApiKeyFormatAdapter
-from gateway.api.deps.auth import _verify_and_update_api_key, is_valid_master_key
+from gateway.api.deps.auth import _admit_api_key, _verify_and_update_api_key, is_valid_master_key
 from gateway.auth.models import hash_key
 from gateway.core.config import GatewayConfig
 from gateway.services.master_key_service import generate_master_key
@@ -37,6 +38,27 @@ async def test_lookup_db_error_raises_503_not_500() -> None:
     assert exc_info.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
     assert isinstance(exc_info.value.detail, str)
     assert exc_info.value.detail
+
+
+@pytest.mark.asyncio
+async def test_blocklist_read_db_error_refuses_the_key_with_503() -> None:
+    """The owner blocklist fails closed: a key whose owner cannot be checked is not admitted."""
+    api_key: Any = SimpleNamespace(
+        id="key-abc123", is_active=True, expires_at=None, last_used_at=None, user_id=str(uuid.uuid4())
+    )
+    db: Any = AsyncMock()
+    db.execute.side_effect = OperationalError("SELECT", {}, Exception("database is locked"))
+
+    with (
+        patch("gateway.api.deps.auth._bump_last_used_at") as bump,
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await _admit_api_key(db, api_key)
+
+    assert exc_info.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert exc_info.value.detail == "Authentication temporarily unavailable, please retry"
+    db.execute.assert_awaited()
+    bump.assert_not_called()
 
 
 @pytest.mark.asyncio

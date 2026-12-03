@@ -6,7 +6,8 @@ reaches the network.
 """
 
 import time
-from collections.abc import Generator, Iterator
+import uuid
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,10 +26,12 @@ from fastapi.testclient import TestClient
 from jwt.algorithms import RSAAlgorithm
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
 from gateway.api.deps import AUTH_FAILURES
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.settings.api_keys import FederationIssuer
+from gateway.models.tenancy import OrganizationMember, User
 from gateway.services.api_keys import FederatedTokenVerifier
 from gateway.services.secret_box import generate_secret_key
 
@@ -415,6 +418,36 @@ def test_the_access_token_stops_working_when_the_key_is_deactivated(
 
     assert refused.status_code == 401
     assert refused.json()["detail"] == "API key is inactive"
+
+
+def test_the_access_token_stops_working_when_the_keys_owner_is_blocked(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    me = client.get(f"{API_ROOT}/organizations/me", headers=master_key_header)
+    organization_id = uuid.UUID(me.json()["organization"]["id"])
+    session = db_session_factory()
+    try:
+        member = User(email="ada@example.com", active_organization_id=organization_id)
+        session.add(member)
+        session.commit()
+        session.add(OrganizationMember(organization_id=organization_id, user_id=member.id, role="member"))
+        session.commit()
+        member_id = str(member.id)
+    finally:
+        session.close()
+    federated = _Federated(client, master_key_header, user_id=member_id)
+    token = _token(client, federated)
+    assert _chat(client, _bearer(token)).status_code == 200
+
+    blocked = client.post(
+        f"{API_ROOT}/admin/blocked-emails", json={"value": "ada@example.com"}, headers=master_key_header
+    )
+    assert blocked.status_code == 201, blocked.text
+
+    refused = _chat(client, _bearer(token))
+
+    assert refused.status_code == 401
+    assert "blocked" in refused.json()["detail"]
 
 
 def test_the_access_token_stops_working_when_its_issuer_is_no_longer_trusted(
