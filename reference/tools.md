@@ -682,10 +682,12 @@ the request is refused only when no attempt can run. A
 request that also declares `otari_code_execution` decides every attempt alike
 instead, running the code on the sandbox unless every model runs it natively.
 
-An `anthropic-beta` header, and a `context_management` field (which configures
-one of those betas), is dropped rather than refused against a model its
-provider serves with no Messages API of its own (any non-Claude model on
-Bedrock, say, or a Bedrock Claude request that sets `output_format`).
+An `anthropic-beta` header, a `context_management` field (which configures
+one of those betas), and a `safeguards` field (Claude Code's auto-mode tool
+checks) are dropped rather than refused against a model its provider serves
+with no Messages API of its own (any non-Claude model on Bedrock, say, or a
+Bedrock Claude request that sets `output_format`). Claude Code judges the tool
+calls itself there.
 
 On Responses a claimed `code_interpreter` is answered with a
 `code_interpreter_call` item per run, in the order the calls ran among the
@@ -963,8 +965,9 @@ exactly one (see [Search tools](https://docs.otari.ai/self-hosting/configuration
 
 On a search instance, the search runs on the instance's
 [provider](#search-providers), key, options and `timeout`, and asks for the
-request's result count, which the workspace's `max_results` may lower and nothing
-else caps: Exa returns up to 100. The declaration's `provider_options` are checked
+request's result count, which the instance's own `max_results` and the
+workspace's `max_results` may lower. With neither, only the provider's own
+maximum caps it: Exa returns up to 100. The declaration's `provider_options` are checked
 against the provider, as on [direct search](#direct-search): a key it does not
 take, or takes only from the deployment, is refused with a 400 before the model is
 called, while a workspace's such key is left out with a warning. A provider's
@@ -1049,7 +1052,7 @@ A workspace web-access policy can:
 
 - disable `otari_web_search`, `otari_web_fetch`, and `POST /api/v1/search`
 - lower `max_results`, for `otari_web_search` and `POST /api/v1/search`; unset,
-  only the provider's own maximum bounds it
+  the tool's own `max_results` bounds it, or else the provider's own maximum
 - narrow allowed domains or add blocked domains for Search results and Fetch
   destinations, including redirects
 - provide a default purpose hint
@@ -1250,6 +1253,25 @@ parameters keep their own rules. Calls on an organization key do not use this
 allowlist, since the organization pays for them; their `operator_only` and cost
 tier rules still apply.
 
+A request chooses how many results a search returns, and on a tool that reads a
+page for each result, as under Firecrawl's `scrapeOptions`, that count is what
+the call costs. The `max_results` in a tool's own `options` is the most a
+search on it returns, on a direct call and in the loop: a request or a workspace
+can lower the count, never raise it, and a direct call that names no count gets
+that many. Set it on a tool whose options read pages, and set the tool's rate
+for that many; the startup log names a tool that sets Firecrawl's
+`scrapeOptions` or You.com's `extraction` and no `max_results`. To offer a
+search with page text beside one without, configure
+one tool for each, at its own price. The `max_results` in an organization key's
+options caps the searches on that key the same way. A provider's own count
+option, such as Exa's `numResults`, sets the count of a direct call that names
+none and no ceiling.
+
+A tool whose own `max_results` is not a whole number of at least 1 does not
+run, in the way the next paragraph says of a cost tier, and the startup log
+says so. A value `config.yml` reads from `${VAR}` is text, so write the number
+itself.
+
 A tool whose cost tier has a value the provider does not take, such as
 Perplexity's `search_type: Fast`, does not run, and the startup log says so: a
 search on it answers 400 `Search tool '<name>' is not configured correctly.`, the in-loop
@@ -1302,15 +1324,22 @@ refuse such a value when a tool is saved.
   Firecrawl credit on the published plans costs from $0.0006 (Scale, billed
   yearly) to $0.005 (the Hobby plan's extra credits), so a search for 10 results
   costs $0.0012 to $0.01. Every 10 results past the first 10 add 2 Firecrawl
-  credits, so a workspace's `max_results` ceiling bounds the base charge of one
-  search. To bound the whole charge, an operator must also bound
-  `scrapeOptions`, since a PDF it scrapes adds 1 Firecrawl credit per page parsed
-  and the search adapter sets no page ceiling. `scrapeOptions`, which returns
+  credits, so the tool's own `max_results`, or a workspace's lower ceiling,
+  bounds the base charge of one search. `scrapeOptions`, which returns
   each result's page as text, adds 1 Firecrawl credit per page scraped, plus the
-  scrape options' own, so a scraped search for 10 results costs 12 Firecrawl
-  credits. `scrapeOptions` is operator-only, so only a tool's or an organization
-  key's options set it; a workspace or a request cannot override it. Price a tool
-  that sets it for the pages it scrapes. A search returns 10 results
+  scrape options' own, so a scraped search for 10 web pages costs 12 Firecrawl
+  credits. A PDF adds 1 Firecrawl credit per page parsed, so Otari adds
+  `parsers: [{type: pdf, maxPages: 100}, image]` to a `scrapeOptions` that sets
+  no `parsers`. Each of the JSON, question, highlights, audio and video formats,
+  `redactPII` and `checkPromptInjection` adds 4 more per page, and these add up
+  (the billing page, read 2026-11-30). `scrapeOptions` is operator-only, so only
+  a tool's or an organization key's options set it; a workspace or a request
+  cannot override it. Price a tool that sets it for the most a request can ask
+  of it: each result that is a PDF is parsed for as many pages as the tool's
+  `parsers` allow, so a search for 100 results under the 100-page ceiling can
+  cost about 10,000 Firecrawl credits, and one on a tool whose `max_results` is
+  10 about 1,000. A lower `maxPages` in the tool's `scrapeOptions` lowers that
+  further. A search returns 10 results
   unless asked for more, and at most 100,
   and its hits carry query-relevant highlights as the snippet, which Otari cuts
   before a model or a direct search sees them; `highlights: false` returns each
@@ -1459,8 +1488,10 @@ refuse such a value when a tool is saved.
   `extraction` changes the per-page cost, so a deployment-paid tool takes it
   only from the tool's own options, not from a workspace or a request. On an
   organization key they may set it, since the organization pays. Set a
-  deployment-paid tool's rate for the extraction its options choose. A search
-  returns at most 100 results, 50
+  deployment-paid tool's rate for the extraction its options choose and the most
+  results a request can ask of it: under `full_page` a search for 100 results
+  can cost $0.105, and one on a tool whose `max_results` is 10 at most $0.015.
+  A search returns at most 100 results, 50
   under highlights, the default, and its hits carry the highlights as a snippet
   and page text only under `full_page`. Highlights share 8,192 tokens across a
   search's results, so a search for few results returns long snippets, which

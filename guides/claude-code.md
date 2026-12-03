@@ -162,9 +162,9 @@ ANTHROPIC_AUTH_TOKEN="<your-otari-key>" claude --settings ~/.claude/otari.json
   Press `s` in the picker to keep the pick to the session.
 
 A non-Claude model may lose Anthropic-specific behavior such as extended
-thinking, prompt caching or tool semantics, and Anthropic's server-side context
-editing does not run (Claude Code's own compaction still does). Test your actual
-workflow before making one a default.
+thinking, prompt caching or tool semantics. Anthropic's server-side context
+editing and auto-mode safeguards do not run there (Claude Code's own compaction
+and classifier still do). Test your actual workflow before making one a default.
 
 To list only the open-weight models a key can use, ask the catalog for them:
 `GET /api/v1/catalog/models?capability=open_weights`. Each entry's `selectors`
@@ -200,7 +200,7 @@ In a Claude Code session:
 The install asks for the gateway URL and an API key. The key goes to Claude
 Code's secure storage. The URL must be `https` unless the gateway runs on the
 same machine. The plugin stays active in every session after that; its
-[README](https://github.com/mozilla-ai/otari/blob/v0.61.0/plugins/otari-router/README.md) has the options and how to update.
+[README](https://github.com/mozilla-ai/otari/blob/v0.63.0/plugins/otari-router/README.md) has the options and how to update.
 
 Each spawn then leaves a dim line in the transcript naming the model Otari chose
 and why. If Otari does not answer, the subagent starts on the model it would

@@ -43,7 +43,9 @@ before a provider was picked, share one **Unknown provider** row, so the rows
 still add up to the total.
 
 Anyone else sees only their own requests in the selected workspace: what they
-spent, the spend limit on them there, their tokens and their sessions.
+spent, their tokens and their sessions, and the spend limit on them there with
+how much of it is left. Where several limits are on them, it is the one closest
+to its cap.
 **Where it went** breaks their spend down by **API keys**, **Models** or
 **Providers**, and a row opens its sessions, or a provider's row its requests.
 Someone with no active key and no session yet is offered
@@ -70,10 +72,6 @@ The views follow the workspace selected in the dashboard. A link from Activity o
 them on the workspace Activity showed instead, or on all workspaces, and a
 **Workspace** control beside the title says which and changes it. Picking a
 workspace in the dashboard's switcher goes back to following it.
-
-The **Router savings** tab beside them has its own period control and none of
-these filters; it is covered under
-[Agent model recommendations](https://docs.otari.ai/reference/gateway/routing#agent-model-recommendations).
 
 ## Find one request
 

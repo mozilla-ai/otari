@@ -5,6 +5,7 @@
 * [Playground](playground.md)
 * [Web search](web-search.md)
 * [Code execution](code-execution.md)
+* [Private inference with Tinfoil](private-inference-with-tinfoil.md)
 * [MCP servers](mcp-servers.md)
 * [Share an MCP server with every workspace](share-an-mcp-server-with-every-workspace.md)
 * [Connect your account to an MCP server](connect-your-account-to-an-mcp-server.md)

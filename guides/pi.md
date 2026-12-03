@@ -42,8 +42,9 @@ pi
 
 An otari.ai workspace needs no `OTARI_BASE_URL`: pick its region at login and the
 extension keeps it with the key ([Base URL](https://docs.otari.ai/reference#base-url)). For CI
-and containers, set `OTARI_API_KEY`, and `OTARI_BASE_URL` too when the workspace
-is not in the United States.
+and containers, set `OTARI_API_KEY`, and `OTARI_BASE_URL` too unless the
+deployment is otari.ai in the United States: the EU region's URL, or the one
+your gateway serves.
 
 ## What else it does
 
@@ -56,7 +57,15 @@ is not in the United States.
   installed, Otari can pick the model each new subagent runs on; see
   [Subagent routers](https://docs.otari.ai/reference/gateway/routing#subagent-routers). It needs pi 0.99.0 or newer
   and a gateway with a subagent router configured, and is off until you turn it
-  on in pi's settings.
+  on in pi's settings, where you also name the candidate models, at least two,
+  by the ids `/model` shows in pi. When a routed subagent ends, the extension reports the
+  tokens it consumed, and the **Savings** tab of the dashboard's Routing page
+  counts what the recommendation saved. That needs a pi-otari release newer
+  than 0.8.0: an older one reports nothing, so its routed subagents show a cost
+  and no saving. A subagent started in the background is
+  reported when its run ends, unless pi closed first. One that would have
+  started on a model outside Otari is counted with no saving, unless Otari
+  lists a model by that same id.
 - **Guardrails.** With the `otari` CLI on `PATH`, pi checks the rules in your
   repository's `.otari/guardrails.yml` before each `bash`, `read`, `edit` and
   `write` call, and when the agent is about to stop. If `otari` cannot run or
