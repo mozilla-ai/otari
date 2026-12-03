@@ -4,7 +4,7 @@
  * peek it carries.
  */
 
-import type { TraceSummary } from "@/client"
+import type { TraceListItem } from "@/client"
 import type { DataTableColumn } from "@/design-system/data/DataTable"
 import { Chip } from "@/design-system/indicators/Chip"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
@@ -15,6 +15,7 @@ import {
   formatTraceTimestamp,
   plural,
 } from "@/features/traces/format"
+import { SessionModels } from "@/features/traces/SessionModels"
 import {
   sessionDurationMs,
   sessionName,
@@ -29,8 +30,9 @@ const EMPTY = <span className="text-subtle">—</span>
 
 /**
  * Who a session ran for, as the rest of the product shows a person: their
- * avatar and name. An id with no member behind it (a service
- * account, someone who left) stays the id, which is all there is to say.
+ * avatar, with their name on hover and read out. An id with no member behind
+ * it (a service account, someone who left) stays the id, which is all there is
+ * to say.
  */
 function SessionUser({ userId }: { userId: string }) {
   const members = useOrganizationMembers()
@@ -39,21 +41,23 @@ function SessionUser({ userId }: { userId: string }) {
   )
   if (!member) {
     return (
-      <span className="block max-w-48 truncate text-mono-caption text-muted">
+      <span
+        className="block max-w-10 truncate text-mono-caption text-muted"
+        title={userId}
+      >
         {userId}
       </span>
     )
   }
+  const label = memberLabel(member)
   return (
-    <span className="flex max-w-56 min-w-0 items-center gap-2.5">
+    <span className="flex w-fit items-center" title={label}>
       <MemberAvatar
         userId={member.user_id ?? undefined}
         face={member.avatar_face}
         isCompact
       />
-      <span className="truncate text-sm text-foreground">
-        {memberLabel(member)}
-      </span>
+      <span className="sr-only">{label}</span>
     </span>
   )
 }
@@ -62,7 +66,7 @@ function SessionUser({ userId }: { userId: string }) {
 export function columns(
   peekId: string,
   withMarks: boolean,
-): DataTableColumn<TraceSummary>[] {
+): DataTableColumn<TraceListItem>[] {
   return [
     {
       id: "last_activity",
@@ -79,7 +83,7 @@ export function columns(
       header: "Name",
       isRowHeader: true,
       cell: (session) => (
-        <span className="flex min-w-0 items-center gap-2">
+        <span className="flex max-w-64 min-w-0 items-center gap-2">
           {withMarks ? (
             <HarnessMark
               harness={session.harness}
@@ -96,6 +100,11 @@ export function columns(
           ) : null}
         </span>
       ),
+    },
+    {
+      id: "model",
+      header: "Model",
+      cell: (session) => <SessionModels models={session.models} />,
     },
     {
       id: "user",
