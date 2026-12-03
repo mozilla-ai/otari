@@ -283,7 +283,8 @@ The answer names the record in `decision_id`.
 
 A harness can then say what the subagent consumed, through
 `PUT /api/v1/routing/decisions/{decision_id}/outcome`: the token counts it
-holds, one line per model. Otari prices those tokens twice from its own rates,
+holds, one line per model. The Claude Code plugin and pi-otari both do,
+pi-otari in releases newer than 0.8.0. Otari prices those tokens twice from its own rates,
 at the models the subagent ran on and at the model it would have started on
 without the recommendation (the model the caller asked for, else the
 parent's), and keeps both amounts with the record. They are an estimate: the
@@ -301,7 +302,10 @@ honest. Every recommendation's cost comes off, also one whose subagent never
 reported or could not be priced, so a saving can be negative. An outcome with
 no price on either side is shown as not priced and left out of the money. And
 the baseline assumes a subagent with no model asked for would have run on the
-parent's, which reads high for a subagent type that sets a model of its own.
+parent's, which reads high for a subagent type that sets a model of its own
+unless the harness names that model as the one asked for. pi-otari does, in
+releases newer than 0.8.0, where pi-subagents can say which model the subagent
+type is set to; where it cannot, the baseline is the parent's model again.
 
 The harness that asks picks the candidates: Claude Code chooses among
 `agent_recommender_candidates`, its own `haiku`, `sonnet` and `opus` aliases by
@@ -316,9 +320,10 @@ recommendation is billed to the caller, and nothing else is dispatched: the
 harness runs the subagent with its own provider credentials.
 
 The fields and errors are in the
-[API reference](api-reference.md#routing-recommendations), and the Claude Code
+[API reference](api-reference.md#routing-recommendations), the Claude Code
 plugin that asks is in the
-[Claude Code guide](claude-code.md#let-otari-choose-a-subagents-model).
+[Claude Code guide](claude-code.md#let-otari-choose-a-subagents-model), and
+pi's extension is in the [pi guide](pi.md#what-else-it-does).
 
 ### Subagent routers
 
