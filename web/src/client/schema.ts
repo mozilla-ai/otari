@@ -18336,6 +18336,10 @@ export interface components {
              * @description Optional residency policy for this request. 'domestic' routes only to providers hosted in the caller's jurisdiction (today: Canada); 'sovereign' requires locally owned and operated hosting outside foreign legal reach. Requests with no bar are unconstrained. A request whose candidate providers cannot clear the bar is refused with 403 rather than served from a non-compliant provider. The honored level is recorded on the usage row for audit.
              */
             residency?: string | null;
+            /** Safeguards */
+            safeguards?: {
+                [key: string]: unknown;
+            }[] | null;
             /** Service Tier */
             service_tier?: string | null;
             /**
