@@ -215,11 +215,32 @@ request asked for code over that file:
 the provider, which they do either way, inline in the request. It decides
 whether a copy is stored in the provider's account until it expires.
 
-Today this applies to Anthropic's code execution, whose `container_upload` block
-is the only provider-native block that names a file. Anthropic's Files API is
-generally available on the Claude API and is not available on Amazon Bedrock or
-Google Cloud, so a deployment reaching Anthropic through one of those refuses
-rather than copying.
+OpenAI Code Interpreter on Responses accepts Otari file IDs in an automatic
+container. Upload through Otari first, then use the returned ID:
+
+```http
+POST /api/v1/responses
+Otari-Code-Execution: provider
+Content-Type: application/json
+
+{
+  "model": "openai:gpt-4.1",
+  "input": "Use Python to open data.csv and chart its values.",
+  "tools": [{
+    "type": "code_interpreter",
+    "container": {"type": "auto", "file_ids": ["file-your-otari-upload-id"]}
+  }]
+}
+```
+
+Use live Otari file IDs the caller can read; raw upstream IDs are refused.
+Give `file_ids` as an array of strings. An omitted or null value attaches no files.
+This requires OpenAI's native executor (`provider`, or `auto` when native).
+OpenAI copies expire after at most 30 days, subject to the lifetime rules above.
+
+Anthropic's code execution uses `container_upload` blocks. Anthropic's Files
+API is available on the Claude API, but unavailable on Amazon Bedrock or
+Google Cloud, so those deployments refuse copying.
 
 Deleting the Otari file before its expiry does not yet reach the copy, so the
 copy stands at the provider until its own expiry, never later than the file's
@@ -367,7 +388,7 @@ as text instead, set `supports_image: false` for it in `model_capabilities`.
 
 ## Configuration
 
-See [config.example.yml](https://github.com/mozilla-ai/otari/blob/47a2dbd55dab4f6ac23e1270857ee7b21247925a/config.example.yml) for the full list. Key knobs:
+See [config.example.yml](https://github.com/mozilla-ai/otari/blob/8892655b5ee04f8b38ac6e4f1283a4fc5fbf2589/config.example.yml) for the full list. Key knobs:
 
 - `files_api_enabled` (formerly `files_enabled`, which still works and logs a
   deprecation warning), `files_backend`, `files_max_bytes`,
