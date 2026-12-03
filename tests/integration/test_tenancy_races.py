@@ -1739,6 +1739,42 @@ async def test_a_first_password_and_a_provider_sign_in_leave_one_way_in(
     assert account.email_verified_at == stamped
 
 
+async def test_a_first_password_decides_from_the_account_and_not_from_its_callers_copy(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """The password path decides from the row under its lock, not from the copy its caller resolved.
+
+    A route resolves the account before calling, so anything that commits between that read and the
+    lock is invisible to the copy. Re-reading under the lock is what stops a date already recorded
+    being read as absent and stamped again.
+    """
+    account_id = await _claimable_member(async_db)
+    verified_at = datetime.now(UTC) - timedelta(days=30)
+    async with sessions() as holder, sessions() as writer:
+        caller_copy = await UserRepository(writer).get(account_id)
+        assert caller_copy is not None
+        already_verified = await UserRepository(holder).get(account_id)
+        assert already_verified is not None
+        already_verified.email_verified_at = verified_at
+        holder.add(already_verified)
+        await holder.commit()
+
+        await set_password(
+            writer,
+            caller_copy,
+            new_password="a-first-password",  # noqa: S106 - the password under test
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+            authority=AddressAuthority.SESSION,
+        )
+
+    async_db.expire_all()
+    account = await UserRepository(async_db).get(account_id)
+    assert account is not None
+    assert account.hashed_password is not None
+    assert account.email_verified_at == verified_at
+
+
 async def test_a_lost_registration_whose_winner_cannot_be_read_is_unresolved(
     async_db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,

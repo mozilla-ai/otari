@@ -235,6 +235,13 @@ async def set_password(
         raise PasswordLinkUnavailableError(
             "Every organization this account belongs to requires sign-in through its own connection."
         )
+    # Before the lock: the check above reads through its own block, whose commit would release it.
+    # Locked and re-read before the branch below, because that branch decides from what the account
+    # holds now. A provider sign-in holds this same lock across its own checks, so without it this
+    # read lands before that sign-in commits while the write below lands after, which moves the date
+    # the address became usable and leaves the account holding two kinds of credential.
+    await UserRepository(db).lock(identity.id)
+    await db.refresh(identity)
     if email is not None:
         identity.email = await _claimable_email(db, identity, email)
         record_address(identity, now=datetime.now(UTC), authority=authority)
