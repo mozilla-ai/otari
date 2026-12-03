@@ -72,7 +72,7 @@ function SessionUser({ userId }: { userId: string }) {
   }
   return (
     <Tooltip content={name} delay={0}>
-      <span className="flex w-fit items-center rounded-sm ring-foreground/70 ring-offset-1 ring-offset-[var(--row-ground,var(--color-background))] hover:ring-2">
+      <span className="flex w-fit items-center rounded-sm hover:shadow-[0_0_0_1px_var(--row-ground,var(--color-background)),0_0_0_3px_var(--color-foreground)]">
         {avatar}
         <span className="sr-only">{name}</span>
       </span>
