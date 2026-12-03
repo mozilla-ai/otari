@@ -41,6 +41,15 @@ and it serves every workspace that has not turned it off.
 The models a key serves and its serving switches are in
 [Who is shown which models](https://docs.otari.ai/reference/gateway/models#who-is-shown-which-models).
 
+### Private inference
+
+A hosted provider named `tinfoil` of the Tinfoil implementation serves its
+models privately: a client encrypts each request for Tinfoil's attested enclave
+and sends it through Otari's relay, and a plain request never reaches it. The
+provider's page shows **Private inference**, and its models are listed as
+private offerings. This follows from the provider, not from a setting; see
+[Private inference with Tinfoil](https://docs.otari.ai/guides/build/private-inference-with-tinfoil).
+
 ### Zero data retention
 
 A hosted provider or an organization's provider key can be declared zero data
