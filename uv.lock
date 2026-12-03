@@ -313,7 +313,7 @@ wheels = [
 
 [[package]]
 name = "any-llm-sdk"
-version = "1.56.0"
+version = "1.56.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anthropic" },
@@ -324,9 +324,9 @@ dependencies = [
     { name = "rich" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d0/33/45b23b04e01f3124b502832b032cbf69cd9fc87e759712131b2e21f4af41/any_llm_sdk-1.56.0.tar.gz", hash = "sha256:2220949037a1fefee10bd7812a381c322d30f2fcbaa13b342844b574274886b7", size = 358910, upload-time = "2026-12-01T19:38:20.789Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/82/d7/08fef9e39b93335b1bc16a09fb5e19a207ea426f9753ec97862693740797/any_llm_sdk-1.56.1.tar.gz", hash = "sha256:200fe47eb16624530c5c518a5af3b96c82808d41ce84fc1ef876a547efcf7801", size = 365315, upload-time = "2026-12-03T12:37:07.433Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/45/0a/2b19eeb81ab2dd134402c2e17cdca514a015227874b73a327daf41853d27/any_llm_sdk-1.56.0-py3-none-any.whl", hash = "sha256:4c7053c893233200b2b9ed214c7b28f601d1a71ef46b1b22e805c5d222d915f0", size = 432887, upload-time = "2026-12-01T19:38:19.26Z" },
+    { url = "https://files.pythonhosted.org/packages/74/c4/ba32560bec539453b93a2d31373e3415cf36d880f4fd2982f9af269aa7d0/any_llm_sdk-1.56.1-py3-none-any.whl", hash = "sha256:313dc29e908588fb9b6c470e4b8f8a3abbefdbfbcdd9310f926914e61e774aa8", size = 439243, upload-time = "2026-12-03T12:37:06.078Z" },
 ]
 
 [package.optional-dependencies]
@@ -1465,7 +1465,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.13.0" },
     { name = "any-fetch", editable = "any-fetch" },
     { name = "any-guardrail", extras = ["azure-content-safety", "bedrock", "openai", "watsonx"], specifier = ">=0.7.7,<0.8.0" },
-    { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.56.0" },
+    { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.56.1" },
     { name = "any-search", editable = "any-search" },
     { name = "apron-auth", specifier = ">=0.24.0,<0.25.0" },
     { name = "asyncpg", specifier = ">=0.32.0" },
