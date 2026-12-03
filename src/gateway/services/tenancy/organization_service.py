@@ -436,6 +436,13 @@ class SignInDestination:
 _GRANT_REFUSALS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, TenancyNotFoundError)
 
 
+PRIVATE_INFERENCE_OFF_DETAIL = "Private inference is turned off for this organization"
+PRIVATE_INFERENCE_GUARDED_DETAIL = (
+    "This organization requires guardrails, which cannot run on requests Otari cannot read. "
+    "An owner or admin can allow private inference anyway in the organization's settings."
+)
+
+
 class OrganizationService:
     """Business logic for the organization surface."""
 
@@ -796,6 +803,19 @@ class OrganizationService:
         placements = await self.members.placements_for_users(organization.id, [user.id])
         return membership.id, [workspace_membership.id for workspace_membership, _ in placements.get(user.id, [])]
 
+    async def get_own_membership_ids(
+        self, *, user: User, organization: Organization
+    ) -> tuple[uuid.UUID, list[uuid.UUID]]:
+        """The caller's active membership of an organization and of each of its workspaces they are active in.
+
+        Refuses a caller with no active membership of the organization, whatever their role.
+        """
+        membership = await self._require_active_membership(user, organization)
+        workspace_memberships, _ = await self.workspaces.get_workspaces_for_user(
+            user_id=user.id, organization_id=organization.id, limit=CALLER_WORKSPACE_LIMIT
+        )
+        return membership.id, [one.id for one in workspace_memberships]
+
     async def get_workspace_ids_in_organization(self, organization_id: uuid.UUID) -> list[uuid.UUID]:
         """Return the ID of every workspace in an organization."""
         return await self.workspace_rows.get_ids_by_organization(organization_id)
@@ -973,6 +993,10 @@ class OrganizationService:
         name = _validated_organization_name(request.name)
         try:
             async with self._require_unit_of_work():
+                # Serialize with account deletion before taking the closed-signup membership lock.
+                identity = await self.users.get_locked(user.id)
+                if identity is None or not identity.is_active:
+                    raise NotAuthorizedError("This account has been deactivated")
                 if not config.open_signup and await self.members.get_first_active_for_user(user.id, lock=True) is None:
                     raise NotAuthorizedError("Only a member of an organization can create another one")
                 organization = await self.organizations.create_organization(
@@ -1345,6 +1369,57 @@ class OrganizationService:
         await self.db.commit()
         return OrganizationPublic.model_validate(updated)
 
+    async def set_private_inference_for_user(
+        self,
+        *,
+        user: User,
+        enabled: bool | None,
+    ) -> OrganizationMembershipContextPublic:
+        """Choose whether the caller's organization lets its members use private inference.
+
+        Owners and admins only. ``None`` returns to the default, which
+        allows it unless the organization mandates guardrails.
+        """
+        async with self._require_unit_of_work():
+            organization = await self.get_active_organization_for_user(user)
+            membership = await self.require_active_organization_management_access(user=user, organization=organization)
+            # An explicit None is kept: it returns the organization to the default.
+            updated = await self.organizations.update_organization(organization, {"private_inference_enabled": enabled})
+
+        return await self._to_context(
+            user=user,
+            membership=membership,
+            organization=updated,
+            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=updated),
+        )
+
+    async def private_inference_refusal(self, *, organization_id: uuid.UUID, workspace_id: uuid.UUID) -> str | None:
+        """Why the workspace may not use private inference, or ``None`` when it may.
+
+        Otari cannot read a private request, so the organization's mandated
+        guardrails cannot run on it. Where any is in effect for the workspace,
+        private inference is off until an admin turns it on anyway. A mandate
+        whose credential will not decrypt still counts, so the answer fails
+        closed.
+        """
+        from gateway.services.secret_box import SecretBoxUnavailableError, SecretDecryptionError
+        from gateway.services.tenancy.organization_guardrail_service import resolve_organization_guardrails
+
+        enabled = await self.organizations.private_inference_enabled(organization_id)
+        if enabled is True:
+            return None
+        if enabled is False:
+            return PRIVATE_INFERENCE_OFF_DETAIL
+        try:
+            mandated = bool(
+                await resolve_organization_guardrails(
+                    self.db, organization_id=organization_id, workspace_id=workspace_id
+                )
+            )
+        except (SecretBoxUnavailableError, SecretDecryptionError):
+            mandated = True
+        return PRIVATE_INFERENCE_GUARDED_DETAIL if mandated else None
+
     async def delete_active_organization_for_user(
         self, *, user: User, sso_enforcement: SsoEnforcement
     ) -> OrganizationMembershipContextPublic:
@@ -1572,7 +1647,7 @@ class OrganizationService:
                     # branch also writes a role. Without it, adding an address whose
                     # membership is suspended lets an admin rewrite an owner's role,
                     # which PATCH refuses; the write is the same, so the rule is.
-                    await self._validate_membership_update(
+                    membership = await self._validate_membership_update(
                         actor_membership=actor_membership,
                         target_membership=membership,
                         update_data={"role": request.role, "status": "active"},
@@ -2003,7 +2078,7 @@ class OrganizationService:
             # Reviving a suspended or lapsed membership. The role it offered
             # last time is no longer anyone's, so it does not decide who may
             # offer a new one; the role being granted still does.
-            await self._validate_membership_update(
+            membership = await self._validate_membership_update(
                 actor_membership=actor_membership,
                 target_membership=membership,
                 update_data={"role": role, "status": "invited"},
@@ -2636,7 +2711,7 @@ class OrganizationService:
         # One that became active another way keeps its access; the stale link goes.
         suspended = membership if membership is not None and membership.status == "invited" else None
         if suspended is not None:
-            await self._validate_membership_update(
+            suspended = await self._validate_membership_update(
                 actor_membership=actor_membership,
                 target_membership=suspended,
                 update_data={"status": "suspended"},
@@ -2706,7 +2781,7 @@ class OrganizationService:
             if membership is None or membership.status != "invited":
                 raise InvitationClosedError("cancelled")
             # The role guard revoke applies: an admin may not act on an owner's invitation.
-            await self._validate_membership_update(
+            membership = await self._validate_membership_update(
                 actor_membership=actor_membership,
                 target_membership=membership,
                 update_data={},
@@ -2885,7 +2960,7 @@ class OrganizationService:
         # columns are NOT NULL, so passing it through reached the database as an
         # integrity error rather than as "leave this field alone".
         update_data = {key: value for key, value in request.model_dump(exclude_unset=True).items() if value is not None}
-        await self._validate_membership_update(
+        target = await self._validate_membership_update(
             actor_membership=actor_membership,
             target_membership=target,
             update_data=update_data,
@@ -2947,7 +3022,7 @@ class OrganizationService:
         if target is None:
             raise OrganizationMemberNotFoundError(organization_member_id)
 
-        await self._validate_membership_update(
+        target = await self._validate_membership_update(
             actor_membership=actor_membership,
             target_membership=target,
             update_data={"status": "suspended"},
@@ -2968,19 +3043,33 @@ class OrganizationService:
         update_data: dict[str, str],
         organization_id: uuid.UUID,
         target_role_counts: bool = True,
-    ) -> None:
-        """Refuse the membership changes that would break the organization.
+    ) -> OrganizationMember:
+        """Refuse the membership changes that would break the organization, returning the target as it now stands.
 
         An admin cannot act on an owner (only an owner outranks an owner), an
         admin cannot *make* an owner either, and the last active owner cannot be
         demoted or deactivated, which would leave the organization with nobody
         able to manage or delete it.
+
+        Both memberships are re-read under the organization lock. The actor must still
+        be an active manager there, and the caller writes to the returned target rather
+        than the one it resolved before the lock.
+
+        Raises:
+            NotAuthorizedError: the actor stopped being an active owner or admin before the lock.
         """
-        # Serialized on the parent row before anything is read: the last-owner
-        # rule below is read-then-write with no unique index behind it, so
-        # without this two concurrent demotions of two different owners both
-        # count two and both commit. See ``OrganizationRepository.lock``.
         await self.organizations.lock(organization_id)
+        actor = await self.members.get_by_id_and_organization(actor_membership.id, organization_id, refresh=True)
+        if actor is None or actor.status != "active":
+            raise NotAuthorizedError(
+                f"Identity {actor_membership.user_id} has no active membership in this organization"
+            )
+        self._enforce_management_role(actor)
+        actor_membership = actor
+        current = await self.members.get_by_id_and_organization(target_membership.id, organization_id, refresh=True)
+        if current is None:
+            raise OrganizationMemberNotFoundError(target_membership.id)
+        target_membership = current
 
         new_role = update_data.get("role", target_membership.role)
         new_status = update_data.get("status", target_membership.status)
@@ -3002,6 +3091,7 @@ class OrganizationService:
         await self._require_an_owner_remains(
             target_membership, organization_id=organization_id, new_role=new_role, new_status=new_status
         )
+        return target_membership
 
     async def _require_an_owner_remains(
         self,

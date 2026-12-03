@@ -234,6 +234,10 @@ class UsageLog(Base):
     # the caller (its allow-list, its country), so they cannot be recomputed from
     # the policy after the fact.
     routing_plan: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # The attestation of the Tinfoil enclave a private request was relayed to,
+    # which the relay verified against the TLS key the enclave presented before
+    # sending it. Null on every row the relay did not write.
+    enclave_attestation: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
     # HTTP status that classifies a failure, so failures can be grouped with a
     # GROUP BY instead of substring-matching provider-specific error prose. It is

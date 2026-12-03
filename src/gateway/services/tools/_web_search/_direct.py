@@ -14,7 +14,8 @@ its own allowlist, budget and usage steps.
   names its instance runs on the instance's own key. A call that names none
   runs on the organization key in the workspace's policy, when there is one,
   with that key's provider and options, under the rate key
-  ``otari:web_search``. The count is capped at the policy's ``max_results``;
+  ``otari:web_search``. The count is capped at the ``max_results`` the options
+  of the instance or the key serving the call name, and at the policy's;
   the policy's provider options are not applied.
   :func:`resolve_organization_key_search` does the same for the stand-in.
 - :func:`unpriced_direct_search_detail` names the row ``require_pricing``
@@ -268,7 +269,7 @@ def _direct_search(
     request: SearchRequest,
     organization_key: WebSearchCredential | None,
 ) -> DirectSearch:
-    """The search ``resolved`` runs, with its count capped by the workspace's ``max_results``."""
+    """The search ``resolved`` runs, with its count capped by its own ceiling and the workspace's ``max_results``."""
     asked = SearchQuery(
         query=request.query,
         max_results=request.max_results,
@@ -281,7 +282,7 @@ def _direct_search(
         asked,
         layered=resolved.max_results,
         options=resolved.options,
-        ceiling=policy.max_results if policy is not None else None,
+        ceiling=_lowest(resolved.ceiling, policy.max_results if policy is not None else None),
     )
     return DirectSearch(
         instance=instance,
@@ -290,6 +291,11 @@ def _direct_search(
         credential=organization_key if resolved.on_credential else None,
         include_raw=request.include_raw,
     )
+
+
+def _lowest(*ceilings: int | None) -> int | None:
+    """The lowest of the ceilings that are set, or ``None`` when none is."""
+    return min((ceiling for ceiling in ceilings if ceiling is not None), default=None)
 
 
 def unpriced_direct_search_detail(search: DirectSearch) -> str:

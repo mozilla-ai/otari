@@ -72,6 +72,7 @@ from gateway.api.routes import (
     search_tools,
     settings,
     subagent_savings,
+    tinfoil,
     tool_settings,
     tools,
     usage,
@@ -156,6 +157,8 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     audio.router,
     rerank.router,
     moderations.router,
+    # Encrypted requests a client attested itself, relayed without being read.
+    tinfoil.router,
     files.router,
     decisions.router,
     # One decision call, billed here like a decisions call. Open to any key,

@@ -38,6 +38,7 @@ from gateway.schemas.budgets import (
     OrganizationScopedBudgetPublic,
     OrganizationScopedBudgetsPublic,
     OrganizationScopedBudgetUpdate,
+    OwnSpendCeilingsPublic,
     WorkspaceMemberBudgetPoliciesPublic,
     WorkspaceMemberBudgetPolicyCreate,
     WorkspaceMemberBudgetPolicyPublic,
@@ -310,6 +311,11 @@ class BudgetService:
         """
         async with self._uow:
             return await self._organization.list_ceilings(user=user, skip=skip, limit=limit)
+
+    async def list_own_ceilings(self, *, user: User) -> OwnSpendCeilingsPublic:
+        """Return the ceilings on the caller's own memberships in their active organization, whatever their role."""
+        async with self._uow:
+            return await self._organization.list_own_ceilings(user=user)
 
     async def put_deployment_budget(self, budget_id: str, request: CreateBudgetRequest) -> tuple[BudgetResponse, bool]:
         """Create a deployment budget under an id the caller chose, or replace it; True when created."""

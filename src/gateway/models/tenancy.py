@@ -416,6 +416,7 @@ class OrganizationPublic(OrganizationBase):
     id: uuid.UUID
     created_by_user_id: uuid.UUID | None = None
     residency_floor: str | None = None
+    private_inference_enabled: bool | None = None
     created_at: datetime
     updated_at: datetime | None = None
 
@@ -464,6 +465,9 @@ class Organization(OrganizationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtM
     )
 
     sso_required: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    # Whether members may use private inference, which Otari relays without reading: null follows the
+    # default (allowed unless the organization mandates guardrails), true and false are an admin's choice.
+    private_inference_enabled: bool | None = Field(default=None)
     # Null until an admin names a break-glass exception. Enabling enforcement requires this or an
     # explicit waiver to be set, so a half-configured organization cannot exist.
     #
@@ -618,6 +622,16 @@ class ResidencyFloorUpdateRequest(SQLModel):
     """
 
     residency_floor: str | None = Field(default=None, max_length=32)
+
+
+class PrivateInferenceUpdateRequest(SQLModel):
+    """Whether the organization's members may use private inference.
+
+    ``null`` returns to the default, which allows it unless the organization
+    mandates guardrails: those cannot run on a request Otari cannot read.
+    """
+
+    enabled: bool | None
 
 
 class OrganizationCreateRequest(SQLModel):
@@ -1949,6 +1963,7 @@ __all__ = [
     "ActiveOrganizationMemberUpdateRequest",
     "ActiveOrganizationMembersPublic",
     "ActiveOrganizationUpdateRequest",
+    "PrivateInferenceUpdateRequest",
     "CallerOrganizationMembershipPublic",
     "CallerOrganizationMembershipsPublic",
     "CallerWorkspaceMembershipPublic",

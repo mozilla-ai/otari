@@ -106,6 +106,12 @@ DELETE /api/v1/files/{file_id}           # not yet wrapped
 # otari SDK wrapping decisions would wrap the canonical path only.
 POST /api/v1/decisions                   # not yet wrapped
 POST /api/v1/systemone                   # alias of /api/v1/decisions for TypeSafe-compatible clients
+# Tinfoil's relay: its callers are Tinfoil's own SDKs and any-llm's tinfoil
+# provider, which attest the enclave and encrypt each body, so an otari SDK
+# could not wrap it without doing the same.
+GET /api/v1/tinfoil/attestation          # Tinfoil SDKs fetch the attestation bundle here
+POST /api/v1/tinfoil/attestation         # Tinfoil SDKs ask for one enclave's bundle here
+POST /api/v1/tinfoil/{path}              # encrypted bodies; called by Tinfoil clients, not an otari SDK
 
 # The Playground, which is the dashboard's own chat page and is excluded on a
 # stronger ground than "not yet wrapped": its completion endpoint is authorized
@@ -178,6 +184,7 @@ POST /api/v1/routing/recommenders                   # dashboard-only
 PATCH /api/v1/routing/recommenders/{recommender_id}  # dashboard-only
 DELETE /api/v1/routing/recommenders/{recommender_id} # dashboard-only
 GET /api/v1/organizations/me/subagent-savings       # dashboard-only
+PUT /api/v1/organizations/me/private-inference     # dashboard-only
 # Provider credentials (runtime provider management)
 # Providers catalog
 GET /api/v1/providers                               # not yet wrapped
@@ -495,6 +502,7 @@ PATCH /api/v1/organizations/me/budgets/{budget_id}              # dashboard-only
 DELETE /api/v1/organizations/me/budgets/{budget_id}             # dashboard-only
 GET /api/v1/organizations/me/spend-ceilings                     # dashboard-only
 POST /api/v1/organizations/me/spend-ceilings                    # dashboard-only
+GET /api/v1/organizations/me/spend-ceilings/mine                # dashboard-only
 PATCH /api/v1/organizations/me/spend-ceilings/{ceiling_id}      # dashboard-only
 DELETE /api/v1/organizations/me/spend-ceilings/{ceiling_id}     # dashboard-only
 GET /api/v1/organizations/me/guardrails                         # operator surface

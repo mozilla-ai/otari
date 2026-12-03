@@ -1,3 +1,5 @@
+import { FiLock } from "react-icons/fi"
+
 import type { UsageEntry } from "@/client"
 import type { DataTableColumn } from "@/design-system/data/DataTable"
 import { Dot } from "@/design-system/indicators/Dot"
@@ -29,6 +31,11 @@ export const apiKeyLabel = (entry: UsageEntry): string =>
     ? "—"
     : entry.api_key_name || `${entry.api_key_id.slice(0, 8)}…`
 
+// Shown on hover; the request's detail panel says the rest (the enclave, when
+// it was verified, and where to check it).
+export const TEE_MARKER_LABEL =
+  "Ran in a trusted execution environment (TEE): encrypted for a hardware enclave Otari verified, so Otari could not read its content"
+
 export const TIME_COLUMN: RequestColumn = {
   id: "time",
   header: "Time",
@@ -49,7 +56,8 @@ export const MODEL_COLUMN: RequestColumn = {
   // push the failure-forward Status pill off a narrow viewport.
   cell: (entry) => {
     const tools = listToolUsage(entry)
-    if (!tools.length && !entry.deployment_paid) {
+    const attestation = entry.enclave_attestation
+    if (!tools.length && !entry.deployment_paid && !attestation) {
       return (
         <span className="block truncate" title={entry.model}>
           {entry.model}
@@ -68,7 +76,7 @@ export const MODEL_COLUMN: RequestColumn = {
       <span className="flex items-center gap-1.5">
         <span
           className={
-            entry.deployment_paid
+            entry.deployment_paid || attestation
               ? "min-w-0 truncate"
               : "max-w-full shrink-0 truncate"
           }
@@ -89,6 +97,17 @@ export const MODEL_COLUMN: RequestColumn = {
           >
             <Dot className="bg-info" />
             <span>hosted</span>
+          </span>
+        ) : null}
+        {attestation ? (
+          <span
+            role="img"
+            className="inline-flex shrink-0 items-center gap-1.5 text-mono-overline text-muted"
+            title={TEE_MARKER_LABEL}
+            aria-label="TEE: attested enclave"
+          >
+            <FiLock aria-hidden className="size-3 shrink-0 text-success" />
+            <span>TEE</span>
           </span>
         ) : null}
         {tools.length ? (

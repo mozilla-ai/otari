@@ -325,6 +325,28 @@ describe("ToolsGuardrailsPage", () => {
     ).not.toBeInTheDocument()
   })
 
+  it("holds the tool's row and its group in place until their reads answer", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.endsWith(`${API_ROOT}/organizations/me`)) {
+        return jsonResponse(organizationContext())
+      }
+      if (
+        url.endsWith(`${API_ROOT}/tools`) ||
+        url.includes(`${API_ROOT}/tool-settings`)
+      ) {
+        return new Promise<Response>(() => {})
+      }
+      return jsonResponse([])
+    })
+    await renderWithClient(<ToolsGuardrailsPage only="sandbox" />)
+
+    // Named before the tool list answers, so the card does not grow when it does.
+    expect(await screen.findByText("otari_code_execution")).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Sandbox" })).toBeInTheDocument()
+    expect(screen.queryByLabelText(SANDBOX_URL)).not.toBeInTheDocument()
+  })
+
   it("renders the sandbox group on its own view", async () => {
     mockApi()
     await renderWithClient(<ToolsGuardrailsPage only="sandbox" />)

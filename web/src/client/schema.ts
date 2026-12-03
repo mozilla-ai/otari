@@ -5175,6 +5175,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/private-inference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Private Inference
+         * @description Choose whether the caller's organization lets its members use private inference.
+         *
+         *     Owners and admins only. Private inference relays requests Otari cannot read,
+         *     so the organization's mandated guardrails cannot run on them: it is allowed
+         *     by default unless the organization mandates guardrails, and ``enabled``
+         *     overrides that either way. ``null`` returns to the default.
+         */
+        put: operations["organizations-set_private_inference"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/provider-keys": {
         parameters: {
             query?: never;
@@ -5576,6 +5601,30 @@ export interface paths {
          *     organization's.
          */
         post: operations["organization-budgets-create_organization_spend_ceiling"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/spend-ceilings/mine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Own Spend Ceilings
+         * @description List the ceilings on the caller themselves in this organization. Any role.
+         *
+         *     Their membership of the organization and of each of its workspaces they are in, which are the
+         *     person limits a request of theirs must pass. A workspace's, the organization's or a key's ceiling
+         *     is not listed, because its spend is not the caller's alone.
+         */
+        get: operations["organization-budgets-list_own_spend_ceilings"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -7665,7 +7714,8 @@ export interface paths {
          *
          *     Each provided field is stored as an override (winning over config/env) and
          *     applied to the running gateway immediately. Operator-gated: these change
-         *     how the gateway meters and lists models.
+         *     how the gateway meters and lists models. Turning default pricing on also
+         *     serves the hosted models that were held off for want of a rate it now gives.
          */
         patch: operations["settings-update_settings"];
         trace?: never;
@@ -7830,6 +7880,53 @@ export interface paths {
          *     Identical to ``POST /api/v1/decisions``; point the client's base URL at the gateway's ``/api``.
          */
         post: operations["decisions-create_systemone_decision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tinfoil/attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tinfoil Attestation
+         * @description Relay Tinfoil's attestation bundle to a client, which verifies it against AMD's root and Sigstore.
+         *
+         *     Unauthenticated, as Tinfoil's SDKs fetch it without a credential, and it is
+         *     public: the only upstream it reaches is Tinfoil's bundle service.
+         */
+        get: operations["tinfoil-tinfoil_attestation"];
+        put?: never;
+        /**
+         * Tinfoil Enclave Attestation
+         * @description Relay the attestation bundle of the enclave or repository a client names, as the GET does for the default.
+         */
+        post: operations["tinfoil-tinfoil_enclave_attestation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tinfoil/{path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tinfoil Relay
+         * @description Relay one encrypted request to a Tinfoil enclave and stream its encrypted answer back.
+         */
+        post: operations["tinfoil-tinfoil_relay"];
         delete?: never;
         options?: never;
         head?: never;
@@ -14339,6 +14436,62 @@ export interface components {
             total_tokens: number;
         };
         /**
+         * EnclaveAttestationRecord
+         * @description The attestation of the Tinfoil enclave a private request was relayed to, as its row recorded it.
+         *
+         *     Otari verified it with Tinfoil's SDK, and checked that the TLS key the
+         *     enclave presented is the one it names, before sending the request.
+         */
+        EnclaveAttestationRecord: {
+            /**
+             * Config Repo
+             * @description The repository whose code the measurement was checked against.
+             */
+            config_repo: string;
+            /**
+             * Host
+             * @description The enclave's host.
+             */
+            host: string;
+            /**
+             * Hpke Public Key
+             * @description The key the enclave holds for clients to encrypt requests to.
+             */
+            hpke_public_key: string;
+            /**
+             * Measurement
+             * @description The enclave's measurement, which matched the code's.
+             */
+            measurement: string;
+            /**
+             * Measurement Type
+             * @description Tinfoil's predicate type for the hardware report, naming the platform (AMD SEV-SNP or Intel TDX).
+             */
+            measurement_type: string;
+            /**
+             * Release Digest
+             * @description The digest of the release Sigstore attests the code repository built, searchable on Sigstore.
+             */
+            release_digest: string;
+            /** Release Tag */
+            release_tag?: string | null;
+            /**
+             * Tls Public Key
+             * @description SHA-256 of the enclave's TLS public key, which the attestation binds and the connection presented.
+             */
+            tls_public_key: string;
+            /**
+             * Verified At
+             * @description When Otari verified the attestation (ISO 8601, UTC).
+             */
+            verified_at: string;
+            /**
+             * Verifier
+             * @description The software that verified it, and its version.
+             */
+            verifier: string;
+        };
+        /**
          * EndUserBudgetPublic
          * @description A budget a service key may put its end users on, and how many of them are on it.
          */
@@ -20338,6 +20491,8 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /** Private Inference Enabled */
+            private_inference_enabled?: boolean | null;
             /** Residency Floor */
             residency_floor?: string | null;
             /** Slug */
@@ -20617,6 +20772,60 @@ export interface components {
             active_members: number;
             budgets: components["schemas"]["AllocationHealthResponse"] | null;
             ceilings: components["schemas"]["AllocationHealthResponse"] | null;
+        };
+        /**
+         * OwnSpendCeilingPublic
+         * @description A ceiling on the caller themselves, as they may read it whatever their role.
+         *
+         *     The figures an owner's list carries, less the ceiling's label, which is written for the
+         *     people who manage limits, and less ``manageable``, which answers a question only they ask.
+         *     ``budget_id`` stays so a member can tell their own ceiling from their workspace's default,
+         *     as the roster already lets them.
+         */
+        OwnSpendCeilingPublic: {
+            /** Budget Duration Sec */
+            budget_duration_sec: number | null;
+            /** Budget Id */
+            budget_id: string;
+            /** Current Requests */
+            current_requests: number;
+            /** Current Spend */
+            current_spend: number;
+            /** Current Tokens */
+            current_tokens: number;
+            /** Id */
+            id: string;
+            /** Max Budget */
+            max_budget: number | null;
+            /** Period End */
+            period_end: string | null;
+            /** Period Start */
+            period_start: string | null;
+            /** Provider Key Id */
+            provider_key_id: string | null;
+            /** Request Limit */
+            request_limit: number | null;
+            /** Reserved Requests */
+            reserved_requests: number;
+            /** Reserved Spend */
+            reserved_spend: number;
+            /** Reserved Tokens */
+            reserved_tokens: number;
+            /** Reset Alignment */
+            reset_alignment: string | null;
+            /** Scope Id */
+            scope_id: string;
+            /** Scope Type */
+            scope_type: string;
+            /** Token Limit */
+            token_limit: number | null;
+        };
+        /** OwnSpendCeilingsPublic */
+        OwnSpendCeilingsPublic: {
+            /** Count */
+            count: number;
+            /** Data */
+            data: components["schemas"]["OwnSpendCeilingPublic"][];
         };
         /**
          * PasskeySessionResponse
@@ -21381,6 +21590,17 @@ export interface components {
             min_input_tokens: number;
             /** Output Price Per Million */
             output_price_per_million?: number | null;
+        };
+        /**
+         * PrivateInferenceUpdateRequest
+         * @description Whether the organization's members may use private inference.
+         *
+         *     ``null`` returns to the default, which allows it unless the organization
+         *     mandates guardrails: those cannot run on a request Otari cannot read.
+         */
+        PrivateInferenceUpdateRequest: {
+            /** Enabled */
+            enabled: boolean | null;
         };
         /**
          * ProviderCapabilitiesSchema
@@ -22920,7 +23140,7 @@ export interface components {
             include_raw: boolean;
             /**
              * Max Results
-             * @description Maximum number of results to return; 10 when unset. Lowered to the workspace's ceiling when it sets one, and to the provider's own maximum.
+             * @description Maximum number of results to return; when unset, the max_results of the tool or of the organization key serving the call, else an Exa tool's numResults, else 10. Lowered to that max_results and to the workspace's ceiling when either is set, and to the provider's own maximum.
              */
             max_results?: number | null;
             /**
@@ -24946,6 +25166,7 @@ export interface components {
              * @default false
              */
             deployment_paid: boolean;
+            enclave_attestation?: components["schemas"]["EnclaveAttestationRecord"] | null;
             /** Endpoint */
             endpoint: string;
             /** Error Message */
@@ -26797,7 +27018,7 @@ export interface components {
             fetch_executor?: components["schemas"]["CodeExecutor"] | null;
             /**
              * Max Results
-             * @description Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the provider's own maximum is the only limit.
+             * @description Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the max_results of the tool or the organization key is the limit, or else the provider's own maximum.
              */
             max_results?: number | null;
             /**
@@ -35487,6 +35708,39 @@ export interface operations {
             };
         };
     };
+    "organizations-set_private_inference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrivateInferenceUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationMembershipContextPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "provider-keys-list_org_provider_keys": {
         parameters: {
             query?: {
@@ -36212,6 +36466,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "organization-budgets-list_own_spend_ceilings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnSpendCeilingsPublic"];
                 };
             };
         };
@@ -40050,6 +40324,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DecisionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "tinfoil-tinfoil_attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    "tinfoil-tinfoil_enclave_attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    "tinfoil-tinfoil_relay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

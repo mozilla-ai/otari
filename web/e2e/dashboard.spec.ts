@@ -1,8 +1,10 @@
 import { expect, test } from "@playwright/test"
 import { API_ROOT } from "@/shared/api/client"
 import {
+  authHeaders,
   dismissComboBoxInDialog,
   expectedKeyFingerprint,
+  expectOk,
   gotoRoute,
   login,
   MASTER_KEY,
@@ -52,72 +54,85 @@ test.describe("dashboard core flows", () => {
   })
 
   // Runs here, right after a provider exists, because that is the deployment
-  // state the guide is for, and it ends by skipping: the dismissal is
-  // per-workspace and permanent, so every project after this one sees the
+  // state the first-request page is for, and it ends by skipping: the dismissal
+  // is per-workspace and permanent, so every project after this one sees the
   // Overview without it (parity.setup.ts asks for the same thing again, rather
   // than depending on this spec having run).
-  test("the first-run sheet hands out a key, then skips for good", async ({
+  test("the first-request page hands out a key, then skips for good", async ({
     page,
   }) => {
+    // The page names a model in its command, so the provider has to list one;
+    // this backend has no model-listing endpoint to ask.
+    const declared = await page.request.post(
+      `${API_ROOT}/hosted-providers/e2e-llm/models`,
+      {
+        headers: authHeaders,
+        data: {
+          model: "e2e-model",
+          input_price_per_million: 1,
+          output_price_per_million: 2,
+        },
+      },
+    )
+    await expectOk(declared, "declare a model on e2e-llm")
+    const { id: declaredId } = await declared.json()
     await login(page)
 
-    // A sheet over the Overview, not a panel on it: a workspace with no traffic
-    // has nothing on that page worth reading yet.
-    const sheet = page.getByRole("dialog", { name: "Send your first request" })
-    await expect(sheet).toBeVisible()
+    // A page in place of the Overview, not a panel on it: a workspace with no
+    // traffic has nothing on that page worth reading yet. The provider exists,
+    // so it starts at the fork.
+    await expect(
+      page.getByRole("heading", { name: "What will you use Otari for?" }),
+    ).toBeVisible()
 
-    // The key is minted on a press, never by the sheet opening (#3000). Shown
-    // once, in a labeled field they can select and copy, and concealed there
-    // until they ask for it (otari-ai#2111).
+    // The key is minted on arrival at the command, never by the page opening
+    // (#3000), and shown concealed until asked for.
     const mintedKey = page.waitForResponse(
       (response) =>
         response.url().endsWith("/activation/key") &&
         response.request().method() === "POST" &&
         response.ok(),
     )
-    await sheet.getByRole("button", { name: "Create API key" }).click()
+    await page.getByText("Use Otari in my product").click()
     const { key: fullKey } = await (await mintedKey).json()
-    // By role, not by label: `getByLabel` matches a substring, so it also
-    // picks up the field's own "Show API key" toggle.
-    const key = sheet.getByRole("textbox", { name: "Your API key" })
-    await expect(key).toBeVisible()
+    const command = page.getByRole("region", { name: "Command" })
+    await expect(command).toBeVisible()
     // The fingerprint the key-creation dialog shows, derived from the key the
     // mint returned rather than matched by shape: a stand-in built from another
     // key would have the same shape.
     const concealedKey = expectedKeyFingerprint(fullKey)
-    await expect(key).toHaveValue(concealedKey)
+    await expect(command).toContainText(
+      `export OTARI_API_KEY='${concealedKey}'`,
+    )
+    await expect(command).not.toContainText(fullKey)
 
-    // The examples are tabs, and the agent prompt is the one offered first.
-    await expect(
-      sheet.getByRole("region", { name: "agent code" }),
-    ).toBeVisible()
-    await sheet.getByRole("button", { name: "cURL" }).click()
-    const curl = sheet.getByRole("region", { name: "curl code" })
-    await expect(curl).toBeVisible()
-    // Concealed in the example too, because it is the same secret.
-    await expect(curl).toContainText(`export OTARI_API_KEY='${concealedKey}'`)
-    await expect(curl).not.toContainText(fullKey)
-
-    await sheet.getByRole("button", { name: "Show Your API key" }).click()
-    await expect(key).toHaveValue(fullKey)
-    await expect(curl).toContainText(`export OTARI_API_KEY=${fullKey}`)
-    await sheet.getByRole("button", { name: "Hide Your API key" }).click()
-    await expect(key).toHaveValue(concealedKey)
-    await expect(curl).toContainText(`export OTARI_API_KEY='${concealedKey}'`)
-    await expect(curl).not.toContainText(fullKey)
+    await page.getByRole("button", { name: "Show the key" }).click()
+    await expect(command).toContainText(`export OTARI_API_KEY=${fullKey}`)
+    await page.getByRole("button", { name: "Hide the key" }).click()
+    await expect(command).not.toContainText(fullKey)
 
     // It is watching for the request while all of that is on screen.
     await expect(
-      sheet.getByText("Listening for your first request"),
+      page.getByText(/Listening for a request with the key ending/),
     ).toBeVisible()
 
-    await sheet.getByRole("button", { name: "Skip" }).click()
-    await expect(sheet).toBeHidden()
+    await page.getByRole("button", { name: "I'll do this later" }).click()
+    await expect(page.getByRole("heading", { name: "Activity" })).toBeVisible()
 
     // Permanent: the offer does not come back on the next page load.
     await page.reload()
     await expect(page.getByRole("heading", { name: "Activity" })).toBeVisible()
-    await expect(sheet).toBeHidden()
+    await expect(
+      page.getByRole("heading", { name: "What will you use Otari for?" }),
+    ).toBeHidden()
+
+    // Put back, so no later spec finds a model it did not offer (the
+    // Playground's capture names the first model it lists).
+    const removed = await page.request.delete(
+      `${API_ROOT}/hosted-providers/e2e-llm/models/${encodeURIComponent(declaredId)}`,
+      { headers: authHeaders },
+    )
+    await expectOk(removed, "remove the declared model")
   })
 
   test("navigate the management pages", async ({ page }) => {

@@ -9207,6 +9207,80 @@
         "title": "EmbeddingUsage",
         "type": "object"
       },
+      "EnclaveAttestationRecord": {
+        "description": "The attestation of the Tinfoil enclave a private request was relayed to, as its row recorded it.\n\nOtari verified it with Tinfoil's SDK, and checked that the TLS key the\nenclave presented is the one it names, before sending the request.",
+        "properties": {
+          "config_repo": {
+            "description": "The repository whose code the measurement was checked against.",
+            "title": "Config Repo",
+            "type": "string"
+          },
+          "host": {
+            "description": "The enclave's host.",
+            "title": "Host",
+            "type": "string"
+          },
+          "hpke_public_key": {
+            "description": "The key the enclave holds for clients to encrypt requests to.",
+            "title": "Hpke Public Key",
+            "type": "string"
+          },
+          "measurement": {
+            "description": "The enclave's measurement, which matched the code's.",
+            "title": "Measurement",
+            "type": "string"
+          },
+          "measurement_type": {
+            "description": "Tinfoil's predicate type for the hardware report, naming the platform (AMD SEV-SNP or Intel TDX).",
+            "title": "Measurement Type",
+            "type": "string"
+          },
+          "release_digest": {
+            "description": "The digest of the release Sigstore attests the code repository built, searchable on Sigstore.",
+            "title": "Release Digest",
+            "type": "string"
+          },
+          "release_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Tag"
+          },
+          "tls_public_key": {
+            "description": "SHA-256 of the enclave's TLS public key, which the attestation binds and the connection presented.",
+            "title": "Tls Public Key",
+            "type": "string"
+          },
+          "verified_at": {
+            "description": "When Otari verified the attestation (ISO 8601, UTC).",
+            "title": "Verified At",
+            "type": "string"
+          },
+          "verifier": {
+            "description": "The software that verified it, and its version.",
+            "title": "Verifier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "tls_public_key",
+          "hpke_public_key",
+          "measurement_type",
+          "measurement",
+          "release_digest",
+          "config_repo",
+          "verified_at",
+          "verifier"
+        ],
+        "title": "EnclaveAttestationRecord",
+        "type": "object"
+      },
       "EndUserBudgetPublic": {
         "description": "A budget a service key may put its end users on, and how many of them are on it.",
         "properties": {
@@ -21593,6 +21667,17 @@
             "title": "Name",
             "type": "string"
           },
+          "private_inference_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Private Inference Enabled"
+          },
           "residency_floor": {
             "anyOf": [
               {
@@ -22194,6 +22279,182 @@
           "ceilings"
         ],
         "title": "OverviewSummaryResponse",
+        "type": "object"
+      },
+      "OwnSpendCeilingPublic": {
+        "description": "A ceiling on the caller themselves, as they may read it whatever their role.\n\nThe figures an owner's list carries, less the ceiling's label, which is written for the\npeople who manage limits, and less ``manageable``, which answers a question only they ask.\n``budget_id`` stays so a member can tell their own ceiling from their workspace's default,\nas the roster already lets them.",
+        "properties": {
+          "budget_duration_sec": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Duration Sec"
+          },
+          "budget_id": {
+            "title": "Budget Id",
+            "type": "string"
+          },
+          "current_requests": {
+            "title": "Current Requests",
+            "type": "integer"
+          },
+          "current_spend": {
+            "title": "Current Spend",
+            "type": "number"
+          },
+          "current_tokens": {
+            "title": "Current Tokens",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "max_budget": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Budget"
+          },
+          "period_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period End"
+          },
+          "period_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Start"
+          },
+          "provider_key_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Key Id"
+          },
+          "request_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Limit"
+          },
+          "reserved_requests": {
+            "title": "Reserved Requests",
+            "type": "integer"
+          },
+          "reserved_spend": {
+            "title": "Reserved Spend",
+            "type": "number"
+          },
+          "reserved_tokens": {
+            "title": "Reserved Tokens",
+            "type": "integer"
+          },
+          "reset_alignment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset Alignment"
+          },
+          "scope_id": {
+            "title": "Scope Id",
+            "type": "string"
+          },
+          "scope_type": {
+            "title": "Scope Type",
+            "type": "string"
+          },
+          "token_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Limit"
+          }
+        },
+        "required": [
+          "id",
+          "scope_type",
+          "scope_id",
+          "provider_key_id",
+          "budget_id",
+          "max_budget",
+          "current_spend",
+          "reserved_spend",
+          "token_limit",
+          "current_tokens",
+          "reserved_tokens",
+          "request_limit",
+          "current_requests",
+          "reserved_requests",
+          "budget_duration_sec",
+          "reset_alignment",
+          "period_start",
+          "period_end"
+        ],
+        "title": "OwnSpendCeilingPublic",
+        "type": "object"
+      },
+      "OwnSpendCeilingsPublic": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/OwnSpendCeilingPublic"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "OwnSpendCeilingsPublic",
         "type": "object"
       },
       "PasskeySessionResponse": {
@@ -23705,6 +23966,27 @@
           "min_input_tokens"
         ],
         "title": "PricingTier",
+        "type": "object"
+      },
+      "PrivateInferenceUpdateRequest": {
+        "description": "Whether the organization's members may use private inference.\n\n``null`` returns to the default, which allows it unless the organization\nmandates guardrails: those cannot run on a request Otari cannot read.",
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "PrivateInferenceUpdateRequest",
         "type": "object"
       },
       "ProviderCapabilitiesSchema": {
@@ -26880,7 +27162,7 @@
                 "type": "null"
               }
             ],
-            "description": "Maximum number of results to return; 10 when unset. Lowered to the workspace's ceiling when it sets one, and to the provider's own maximum.",
+            "description": "Maximum number of results to return; when unset, the max_results of the tool or of the organization key serving the call, else an Exa tool's numResults, else 10. Lowered to that max_results and to the workspace's ceiling when either is set, and to the provider's own maximum.",
             "title": "Max Results"
           },
           "max_tokens_per_page": {
@@ -31514,6 +31796,16 @@
             "title": "Deployment Paid",
             "type": "boolean"
           },
+          "enclave_attestation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnclaveAttestationRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "endpoint": {
             "title": "Endpoint",
             "type": "string"
@@ -36046,7 +36338,7 @@
                 "type": "null"
               }
             ],
-            "description": "Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the provider's own maximum is the only limit.",
+            "description": "Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the max_results of the tool or the organization key is the limit, or else the provider's own maximum.",
             "title": "Max Results"
           },
           "provider_options": {
@@ -52327,6 +52619,56 @@
         ]
       }
     },
+    "/api/v1/organizations/me/private-inference": {
+      "put": {
+        "description": "Choose whether the caller's organization lets its members use private inference.\n\nOwners and admins only. Private inference relays requests Otari cannot read,\nso the organization's mandated guardrails cannot run on them: it is allowed\nby default unless the organization mandates guardrails, and ``enabled``\noverrides that either way. ``null`` returns to the default.",
+        "operationId": "organizations-set_private_inference",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivateInferenceUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationMembershipContextPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Private Inference",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
     "/api/v1/organizations/me/provider-keys": {
       "get": {
         "description": "List the caller's organization's provider keys. Organization owners and admins only.",
@@ -53675,6 +54017,36 @@
           }
         ],
         "summary": "Create Organization Spend Ceiling",
+        "tags": [
+          "organization-budgets"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/spend-ceilings/mine": {
+      "get": {
+        "description": "List the ceilings on the caller themselves in this organization. Any role.\n\nTheir membership of the organization and of each of its workspaces they are in, which are the\nperson limits a request of theirs must pass. A workspace's, the organization's or a key's ceiling\nis not listed, because its spend is not the caller's alone.",
+        "operationId": "organization-budgets-list_own_spend_ceilings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnSpendCeilingsPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Own Spend Ceilings",
         "tags": [
           "organization-budgets"
         ]
@@ -61819,7 +62191,7 @@
         ]
       },
       "patch": {
-        "description": "Persist and apply runtime setting changes.\n\nEach provided field is stored as an override (winning over config/env) and\napplied to the running gateway immediately. Operator-gated: these change\nhow the gateway meters and lists models.",
+        "description": "Persist and apply runtime setting changes.\n\nEach provided field is stored as an override (winning over config/env) and\napplied to the running gateway immediately. Operator-gated: these change\nhow the gateway meters and lists models. Turning default pricing on also\nserves the hosted models that were held off for want of a rate it now gives.",
         "operationId": "settings-update_settings",
         "requestBody": {
           "content": {
@@ -62234,6 +62606,112 @@
         "summary": "Create Systemone Decision",
         "tags": [
           "decisions"
+        ],
+        "x-otari-key-scopes": [
+          "inference:run"
+        ]
+      }
+    },
+    "/api/v1/tinfoil/attestation": {
+      "get": {
+        "description": "Relay Tinfoil's attestation bundle to a client, which verifies it against AMD's root and Sigstore.\n\nUnauthenticated, as Tinfoil's SDKs fetch it without a credential, and it is\npublic: the only upstream it reaches is Tinfoil's bundle service.",
+        "operationId": "tinfoil-tinfoil_attestation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Tinfoil Attestation",
+        "tags": [
+          "tinfoil"
+        ]
+      },
+      "post": {
+        "description": "Relay the attestation bundle of the enclave or repository a client names, as the GET does for the default.",
+        "operationId": "tinfoil-tinfoil_enclave_attestation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Tinfoil Enclave Attestation",
+        "tags": [
+          "tinfoil"
+        ]
+      }
+    },
+    "/api/v1/tinfoil/{path}": {
+      "post": {
+        "description": "Relay one encrypted request to a Tinfoil enclave and stream its encrypted answer back.",
+        "operationId": "tinfoil-tinfoil_relay",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "title": "Path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Tinfoil Relay",
+        "tags": [
+          "tinfoil"
         ],
         "x-otari-key-scopes": [
           "inference:run"

@@ -111,6 +111,13 @@ class OrganizationRepository(BaseRepository[Organization, OrganizationCreate, Or
         )
         return bool(result.scalar_one_or_none())
 
+    async def private_inference_enabled(self, organization_id: uuid.UUID) -> bool | None:
+        """The organization's private inference choice, read from the row: ``None`` when it has made none."""
+        result = await self.db.execute(
+            select(col(Organization.private_inference_enabled)).where(col(Organization.id) == organization_id)
+        )
+        return result.scalar_one_or_none()
+
     async def create_organization(
         self,
         *,

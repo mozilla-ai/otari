@@ -346,14 +346,14 @@ describe("nav registry", () => {
     expect(overview?.capability).toBeUndefined()
   })
 
-  it("files Requests and Router savings under Traces rather than rows of their own", () => {
+  it("files Requests under Traces and Router savings under Routing rather than rows of their own", () => {
     // Views under one title, each gated on its own surface inside the page,
     // so neither adds a row.
-    const sessions = NAV_ITEMS.find((item) => item.label === "Traces")
-    expect(sessions?.views).toEqual(["/requests", "/router-savings"])
-    for (const view of ["/requests", "/router-savings"]) {
+    const views = { "/requests": "/traces", "/router-savings": "/routing" }
+    for (const [view, row] of Object.entries(views)) {
+      expect(NAV_ITEMS.find((item) => item.to === row)?.views).toEqual([view])
       expect(NAV_ITEMS.map((item) => item.to)).not.toContain(view)
-      expect(railPathForPath(view)).toBe("/traces")
+      expect(railPathForPath(view)).toBe(row)
     }
   })
 

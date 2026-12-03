@@ -162,6 +162,8 @@ Membership changes switch keys off:
 - Keys made before Otari recorded who made them are left alone on a demotion.
   When you demote someone to viewer, check the keys billed to them.
 
+Overlapping role updates apply these rules to the member's latest committed role.
+
 The key routes are in the [OpenAPI specification](public/openapi.json).
 
 ### Model and search tool access

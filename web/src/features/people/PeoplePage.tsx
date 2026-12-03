@@ -2,8 +2,16 @@ import { Link, useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
 import { FiUserCheck, FiUserMinus, FiUserPlus } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
-import { RowMenu, type RowMenuAction } from "@/design-system/actions/RowMenu"
-import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
+import {
+  RowMenu,
+  type RowMenuAction,
+  RowMenuPlaceholder,
+} from "@/design-system/actions/RowMenu"
+import {
+  CellPlaceholder,
+  DataTable,
+  type DataTableColumn,
+} from "@/design-system/data/DataTable"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
@@ -19,7 +27,10 @@ import type { PersonRow } from "@/features/people/people"
 import { personActions } from "@/features/people/personActions"
 import { RemovePersonDialog } from "@/features/people/RemovePersonDialog"
 import { useMonth, usePeople } from "@/features/people/usePeople"
-import { TopModelCell } from "@/features/usage/TopModelCell"
+import {
+  TopModelCell,
+  TopModelPlaceholder,
+} from "@/features/usage/TopModelCell"
 import { useTopModels } from "@/features/usage/useTopModels"
 import {
   useOrganizationContext,
@@ -49,7 +60,8 @@ export function PeoplePage() {
   const { selected } = useSelectedWorkspace()
   const canInvite = useIsOrganizationManager()
   const context = useOrganizationContext().data
-  const members = useOrganizationMembers().data ?? []
+  const roster = useOrganizationMembers().data
+  const members = roster ?? []
   const isMobile = useIsMobile()
   // A deployment that records no sessions has none to count.
   const hasSessions = useSurfaces()("traces")
@@ -110,6 +122,9 @@ export function PeoplePage() {
       isRowHeader: true,
       // The name alone, as Home's People cut shows a person: the address is on
       // their page, and the month's columns need the width.
+      placeholder: (
+        <CellPlaceholder boxClassName="h-[1.625rem]" barClassName="w-28" />
+      ),
       cell: (person) => (
         <span className="flex min-w-0 md:max-w-[13rem] items-center gap-2">
           <MemberAvatar
@@ -191,6 +206,7 @@ export function PeoplePage() {
     {
       id: "model",
       header: "Top model",
+      placeholder: <TopModelPlaceholder isInline={isMobile} />,
       cell: (person) =>
         person.isOutsideView ? null : person.unread.spend ? (
           UNREAD
@@ -242,6 +258,7 @@ export function PeoplePage() {
             id: "actions",
             header: <span className="sr-only">Actions</span>,
             align: "end",
+            placeholder: <RowMenuPlaceholder />,
             cell: (person) => (
               <RowMenu
                 label={`Actions for ${person.name}`}
@@ -291,6 +308,9 @@ export function PeoplePage() {
             columns={columns}
             rows={people.isLoading ? [] : people.rows}
             isLoading={people.isLoading}
+            // A row per person once the roster is in, before their figures.
+            // Before it, one: the caller's, which is nearly always listed.
+            loadingRows={roster ? people.rows.length : 1}
             getRowKey={(person) => person.id}
             onRowAction={(personId) =>
               void navigate({

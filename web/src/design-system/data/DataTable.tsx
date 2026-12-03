@@ -17,6 +17,7 @@ import type { Key, Selection, SortDescriptor } from "react-aria-components"
 import { Checkbox as AriaCheckbox } from "react-aria-components"
 import { createPortal } from "react-dom"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
+import { Skeleton } from "@/design-system/feedback/Skeleton"
 import { Checkbox, CheckboxVisual } from "@/design-system/forms/Checkbox"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 
@@ -73,6 +74,12 @@ export interface DataTableColumn<Row> {
   /** Fixed/initial pixel width; only meaningful when the table is `resizable`. */
   width?: number
   minWidth?: number
+  /**
+   * What the column shows on a loading row (see `loadingRows`): a one-line bar
+   * when left out. A lane whose cells are taller than a line passes a box of
+   * that height, so a loading row is as tall as the row it stands in for.
+   */
+  placeholder?: ReactNode
 }
 
 export interface DataTableProps<Row> {
@@ -83,6 +90,12 @@ export interface DataTableProps<Row> {
   getRowKey: (row: Row) => string
   /** Shows a spinner in place of the body while the first page loads. */
   isLoading?: boolean
+  /**
+   * While the first page loads, this many rows in the table's own shape
+   * instead of the spinner, so the rows that arrive land where their
+   * placeholders were. For a table whose row count is known or bounded.
+   */
+  loadingRows?: number
   emptyContent?: ReactNode
   selectionMode?: "none" | "multiple"
   selectedKeys?: Selection
@@ -123,6 +136,111 @@ export interface DataTableProps<Row> {
 }
 
 const SELECTION_COLUMN_WIDTH = 44
+
+/**
+ * A loading row's cell content: a bar in a box one line of table text tall.
+ * The zero-width space gives the box a text baseline, so a card's label and
+ * value row, which aligns on baselines, is no taller for holding a bar.
+ */
+export function CellPlaceholder({
+  barClassName = "w-16",
+  boxClassName = "h-5",
+  align = "start",
+}: {
+  /** The bar's width, roughly the value's. */
+  barClassName?: string
+  /** The box's height, the loaded cell's. */
+  boxClassName?: string
+  align?: "start" | "end"
+}) {
+  return (
+    <span
+      className={`flex items-center ${boxClassName} ${align === "end" ? "justify-end" : ""}`}
+    >
+      {"\u200b"}
+      <Skeleton className={`h-2.5 max-w-full ${barClassName}`} />
+    </span>
+  )
+}
+
+function placeholderOf<Row>(col: DataTableColumn<Row>): ReactNode {
+  if (col.placeholder !== undefined) return col.placeholder
+  return col.id === "actions" ? null : <CellPlaceholder align={col.align} />
+}
+
+// The items a table draws while it waits for its first page. Module-level and
+// never rebuilt, so react-aria's row cache holds them like any caller's rows,
+// and recognized by identity, so no caller's key can be mistaken for one. At
+// most a screenful: rows past the fold move nothing anyone sees, and each one
+// costs a render.
+interface PlaceholderRow {
+  placeholderKey: string
+}
+const PLACEHOLDER_ROWS: PlaceholderRow[] = Array.from(
+  { length: 12 },
+  (_, n) => ({ placeholderKey: `placeholder-row-${n}` }),
+)
+const PLACEHOLDER_KEYS = new Set(
+  PLACEHOLDER_ROWS.map((row) => row.placeholderKey),
+)
+
+function isPlaceholder(row: object): row is PlaceholderRow {
+  return (
+    "placeholderKey" in row && PLACEHOLDER_KEYS.has(String(row.placeholderKey))
+  )
+}
+
+function placeholderRows(isLoading: boolean, rows: unknown[], count = 0) {
+  return isLoading && rows.length === 0 ? PLACEHOLDER_ROWS.slice(0, count) : []
+}
+
+// A loading card's checkbox: the loaded one's box, inert.
+const PLACEHOLDER_CHECKBOX = (
+  <Checkbox
+    hasTouchTarget
+    ariaLabel="Select row"
+    isDisabled
+    isSelected={false}
+    onChange={() => {}}
+  >
+    <span className="sr-only">Select row</span>
+  </Checkbox>
+)
+
+// A table drawing placeholder rows says it is loading once, to assistive tech,
+// where the spinner it replaces said it in words.
+const LOADING_STATUS = (
+  <span role="status" className="sr-only">
+    Loading…
+  </span>
+)
+
+/**
+ * The loading line, laid over the empty message it may turn into. A table that
+ * loads empty is the common case for a new organization, and an empty message
+ * runs to two or three lines on a phone where "Loading…" is one, so the box
+ * takes the message's height now rather than growing when the answer lands.
+ */
+function LoadingMessage({ emptyContent }: { emptyContent: ReactNode }) {
+  return (
+    <span className="grid place-items-center">
+      {/* Drawn as generated content, not text, so the page holds no empty
+          message while it is still loading. */}
+      {typeof emptyContent === "string" ? (
+        <span
+          aria-hidden
+          data-sizer={emptyContent}
+          className="invisible col-start-1 row-start-1 before:content-[attr(data-sizer)]"
+        />
+      ) : null}
+      <span className="col-start-1 row-start-1 inline-flex items-center gap-2">
+        {/* Decorative beside its own label: HeroUI's spinner is a
+            role="status" region announcing "Loading" on its own. */}
+        <Spinner size="sm" aria-hidden="true" /> Loading…
+      </span>
+    </span>
+  )
+}
 
 // How long the optimistic row highlight survives with no panel. Long enough to
 // cover the interaction render it stands in for, short enough that a row action
@@ -184,6 +302,7 @@ function DataCardList<Row extends object>({
   rows,
   getRowKey,
   isLoading,
+  loadingRows,
   emptyContent,
   showSelection,
   selectedKeys,
@@ -199,6 +318,7 @@ function DataCardList<Row extends object>({
   rows: Row[]
   getRowKey: (row: Row) => string
   isLoading: boolean
+  loadingRows?: number
   emptyContent: ReactNode
   showSelection: boolean
   selectedKeys?: Selection
@@ -227,14 +347,77 @@ function DataCardList<Row extends object>({
     onSelectionChange?.(next)
   }
 
+  const placeholders = placeholderRows(isLoading, rows, loadingRows)
+  if (placeholders.length > 0) {
+    return (
+      <section aria-label={ariaLabel}>
+        {LOADING_STATUS}
+        {showSelection ? (
+          <div
+            aria-hidden
+            className="flex min-h-11 items-center border-b border-border-subtle"
+          >
+            {PLACEHOLDER_CHECKBOX}
+          </div>
+        ) : null}
+        <ul className="flex flex-col">
+          {placeholders.map(({ placeholderKey }) => (
+            <li
+              key={placeholderKey}
+              className="flex flex-col gap-2 border-b border-border-subtle py-3"
+            >
+              <div className="flex items-start gap-2">
+                {showSelection ? (
+                  <div
+                    aria-hidden
+                    className="flex min-h-11 shrink-0 items-center"
+                  >
+                    {PLACEHOLDER_CHECKBOX}
+                  </div>
+                ) : null}
+                <div className="flex min-h-11 min-w-0 flex-1 items-center">
+                  <div className="min-w-0 flex-1">{placeholderOf(title)}</div>
+                </div>
+                {actions ? (
+                  <div className="flex min-h-11 shrink-0 items-center">
+                    {placeholderOf(actions)}
+                  </div>
+                ) : null}
+              </div>
+              {fields.length > 0 ? (
+                <dl className="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-4 gap-y-1.5">
+                  {fields.map((col) => (
+                    <div
+                      key={col.id}
+                      className="col-span-2 grid grid-cols-subgrid items-baseline"
+                    >
+                      <dt className="text-overline">{col.header}</dt>
+                      <dd className="min-w-0 text-sm">
+                        {col.align === "end" ? (
+                          <div className="w-fit max-w-full">
+                            {placeholderOf(col)}
+                          </div>
+                        ) : (
+                          placeholderOf(col)
+                        )}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </section>
+    )
+  }
+
   if (rows.length === 0) {
     return (
       <section aria-label={ariaLabel}>
         <EmptyMessage>
           {isLoading ? (
-            <span className="inline-flex items-center gap-2">
-              <Spinner size="sm" aria-hidden="true" /> Loading…
-            </span>
+            <LoadingMessage emptyContent={emptyContent} />
           ) : (
             emptyContent
           )}
@@ -389,6 +572,7 @@ export function DataTable<Row extends object>(props: DataTableProps<Row>) {
         rows={props.rows}
         getRowKey={props.getRowKey}
         isLoading={props.isLoading ?? false}
+        loadingRows={props.loadingRows}
         emptyContent={props.emptyContent ?? "No rows."}
         showSelection={props.selectionMode === "multiple"}
         selectedKeys={props.selectedKeys}
@@ -410,6 +594,7 @@ function DataTableGrid<Row extends object>({
   rows,
   getRowKey,
   isLoading = false,
+  loadingRows,
   emptyContent = "No rows.",
   selectionMode = "none",
   selectedKeys,
@@ -428,6 +613,7 @@ function DataTableGrid<Row extends object>({
     ? Table.ResizableContainer
     : Table.ScrollContainer
   const columnCount = columns.length + (showSelection ? 1 : 0)
+  const placeholders = placeholderRows(isLoading, rows, loadingRows)
 
   const rootRef = useRef<HTMLDivElement | null>(null)
 
@@ -572,7 +758,7 @@ function DataTableGrid<Row extends object>({
   // when the panel arrives, with a timeout backstop.
   const fireRowAction = useCallback(
     (key: string) => {
-      if (!onRowAction) return
+      if (!onRowAction || PLACEHOLDER_KEYS.has(key)) return
       if (renderDetail && key !== detailKey) {
         clearOpening()
         const target = rootRef.current?.querySelector(
@@ -655,7 +841,25 @@ function DataTableGrid<Row extends object>({
   const hasRowAction = onRowAction != null
 
   const renderRow = useCallback(
-    (row: Row) => {
+    (row: Row | PlaceholderRow) => {
+      if (isPlaceholder(row)) {
+        return (
+          <Table.Row key={row.placeholderKey} id={row.placeholderKey}>
+            {showSelection ? <Table.Cell /> : null}
+            {columns.map((col) => (
+              <Table.Cell
+                key={col.id}
+                data-column={col.id}
+                className={
+                  col.align === "end" ? "text-right tabular-nums" : undefined
+                }
+              >
+                {placeholderOf(col)}
+              </Table.Cell>
+            ))}
+          </Table.Row>
+        )
+      }
       const key = getRowKey(row)
       // A row with a drill-in action takes the pointer cursor. The base rule in
       // `globals.css` cannot reach it: nothing in the markup tells a row that
@@ -693,6 +897,7 @@ function DataTableGrid<Row extends object>({
 
   return (
     <Table.Root ref={rootRef} className="otari-table">
+      {placeholders.length > 0 ? LOADING_STATUS : null}
       <Container
         className="overflow-x-auto"
         onPointerDownCapture={startPress}
@@ -744,10 +949,14 @@ function DataTableGrid<Row extends object>({
           className="w-full text-sm"
           selectionMode={selectionMode}
           selectionBehavior="toggle"
-          disabledBehavior="selection"
+          disabledBehavior={placeholders.length > 0 ? "all" : "selection"}
           selectedKeys={selectedKeys}
           onSelectionChange={onSelectionChange}
-          disabledKeys={disabledKeys}
+          disabledKeys={
+            placeholders.length > 0
+              ? placeholders.map((row) => row.placeholderKey)
+              : disabledKeys
+          }
           sortDescriptor={sortDescriptor}
           onSortChange={onSortChange}
           onRowAction={
@@ -792,18 +1001,20 @@ function DataTableGrid<Row extends object>({
               </Table.Column>
             ))}
           </Table.Header>
-          <Table.Body
-            items={isLoading && rows.length === 0 ? [] : rows}
+          <Table.Body<Row | PlaceholderRow>
+            items={
+              placeholders.length > 0
+                ? placeholders
+                : isLoading && rows.length === 0
+                  ? []
+                  : rows
+            }
             dependencies={[renderRow]}
             renderEmptyState={() => (
               <div className="sticky left-0 w-[var(--table-viewport-width,100%)]">
                 <EmptyMessage>
                   {isLoading ? (
-                    <span className="inline-flex items-center gap-2">
-                      {/* Decorative beside its own label: HeroUI's spinner is a
-                          role="status" region announcing "Loading" on its own. */}
-                      <Spinner size="sm" aria-hidden="true" /> Loading…
-                    </span>
+                    <LoadingMessage emptyContent={emptyContent} />
                   ) : (
                     emptyContent
                   )}

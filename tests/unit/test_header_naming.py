@@ -46,6 +46,17 @@ INHERITED_HEADERS = {
     "x-goog-api-key": "The Gemini API's own credential header, which its Decisions API takes.",
     "x-should-retry": "The OpenAI and Anthropic SDKs' retry override, read under this name only.",
     **{
+        name: "Tinfoil's proxy protocol, which its enclaves and SDKs speak under this name only."
+        for name in (
+            "X-Tinfoil-Completion-Count",
+            "X-Tinfoil-Enclave-Url",
+            "X-Tinfoil-Max-Output-Tokens",
+            "X-Tinfoil-Model",
+            "X-Tinfoil-Request-Usage-Metrics",
+            "X-Tinfoil-Usage-Metrics",
+        )
+    },
+    **{
         f"x-stainless-{suffix}": "Sent by the OpenAI and Anthropic JS SDKs; allowed through CORS for browser apps."
         for suffix in (
             "arch",

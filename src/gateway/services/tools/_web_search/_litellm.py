@@ -164,9 +164,10 @@ def direct_count(
     """How many results a direct search asks for.
 
     The request's ``max_results``, else the one the options layered, else an
-    Exa ``numResults`` option (design G), else 10; lowered to the
-    workspace's ceiling when it sets one (decision 65). The provider's adapter
-    lowers it further to the provider's own maximum.
+    Exa ``numResults`` option (design G), else 10; lowered to ``ceiling``, the
+    lower of the tool's own and the workspace's, when either sets one
+    (decision 65). The provider's adapter lowers it further to the provider's
+    own maximum.
     """
     count = query.max_results or layered or _native_count(provider, options) or DIRECT_DEFAULT_MAX_RESULTS
     return min(count, ceiling) if ceiling is not None else count

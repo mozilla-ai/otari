@@ -14,7 +14,7 @@ version = "0.0.0"
 description = "otari, an OpenAI-compatible AI gateway"
 requires-python = ">=3.13"
 dependencies = [
-    "any-llm-sdk[all]>=1.55.2",
+    "any-llm-sdk[all]>=1.56.0",
     # The web search and web fetch libraries, workspace members at any-search/
     # and any-fetch/. Each may not import the gateway back.
     "any-fetch",
@@ -371,6 +371,11 @@ ignore_missing_imports = true
 # The E2B SDK ships no stubs and is an optional extra, so it is absent from the
 # default environment the type check runs in.
 module = ["e2b", "e2b.*", "e2b_code_interpreter", "e2b_code_interpreter.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Tinfoil's SDK ships no py.typed; the Tinfoil relay verifies enclaves through it.
+module = ["tinfoil", "tinfoil.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

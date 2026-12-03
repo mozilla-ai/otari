@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react"
+import { screen } from "@testing-library/react"
 import type { ReactElement, ReactNode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -7,6 +7,7 @@ import { Provider } from "@/app/provider"
 import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { useEntitlements } from "@/shared/hooks/useEntitlements"
+import { mockGateway, renderWithGateway } from "@/tests/firstRun"
 import { bootstrap, organizationContext } from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
 
@@ -62,17 +63,22 @@ const { PostSignInGate } = await vi.importActual<
 >("@/app/overlayPostSignInGate")
 
 describe("the base post-sign-in gate", () => {
-  it("renders its children unchanged", () => {
-    // Off, so the welcome it also mounts stays away and asks nothing.
-    render(
-      <DeploymentProvider value={bootstrap({ platform_connect: false })}>
-        <PostSignInGate>
-          <p>CHILD</p>
-        </PostSignInGate>
-      </DeploymentProvider>,
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it("renders its children unchanged for someone it has no step for", async () => {
+    // An organization's owner who is not the deployment's operator: the first
+    // run is not theirs, and it asks nothing beyond who they are.
+    mockGateway({ operator: false, role: "owner" })
+    await renderWithGateway(
+      <PostSignInGate>
+        <p>CHILD</p>
+      </PostSignInGate>,
     )
 
     expect(screen.getByText("CHILD")).toBeInTheDocument()
+    await screen.findByText("CHILD")
   })
 })
 

@@ -92,6 +92,7 @@ from gateway.services.inference._responses_bridge import (
 from gateway.services.inference._responses_input import strip_gateway_minted_items
 from gateway.services.inference._stream_cost import is_chat_stream_cost_carrier
 from gateway.services.inference._sweeper import run_idempotency_sweeper
+from gateway.services.inference._tinfoil_settlement import TinfoilSettlement
 from gateway.services.inference._unavailable_models import (
     ProviderRefusalListener,
     UnavailableModel,
@@ -168,6 +169,7 @@ __all__ = [
     "DecisionProvider",
     "DecisionProviderError",
     "DeploymentCharge",
+    "TinfoilSettlement",
     "IdempotentRequest",
     "InferenceService",
     "InvalidKey",

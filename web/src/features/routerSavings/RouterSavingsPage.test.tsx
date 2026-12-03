@@ -29,6 +29,7 @@ function mockApi(
   savings: SubagentSavings | "refused" = subagentSavings(),
   members = [organizationMember()],
   memberships: { workspace_id: string; name: string; role: string }[] = [],
+  isOperator = true,
 ) {
   const urls: string[] = []
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -44,7 +45,10 @@ function mockApi(
     }
     if (url.endsWith(`${API_ROOT}/organizations/me`)) {
       return jsonResponse(
-        organizationContext({ workspace_memberships: memberships }),
+        organizationContext({
+          workspace_memberships: memberships,
+          deployment_operator: isOperator,
+        }),
       )
     }
     return jsonResponse({ detail: `unmocked ${url}` }, 500)
@@ -141,26 +145,44 @@ describe("RouterSavingsPage", () => {
     expect(screen.getByText("LOSS")).toBeInTheDocument()
   })
 
-  it("says so when no router is switched on", async () => {
-    mockApi(
-      subagentSavings({
-        recommender_available: false,
-        totals: savingsAmounts(),
-        series: [],
-        by_agent_type: [],
-        by_swap: [],
-      }),
-    )
+  const noRouter = () =>
+    subagentSavings({
+      recommender_available: false,
+      totals: savingsAmounts(),
+      series: [],
+      by_agent_type: [],
+      by_swap: [],
+    })
+
+  it("sends an operator to set up a router when none is on", async () => {
+    mockApi(noRouter())
     await renderPage()
 
     expect(
-      await screen.findByRole("heading", {
-        name: "No subagent router is switched on",
-      }),
+      await screen.findByRole("heading", { name: "No subagent router yet" }),
     ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Set up a subagent router" }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: /Read how/ })).toHaveAttribute(
+      "href",
+      expect.stringContaining("routing.md#subagent-routers"),
+    )
   })
 
-  it("says how to start when a router is on and nothing was asked", async () => {
+  it("tells anyone else who sets the router up, with nothing to press", async () => {
+    mockApi(noRouter(), [organizationMember()], [], false)
+    await renderPage()
+
+    expect(
+      await screen.findByText(/A deployment operator sets one up/),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Set up a subagent router" }),
+    ).toBeNull()
+  })
+
+  it("shows how to install the plugin when a router is on and nothing was asked", async () => {
     mockApi(
       subagentSavings({
         totals: { ...savingsAmounts(), no_outcome: 0, unpriced: 0 },
@@ -172,9 +194,14 @@ describe("RouterSavingsPage", () => {
     await renderPage()
 
     expect(
-      await screen.findByRole("heading", { name: /No recommendations/ }),
+      await screen.findByRole("heading", { name: /No subagents routed/ }),
     ).toBeInTheDocument()
-    expect(screen.getByText(/otari-router plugin/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/\/plugin install otari-router@otari/),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("link", { name: /Using pi instead/ }),
+    ).toHaveAttribute("href", expect.stringContaining("pi.md"))
   })
 
   it("says why there is no saving when no subagent has reported", async () => {

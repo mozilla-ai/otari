@@ -610,6 +610,36 @@ def test_a_tool_whose_cost_tier_the_provider_refuses_is_logged_as_not_running(ca
     assert in_loop_default(config) is None
 
 
+def test_a_search_tool_whose_own_count_is_refused_is_logged_as_not_running(caplog: pytest.LogCaptureFixture) -> None:
+    config = GatewayConfig(search_tools={"capped": {"provider": "fake", "options": {"max_results": "4242"}}})
+    logged = _warnings(caplog, config)
+    assert "search_tools.capped does not run: its option 'max_results'" in logged
+    assert "4242" not in logged
+    assert in_loop_default(config) is None
+
+
+def test_a_tool_charged_per_result_that_names_no_count_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    scraping = {"scrapeOptions": {"formats": ["markdown-secret-value"]}}
+    firecrawl = {"provider": "firecrawl", "api_key": "fc-key"}
+    config = GatewayConfig(
+        search_tools={
+            "scraping": {**firecrawl, "options": scraping},
+            "capped": {**firecrawl, "options": {**scraping, "max_results": 10}},
+            "plain": firecrawl,
+            "pages": {"provider": "youdotcom", "api_key": "ydc-key", "options": {"extraction": {"x": "full_page"}}},
+        },
+        web_search_default_tool="plain",
+    )
+    logged = _warnings(caplog, config)
+    for name, option in (("scraping", "scrapeOptions"), ("pages", "extraction")):
+        assert (
+            f"search_tools.{name} sets '{option}', which can add a charge for each result, and no max_results" in logged
+        )
+    assert "search_tools.capped sets" not in logged
+    assert "search_tools.plain sets" not in logged
+    assert "markdown-secret-value" not in logged
+
+
 # --------------------------------------------------------------------------- #
 # Fetch for enrichment, and defaults or fetch_tools that name nothing
 # --------------------------------------------------------------------------- #
