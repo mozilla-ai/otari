@@ -1,36 +1,37 @@
 # Set up coding tools with one command
 
-`otari setup` connects the coding tools on a machine to Otari. You approve a key
-with a spending limit in the browser, and the command does the rest: it stores
-the key, writes a settings file for each tool it finds, and sends one test request.
+`otari setup` connects the coding tools on a machine to Otari. You sign in or
+sign up in the browser and approve a key, and the command does the rest: it
+stores the key, writes a settings file for each tool it finds, and sends one test
+request.
 
 It works on a gateway whose operator has
 [registered the otari CLI](oauth-apps.md#register-the-otari-cli).
 
-## Run it
+## Install and run it
 
 ```bash
-uvx --from otari-agent otari setup --url https://your-gateway.example
+brew install mozilla-ai/tap/otari
+otari setup
 ```
 
-The command prints an approval link and opens it. The page names the app,
-"Otari CLI", and starts from a limit of 10 USD and a key that expires in 30 days;
-change either before you approve. `--limit` and `--expiration` change what the
-page starts from.
+The command opens your browser. Sign in or sign up, then approve the key. It
+waits up to 5 minutes for you. The key has no spending limit unless you set one,
+and it expires in 30 days. To set a limit up front, run `otari setup --limit 20`
+(in USD). On a gateway you host yourself, add `--url https://your-gateway.example`.
 
 When it finishes it has:
 
-- stored the key in the macOS Keychain, or in an owner-only file under
-  `~/.config/otari/keys/` on other systems;
+- stored the key in the macOS Keychain;
 - written a settings file for each of Claude Code, Codex and OpenCode that is
-  installed (`~/.claude/otari.json`, `~/.codex/otari.config.toml`,
-  `~/.config/otari/opencode.json`);
-- sent one request to the model the tools start on, and printed the reply, its
-  cost and what is left on the key.
+  installed;
+- sent one request to the model the tools start on, and printed the reply and
+  its cost.
 
 Your own settings for those tools are not changed, so a plain `claude` or `codex`
-behaves as before. No settings file holds the key: Claude Code and Codex run a
-command that reads it from where it is stored, and OpenCode is handed it when it starts.
+behaves as before. No settings file holds the key.
+
+Running `otari setup` again says "Already connected" and changes nothing.
 
 ## Start a tool
 
@@ -40,34 +41,69 @@ otari codex
 otari opencode
 ```
 
-Each starts the tool with the settings above. Anything after the command name
-goes to the tool unchanged, so `otari codex exec "fix the tests"` works. Without
-`otari` installed, run them as `uvx --from otari-agent otari claude`, or install
-it with `uv tool install otari-agent`.
+Each starts the tool through Otari. Anything after the command name goes to the
+tool unchanged, so `otari codex exec "fix the tests"` works.
 
-## Let a coding agent run it
+## Check the connection
 
-`otari setup` never asks a question, so an agent can run it for you: the one
-step left to you is the approval in the browser. `--json` prints a single JSON
-object when it is done. Neither form prints the key. The setup guide's Agent tab
-gives a prompt to paste that does this.
+```bash
+otari status
+otari status --json
+```
+
+shows whether you are connected, the key's limit, what is left on it and when it
+expires. It exits with 1 when you are not connected, so a script can test it.
+
+## Set a limit
+
+```bash
+otari limit 20
+```
+
+sets or lowers the key's limit, in USD, straight away. Raising it needs your
+approval in the browser.
+
+## Use a key you already have
+
+```bash
+printf '%s' "$KEY" | otari setup --key
+```
+
+adopts an existing key read from standard input instead of opening the browser.
+
+## Let a coding agent set it up
+
+Install the Set up Otari skill once, and any Claude Code session can do the
+whole setup when you say "set me up on Otari":
+
+```bash
+mkdir -p ~/.claude/skills/otari-setup
+curl -fsSL https://raw.githubusercontent.com/mozilla-ai/otari/main/skills/otari-setup/SKILL.md \
+  -o ~/.claude/skills/otari-setup/SKILL.md
+```
+
+The agent installs the CLI with Homebrew, runs `otari setup` and waits. The one
+step left to you is signing in and clicking approve in the browser: the agent
+cannot create your account. It never reads or prints the key.
+
+Without the skill, paste this into your coding agent:
+
+> Set me up on Otari: install the otari CLI with brew, run `otari setup`, and
+> wait while I approve in the browser.
 
 An agent that can run commands as you can read anything you can, a stored key
-included. The limit and expiry you approve bound what that key can spend, and the
-API keys page revokes it.
+included. The limit and expiry bound what that key can spend, and the API keys
+page revokes it.
 
 ## Options
 
 | Option | What it does |
 | --- | --- |
-| `--url` | The gateway's API address. Also read from `OTARI_URL`. |
-| `--tool` | Configure only this tool: `claude-code`, `codex` or `opencode`. Repeatable. |
-| `--model` | The model the tools start on. Default: the first coding model the workspace serves. |
-| `--limit`, `--expiration` | The spending limit and lifetime the approval page starts from. |
-| `--new-key` | Ask for a new key even if a working one is stored. |
-| `--no-browser` | Print the approval link without opening it. |
-| `--no-test` | Skip the test request. |
-| `--json` | Print one JSON object when done. |
+| `--url` | The gateway's API address. Defaults to otari.ai in the US; pass `https://eu.api.otari.ai` for an EU account, or your own gateway's address. Also read from `OTARI_URL`. |
+| `--limit` | Set a spending limit in USD on the new key. |
+| `--key` | Adopt an existing key from standard input. |
+
+Run `otari setup --help` for the full list.
 
 ## Undo it
 
@@ -75,4 +111,4 @@ API keys page revokes it.
 otari logout
 ```
 
-revokes the key, removes it from this machine, and deletes the settings files the command wrote.
+revokes the key, removes it from this machine and deletes the settings files the command wrote, listing each one.
