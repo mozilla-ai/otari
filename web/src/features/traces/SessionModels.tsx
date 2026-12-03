@@ -38,15 +38,16 @@ export function modelsReadout(models: readonly SessionModel[]): string {
 }
 
 /**
- * One maker's mark on a square of the row's own ground, so where the squares
- * overlap the one on top hides the one beneath instead of the two marks
- * merging. `--row-ground` follows the row through rest, hover and peeked.
- * `isolate` paints each square whole: without it every square's ground paints
- * before any mark, and the mark beneath shows through the square on top.
+ * One maker's mark, bare like the provider icon, on a knockout of the row's own
+ * ground a little larger than the mark, so where marks overlap the one on top
+ * cuts a gap into the one beneath instead of the two merging. `--row-ground`
+ * follows the row through rest, hover and peeked. `isolate` paints each
+ * knockout whole: without it every ground paints before any mark, and the mark
+ * beneath shows through.
  */
 function MakerTile({ label, maker }: { label: string; maker: string }) {
   return (
-    <span className="isolate flex size-[1.375rem] shrink-0 items-center justify-center border border-border-strong bg-[var(--row-ground,var(--color-background))] text-foreground not-last:-ml-1.5">
+    <span className="isolate flex size-[1.125rem] shrink-0 items-center justify-center bg-[var(--row-ground,var(--color-background))] text-foreground not-last:-ml-1">
       {maker && hasMakerMark(maker) ? (
         <MakerMark vendorSlug={maker} label={label} step={14} />
       ) : (
