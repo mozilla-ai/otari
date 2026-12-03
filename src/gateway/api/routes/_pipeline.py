@@ -5958,8 +5958,10 @@ async def _opening_backend_stream(
     """The tool loop's stream, opening its backends on the first read."""
     stack = AsyncExitStack()
     opened = await _enter_tool_backends(adapter, tool_ctx, stack)
+    if on_dispatch is not None:
+        on_dispatch()
     async with contextlib.aclosing(
-        _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response, on_dispatch)
+        _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response)
     ) as stream:
         async for event in stream:
             yield event
@@ -5972,7 +5974,6 @@ async def _eager_backend_stream(
     stack: AsyncExitStack,
     tool_ctx: ToolContext,
     on_first_response: Callable[[], None] | None = None,
-    on_dispatch: Callable[[], None] | None = None,
 ) -> AsyncGenerator[ChunkT]:
     # The backends on ``stack`` were entered by the caller; this generator
     # closes them once the stream finishes or errors, and hands them the error
@@ -5981,8 +5982,6 @@ async def _eager_backend_stream(
     lock_in: dict[str, Any] = {"on_first_response": on_first_response} if on_first_response is not None else {}
     try:
         hinted = adapter.inject_hints(kwargs, opened.pool.purpose_hints(), header=tool_ctx.tools_header)
-        if on_dispatch is not None:
-            on_dispatch()
         async for event in adapter.open_tool_loop_stream(
             hinted,
             opened.pool,
@@ -6052,7 +6051,11 @@ async def _open_unguarded_stream(
         )
     stack = AsyncExitStack()
     opened = await _enter_tool_backends(adapter, tool_ctx, stack)
-    return _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response, on_dispatch)
+    # The response's timing headers are built before this generator is first read,
+    # so the dispatch is noted now that the backends are open rather than on that read.
+    if on_dispatch is not None:
+        on_dispatch()
+    return _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response)
 
 
 # ---------------------------------------------------------------------------
