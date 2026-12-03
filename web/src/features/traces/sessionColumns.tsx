@@ -7,6 +7,7 @@
 import type { TraceListItem } from "@/client"
 import type { DataTableColumn } from "@/design-system/data/DataTable"
 import { Chip } from "@/design-system/indicators/Chip"
+import { Tooltip } from "@/design-system/overlays/Tooltip"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
 import { TeeMarker } from "@/features/activity/TeeMarker"
 import { memberLabel } from "@/features/organization/roles"
@@ -29,10 +30,9 @@ import { formatCost, formatNumber } from "@/shared/helpers/format"
 const EMPTY = <span className="text-subtle">—</span>
 
 /**
- * Who a session ran for, as the rest of the product shows a person: their
- * avatar, with their name on hover and read out. An id with no member behind
- * it (a service account, someone who left) stays the id, which is all there is
- * to say.
+ * Who a session ran for: their avatar, with their name on hover or focus and
+ * read out. An id with no member behind it (a service account, someone who
+ * left) stays the id, which is all there is to say.
  */
 function SessionUser({ userId }: { userId: string }) {
   const members = useOrganizationMembers()
@@ -41,24 +41,25 @@ function SessionUser({ userId }: { userId: string }) {
   )
   if (!member) {
     return (
-      <span
-        className="block max-w-10 truncate text-mono-caption text-muted"
-        title={userId}
-      >
-        {userId}
-      </span>
+      <Tooltip content={userId} delay={0}>
+        <span className="block max-w-10 truncate text-mono-caption text-muted hover:text-foreground">
+          {userId}
+        </span>
+      </Tooltip>
     )
   }
-  const label = memberLabel(member)
+  const name = memberLabel(member)
   return (
-    <span className="flex w-fit items-center" title={label}>
-      <MemberAvatar
-        userId={member.user_id ?? undefined}
-        face={member.avatar_face}
-        isCompact
-      />
-      <span className="sr-only">{label}</span>
-    </span>
+    <Tooltip content={name} delay={0}>
+      <span className="flex w-fit items-center rounded-sm ring-foreground/70 ring-offset-1 ring-offset-[var(--row-ground,var(--color-background))] hover:ring-2">
+        <MemberAvatar
+          userId={member.user_id ?? undefined}
+          face={member.avatar_face}
+          isCompact
+        />
+        <span className="sr-only">{name}</span>
+      </span>
+    </Tooltip>
   )
 }
 
