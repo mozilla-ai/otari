@@ -19,6 +19,7 @@ on:
       - 'config.example.yml'
       - 'pyproject.toml'
       - 'uv.lock'
+      - '.tool-versions'
       - 'scripts/docker_liveness_check.sh'
       - 'scripts/readme_quickstart_check.py'
       - '.github/workflows/otari-docker.yml'

@@ -32,12 +32,12 @@ FROM python:3.14-slim@sha256:0514bc76712d64f8bb48adcb95b1ab0d88c69fee95d62fe4c18
 
 WORKDIR /app
 
-COPY pyproject.toml uv.lock ./
+COPY pyproject.toml uv.lock .tool-versions ./
 
-# Installs exactly the uv that pyproject.toml's `required-version` names, so the
-# image carries no version of its own and moves with that one line.
+# Installs the uv that `.tool-versions` names, so the image carries no version of
+# its own and moves with CI.
 RUN pip install --no-cache-dir --root-user-action=ignore \
-    "uv$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["required-version"])')"
+    "uv==$(awk '$1 == "uv" { print $2 }' .tool-versions)"
 
 COPY src ./src
 COPY cli ./cli

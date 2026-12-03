@@ -221,16 +221,15 @@ loadtest = [
 # The lock's format revision follows whichever uv writes it, and uv keeps the
 # existing revision only while it has nothing to change. Touching one dependency
 # on another minor therefore rewrites the whole lock: hundreds of changed lines
-# with no difference to what installs, in a diff that explains none of it. This
-# is the one place that version is decided.
+# with no difference to what installs, in a diff that explains none of it.
 #
-# One exact release, not a range: `astral-sh/setup-uv` installs the newest
-# release a range admits, so CI and an image pinned inside the same range would
-# drift apart. Every setup-uv step reads this line through `version-file`, each
-# Dockerfile copies this file in and installs what it requires, and a
-# contributor's uv refuses to run at any other version (`uv self update <version>`
-# fixes that). `tests/unit/test_uv_version_pin.py` keeps it that way.
-required-version = "==0.13.10"
+# The exact release CI and the Docker images install is in `.tool-versions`.
+# This is a range around it, not that release, because Dependabot runs the uv it
+# bundles (0.13.7 today) and gives up on a lock whose `required-version` refuses
+# that uv. Narrow it to the release once Dependabot installs the uv this names
+# (dependabot/dependabot-core#16847). A contributor's uv refuses every command
+# outside it. `tests/unit/test_uv_version_pin.py` holds `.tool-versions` inside it.
+required-version = ">=0.13.7,<0.14.0"
 
 # Otari is deployed as a Linux server and developed on Linux / macOS; it is
 # never packaged for Windows, so the lock resolves for those two platforms only.

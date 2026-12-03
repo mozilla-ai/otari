@@ -1,0 +1,4 @@
+# The uv that CI and the Docker images install, read by every setup-uv step and
+# both Dockerfiles. pyproject.toml's `required-version` must admit it; see the
+# comment there for why that one is a range.
+uv 0.13.10

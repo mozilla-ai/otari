@@ -19,6 +19,7 @@ on:
       - 'pyproject.toml'
       - 'cli/pyproject.toml'
       - 'uv.lock'
+      - '.tool-versions'
       - 'Dockerfile'
       - 'loadtest/**'
       - '.github/workflows/otari-loadtest.yml'

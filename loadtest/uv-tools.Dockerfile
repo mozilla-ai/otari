@@ -1,14 +1,15 @@
 # The container the load test drives uv from.
 #
 # Built rather than pulled, because `ghcr.io/astral-sh/uv` publishes a Python
-# flavor or a version, never both, and the flavor tag's uv lags. uv refuses
-# every command at any version but the one `pyproject.toml` requires, so this
-# installs exactly that one, read from the file itself. The build context is the
-# repository root (see docker-compose.yml) so the file is in reach.
+# flavor or a version, never both, and the flavor tag's uv lags behind the range
+# `pyproject.toml` requires, which uv then refuses every command for. This
+# installs the release `.tool-versions` names, as CI and the gateway image do.
+# The build context is the repository root (see docker-compose.yml) so that file
+# is in reach.
 FROM python:3.14-slim
 
-COPY pyproject.toml /tmp/pyproject.toml
+COPY .tool-versions /tmp/.tool-versions
 
 RUN pip install --no-cache-dir --root-user-action=ignore \
-    "uv$(python -c 'import tomllib; print(tomllib.load(open("/tmp/pyproject.toml", "rb"))["tool"]["uv"]["required-version"])')" \
-    && rm /tmp/pyproject.toml
+    "uv==$(awk '$1 == "uv" { print $2 }' /tmp/.tool-versions)" \
+    && rm /tmp/.tool-versions

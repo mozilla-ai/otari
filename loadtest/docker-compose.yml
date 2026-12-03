@@ -98,9 +98,9 @@ services:
   tools:
     <<: *others
     # Built, not pulled: the published uv images carry either a Python flavor or
-    # a version, never both, and the flavor tag's uv is not the one
+    # a version, never both, and the flavor tag's uv lags behind the range
     # pyproject.toml requires, which uv then refuses every command for. The
-    # context is the repository root because the image reads that file.
+    # context is the repository root because the image reads .tool-versions.
     build:
       context: ..
       dockerfile: loadtest/uv-tools.Dockerfile
