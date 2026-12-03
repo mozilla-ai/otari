@@ -202,6 +202,12 @@ tracks the `lts/*` alias, so `@types/node` follows the image at 26. Keep shared
 React Aria dependencies on the version HeroUI resolves, and approve required
 install scripts in `pnpm-workspace.yaml`.
 
+`pnpm-lock.yaml` is generated, but a run of a pnpm installed as the standalone
+`@pnpm/exe` binary rewrites it to record that package under
+`packageManagerDependencies`, which the pinned version drops again. Commit it as
+the pinned pnpm writes it: the dashboard job's `git diff --exit-code .` fails on
+the difference.
+
 The React Compiler runs through the configured Babel pass. Avoid reflexive
 `useMemo`, `useCallback`, and `React.memo`; effects still need correct
 dependencies and cleanup.
