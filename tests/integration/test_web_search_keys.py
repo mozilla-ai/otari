@@ -108,10 +108,7 @@ def _add_key(
 
 
 def _searched_with(client: TestClient, headers: dict[str, str]) -> dict[str, Any]:
-    """The keyword arguments the request's search backend was built with.
-
-    A search the libraries run adds the search it runs on, under ``search``.
-    """
+    """The keyword arguments the request's search backend was built with, the search it runs on under ``search``."""
     seen: dict[str, Any] = {}
 
     async def fake_loop(**kwargs: Any) -> MessageResponse:

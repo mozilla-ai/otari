@@ -37,7 +37,7 @@ _ENDPOINTS: dict[str, tuple[str | None, str]] = {
 
 _DEFAULT_TIMEOUT_S = 30.0
 
-# See search_backend._client: the same lazily built, process-wide pool.
+# One lazily built pool for the whole process, so decision calls reuse their connections.
 _client: httpx.AsyncClient | None = None
 
 

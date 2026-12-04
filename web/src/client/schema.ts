@@ -22876,7 +22876,7 @@ export interface components {
             max_urls_per_call?: number | null;
             /**
              * Options
-             * @description The native options a tool may set, under the provider's own names. Null when there is no schema for the provider yet, so a tool's options are passed unchecked.
+             * @description The native options a tool may set, under the provider's own names.
              */
             options?: components["schemas"]["SearchProviderOptionSchema"][] | null;
             /**
