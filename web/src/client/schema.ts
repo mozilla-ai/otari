@@ -8545,9 +8545,10 @@ export interface paths {
          * List Videos
          * @description The caller's video jobs, newest first, from the gateway's own records.
          *
-         *     A key sees the jobs its user started in its workspace; the master key sees
-         *     every job. The records say what the gateway knows without asking a
-         *     provider; a job's status is ``GET /api/v1/videos/{video_id}``'s.
+         *     A key sees the jobs its user started in its workspace, and a service key
+         *     also those it started for its owner's end users; the master key sees every
+         *     job. The records say what the gateway knows without asking a provider; a
+         *     job's status is ``GET /api/v1/videos/{video_id}``'s.
          */
         get: operations["videos-list_videos"];
         put?: never;
@@ -8594,7 +8595,8 @@ export interface paths {
          *     model's per-second video price. A job whose length neither the provider
          *     nor the request states is billed what the provider charged for it, else
          *     the length its reservation assumed. A key reads only the jobs its user
-         *     started in its workspace; the master key reads any job.
+         *     started in its workspace, and a service key also those it started for its
+         *     owner's end users; the master key reads any job.
          */
         get: operations["videos-retrieve_video"];
         put?: never;

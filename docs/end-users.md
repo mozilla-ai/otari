@@ -111,7 +111,9 @@ to apply to.
 
 A video job a service key starts for an end user belongs to that end user: the
 same key polls it, downloads its content, and lists it with `GET /v1/videos`,
-and the job is billed to the end user when it completes. Any other key is
+and the job is billed to the end user when it completes. Access follows the
+key's owner and workspace: another service key of the same owner in the same
+workspace can read the job too, and any key outside that owner and workspace is
 answered `404`, as for a job started under another user.
 
 An end user shares its key owner's rate limit. Naming a new end user does not
