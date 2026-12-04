@@ -629,3 +629,25 @@ def test_a_bare_name_an_organizations_own_model_makes_ambiguous_resolves_to_noth
         assert selectors.resolve_catalog_selector("llama-4", workspace_id=_WORKSPACE_B) == "groq:llama-4"
     finally:
         selectors.reset_selector_index()
+
+
+def test_a_plus_tier_catalog_id_reaches_only_its_own_offerings() -> None:
+    """Command R and Command R+ are priced apart, so one id never lists the other's offering."""
+    rows = [
+        selectors.OfferingRow("openrouter:cohere/command-r-08-2024", "openrouter", "openrouter", 0.15),
+        selectors.OfferingRow("openrouter:cohere/command-r-plus-08-2024", "openrouter", "openrouter", 2.5),
+    ]
+    identities: dict[str, tuple[str, tuple[str, ...]]] = {
+        "cohere/command-r": ("commandr", ("openrouter:cohere/command-r-08-2024",)),
+        "cohere/command-r+": ("commandr+", ("openrouter:cohere/command-r-plus-08-2024",)),
+    }
+    selectors.set_selector_index(selectors.build_selector_index(rows, identities))
+    try:
+        assert selectors.resolve_catalog_selector("cohere/command-r") == "openrouter:cohere/command-r-08-2024"
+        assert selectors.resolve_catalog_selector("cohere/command-r+") == "openrouter:cohere/command-r-plus-08-2024"
+        assert selectors.resolve_catalog_offerings("cohere/command-r") == ("openrouter:cohere/command-r-08-2024",)
+        assert selectors.resolve_catalog_offerings("cohere/command-r+") == ("openrouter:cohere/command-r-plus-08-2024",)
+        # A dash standing for a dot never reads a plus tier as a base one.
+        assert selectors.resolve_catalog_selector("command-r-plus") is None
+    finally:
+        selectors.reset_selector_index()
