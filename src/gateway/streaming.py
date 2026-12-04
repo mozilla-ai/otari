@@ -46,8 +46,11 @@ class IncompleteStreamError(Exception):
     on a usage row.
     """
 
-    def __init__(self, chunks_received: int) -> None:
+    def __init__(self, chunks_received: int, reported_chunk: Any = None) -> None:
         self.chunks_received = chunks_received
+        # A format whose only usage-bearing event is the terminal one has nothing billable on a
+        # cut, so it leaves here what the stream collected, for the failure row to read.
+        self.reported_chunk: Any = reported_chunk
         super().__init__(f"upstream stream ended without completing ({chunks_received} chunks received)")
 
 

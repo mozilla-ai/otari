@@ -15,6 +15,7 @@ from any_llm.types.completion import ChatCompletion, ChatCompletionChunk
 from any_llm.types.responses import Response
 
 from gateway.api.routes.responses import _ADAPTER
+from gateway.core.usage import cache_read_tokens_of
 from gateway.services.inference import (
     REASONING_ITEM_ID_PREFIX,
     aresponses_via_chat_completions,
@@ -466,6 +467,29 @@ async def test_chunks_that_stop_short_of_a_finish_reason_are_a_cut_stream() -> N
     assert "response.output_text.delta" in seen
     assert "response.completed" not in seen
     assert "response.incomplete" not in seen
+
+
+@pytest.mark.asyncio
+async def test_cut_stream_still_reports_the_usage_the_provider_already_sent() -> None:
+    """Usage on a chunk that did not finish is still owed, as the chat path bills that same chunk.
+
+    No event before the cut carries usage, so the cut has to carry what the translator
+    collected for the failure row to bill the tokens instead of estimating them. The
+    exception is not the event: the pipeline reads its usage off ``reported_chunk``.
+    """
+    stream = await _call({}, _aiter([_chunk({"content": "partial"}, usage=_USAGE)]), input_data="hi", stream=True)
+
+    seen: list[Any] = []
+    with pytest.raises(IncompleteStreamError) as cut:
+        async for event in stream:
+            seen.append(event)  # noqa: PERF401 - the cut interrupts the loop, so a comprehension would keep nothing
+
+    assert seen
+    usage = _ADAPTER.extract_stream_usage(cut.value.reported_chunk)
+    assert usage is not None
+    assert usage.prompt_tokens == 11
+    assert usage.completion_tokens == 7
+    assert cache_read_tokens_of(usage) == 3
 
 
 @pytest.mark.asyncio

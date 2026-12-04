@@ -42,6 +42,7 @@ from any_llm.types.completion import (
     CompletionUsage,
 )
 from fastapi import HTTPException, Response
+from openai.types.responses import ResponseTextDeltaEvent
 from sqlalchemy import exc as sqlalchemy_exc
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -88,6 +89,7 @@ from gateway.services.budgets import (
     settle_cut_stream,
 )
 from gateway.services.inference import DeploymentCharge, UnavailableModel, UnavailableModelReporter
+from gateway.services.inference._responses_bridge import _ResponseEcho
 from gateway.services.mcp_loop import AnsweredRounds
 from gateway.services.pricing_service import ResolvedPricing
 from gateway.services.routing import CompiledPlan
@@ -992,6 +994,66 @@ async def test_a_provider_cut_after_the_final_usage_report_bills_what_the_provid
     usage = logged["usage_override"]
     assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (120, 500, 620)
     assert not logged.get("incomplete")
+    assert logged["stream_cut_by"] == "provider"
+
+
+@pytest.mark.asyncio
+async def test_a_responses_cut_bills_the_usage_the_cut_carried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bridged Responses stream sends usage only on its terminal event, which a cut never sends.
+
+    The bridge leaves that usage on the exception instead, the way a Messages stream's
+    message_start announced it, so the row bills it rather than estimating the prompt.
+    """
+    echo = _ResponseEcho.from_request({"model": "mistral-small-latest"})
+    carried = SimpleNamespace(
+        type="response.in_progress",
+        response=echo.response(
+            response_id="resp_1",
+            created_at=0.0,
+            model="mistral-small-latest",
+            status="in_progress",
+            output=[],
+            usage=CompletionUsage(prompt_tokens=100_000, completion_tokens=5, total_tokens=100_005),
+        ),
+    )
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield ResponseTextDeltaEvent(
+            type="response.output_text.delta",
+            item_id="msg_1",
+            output_index=0,
+            content_index=0,
+            delta="partial",
+            sequence_number=2,
+            logprobs=[],
+        )
+        raise streaming.IncompleteStreamError(1, reported_chunk=carried)
+
+    response = build_streaming_response(
+        report_refusal=lambda _exc: None,
+        adapter=responses._ADAPTER,
+        stream=cast(Any, stream()),
+        provider=LLMProvider.MISTRAL,
+        model="mistral-small-latest",
+        config=GatewayConfig(stream_missing_usage_policy="estimate"),
+        db=cast(Any, object()),
+        log_writer=cast(Any, object()),
+        api_key_id="key-1",
+        user_id="user-1",
+        rate_limit_info=None,
+        reservation=_reservation(),
+        started_at=None,
+        prompt_chars=40,
+        request_id="r1",
+    )
+    assert await _drain(response)
+
+    (logged,) = settlement.logged
+    usage = logged["usage_override"]
+    assert usage.prompt_tokens == 100_000
+    assert usage.completion_tokens == 5
     assert logged["stream_cut_by"] == "provider"
 
 

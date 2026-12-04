@@ -43,6 +43,7 @@ from openai.types.responses import (
     ResponseReasoningTextDoneEvent,
     ResponseTextDeltaEvent,
     ResponseTextDoneEvent,
+    ResponseUsage,
 )
 from pydantic import BaseModel, TypeAdapter
 
@@ -988,6 +989,19 @@ class _StreamTranslator:
         return events
 
 
+def _cut_of(chunks_received: int, translator: _StreamTranslator) -> IncompleteStreamError:
+    """The cut, holding the usage collected so far: the terminal event that would carry it was never sent.
+
+    The chat path bills the same chunk, and the failure row has nothing to bill otherwise.
+    """
+    if translator.usage is None:
+        return IncompleteStreamError(chunks_received)
+    response = translator._snapshot("in_progress")
+    response.usage = ResponseUsage.model_validate(_responses_usage(translator.usage))
+    event = translator._event("response.in_progress", response=response)
+    return IncompleteStreamError(chunks_received, reported_chunk=event)
+
+
 async def _stream_events(
     chunks: AsyncIterator[ChatCompletionChunk], echo: _ResponseEcho
 ) -> AsyncIterator[ResponseStreamEvent]:
@@ -1013,7 +1027,7 @@ async def _stream_events(
         # The chunk that ends a chat completion carries its finish_reason, as /chat/completions already
         # requires of every provider. Chunks that stop short of it are a cut stream, not a finished one.
         if translator.finish_reason is None:
-            raise IncompleteStreamError(received)
+            raise _cut_of(received, translator)
         for event in translator.finish():
             yield event
     finally:

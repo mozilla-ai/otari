@@ -6477,12 +6477,13 @@ def build_streaming_response(
         # rides on the failure instead; the provider billed them all the same. What the
         # stream did report (an Anthropic round's message_start) only fills in around it.
         answered = answered_rounds_usage(adapter, exc)
+        # A format whose only usage-bearing event is the terminal one leaves what the stream
+        # collected on the cut, which never sent that event. The generator reports nothing on
+        # an exception, so the two never describe the same report and neither re-counts the other.
+        cut_chunk = getattr(exc, "reported_chunk", None)
+        reported = reported_usage if cut_chunk is None else adapter.extract_stream_usage(cut_chunk)
         reported = (
-            reported_usage
-            if answered is None
-            else answered
-            if reported_usage is None
-            else merge_stream_usage(reported_usage, answered)
+            reported if answered is None else answered if reported is None else merge_stream_usage(reported, answered)
         )
         cut = (
             settle_cut_stream(
