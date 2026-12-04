@@ -17,7 +17,9 @@ its own key unless ``direct_credential``, the workspace's organization fetch
 key for an unnamed call, is given, which then serves the call under the
 instance's name and timeout; for enrichment, the search instance's
 ``fetch_tool``; the policy's fetch credential; the fetch default, which falls
-back to ``builtin_fetch``, so fetch always resolves.
+back to ``builtin_fetch``, so fetch always resolves. A search whose instance or
+organization key sets ``fetch_tool`` to ``none`` has no enrichment, so no page
+of its hits is read.
 
 A credential whose provider this gateway cannot call is ignored with a
 warning. A credential never takes what it lacks from the server: the result
@@ -53,6 +55,7 @@ from gateway.core.settings.tools import (
     BUILTIN_FETCH,
     BUILTIN_FETCH_INSTANCE,
     BUILTIN_FETCH_PROVIDER,
+    NO_FETCH_TOOL,
     SynthesizedSearchInstance,
     ToolInstance,
     ToolKind,
@@ -138,7 +141,8 @@ class ResolvedSearch(_Resolved):
     ``max_results`` is the count the layered options name, and ``ceiling`` the
     most results the search returns: the count the options of the instance or
     the credential serving it name. ``max_results`` is never above it.
-    ``fetch_tool`` is the instance's enrichment.
+    ``fetch_tool`` is the instance's enrichment, ``none`` where no page of its
+    hits is read.
     """
 
     max_results: int | None
@@ -155,10 +159,13 @@ class ResolvedFetch(_Resolved):
 
 @dataclass(frozen=True)
 class InLoopSearch:
-    """What one request's in-loop searches run on through the libraries, and the fetch that enriches their hits."""
+    """What one request's in-loop searches run on through the libraries, and the fetch that enriches their hits.
+
+    ``enrichment`` is ``None`` where the search reads no page of its hits.
+    """
 
     search: ResolvedSearch
-    enrichment: ResolvedFetch
+    enrichment: ResolvedFetch | None
 
 
 def resolve_in_loop_search(
@@ -177,10 +184,13 @@ def resolve_in_loop_search(
 def in_loop_search_for(
     config: ToolSettings, policy: ResolvedWebSearchConfig | None, search: ResolvedSearch
 ) -> InLoopSearch:
-    """``search`` with the fetch that enriches its hits.
+    """``search`` with the fetch that enriches its hits, none for a search whose ``fetch_tool`` is ``none``.
 
     Raises what :func:`resolve_fetch` raises for a fetch credential it cannot use.
     """
+    if search.fetch_tool == NO_FETCH_TOOL:
+        # Before the fetch is resolved, so a fetch credential this search never uses cannot refuse it.
+        return InLoopSearch(search, None)
     return InLoopSearch(search, resolve_fetch(config, policy, requested=None, for_search=search))
 
 
@@ -480,6 +490,7 @@ def _search_on_credential(
         rate_keys=rate_keys,
         on_credential=True,
         tenant_endpoint=_base(credential.api_base) != "",
+        fetch_tool=None if credential.reads_pages else NO_FETCH_TOOL,
     )
 
 

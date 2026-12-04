@@ -32,6 +32,9 @@ import { formatUnitRate } from "@/shared/helpers/format"
 import { ProviderOptionFields } from "./ProviderOptionFields"
 import {
   buildOptions,
+  NO_PAGES,
+  NO_PAGES_DESCRIPTION,
+  NO_PAGES_LABEL,
   nameProblem,
   sameOptions,
   splitOptions,
@@ -507,15 +510,18 @@ export function WebToolDialog({
                   placeholder={`The fetch tool (${fetchDefault})`}
                   options={[
                     { value: "", label: `The fetch tool (${fetchDefault})` },
+                    { value: NO_PAGES, label: NO_PAGES_LABEL },
                     ...fetchTools.map((tool) => ({
                       value: tool.name,
                       label: tool.name,
                     })),
                   ]}
                   description={
-                    enrichingProvider?.reports_final_url === false
-                      ? `With enrichment on, reads the page for a hit that has no text and bills it as a fetch on that tool. ${enrichingProvider.id} ${REDIRECT_WARNING}`
-                      : "With enrichment on, reads the page for a hit that has no text and bills it as a fetch on that tool."
+                    draft.fetchTool === NO_PAGES
+                      ? NO_PAGES_DESCRIPTION
+                      : enrichingProvider?.reports_final_url === false
+                        ? `With enrichment on, reads the page for a hit that has no text and bills it as a fetch on that tool. ${enrichingProvider.id} ${REDIRECT_WARNING}`
+                        : "With enrichment on, reads the page for a hit that has no text and bills it as a fetch on that tool."
                   }
                 />
               ) : null}

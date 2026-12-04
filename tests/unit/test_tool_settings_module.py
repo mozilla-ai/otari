@@ -676,6 +676,15 @@ def test_a_dangling_fetch_tool_falls_back_to_the_fetch_default(caplog: pytest.Lo
     assert "search_tools.exa.fetch_tool names no fetch instance" in _warnings(caplog, config)
 
 
+def test_a_fetch_tool_of_none_in_any_case_loads_as_none_and_names_nothing_dangling(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    config = GatewayConfig(search_tools={"exa": {**_EXA, "fetch_tool": "None"}})
+    config.validate_search_tools()
+    assert effective_search_instances(config)["exa"].fetch_tool == "none"
+    assert "fetch_tool" not in _warnings(caplog, config)
+
+
 def test_a_dangling_fetch_default_falls_back_to_builtin_fetch(caplog: pytest.LogCaptureFixture) -> None:
     config = GatewayConfig(web_fetch_default_tool="gone")
     assert _fetch_default_name(config) == BUILTIN_FETCH
