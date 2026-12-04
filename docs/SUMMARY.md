@@ -18,6 +18,7 @@
 ## Build
 
 * [Playground](playground.md)
+* [Otari Files](otari-files.md)
 * [Web search](web-search.md)
 * [Code execution](code-execution.md)
 * [Private inference with Tinfoil](private-inference-with-tinfoil.md)

@@ -14,12 +14,13 @@ from any_llm import LLMProvider
 
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
-from gateway.core.media_types import guess_mime_type
+from gateway.core.media_types import guess_mime_type, may_be_text
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.files_exceptions import (
     AttachedFileUnavailableError,
     EmptyUploadError,
     FileNotServedError,
+    FilePathNeedsWorkspaceError,
     FileStorageError,
     ProviderUploadDisabledError,
     ReservedPurposeError,
@@ -35,6 +36,16 @@ from gateway.repositories.files import FilePageQuery, FileRepositories
 from gateway.services.files._attachment_uploads import upload_attachment, uploads_attachments
 from gateway.services.files._file_ids import file_id_in, page_token
 from gateway.services.files._metadata import expiry_for
+from gateway.services.files._paths import (
+    MAX_SKILL_BYTES,
+    SKILL_FILE,
+    SKILLS_ROOT,
+    SkillSummary,
+    normalize_path,
+    normalize_prefix,
+    skill_name_of,
+    summarize_skill,
+)
 from gateway.services.files._provider_uploads import ProviderCopies, provider_holds_copies
 from gateway.services.files._staging import CODE_EXECUTION_OUTPUT_PURPOSE, StagedFile
 from gateway.types.provider_account import ProviderAccount, ResolvedCredential
@@ -47,6 +58,10 @@ DefaultWorkspace = Callable[[], Awaitable[uuid.UUID]]
 # to outlast the slowest write a deployment will accept, because a row younger
 # than this may still be receiving its bytes.
 _PENDING_GRACE = timedelta(hours=1)
+
+
+# The most files one tree listing returns.
+_MAX_TREE = 1000
 
 
 class FileDialect(StrEnum):
@@ -68,23 +83,37 @@ class FileScope:
     ``workspace_id`` is the workspace the authenticating key belongs to, and is
     None for the master key, which is the operator acting deployment-wide and
     sees every workspace.
+
+    ``shared`` turns a path operation to the workspace's shared tree, which has
+    no owner. ``user_id`` is still the caller, and nothing addressed by ID
+    reaches a shared file.
     """
 
     user_id: str
     workspace_id: uuid.UUID | None = None
+    shared: bool = False
+
+    @property
+    def owner(self) -> str | None:
+        """Whose tree a path names: the caller's, or None for the workspace's shared tree."""
+        return None if self.shared else self.user_id
 
 
 @dataclass(frozen=True)
 class NewFile:
     """An upload as the request carried it, before the store has seen its bytes."""
 
-    user_id: str
+    # None for a file written to its workspace's shared tree, which needs a path.
+    user_id: str | None
     # None for a master-key upload, which lands in the deployment's default workspace.
     workspace_id: uuid.UUID | None
     filename: str | None
     content_type: str | None
     purpose: str
     chunks: AsyncIterator[bytes]
+    # Where the file sits in its owner's tree, already normalized. A file
+    # written at a path replaces whatever was served there.
+    path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -140,6 +169,14 @@ class FileContent:
     chunks: AsyncGenerator[bytes, None]
     filename: str
     mime_type: str
+
+
+@dataclass(frozen=True)
+class SkillDocument:
+    """A skill as an agent loads it: its ``SKILL.md`` text and the other files beside it."""
+
+    instructions: str
+    files: list[str]
 
 
 @dataclass(frozen=True)
@@ -217,6 +254,14 @@ class FileService:
         # claiming their purpose would be stored without counting against it.
         if upload.purpose == CODE_EXECUTION_OUTPUT_PURPOSE:
             raise ReservedPurposeError(upload.purpose)
+        if upload.path is None and upload.user_id is None:
+            msg = "A shared file needs a path"
+            raise ValueError(msg)
+        if upload.path is not None:
+            if upload.workspace_id is None:
+                raise FilePathNeedsWorkspaceError
+            path = normalize_path(upload.path)
+            upload = replace(upload, path=path, filename=upload.filename or path.rsplit("/", 1)[-1])
         upload, allowance = await self._allowance(upload)
         chunks = _capped(upload.chunks, self._config.files_max_bytes)
         if allowance is not None:
@@ -293,15 +338,23 @@ class FileService:
             FileNotServedError: no such file is served to this caller, or its row holds no bytes.
             FileStorageError: the bytes could not be read.
         """
-        record = await self.stored_file(file_id, scope)
+        return await self.open(await self.stored_file(file_id, scope))
+
+    async def open(self, record: FileObject) -> FileContent:
+        """Open the bytes of a file the caller has already been proved to reach, such as one :meth:`at_path` found.
+
+        Raises:
+            FileNotServedError: the row holds no bytes.
+            FileStorageError: the bytes could not be read.
+        """
         if record.storage_ref is None:
-            logger.error("File %s has no stored bytes", file_id)
+            logger.error("File %s has no stored bytes", record.id)
             raise FileNotServedError
         try:
             chunks = await _primed(self._file_store.get_stream(record.storage_ref))
         except FILE_STORE_ERRORS as exc:
-            logger.error("Failed to read blob for file %s (ref=%s): %s", file_id, record.storage_ref, exc)
-            raise FileStorageError(f"Could not read the bytes of {file_id}") from exc
+            logger.error("Failed to read blob for file %s (ref=%s): %s", record.id, record.storage_ref, exc)
+            raise FileStorageError(f"Could not read the bytes of {record.id}") from exc
         return FileContent(chunks=chunks, filename=record.filename, mime_type=record.mime_type)
 
     async def staged_upload(self, file_id: str, scope: FileScope) -> StagedFile | None:
@@ -358,6 +411,130 @@ class FileService:
                 await self._file_store.delete(storage_ref)
             except FILE_STORE_ERRORS as exc:
                 logger.warning("Discarded file %s but failed to remove its blob %s: %s", file_id, storage_ref, exc)
+
+    async def at_path(self, path: str, scope: FileScope) -> FileObject:
+        """Return the file served at ``path`` in the caller's workspace.
+
+        Raises:
+            InvalidFilePathError: ``path`` is not a usable path.
+            FileNotServedError: nothing is served at ``path`` to this caller.
+        """
+        workspace_id = _path_workspace(scope)
+        path = normalize_path(path)
+        async with self._uow:
+            record = await self._files.live_at_path(path, scope.owner, workspace_id)
+        if record is None:
+            raise FileNotServedError
+        return record
+
+    async def tree(self, scope: FileScope, *, prefix: str | None = None, limit: int = _MAX_TREE) -> list[FileObject]:
+        """Return the caller's path-addressed files under ``prefix``, in path order.
+
+        Raises:
+            InvalidFilePathError: ``prefix`` is not a usable prefix.
+        """
+        workspace_id = _path_workspace(scope)
+        normalized = normalize_prefix(prefix)
+        async with self._uow:
+            return await self._files.tree(scope.owner, workspace_id, prefix=normalized, limit=min(limit, _MAX_TREE))
+
+    async def discard_folder(self, path: str, scope: FileScope) -> tuple[str, int]:
+        """Stop serving every file under the folder at ``path``, and return the folder and how many went.
+
+        The rows are stamped in one commit and their bytes left to the sweep.
+
+        Raises:
+            InvalidFilePathError: ``path`` is not a usable path.
+            FileNotServedError: nothing is served under ``path`` to this caller.
+        """
+        workspace_id = _path_workspace(scope)
+        folder = normalize_path(path)
+        async with self._uow:
+            count = await self._files.retire_tree(scope.owner, workspace_id, prefix=f"{folder}/", at=datetime.now(UTC))
+            if count == 0:
+                raise FileNotServedError
+        return folder, count
+
+    async def discard_at(self, path: str, scope: FileScope) -> str:
+        """Stop serving the file at ``path``, and return the path as stored.
+
+        Raises:
+            InvalidFilePathError: ``path`` is not a usable path.
+            FileNotServedError: nothing is served at ``path`` to this caller.
+        """
+        workspace_id = _path_workspace(scope)
+        normalized = normalize_path(path)
+        try:
+            async with self._uow:
+                record = await self._files.live_at_path(normalized, scope.owner, workspace_id)
+                if record is None:
+                    raise FileNotServedError
+                await self._files.soft_delete(record, datetime.now(UTC))
+        except DATABASE_ERRORS as exc:
+            logger.error("Failed to delete the file at a path: %s", exc)
+            raise FileStorageError("Could not discard the file") from exc
+        # The bytes go with the sweep, as a folder's do.
+        return record.path or normalized
+
+    async def move(self, path: str, to: str, scope: FileScope) -> FileObject:
+        """Serve the file at ``path`` at ``to`` instead, replacing whatever is there.
+
+        Raises:
+            InvalidFilePathError: either path is not a usable path.
+            FileNotServedError: nothing is served at ``path`` to this caller.
+        """
+        workspace_id = _path_workspace(scope)
+        source, target = normalize_path(path), normalize_path(to)
+        async with self._uow:
+            record = await self._files.live_at_path(source, scope.owner, workspace_id)
+            if record is None:
+                raise FileNotServedError
+            if target != source:
+                await self._files.move_path(record, target, target.rsplit("/", 1)[-1], datetime.now(UTC))
+        return record
+
+    async def skills(self, scope: FileScope) -> list[SkillSummary]:
+        """Every skill the caller keeps under ``skills/``, with what its ``SKILL.md`` says it does."""
+        summaries: list[SkillSummary] = []
+        for record in await self.tree(scope, prefix=SKILLS_ROOT):
+            if record.path is None or skill_name_of(record.path) is None:
+                continue
+            text = await self.read_text(record, max_bytes=MAX_SKILL_BYTES) or ""
+            summary = summarize_skill(record.path, text)
+            if summary is not None:
+                summaries.append(summary)
+        return summaries
+
+    async def skill(self, name: str, scope: FileScope) -> SkillDocument:
+        """The skill ``name``'s instructions, and the paths of the other files it ships with.
+
+        Raises:
+            InvalidFilePathError: ``name`` cannot name a skill folder.
+            FileNotServedError: the caller keeps no such skill.
+        """
+        record = await self.at_path(f"{SKILLS_ROOT}{name}/{SKILL_FILE}", scope)
+        text = await self.read_text(record, max_bytes=MAX_SKILL_BYTES) or ""
+        siblings = await self.tree(scope, prefix=f"{SKILLS_ROOT}{name}/")
+        others = [r.path for r in siblings if r.id != record.id and r.path]
+        return SkillDocument(instructions=text, files=others)
+
+    async def read_text(self, record: FileObject, *, max_bytes: int) -> str | None:
+        """The file's bytes as UTF-8 text, or None when its type or bytes are not text or run past ``max_bytes``.
+
+        Raises:
+            FileStorageError: the bytes could not be read.
+        """
+        if record.storage_ref is None or record.bytes > max_bytes or not may_be_text(record.mime_type):
+            return None
+        try:
+            data = await self._file_store.get(record.storage_ref)
+        except FILE_STORE_ERRORS as exc:
+            logger.error("Failed to read blob for file %s (ref=%s): %s", record.id, record.storage_ref, exc)
+            raise FileStorageError(f"Could not read the bytes of {record.id}") from exc
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
 
     async def existing_output_ids(self, file_ids: Collection[str]) -> set[str]:
         """Identify already-recorded output IDs without returning their contents or owners."""
@@ -526,6 +703,9 @@ class FileService:
         """
         try:
             async with self._uow:
+                # The version a path served until now goes in the same commit
+                # that serves this one, so a reader sees one or the other.
+                await self._files.retire_path(record, datetime.now(UTC))
                 stamped = await self._files.mark_stored(record, size)
         except DATABASE_ERRORS as exc:
             logger.error("Failed to record the stored bytes of file %s: %s", record.id, exc)
@@ -575,6 +755,13 @@ class FileService:
                 count, used = await self._files.workspace_usage(
                     workspace_id, excluding_purpose=CODE_EXECUTION_OUTPUT_PURPOSE
                 )
+                # The file this upload replaces stops counting once it lands, so a
+                # full workspace can still rewrite what it holds.
+                if upload.path is not None:
+                    replaced = await self._files.live_at_path(upload.path, upload.user_id, workspace_id)
+                    if replaced is not None and replaced.purpose != CODE_EXECUTION_OUTPUT_PURPOSE:
+                        count -= 1
+                        used -= replaced.bytes or 0
         except DATABASE_ERRORS as exc:
             logger.error(
                 "Failed to read file usage for workspace %s: %s", upload.workspace_id, describe_database_error(exc)
@@ -604,13 +791,16 @@ class FileService:
                     user_id=upload.user_id,
                     workspace_id=workspace_id,
                     filename=upload.filename or file_id,
+                    path=upload.path,
                     mime_type=guess_mime_type(upload.filename, upload.content_type),
                     bytes=0,
                     purpose=upload.purpose,
                     storage_ref=storage_ref,
                     created_at=now,
                     pending_since=now,
-                    expires_at=expiry_for(self._config, now),
+                    # A file at a path is kept until it is deleted: retention is
+                    # for uploads attached to a request, not a harness's skills.
+                    expires_at=None if upload.path is not None else expiry_for(self._config, now),
                 )
                 await self._files.add(record)
         except DATABASE_ERRORS as exc:
@@ -675,6 +865,17 @@ class FileService:
         # served the row, and a served row keeps its bytes.
         await self._mark_stored(record, size)
         return size
+
+
+def _path_workspace(scope: FileScope) -> uuid.UUID:
+    """The workspace a path is resolved in.
+
+    Raises:
+        FilePathNeedsWorkspaceError: the caller acts in no single workspace.
+    """
+    if scope.workspace_id is None:
+        raise FilePathNeedsWorkspaceError
+    return scope.workspace_id
 
 
 async def _capped(chunks: AsyncIterator[bytes], max_bytes: int) -> AsyncIterator[bytes]:

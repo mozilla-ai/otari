@@ -118,10 +118,16 @@ class _StubFiles:
         self.usage_reads.append(workspace_id)
         return self._usage
 
+    async def live_at_path(self, path: str, owner: str | None, workspace_id: uuid.UUID) -> FileObject | None:
+        return next((row for row in self._rows if row.path == path and row.user_id == owner), None)
+
     async def add(self, record: FileObject) -> None:
         if self._add_error is not None:
             raise self._add_error
         self.added.append(record)
+
+    async def retire_path(self, record: FileObject, at: datetime) -> None:
+        return None
 
     async def mark_stored(self, record: FileObject, size: int) -> bool:
         if self._reservation_gone:
@@ -194,6 +200,17 @@ def _upload(*parts: bytes, workspace_id: uuid.UUID | None = _WORKSPACE) -> NewFi
         purpose="user_data",
         chunks=_chunks(*parts),
     )
+
+
+@pytest.mark.asyncio
+async def test_retention_expires_an_upload_but_not_a_file_at_a_path() -> None:
+    service = _service(_MemoryStore(), _StubFiles(), files_retention_hours=1)
+
+    upload = await service.store(_upload(b"a,b\n"))
+    at_path = await service.store(replace(_upload(b"a,b\n"), path="skills/demo/SKILL.md"))
+
+    assert upload.expires_at is not None
+    assert at_path.expires_at is None
 
 
 @pytest.mark.asyncio
@@ -312,6 +329,20 @@ async def test_an_upload_past_the_workspace_bytes_is_refused_and_keeps_nothing()
 
     assert files.removed == [files.added[0].id]
     assert store.blobs == {}
+
+
+@pytest.mark.asyncio
+async def test_a_full_workspace_can_still_rewrite_a_file_at_its_path() -> None:
+    store = _MemoryStore()
+    current = _row()
+    current.path = "AGENTS.md"
+    files = _StubFiles(rows=[current], usage=(2, 8))
+
+    record = await _service(store, files, files_workspace_max_bytes=8, files_workspace_max_files=2).store(
+        replace(_upload(b"a,b\n"), path="AGENTS.md")
+    )
+
+    assert store.blobs == {record.storage_ref: b"a,b\n"}
 
 
 @pytest.mark.asyncio
