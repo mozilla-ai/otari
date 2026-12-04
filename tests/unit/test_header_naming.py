@@ -40,7 +40,7 @@ INHERITED_HEADERS = {
     "x-opencode-session-id": "opencode's own session header, which traces read to group its requests.",
     "x-fern-language": "The language header Fern-generated SDKs (Cohere's) send, which traces read.",
     "x-litellm-session-id": "LiteLLM's session header, which OpenHands sends and traces read to group its requests.",
-    "x-session-affinity": "Sent by pi, OpenClaw and DeepSeek Harness, read only beside the harness's own mark.",
+    "x-session-affinity": "A session header pi and OpenClaw send, read only beside the harness's own mark.",
     "x-session-id": "A session header Kilo Code, Crush, pi and oh-my-pi send, read only beside the harness's own mark.",
     "X-Proxy-Location": "Serply's own search header, which its API takes under this name.",
     "X-User-Agent": "Serply's own search header, which its API takes under this name.",
