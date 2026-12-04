@@ -54,7 +54,7 @@ from gateway.services.inference._upstream_errors import (
     upstream_exception_shape,
 )
 from gateway.services.inference._upstream_user import END_USER_OVERRIDES_FIELD, chat_user_fields, end_user_fields
-from gateway.streaming import IncompleteStreamError
+from gateway.streaming import IncompleteStreamError, stream_usage
 
 # Same name and meaning on both APIs.
 _SHARED_FIELDS = frozenset(
@@ -1002,10 +1002,45 @@ def _cut_of(chunks_received: int, translator: _StreamTranslator) -> IncompleteSt
     return IncompleteStreamError(chunks_received, reported_chunk=event)
 
 
+class _Collected:
+    """What a bridged stream has collected, for the row that bills a stream which never sent its last event.
+
+    The failure row reads it off the exception the stream raised. An abandonment cannot: a close raises
+    nowhere its caller can read, so the stream publishes what it has collected into the pipeline's
+    ``UsageHolder`` on every chunk, and that is what the abandonment row reads.
+    """
+
+    def __init__(self, translator: _StreamTranslator) -> None:
+        self.translator = translator
+        self._settled = False
+
+    @property
+    def reported_chunk(self) -> Any:
+        return None if self.translator.usage is None else _cut_of(0, self.translator).reported_chunk
+
+    def record(self) -> None:
+        holder = stream_usage()
+        if holder is not None and not self._settled:
+            holder.reported_chunk = self.reported_chunk
+
+    def read(self, chunk: ChatCompletionChunk) -> None:
+        """Note a chunk the stream has taken off the provider, before any of its events leave."""
+        self.translator.usage = chunk.usage or self.translator.usage
+        self.record()
+
+    def released(self) -> None:
+        """Stop publishing, as the stream has either sent the event carrying its usage or failed with it."""
+        self._settled = True
+        holder = stream_usage()
+        if holder is not None:
+            holder.reported_chunk = None
+
+
 async def _stream_events(
     chunks: AsyncIterator[ChatCompletionChunk], echo: _ResponseEcho
 ) -> AsyncIterator[ResponseStreamEvent]:
     translator = _StreamTranslator(echo)
+    collected = _Collected(translator)
     try:
         # Wait for the first chunk before announcing the response, so a provider
         # that fails on its first read fails the attempt before anything reached
@@ -1015,22 +1050,37 @@ async def _stream_events(
             # A provider that sent nothing gets no response announced on its behalf, so the stream
             # fails as an empty /chat/completions stream or native Responses stream does.
             return
+        received = 1
+        collected.read(first)
         for event in translator.start():
             yield event
-        received = 1
         for event in translator.feed(first):
             yield event
         async for chunk in chunks:
             received += 1
+            collected.read(chunk)
             for event in translator.feed(chunk):
                 yield event
         # The chunk that ends a chat completion carries its finish_reason, as /chat/completions already
         # requires of every provider. Chunks that stop short of it are a cut stream, not a finished one.
         if translator.finish_reason is None:
             raise _cut_of(received, translator)
-        for event in translator.finish():
-            yield event
+        completed = translator.finish()
+        collected.released()
+    except Exception as exc:
+        # A provider error or a timeout ends the stream before the terminal event that carries its
+        # usage. It leaves what the stream collected on the exception, as a cut the bridge raised
+        # itself does, so the failure row bills it instead of estimating it.
+        if getattr(exc, "reported_chunk", None) is None:
+            setattr(exc, "reported_chunk", collected.reported_chunk)
+        collected.released()
+        raise
     finally:
+        # A close is a client that went away, and a close raises nowhere its caller can read: publish
+        # what was collected rather than sent, for the row the pipeline settles as it closes this stream.
+        collected.record()
         close = getattr(chunks, "aclose", None)
         if close is not None:
             await close()
+    for event in completed:
+        yield event

@@ -467,8 +467,11 @@ from gateway.streaming import (
     IncompleteStreamError,
     StreamFormat,
     TerminalPrefix,
+    UsageHolder,
+    add_stream_usage,
     close_stream_quietly,
     hold_for_first_chunk,
+    hold_stream_usage,
     merge_stream_usage,
     streaming_generator,
 )
@@ -6151,6 +6154,17 @@ def _streamed_text_chars(chunk: Any) -> int:
     return sum(len(part) for part in parts if isinstance(part, str))
 
 
+async def _publishing_stream_usage(stream: AsyncIterator[Any], holder: UsageHolder) -> AsyncIterator[Any]:
+    """``stream`` read with ``holder`` open, so what it collects is there for the row an abandonment writes.
+
+    A close raises nowhere its caller can read, and the settlement of a closed stream runs on the way out
+    of that read, so the holder is opened around the whole read rather than the response's creation.
+    """
+    async with hold_stream_usage(holder):
+        async for chunk in stream:
+            yield chunk
+
+
 def _is_final_usage(chunk: Any) -> bool:
     """Whether a chunk that carries usage carries the provider's last word on it.
 
@@ -6200,6 +6214,7 @@ def build_streaming_response(
     price_facts: PriceFacts = NO_FACTS,
     requested_model: str | None = None,
     terminal_prefix: TerminalPrefix | None = None,
+    stream_usage: UsageHolder | None = None,
 ) -> StreamingResponse:
     """Wrap an already-opened upstream stream in an SSE response.
 
@@ -6257,6 +6272,9 @@ def build_streaming_response(
     # Usage the provider reported before the stream ended, whether or not it ended
     # cleanly. The generator hands only a completed stream's usage to a callback.
     reported_usage: CompletionUsage | None = None
+    # What a Responses stream has collected but not yet sent, since a disconnect closes it rather than
+    # ending it. Stays empty for a format that reports usage on an event it yields before its last.
+    held_usage = stream_usage if stream_usage is not None else UsageHolder()
     # The tier the provider reported on any chunk, for a stream whose usage names none.
     streamed_tier: str | None = None
     streamed_chars = 0
@@ -6478,13 +6496,19 @@ def build_streaming_response(
         # stream did report (an Anthropic round's message_start) only fills in around it.
         answered = answered_rounds_usage(adapter, exc)
         # A format whose only usage-bearing event is the terminal one leaves what the stream
-        # collected on the cut, which never sent that event. The generator reports nothing on
-        # an exception, so the two never describe the same report and neither re-counts the other.
+        # collected on the cut, which never sent that event. Where the round it holds is not one
+        # the loop answered, its report is a round of its own and is added to theirs.
         cut_chunk = getattr(exc, "reported_chunk", None)
-        reported = reported_usage if cut_chunk is None else adapter.extract_stream_usage(cut_chunk)
-        reported = (
-            reported if answered is None else answered if reported is None else merge_stream_usage(reported, answered)
-        )
+        cut_usage = None if cut_chunk is None else adapter.extract_stream_usage(cut_chunk)
+        reported = reported_usage if cut_usage is None else cut_usage
+        if reported is None:
+            reported = answered
+        elif answered is not None:
+            reported = (
+                add_stream_usage(answered, reported)
+                if cut_usage is not None
+                else merge_stream_usage(reported, answered)
+            )
         cut = (
             settle_cut_stream(
                 policy=config.stream_missing_usage_policy,
@@ -6557,12 +6581,19 @@ def build_streaming_response(
         # metering exists to close. A row is written only when there is something to
         # bill: reported usage, tool work, or, under the 'estimate' policy, the
         # request and the text streamed so far.
+        #
+        # A format whose only usage-bearing event is the terminal one publishes what it collected into the
+        # stream's holder, since a disconnect closes the stream instead of raising from it.
+        collected = (
+            None if held_usage.reported_chunk is None else adapter.extract_stream_usage(held_usage.reported_chunk)
+        )
+        abandoned = collected or reported_usage
         row = settle_abandoned_stream(
             policy=config.stream_missing_usage_policy,
             prompt_chars=prompt_chars,
             streamed_chars=streamed_chars,
-            reported_usage=reported_usage,
-            usage_is_final=usage_is_final,
+            reported_usage=abandoned,
+            usage_is_final=usage_is_final or collected is not None,
             has_tool_work=tool_tally is not None and not tool_tally.is_empty(),
         )
         if rate_limit_grant is not None:
@@ -6623,30 +6654,28 @@ def build_streaming_response(
     if extra_headers:
         headers.update(extra_headers)
 
-    return StreamingResponse(
-        streaming_generator(
-            stream=stream,
-            format_chunk=adapter.format_chunk,
-            extract_usage=_extract_usage,
-            fmt=adapter.stream_format,
-            on_complete=_on_complete,
-            on_error=_on_error,
-            label=f"{provider}:{model}",
-            on_no_usage=_on_no_usage,
-            on_incomplete=_on_incomplete,
-            display_model=display_model,
-            keepalive_interval_seconds=config.streaming_keepalive_interval_ms / 1000,
-            is_cost_carrier=adapter.is_stream_cost_carrier,
-            attach_settlement=_attach_inline_cost,
-            on_first_chunk=_on_first_chunk,
-            error_payload=lambda exc: adapter.stream_error_payload(exc, provider),
-            is_external_failure=lambda exc: UpstreamFailure(exc).is_external,
-            completes_stream=adapter.stream_completion(),
-            terminal_prefix=terminal_prefix,
-        ),
-        media_type="text/event-stream",
-        headers=headers,
+    frames = streaming_generator(
+        stream=_publishing_stream_usage(stream, held_usage),
+        format_chunk=adapter.format_chunk,
+        extract_usage=_extract_usage,
+        fmt=adapter.stream_format,
+        on_complete=_on_complete,
+        on_error=_on_error,
+        label=f"{provider}:{model}",
+        on_no_usage=_on_no_usage,
+        on_incomplete=_on_incomplete,
+        display_model=display_model,
+        keepalive_interval_seconds=config.streaming_keepalive_interval_ms / 1000,
+        is_cost_carrier=adapter.is_stream_cost_carrier,
+        attach_settlement=_attach_inline_cost,
+        on_first_chunk=_on_first_chunk,
+        error_payload=lambda exc: adapter.stream_error_payload(exc, provider),
+        is_external_failure=lambda exc: UpstreamFailure(exc).is_external,
+        completes_stream=adapter.stream_completion(),
+        terminal_prefix=terminal_prefix,
     )
+
+    return StreamingResponse(frames, media_type="text/event-stream", headers=headers)
 
 
 def _failure_log(failure: UpstreamFailure) -> Callable[..., None]:

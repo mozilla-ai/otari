@@ -3,7 +3,8 @@
 import asyncio
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import aclosing, suppress
+from contextlib import aclosing, asynccontextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -156,6 +157,29 @@ def merge_stream_usage(current: CompletionUsage, update: CompletionUsage) -> Com
         service_tier=service_tier_of(update) or service_tier_of(current),
         # Anthropic reports the region on the stream's first usage, and not on its last.
         inference_geo=update.inference_geo or current.inference_geo,
+    )
+
+
+def add_stream_usage(earlier: CompletionUsage, later: CompletionUsage) -> CompletionUsage:
+    """The usage of two separate rounds, summed rather than merged.
+
+    A tool loop that answered some rounds before one was cut bills all of them, and each round's report
+    counts its own tokens; keeping the last non-zero value per field would drop the cut round.
+    """
+    extras = GatewayUsage.external_extras(earlier) | GatewayUsage.external_extras(later)
+    return GatewayUsage(
+        **extras,
+        prompt_tokens=earlier.prompt_tokens + later.prompt_tokens,
+        completion_tokens=earlier.completion_tokens + later.completion_tokens,
+        total_tokens=earlier.total_tokens + later.total_tokens,
+        cache_read_tokens=cache_read_tokens_of(earlier) + cache_read_tokens_of(later),
+        cache_write_tokens=cache_write_tokens_of(earlier) + cache_write_tokens_of(later),
+        cache_write_1h_tokens=cache_write_1h_tokens_of(earlier) + cache_write_1h_tokens_of(later),
+        cache_tokens_in_prompt=cache_tokens_in_prompt_of(earlier) and cache_tokens_in_prompt_of(later),
+        reasoning_tokens=reasoning_tokens_of(earlier) + reasoning_tokens_of(later),
+        provider_web_searches=provider_web_searches_of(earlier) + provider_web_searches_of(later),
+        service_tier=service_tier_of(later) or service_tier_of(earlier),
+        inference_geo=later.inference_geo or earlier.inference_geo,
     )
 
 
@@ -547,6 +571,38 @@ async def _shielded(settle: Callable[..., Awaitable[T]], *args: Any) -> T:
     with anyio.CancelScope(shield=True):
         result = await settle(*args)
     return result
+
+
+@dataclass
+class UsageHolder:
+    """What a format whose only usage-bearing event is its last one has collected so far.
+
+    A client that goes away closes the stream, and a close raises nowhere its caller can read, so
+    the stream publishes what it collected here as it goes. The abandonment row reads it from
+    :data:`reported_usage`.
+    """
+
+    reported_chunk: Any = None
+
+
+_HOLDER: ContextVar[UsageHolder | None] = ContextVar("stream_usage_holder", default=None)
+
+
+@asynccontextmanager
+async def hold_stream_usage(holder: UsageHolder) -> AsyncIterator[None]:
+    """Open ``holder`` for the stream built and read inside this scope, as :func:`stream_usage` reaches it."""
+    # Set and cleared without a token: the stream is read in the task that runs the response, which is
+    # not always the task that opened it, and a token cannot be reset from another context.
+    _HOLDER.set(holder)
+    try:
+        yield
+    finally:
+        _HOLDER.set(None)
+
+
+def stream_usage() -> UsageHolder | None:
+    """The holder the pipeline opened for the stream being read, or none."""
+    return _HOLDER.get()
 
 
 async def close_stream_quietly(stream: AsyncIterator[Any]) -> None:

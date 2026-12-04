@@ -1265,6 +1265,55 @@ def test_provider_without_responses_api_streams_responses_events(
     assert completed["response"]["usage"]["total_tokens"] == 13
 
 
+@pytest.fixture
+def priced_bridged_model(client: TestClient, master_key_header: dict[str, str]) -> None:
+    resp = client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": _BRIDGED_MODEL, "input_price_per_million": 1.0, "output_price_per_million": 2.0},
+        headers=master_key_header,
+    )
+    assert resp.status_code == 200, resp.text
+
+
+def test_a_bridged_stream_error_after_a_usage_chunk_bills_that_usage_once(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session: Session,
+    priced_bridged_model: None,
+) -> None:
+    """A provider that fails after reporting tokens still owes for them, so the row bills the report."""
+
+    async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chat_chunk({"role": "assistant", "content": "Bon"}, usage=_CHAT_USAGE)
+        raise ConnectionError("upstream dropped")
+
+    async def fake_acompletion(**_: Any) -> AsyncIterator[ChatCompletionChunk]:
+        return chunks()
+
+    with patch(_ACOMPLETION, new=fake_acompletion):
+        resp = client.post(
+            f"{API_ROOT}/responses",
+            json={"model": _BRIDGED_MODEL, "input": "hello", "stream": True},
+            headers=api_key_header,
+        )
+        assert resp.status_code == 200, resp.text
+
+        rows: list[UsageLog] = []
+        for _ in range(50):
+            db_session.rollback()
+            rows = list(db_session.query(UsageLog).all())
+            if rows:
+                break
+            time.sleep(0.1)
+
+    (row,) = rows
+    assert row.status == "error"
+    assert (row.prompt_tokens, row.completion_tokens) == (
+        _CHAT_USAGE["prompt_tokens"],
+        _CHAT_USAGE["completion_tokens"],
+    )
+
+
 def test_provider_without_responses_api_refuses_server_state(
     client: TestClient,
     api_key_header: dict[str, str],
