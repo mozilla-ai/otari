@@ -222,6 +222,16 @@ def _entry(provider: ModelsDevProvider, model: ModelsDevModel) -> ModelsDevPrice
     )
 
 
+class _NotPriceable:
+    """A provider lists the model but has no one price for it, so its scope refuses rather than misses."""
+
+
+# Bedrock lists a model at more than one price and a geo-less request names no
+# single one, so the scope has no price. That is a refusal, not a miss: another
+# provider's listing of the same id is not the price of serving it on Bedrock.
+_NOT_PRICEABLE = _NotPriceable()
+
+
 def _split_geo(model: str) -> tuple[str, str]:
     for geo in _BEDROCK_GEO_PREFIXES:
         if model.startswith(f"{geo}."):
@@ -357,22 +367,34 @@ class ModelsDevPriceIndex:
         is tried by an id that differs only in case, because models.dev
         lowercases some providers' ids (OVHcloud's) that the provider itself
         lists in mixed case.
+
+        A scoped provider that lists the model but has no price for it ends the
+        search: the question is what this provider charges, and another
+        provider's listing of the same id does not answer it. This is how a
+        geo-less Bedrock id whose regions disagree stays unpriced rather than
+        billing the vendor's own rate.
         """
         attempts = _scoped_attempts(provider, model, implementation)
         for folded in (False, True):
             for provider_id, name in attempts:
-                if (found := self._scoped(provider_id, name, folded=folded)) is not None:
+                found = self._scoped(provider_id, name, folded=folded)
+                if isinstance(found, _NotPriceable):
+                    return None
+                if found is not None:
                     return found
         if (found := self._agnostic(model)) is not None:
             return found
         for head, rest in _vendor_prefixed(model):
             provider_id = models_dev_provider_id(head)
             if provider_id in self._by_provider:
+                # A head naming a provider other than the one serving the model.
+                if models_dev_provider_id(provider or "") == _BEDROCK_PROVIDER_ID:
+                    return None
+                found = self._scoped(provider_id, rest) or self._scoped(provider_id, rest, folded=True)
                 return (
-                    self._scoped(provider_id, rest)
-                    or self._scoped(provider_id, rest, folded=True)
-                    or self._agnostic(rest)
-                    or self._agnostic(_strip_suffix(rest))
+                    None
+                    if isinstance(found, _NotPriceable)
+                    else found or self._agnostic(rest) or self._agnostic(_strip_suffix(rest))
                 )
         return None
 
@@ -381,7 +403,7 @@ class ModelsDevPriceIndex:
         held = self.get(entry.provider_id, entry.model_id)
         return held if held == entry else entry
 
-    def _scoped(self, provider_id: str, model: str, *, folded: bool = False) -> ModelsDevPrice | None:
+    def _scoped(self, provider_id: str, model: str, *, folded: bool = False) -> ModelsDevPrice | _NotPriceable | None:
         if folded:
             return self._by_provider_folded.get(provider_id, {}).get(model.casefold())
         if (found := self.get(provider_id, model)) is not None:
@@ -390,12 +412,13 @@ class ModelsDevPriceIndex:
             return self._bedrock(model)
         return None
 
-    def _bedrock(self, model: str) -> ModelsDevPrice | None:
+    def _bedrock(self, model: str) -> ModelsDevPrice | _NotPriceable | None:
         """Bedrock listings for ``model``, never across versions or into another geo.
 
         Tried in order: the given geo with each default-suffix spelling; the
         geo-less spelling; then, for a geo-less request only, the geo-prefixed
-        listings, which must all agree on price.
+        listings, which must all agree on price. Geo-prefixed listings that
+        disagree answer ``_NOT_PRICEABLE``.
         """
         geo, name = _split_geo(model)
         variants = _name_variants(name)
@@ -413,7 +436,10 @@ class ModelsDevPriceIndex:
             for prefix in _BEDROCK_GEO_PREFIXES
             if (found := self.get(_BEDROCK_PROVIDER_ID, f"{prefix}.{variant}")) is not None
         }
-        return self._agreed(list(listings.values()))
+        agreed = self._agreed(list(listings.values()))
+        if agreed is None and sum(listing.priced for listing in listings.values()) > 1:
+            return _NOT_PRICEABLE
+        return agreed
 
     def _agnostic(self, model: str) -> ModelsDevPrice | None:
         """The one entry every listing of ``model`` agrees on in price.
