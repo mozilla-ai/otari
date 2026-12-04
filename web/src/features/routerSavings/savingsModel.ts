@@ -111,16 +111,22 @@ export function coverageLine(totals: SubagentSavingsTotals): string {
 
 export const SPENT_KEY = "spent"
 export const SAVED_KEY = "saved"
+export const OVER_KEY = "over"
 
 /**
  * The series as stacked bars: what was paid, and the saving on top of it, so a
  * bar's height is what the subagents would have cost. A bucket that lost money
- * has no saving to stack and shows what was paid alone.
+ * has no saving to stack: what it paid over that cost is stacked instead, as a
+ * part of its own.
  */
 export function chartPoints(series: SubagentSavingsPoint[]): StackedPoint[] {
-  return series.map((point) => ({
-    x: point.bucket_start,
-    [SPENT_KEY]: spentOn(point),
-    [SAVED_KEY]: Math.max(0, point.net_saved),
-  }))
+  return series.map((point) => {
+    const over = Math.max(0, -point.net_saved)
+    return {
+      x: point.bucket_start,
+      [SPENT_KEY]: spentOn(point) - over,
+      [SAVED_KEY]: Math.max(0, point.net_saved),
+      [OVER_KEY]: over,
+    }
+  })
 }

@@ -74,7 +74,7 @@ describe("coverageLine", () => {
 })
 
 describe("chartPoints", () => {
-  it("stacks the saving on what was paid, and stacks nothing for a loss", () => {
+  it("stacks the saving on what was paid, and for a loss what was paid over the baseline", () => {
     const points = chartPoints([
       {
         ...savingsAmounts({ actual_cost: 1, router_cost: 0.5, net_saved: 3 }),
@@ -86,8 +86,8 @@ describe("chartPoints", () => {
       },
     ])
     expect(points).toEqual([
-      { x: "2026-11-01T00:00:00Z", spent: 1.5, saved: 3 },
-      { x: "2026-11-02T00:00:00Z", spent: 2, saved: 0 },
+      { x: "2026-11-01T00:00:00Z", spent: 1.5, saved: 3, over: 0 },
+      { x: "2026-11-02T00:00:00Z", spent: 1, saved: 0, over: 1 },
     ])
   })
 })
