@@ -86,7 +86,8 @@ with the enclave's `Content-Type` and `Ehbp-Response-Nonce`, its own
 Before sending, Otari holds the request's worst case, in dollars and tokens:
 
 - **Input**: one token per byte of the encrypted body, which no prompt exceeds.
-- **Output**: the output limit Otari sends, at most `tinfoil_max_output_tokens`.
+- **Output**: the output limit Otari sends, at most `tinfoil_max_output_tokens`. An
+  embeddings request holds no output, since it generates none.
 
 The body may be up to `tinfoil_max_request_bytes`, 8 MiB by default: room for a
 1M-token prompt and a few images. The [Tinfoil settings](configuration.md)
@@ -159,7 +160,7 @@ the enclave received an encrypted request. **Activity** marks those requests
 | `413` | The body is larger than `tinfoil_max_request_bytes`. |
 | `422` | The enclave's key changed. Tinfoil's SDK verifies again and retries. |
 | `424 provider_credential_rejected` | Tinfoil refused the deployment's Tinfoil key. |
-| `429` | Otari's rate limit, the organization's concurrency limit on a hosted provider, or Tinfoil's. |
+| `429` | Otari's rate limit, the organization's concurrency limit on a hosted provider, or Tinfoil's. A refusal from Tinfoil relays its `Retry-After`. |
 | `502` | Otari could not reach the enclave or verify its attestation, or Tinfoil answered without encrypting to the client, which Otari never relays. |
 | `503` | The organization's funds could not be checked for a request on a hosted provider. |
 | `504` | The enclave received the request and its answer never arrived. |
