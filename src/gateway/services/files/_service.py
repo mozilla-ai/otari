@@ -35,7 +35,7 @@ from gateway.repositories.files import FilePageQuery, FileRepositories
 from gateway.services.files._attachment_uploads import upload_attachment, uploads_attachments
 from gateway.services.files._file_ids import file_id_in, page_token
 from gateway.services.files._metadata import expiry_for
-from gateway.services.files._provider_uploads import ProviderCopies, provider_holds_copies
+from gateway.services.files._provider_uploads import ProviderCopies
 from gateway.services.files._staging import CODE_EXECUTION_OUTPUT_PURPOSE, StagedFile
 from gateway.types.provider_account import ProviderAccount, ResolvedCredential
 
@@ -378,10 +378,6 @@ class FileService:
         storage_ref = await self._file_store.allocate(new_file_id())
         record = await self._reserve_produced(output, storage_ref)
         return await self._write(record, chunks)
-
-    def provider_holds_copies(self, provider: LLMProvider) -> bool:
-        """Whether ``provider``'s own code execution can be given an attached file as a copy."""
-        return provider_holds_copies(provider)
 
     @staticmethod
     def require_provider_uploads(config: GatewayConfig) -> None:

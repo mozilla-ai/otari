@@ -2,7 +2,7 @@ import { FiLock } from "react-icons/fi"
 
 // Shown on hover; a request's detail panel says the rest (the enclave, when
 // it was verified, and where to check it).
-export const TEE_MARKER_LABEL =
+const TEE_MARKER_LABEL =
   "Ran in a trusted execution environment (TEE): encrypted for a hardware enclave Otari verified, so Otari could not read its content"
 
 /** Marks a request served inside an attested enclave, on Activity and in a session's tree. */

@@ -51,16 +51,7 @@ _REUSE_MARGIN = timedelta(minutes=5)
 # from acceptance, so a copy capped by its file's expiry is asked for this much less.
 _ACCEPT_SLACK = timedelta(minutes=1)
 
-# The providers whose own code execution reads a file only under an ID from
-# their own files API, and which accept an expiry on that file.
-_COPY_PROVIDERS = frozenset({LLMProvider.ANTHROPIC, LLMProvider.OPENAI})
-
 _RESERVE_ERRORS: tuple[type[BaseException], ...] = (ProviderCopyNotRecordedError, *DATABASE_ERRORS)
-
-
-def provider_holds_copies(provider: LLMProvider) -> bool:
-    """Whether ``provider``'s own code execution can be given an attached file as a copy."""
-    return provider in _COPY_PROVIDERS
 
 
 def _as_utc(value: datetime) -> datetime:
