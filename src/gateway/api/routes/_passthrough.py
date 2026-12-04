@@ -1060,66 +1060,13 @@ async def run_passthrough(
         require_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs)
         result = await call_provider(resolved)
         served = True
-
-        reported = billing.report(result)
-        usage_log = _usage_row(
-            "success",
-            prompt_tokens=reported.input_tokens,
-            completion_tokens=reported.output_tokens,
-            total_tokens=reported.total_tokens,
-        )
-
-        charge = price_usage(
-            pricing,
-            tokens=_billable_tokens(reported),
-            units=reported.units,
-            quantities=reported.quantities,
-            slot=billing.slot,
-            facts=replace(price_facts, at=request_started(usage_log)),
-        )
-        cost = charge.cost if charge is not None else None
-        if charge is not None:
-            usage_log.cost = charge.cost
-            usage_log.calculated_at = usage_log.timestamp
-            if found_pricing is not None:
-                usage_log.pricing_source, usage_log.pricing_reference, usage_log.pricing_effective_at = (
-                    pricing_provenance(found_pricing)
-                )
-            if charge.meters:
-                usage_log.billing_meters, usage_log.pricing_breakdown = dict(charge.meters), charge.lines
-
-        if deployment_charge is not None:
-            await deployment_charge.settle(
-                cost,
-                tools=NO_TOOLS,
-                model=resolved.model,
-                description=f"{resolved.instance}:{resolved.model}",
-                expects_cost=not billing.bills_on_completion,
-                savepoint=db.begin_nested,
-            )
-        record_attempt(
-            resolved.instance,
-            resolved.model,
-            failed=False,
-            status_code=None,
-            fallback=False,
-            latency_ms=usage_log.latency_ms,
-            ttft_ms=None,
-            completion_tokens=usage_log.completion_tokens,
-        )
-        await log_writer.put(usage_log)
-        # The measured total, so a token ceiling counts this endpoint's traffic.
-        # These paths hold no token estimate at admission (the estimate callback is
-        # priced in dollars), so a token cap refuses them once it is exhausted
-        # rather than reserving headroom for each one.
-        await reconcile_reservation(
-            db,
-            reservation,
-            cost if cost is not None else 0.0,
-            actual_tokens=max(reported.total_tokens or 0, 0),
-        )
-
     except (HTTPException, TenancyError):
+        await refund_reservation(db, reservation)
+        raise
+    except asyncio.CancelledError:
+        # A client that hung up during the provider call was never served, so its hold goes
+        # back here; ``CancelledError`` is a ``BaseException`` and never reaches the handler
+        # below.
         await refund_reservation(db, reservation)
         raise
     except Exception as e:
@@ -1181,6 +1128,74 @@ async def run_passthrough(
             detail=failure.unclassified_detail(PASSTHROUGH_PROVIDER_ERROR_DETAIL),
             headers=with_retry_hint(e, status.HTTP_502_BAD_GATEWAY, None),
         ) from e
+
+    # The provider was paid for this one, so the reservation settles and never refunds: a
+    # tail that fails from here on raises without releasing the hold, which the sweep reclaims.
+    reported = billing.report(result)
+    interrupted = False
+    usage_log = _usage_row(
+        "success",
+        prompt_tokens=reported.input_tokens,
+        completion_tokens=reported.output_tokens,
+        total_tokens=reported.total_tokens,
+    )
+
+    charge = price_usage(
+        pricing,
+        tokens=_billable_tokens(reported),
+        units=reported.units,
+        quantities=reported.quantities,
+        slot=billing.slot,
+        facts=replace(price_facts, at=request_started(usage_log)),
+    )
+    cost = charge.cost if charge is not None else None
+    if charge is not None:
+        usage_log.cost = charge.cost
+        usage_log.calculated_at = usage_log.timestamp
+        if found_pricing is not None:
+            usage_log.pricing_source, usage_log.pricing_reference, usage_log.pricing_effective_at = pricing_provenance(
+                found_pricing
+            )
+        if charge.meters:
+            usage_log.billing_meters, usage_log.pricing_breakdown = dict(charge.meters), charge.lines
+
+    if deployment_charge is not None:
+        await deployment_charge.settle(
+            cost,
+            tools=NO_TOOLS,
+            model=resolved.model,
+            description=f"{resolved.instance}:{resolved.model}",
+            expects_cost=not billing.bills_on_completion,
+            savepoint=db.begin_nested,
+        )
+    record_attempt(
+        resolved.instance,
+        resolved.model,
+        failed=False,
+        status_code=None,
+        fallback=False,
+        latency_ms=usage_log.latency_ms,
+        ttft_ms=None,
+        completion_tokens=usage_log.completion_tokens,
+    )
+    # A pending cancellation that lands while the usage row is written must not skip the
+    # settle below: the request was served, so the spend it recorded is still owed.
+    try:
+        await log_writer.put(usage_log)
+    except asyncio.CancelledError:
+        interrupted = True
+    # The measured total, so a token ceiling counts this endpoint's traffic.
+    # These paths hold no token estimate at admission (the estimate callback is
+    # priced in dollars), so a token cap refuses them once it is exhausted
+    # rather than reserving headroom for each one.
+    await reconcile_reservation(
+        db,
+        reservation,
+        cost if cost is not None else 0.0,
+        actual_tokens=max(reported.total_tokens or 0, 0),
+    )
+    if interrupted:
+        raise asyncio.CancelledError()
 
     headers = rate_limit_headers(rate_limit_info) if rate_limit_info else {}
     if end_user_budget_id is not None:
