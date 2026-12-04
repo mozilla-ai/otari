@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypedDict, runtime_checkable
 from anthropic.types import ServerToolUsage
 from anthropic.types.beta import BetaMCPToolResultBlock, BetaMCPToolUseBlock
 from anthropic.types.beta.beta_container import BetaContainer
+from anthropic.types.cache_creation import CacheCreation
 from any_llm.types.messages import (
     BetaContextManagementResponse,
     ContentBlockStartEvent,
@@ -279,6 +280,8 @@ class _MessagesStreamAccumulator(TypedDict):
     input_tokens: int
     cache_read_input_tokens: int
     cache_creation_input_tokens: int
+    # The one-hour slice of those cache writes, which bills at its own, dearer rate.
+    cache_creation_1h_input_tokens: int
     # The provider's own server-tool calls on hidden rounds, added to the final delta's.
     web_search_requests: int
     web_fetch_requests: int
@@ -286,6 +289,12 @@ class _MessagesStreamAccumulator(TypedDict):
     next_index: int
     iterations: list[Any]
     applied_edits: list[Any]
+
+
+def _cache_creation_1h_input_tokens(usage: Any) -> int:
+    """Read the one-hour slice of a round's cache writes, ``0`` where it breaks them out none."""
+    cache_creation = getattr(usage, "cache_creation", None)
+    return getattr(cache_creation, "ephemeral_1h_input_tokens", 0) or 0
 
 
 def _fold_message_start_usage(event: Any, acc: _MessagesStreamAccumulator) -> None:
@@ -298,6 +307,7 @@ def _fold_message_start_usage(event: Any, acc: _MessagesStreamAccumulator) -> No
     usage = getattr(getattr(event, "message", None), "usage", None)
     for field in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
         acc[field] += getattr(usage, field, 0) or 0
+    acc["cache_creation_1h_input_tokens"] += _cache_creation_1h_input_tokens(usage)
     searches, fetches = _server_tool_requests(usage)
     acc["web_search_requests"] += searches
     acc["web_fetch_requests"] += fetches
@@ -321,6 +331,7 @@ def _fold_message_delta_input(event: Any, state: _MessagesStreamState, acc: _Mes
         acc["cache_read_input_tokens"] += getattr(usage, "cache_read_input_tokens", 0) or 0
     if not state.start_cache_creation_tokens:
         acc["cache_creation_input_tokens"] += getattr(usage, "cache_creation_input_tokens", 0) or 0
+        acc["cache_creation_1h_input_tokens"] += _cache_creation_1h_input_tokens(usage)
 
 
 def _maybe_fold_message_delta(event: Any, acc: _MessagesStreamAccumulator) -> Any:
@@ -338,6 +349,16 @@ def _maybe_fold_message_delta(event: Any, acc: _MessagesStreamAccumulator) -> An
     for field in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
         if acc[field]:
             usage_update[field] = acc[field]
+    if acc["cache_creation_1h_input_tokens"]:
+        # Settlement reads the one-hour slice from the breakdown on that total, so it
+        # has to be carried along or every round's one-hour writes price as ordinary.
+        cache_creation = getattr(usage, "cache_creation", None)
+        usage_update["cache_creation"] = CacheCreation(
+            ephemeral_5m_input_tokens=(getattr(cache_creation, "ephemeral_5m_input_tokens", 0) or 0)
+            + acc["cache_creation_input_tokens"]
+            - acc["cache_creation_1h_input_tokens"],
+            ephemeral_1h_input_tokens=acc["cache_creation_1h_input_tokens"],
+        )
     if acc["web_search_requests"] or acc["web_fetch_requests"]:
         searches, fetches = _server_tool_requests(usage)
         usage_update["server_tool_use"] = ServerToolUsage(
@@ -719,6 +740,7 @@ class _MessagesToolLoopStrategy:
             "input_tokens": 0,
             "cache_read_input_tokens": 0,
             "cache_creation_input_tokens": 0,
+            "cache_creation_1h_input_tokens": 0,
             "web_search_requests": 0,
             "web_fetch_requests": 0,
             "started": 0,

@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
+from anthropic.types.cache_creation import CacheCreation
 from any_llm.types.completion import CompletionUsage
 from any_llm.types.messages import (
     CompactionBlock,
@@ -33,7 +34,7 @@ from any_llm.types.messages import (
 
 from any_search import SearchHit
 from gateway.api.routes.messages import _messages_stream_usage
-from gateway.core.usage import cache_read_tokens_of, cache_write_tokens_of
+from gateway.core.usage import cache_read_tokens_of, cache_write_1h_tokens_of, cache_write_tokens_of
 from gateway.log_config import logger
 from gateway.services import mcp_loop_messages as messages_loop_module
 from gateway.services._tool_loop import FINAL_ROUND_NOTE, INVALID_ARGUMENTS_ERROR
@@ -1497,24 +1498,45 @@ def _settled_stream_usage(events: list[MessageStreamEvent]) -> CompletionUsage:
     return usage
 
 
-def _round_start(input_tokens: int, cache_read: int, cache_write: int) -> MessageStartEvent:
+def _round_start(
+    input_tokens: int, cache_read: int, cache_write: int, cache_write_1h: int | None = None
+) -> MessageStartEvent:
     message = _message_response(stop_reason="end_turn", content=[], input_tokens=input_tokens, output_tokens=0)
     assert message.usage is not None
     message.usage.cache_read_input_tokens = cache_read
     message.usage.cache_creation_input_tokens = cache_write
+    if cache_write_1h is not None:
+        message.usage.cache_creation = CacheCreation(
+            ephemeral_5m_input_tokens=cache_write - cache_write_1h, ephemeral_1h_input_tokens=cache_write_1h
+        )
     return MessageStartEvent(type="message_start", message=cast(Any, message))
 
 
 def _delta_with_input(
-    stop_reason: str, output_tokens: int, input_tokens: int, cache_read: int, cache_write: int
+    stop_reason: str,
+    output_tokens: int,
+    input_tokens: int,
+    cache_read: int,
+    cache_write: int,
+    cache_write_1h: int = 0,
 ) -> MessageDeltaEvent:
     """A delta reporting the round's input and cache figures itself, as the Responses bridge does."""
-    event = _msg_delta_event(stop_reason, output_tokens)
-    assert event.usage is not None
-    event.usage.input_tokens = input_tokens
-    event.usage.cache_read_input_tokens = cache_read
-    event.usage.cache_creation_input_tokens = cache_write
-    return event
+    return MessageDeltaEvent.model_validate(
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+            "usage": {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cache_creation_input_tokens": cache_write,
+                "cache_read_input_tokens": cache_read,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": cache_write - cache_write_1h,
+                    "ephemeral_1h_input_tokens": cache_write_1h,
+                },
+            },
+        }
+    )
 
 
 async def _stream_two_fetch_rounds(
@@ -1625,6 +1647,73 @@ async def test_streamed_tool_round_settles_input_reported_only_on_its_delta(monk
     assert final_delta.usage.input_tokens == 3_500
     assert final_delta.usage.cache_read_input_tokens == 900
     assert final_delta.usage.cache_creation_input_tokens == 50
+    assert _settled_prompt_cache(events) == (3_500, 900, 50)
+
+
+def _settled_cache_write_1h(events: list[MessageStreamEvent]) -> int:
+    return cache_write_1h_tokens_of(_settled_stream_usage(events))
+
+
+def _folded_cache_write_1h(event: MessageStreamEvent) -> int:
+    """The one-hour cache writes the loop folded onto a settled ``message_delta``."""
+    usage = getattr(event, "usage", None)
+    cache_creation = getattr(usage, "cache_creation", None)
+    return getattr(cache_creation, "ephemeral_1h_input_tokens", 0) or 0
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_rounds_settle_every_rounds_1h_cache_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A round writing one-hour cache is billed at that rate, which is dearer than five minutes.
+
+    Anthropic breaks the round's cache writes out under its ``message_start`` usage,
+    and settlement bills the one-hour slice from the figure the delta ends the stream
+    on. The folded delta carried the aggregate alone, so every earlier round's
+    one-hour writes settled as ordinary ones and were undercharged.
+    """
+    events = await _stream_two_fetch_rounds(
+        monkeypatch,
+        _round_start(1_000, cache_read=100, cache_write=40, cache_write_1h=30),
+        _round_start(2_500, cache_read=800, cache_write=10, cache_write_1h=4),
+        _msg_delta_event("end_turn", output_tokens=25),
+    )
+
+    final_delta = next(event for event in events if event.type == "message_delta")
+    assert _folded_cache_write_1h(final_delta) == 34
+    assert _settled_cache_write_1h(events) == 34
+    assert _settled_prompt_cache(events) == (3_500, 900, 50)
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_round_settles_its_starts_1h_cache_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A round that breaks its writes out on its start is owed that figure, not its delta's too."""
+    events = await _stream_two_fetch_rounds(
+        monkeypatch,
+        _round_start(1_000, cache_read=100, cache_write=40, cache_write_1h=30),
+        _round_start(2_500, cache_read=800, cache_write=10),
+        _delta_with_input(
+            "end_turn", output_tokens=25, input_tokens=2_500, cache_read=800, cache_write=10, cache_write_1h=10
+        ),
+    )
+
+    final_delta = next(event for event in events if event.type == "message_delta")
+    assert _folded_cache_write_1h(final_delta) == 30
+    assert _settled_cache_write_1h(events) == 30
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_rounds_leave_a_plain_rounds_1h_split_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rounds that report no one-hour breakdown settle as five-minute writes, as one round does."""
+    events = await _stream_two_fetch_rounds(
+        monkeypatch,
+        _round_start(1_000, cache_read=100, cache_write=40),
+        _round_start(2_500, cache_read=800, cache_write=10),
+        _msg_delta_event("end_turn", output_tokens=25),
+    )
+
+    final_delta = next(event for event in events if event.type == "message_delta")
+    assert getattr(final_delta, "usage", None) is not None
+    assert getattr(final_delta.usage, "cache_creation", None) is None
+    assert _settled_cache_write_1h(events) == 0
     assert _settled_prompt_cache(events) == (3_500, 900, 50)
 
 
