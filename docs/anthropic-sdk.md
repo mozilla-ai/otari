@@ -69,8 +69,9 @@ Name the model the way Otari's catalog does, not the way Anthropic does:
 - `anthropic/claude-sonnet-4-6`, the catalog id, lets Otari pick the provider
   serving it, such as Bedrock or Vertex AI where your organization has a key for
   one.
-- A bare name such as `claude-sonnet-4-6` is read as the catalog id, unless
-  your workspace has an alias of the same name, which wins.
+- A bare name such as `claude-sonnet-4-6` is read as the catalog id when
+  exactly one catalog id ends in it; a name two catalog ids end in resolves to
+  neither. An alias of the same name in your workspace wins.
 - A non-Claude model, such as `z-ai/glm-5.3`, works through the same Messages
   API, though it may not support Anthropic-specific features such as extended
   thinking or prompt caching.
@@ -171,11 +172,16 @@ so a failure or a cost can be looked up in Otari by the same id. Read it from
 the raw response:
 
 ```python
-raw = client.messages.with_raw_response.create(
-    model="anthropic:claude-sonnet-4-6",
-    max_tokens=1024,
-    messages=[{"role": "user", "content": "Hello"}],
-)
+try:
+    raw = client.messages.with_raw_response.create(
+        model="anthropic:claude-sonnet-4-6",
+        max_tokens=1024,
+        messages=[{"role": "user", "content": "Hello"}],
+    )
+except anthropic.APIStatusError as error:
+    # A refusal raises before a raw response is returned, so log its id here.
+    print("refused:", error.response.headers.get("otari-request-id"))
+    raise
 otari_request_id = raw.headers.get("otari-request-id")
 message = raw.parse()
 ```
