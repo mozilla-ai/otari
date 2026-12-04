@@ -111,22 +111,34 @@ def gateway_container_value(raw: object) -> str | None:
     return None
 
 
+def _tool_container(tool: object) -> object:
+    """The container id a tool the provider runs asks for, in whichever field its vocabulary puts it."""
+    if not isinstance(tool, dict):
+        return None
+    if tool.get("type") == "code_interpreter":
+        return tool.get("container")
+    # OpenAI's shell tool resumes one through ``environment``, an object whose
+    # ``container_id`` is the id and whose other types (``container_auto``,
+    # ``local``) mint nothing or name no container at all.
+    environment = tool.get("environment")
+    if isinstance(environment, Mapping) and environment.get("type") == "container_reference":
+        return environment.get("container_id")
+    return None
+
+
 def names_provider_container(call_kwargs: Mapping[str, Any]) -> bool:
     """Whether a provider call asks the provider to resume a container by id.
 
-    That is Anthropic's top-level ``container``, or the ``container`` of an
-    OpenAI ``code_interpreter`` tool the provider runs. A container id names an
-    execution environment and its files on the *provider account* that minted
-    it, not on an Otari tenant, so where that account is shared the id cannot
-    be honored. ``auto`` names no container, and an id this gateway minted
-    addresses its own sandbox rather than the provider's.
+    That is Anthropic's top-level ``container``, the ``container`` of an OpenAI
+    ``code_interpreter`` tool the provider runs, or the ``container_id`` in the
+    ``environment`` of its ``shell`` tool. A container id names an execution
+    environment and its files on the *provider account* that minted it, not on
+    an Otari tenant, so where that account is shared the id cannot be honored.
+    ``auto`` names no container, and an id this gateway minted addresses its own
+    sandbox rather than the provider's.
     """
     values = [call_kwargs.get("container")]
-    values.extend(
-        tool.get("container")
-        for tool in call_kwargs.get("tools") or ()
-        if isinstance(tool, dict) and tool.get("type") == "code_interpreter"
-    )
+    values.extend(_tool_container(tool) for tool in call_kwargs.get("tools") or ())
     for value in values:
         asked = requested_container(value)
         if asked is not None and asked != CONTAINER_AUTO and not asked.startswith(CONTAINER_ID_PREFIX):

@@ -38,8 +38,16 @@ def test_what_a_container_field_asks_for_is_read_in_both_vocabularies() -> None:
         {"container": "container_abc"},
         {"tools": [{"type": "code_interpreter", "container": "cntr_abc"}]},
         {"tools": [{"type": "code_interpreter", "container": {"id": "cntr_abc"}}]},
+        # OpenAI's shell tool resumes a container through its environment.
+        {"tools": [{"type": "shell", "environment": {"type": "container_reference", "container_id": "cntr_abc"}}]},
+        {
+            "tools": [
+                {"type": "web_search"},
+                {"type": "shell", "environment": {"type": "container_reference", "container_id": "cntr_abc"}},
+            ]
+        },
     ],
-    ids=["anthropic-id", "openai-id", "openai-object-id"],
+    ids=["anthropic-id", "openai-id", "openai-object-id", "openai-shell-id", "openai-shell-after-another-tool"],
 )
 def test_a_providers_container_id_is_named(call_kwargs: dict[str, object]) -> None:
     assert names_provider_container(call_kwargs) is True
@@ -55,8 +63,24 @@ def test_a_providers_container_id_is_named(call_kwargs: dict[str, object]) -> No
         {"tools": [{"type": "code_interpreter", "container": {"type": "auto"}}]},
         {"tools": [{"type": "code_interpreter", "container": "otari_cntr_1"}]},
         {"tools": [{"type": "function", "container": "cntr_abc"}]},
+        {"tools": [{"type": "shell", "environment": {"type": "container_auto"}}]},
+        {"tools": [{"type": "shell", "environment": {"type": "local"}}]},
+        {"tools": [{"type": "shell", "environment": {"type": "container_reference", "container_id": "otari_cntr_1"}}]},
+        {"tools": [{"type": "shell"}]},
     ],
-    ids=["none", "null", "auto", "gateway-id", "openai-auto", "openai-gateway-id", "not-code-interpreter"],
+    ids=[
+        "none",
+        "null",
+        "auto",
+        "gateway-id",
+        "openai-auto",
+        "openai-gateway-id",
+        "not-code-interpreter",
+        "openai-shell-auto",
+        "openai-shell-local",
+        "openai-shell-gateway-id",
+        "openai-shell-no-environment",
+    ],
 )
 def test_nothing_else_names_a_providers_container(call_kwargs: dict[str, object]) -> None:
     assert names_provider_container(call_kwargs) is False
