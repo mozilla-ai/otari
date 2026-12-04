@@ -75,6 +75,7 @@ A **port** is a domain-named interface (a Python `Protocol`), named for what it 
 | `CodeExecutionPort` | Running model-generated code in a sandbox. Three core adapters: the published protocol over HTTP, E2B's hosted sandboxes, and boxd's cloud machines. |
 | `BillingPort` | Metering and charging for usage. |
 | `AccountCountryPort` | The countries an organization's account is in, so the provider country gate can check where a caller lives as well as where a request comes from. The core adapter knows no country. |
+| `SignupAddressPort` | Whether a validated email address is acceptable for sign-up, before any identity or invitation lookup. The core adapter allows every address; an overlay may refuse disposable domains. |
 | `GrowthSignalPort` | Telling an outside CRM or support messenger about a user's lifecycle. |
 | `UsageSignalPort` | Telling an outside analytics or CRM vendor about each usage row a request settles. |
 | `TelemetryStoragePort` | Where captured agent telemetry is stored and read back. |

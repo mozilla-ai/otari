@@ -230,6 +230,14 @@ can sign up with an address they do not hold:
 With `terms_url` set, signup is refused unless the terms are accepted, with the
 form or with a provider (see [OAuth sign-in](#oauth-sign-in-google-and-github)).
 
+A deployment may require a permanent email address for email signup. A refused
+address gets a 400 with code `email_address_not_permanent` and the message
+"Use a permanent email address to sign up". This applies to invited addresses
+too. On otari.ai, known disposable domains are refused when the check is
+enabled; contact support if a permanent domain is refused. Existing accounts
+and Google or GitHub sign-in are unaffected. Standalone Otari imposes no
+additional address restriction by default.
+
 What an unknown address does depends on `open_signup`:
 
 - `false` (default), for a single-tenant deployment: signup only completes an

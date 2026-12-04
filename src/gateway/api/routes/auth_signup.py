@@ -34,6 +34,7 @@ from gateway.api.deps import (
     get_config,
     get_db,
 )
+from gateway.api.deps.ports import SignupAddressPortDep
 from gateway.api.routes._public_auth import (
     count_failed_verification,
     mail_unavailable,
@@ -153,6 +154,7 @@ async def signup(
     config: Annotated[GatewayConfig, Depends(get_config)],
     growth: GrowthSignalPortDep,
     invites: SignupInvitePortDep,
+    signup_addresses: SignupAddressPortDep,
     uow: UnitOfWorkDep,
     organizations: MembershipOrganizationServiceDep,
     identities: IdentityServiceDep,
@@ -166,7 +168,9 @@ async def signup(
     from signing in until it verifies, so there is nothing yet to sign it into.
 
     Refused with a 400 where the deployment publishes terms and ``terms_accepted``
-    is not set, whatever the address.
+    is not set, whatever the address. Also refused with a 400 and code
+    ``email_address_not_permanent`` when the deployment's address policy requires
+    a permanent email address, including for invited addresses.
 
     With an ``invite`` that names this address, the account is verified as it is
     created and ``verified`` says so: the invitation reached the mailbox, so a
@@ -180,6 +184,7 @@ async def signup(
             background_tasks=background_tasks,
             blocked_addresses=identities,
             invites=invites,
+            signup_addresses=signup_addresses,
             organizations=organizations,
             submission=SignupSubmission(
                 email=body.email,
