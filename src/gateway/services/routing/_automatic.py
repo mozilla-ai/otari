@@ -527,7 +527,7 @@ class AutomaticRouter:
                 and f"{bound.instance}:{bound.model}" not in failing
                 and locality == 0
                 and (not unpriced or all(group(a)[1] for a in ranked))
-                and (not foreign or group(ranked[0])[3])
+                and (not foreign or group(ranked[0])[3] or f"{ranked[0].instance}:{ranked[0].model}" in failing)
             ):
                 ranked.remove(bound)
                 ranked.insert(0, bound)
