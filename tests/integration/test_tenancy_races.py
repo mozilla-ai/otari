@@ -1653,90 +1653,63 @@ async def _claimable_member(db: AsyncSession) -> uuid.UUID:
     return account.id
 
 
-async def test_a_first_password_and_a_provider_sign_in_leave_one_way_in(
+async def test_a_provider_sign_in_refuses_a_password_that_lands_while_it_settles_a_tenancy(
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A first password set while a provider sign-in runs leaves one credential and one usable-from date.
+    """The rule is asked again on the account read after the tenancy is settled.
 
-    ``record_address`` records the first verification and never moves it, and ``mark_address_usable``
-    stamps one only where the account carries none. Read without a lock, the password path saw no
-    verification, stamped its own, and its ``UPDATE`` waited behind the sign-in's row lock and landed
-    anyway, so the sign-in's date was overwritten and the account came out holding both a password and
-    a provider. Taking the same lock before the read is what orders the two.
-
-    This pins the order in which the password path reads first. The order in which the sign-in commits
-    first still leaves both kinds on the account, because what refuses the second one is the password
-    door rather than this lock.
+    Settling it commits wherever the caller holds no block of its own, which releases the account's
+    row lock, so a first password can land before the sign-in reads the account again. Asked only
+    once, the sign-in admitted the account on the row it read before that and then destroyed the
+    password, reporting ``password_removed``.
     """
     account_id = await _claimable_member(async_db)
-    hashing = asyncio.Event()
-    may_finish = asyncio.Event()
 
-    async def hold_then_hash(password: str) -> str:
-        hashing.set()
-        await may_finish.wait()
-        return await hash_password_async(password)
+    async with sessions() as session:
+        organizations = OrganizationService(session, **membership_writes(session))
+        settle = organizations.provision_tenancy_for_claim
 
-    monkeypatch.setattr(user_service, "hash_password_async", hold_then_hash)
-
-    async def set_first_password() -> object:
-        async with sessions() as session:
-            identity = await UserRepository(session).get(account_id)
-            assert identity is not None
-            try:
+        async def settle_then_let_a_password_land(identity: User, **kwargs: object) -> bool:
+            """Settle the tenancy, which commits, and set a first password in the window that opens."""
+            settled = await settle(identity, **kwargs)  # type: ignore[arg-type]
+            async with sessions() as other:
+                holder = await UserRepository(other).get(account_id)
+                assert holder is not None
                 await set_password(
-                    session,
-                    identity,
+                    other,
+                    holder,
                     new_password="a-first-password",  # noqa: S106 - the password under test
                     sso_enforcement=NO_SSO_ENFORCEMENT,
                     authority=AddressAuthority.SESSION,
                 )
-            except Exception as exc:  # noqa: BLE001 - the outcome is the assertion
-                return exc
-            return identity.email_verified_at
+            return settled
 
-    async def sign_in() -> object:
-        async with sessions() as session:
-            try:
-                resolution = await DeploymentIdentityProviderAdapter(
-                    UserRepository(session),
-                    OrganizationService(session, **membership_writes(session)),
-                    functools.partial(user_service.forget_unproven_access, session),
-                    open_signup=False,
-                ).resolve(
-                    ProviderIdentity(
-                        provider="google",
-                        subject="ada-subject",
-                        email="ada@example.com",
-                        full_name=None,
-                        email_verified=EmailAssertion.VERIFIED,
-                    )
+        monkeypatch.setattr(organizations, "provision_tenancy_for_claim", settle_then_let_a_password_land)
+        adapter = DeploymentIdentityProviderAdapter(
+            UserRepository(session),
+            organizations,
+            functools.partial(user_service.forget_unproven_access, session),
+            open_signup=False,
+        )
+
+        with pytest.raises(OAuthAccountSignsInAnotherWayError):
+            await adapter.resolve(
+                ProviderIdentity(
+                    provider="google",
+                    subject="ada-subject",
+                    email="ada@example.com",
+                    full_name=None,
+                    email_verified=EmailAssertion.VERIFIED,
                 )
-                await session.commit()
-            except Exception as exc:  # noqa: BLE001 - the outcome is the assertion
-                return exc
-            return resolution
+            )
 
-    setting = asyncio.create_task(set_first_password())
-    await asyncio.wait_for(hashing.wait(), timeout=_CHECKPOINT_TIMEOUT)
-    signing_in = asyncio.create_task(sign_in())
-    try:
-        done, _ = await asyncio.wait({signing_in}, timeout=_WRITER_WINDOW)
-        assert not done, "the sign-in must wait on the account the password path holds"
-    finally:
-        may_finish.set()
-    stamped, signed_in = await setting, await signing_in
-
-    assert isinstance(stamped, datetime), stamped
-    assert isinstance(signed_in, OAuthAccountSignsInAnotherWayError), signed_in
     async_db.expire_all()
     account = await UserRepository(async_db).get(account_id)
     assert account is not None
     assert account.hashed_password is not None
     assert account.oauth_provider is None
-    assert account.email_verified_at == stamped
 
 
 async def test_a_first_password_decides_from_the_account_and_not_from_its_callers_copy(

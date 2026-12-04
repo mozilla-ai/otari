@@ -235,11 +235,14 @@ async def set_password(
         raise PasswordLinkUnavailableError(
             "Every organization this account belongs to requires sign-in through its own connection."
         )
+    # Hashed before the lock, because it is slow by design and the lock protects nothing it needs.
+    hashed_password = await hash_password_async(new_password)
     # Before the lock: the check above reads through its own block, whose commit would release it.
     # Locked and re-read before the branch below, because that branch decides from what the account
     # holds now. A provider sign-in holds this same lock across its own checks, so without it this
     # read lands before that sign-in commits while the write below lands after, which moves the date
-    # the address became usable and leaves the account holding two kinds of credential.
+    # the address became usable. It orders the two writers and refuses neither: an account can still
+    # come out holding a password and a provider, because nothing here refuses the second kind.
     await UserRepository(db).lock(identity.id)
     await db.refresh(identity)
     if email is not None:
@@ -249,7 +252,7 @@ async def set_password(
         raise SignInAddressRequiredError
     elif identity.hashed_password is None:
         mark_address_usable(identity, now=datetime.now(UTC))
-    identity.hashed_password = await hash_password_async(new_password)
+    identity.hashed_password = hashed_password
     identity.email_verification_token_hash = None
     identity.email_verification_token_expires_at = None
     identity.password_reset_token_hash = None
