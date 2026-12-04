@@ -285,6 +285,10 @@ class _MessagesStreamAccumulator(TypedDict):
     started: int
     next_index: int
     iterations: list[Any]
+    # What each round contributes to the delta settlement prices, in order: its own
+    # iterations where it sent some, else its own tokens and one-hour cache writes,
+    # written out only when settlement cannot price those from the delta itself.
+    rounds: list[tuple[list[Any] | None, tuple[int, int, int, int, int]]]
     applied_edits: list[Any]
 
 
@@ -342,7 +346,53 @@ def _fold_round_usage(event: Any, state: _MessagesStreamState, acc: _MessagesStr
     start_searches, start_fetches = _server_tool_requests(start)
     acc["web_search_requests"] += searches or start_searches
     acc["web_fetch_requests"] += fetches or start_fetches
-    acc["iterations"].extend((getattr(usage, "iterations", None) or []) or (getattr(start, "iterations", None) or []))
+    sent = (getattr(usage, "iterations", None) or []) or (getattr(start, "iterations", None) or [])
+    acc["iterations"].extend(sent)
+    acc["rounds"].append(
+        (
+            list(sent) or None,
+            (input_tokens, getattr(usage, "output_tokens", 0) or 0, cache_read, cache_write, one_hour),
+        )
+    )
+
+
+def _settled_iterations(
+    rounds: list[tuple[list[Any] | None, tuple[int, int, int, int, int]]], output_tokens: int
+) -> list[Any]:
+    """The iterations settlement prices the delta from, one contribution per round.
+
+    Settlement prices a usage's iterations in place of its totals, so the list has
+    to add up to what the rounds spent. A round that sent iterations of its own is
+    priced from those; any other round is priced from the delta's own figures
+    where it is the last, and written out here otherwise. When every round's
+    iterations are its own, or none sends any and none needs writing out, the list
+    is exactly what the rounds sent, as without the loop.
+    """
+    last = len(rounds) - 1
+    needs_entry = any(
+        sent is None and (index < last or one_hour) for index, (sent, (_, _, _, _, one_hour)) in enumerate(rounds)
+    )
+    if not needs_entry:
+        return [entry for sent, _ in rounds for entry in sent or []]
+    entries: list[Any] = []
+    for index, (sent, (input_tokens, round_output, cache_read, cache_write, one_hour)) in enumerate(rounds):
+        if sent is not None:
+            entries.extend(sent)
+            continue
+        entries.append(
+            {
+                "type": "message",
+                "input_tokens": input_tokens,
+                "output_tokens": round_output if index < last else output_tokens,
+                "cache_read_input_tokens": cache_read,
+                "cache_creation_input_tokens": cache_write,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": cache_write - one_hour,
+                    "ephemeral_1h_input_tokens": one_hour,
+                },
+            }
+        )
+    return entries
 
 
 def _maybe_fold_message_delta(event: Any, state: _MessagesStreamState, acc: _MessagesStreamAccumulator) -> Any:
@@ -354,7 +404,7 @@ def _maybe_fold_message_delta(event: Any, state: _MessagesStreamState, acc: _Mes
         return event
 
     # Settlement keeps the last non-zero figure per field, so the delta that ends
-    # the stream carries every round's total and an iteration carrying it too.
+    # the stream carries every round's total, and the iterations that settle it.
     output_tokens = (usage.output_tokens or 0) + acc["output_tokens"]
     usage_update: dict[str, Any] = {"output_tokens": output_tokens}
     for field in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
@@ -365,24 +415,7 @@ def _maybe_fold_message_delta(event: Any, state: _MessagesStreamState, acc: _Mes
             web_search_requests=acc["web_search_requests"],
             web_fetch_requests=acc["web_fetch_requests"],
         )
-    iterations = list(acc["iterations"])
-    if acc["cache_creation_input_tokens"] or acc["cache_creation_1h_input_tokens"]:
-        # Settlement prices this delta from its iterations, where an Anthropic cache
-        # breakdown is readable, so the one-hour slice of the total rides there.
-        iterations.append(
-            {
-                "type": "message",
-                "input_tokens": acc["input_tokens"],
-                "output_tokens": output_tokens,
-                "cache_read_input_tokens": acc["cache_read_input_tokens"],
-                "cache_creation_input_tokens": acc["cache_creation_input_tokens"],
-                "cache_creation": {
-                    "ephemeral_5m_input_tokens": acc["cache_creation_input_tokens"]
-                    - acc["cache_creation_1h_input_tokens"],
-                    "ephemeral_1h_input_tokens": acc["cache_creation_1h_input_tokens"],
-                },
-            }
-        )
+    iterations = _settled_iterations(acc["rounds"], acc["output_tokens"])
     event_update: dict[str, Any] = {}
     if iterations:
         usage_update["iterations"] = iterations
@@ -768,6 +801,7 @@ class _MessagesToolLoopStrategy:
             "started": 0,
             "next_index": 0,
             "iterations": [],
+            "rounds": [],
             "applied_edits": [],
         }
 

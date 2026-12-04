@@ -1664,11 +1664,14 @@ def _settled_cache_write_1h(events: list[MessageStreamEvent]) -> int:
 def _folded_cache_write_1h(event: MessageStreamEvent) -> int:
     """The one-hour cache writes the loop folded onto a settled ``message_delta``."""
     usage = getattr(event, "usage", None)
-    iteration = next((part for part in getattr(usage, "iterations", None) or [] if part.type == "message"), None)
-    if iteration is not None:
-        cache_creation = getattr(iteration, "cache_creation", None)
-        if cache_creation is not None:
-            return getattr(cache_creation, "ephemeral_1h_input_tokens", 0) or 0
+    iterations = [part for part in getattr(usage, "iterations", None) or [] if part.type == "message"]
+    if iterations:
+        total = 0
+        for iteration in iterations:
+            cache_creation = getattr(iteration, "cache_creation", None)
+            if cache_creation is not None:
+                total += getattr(cache_creation, "ephemeral_1h_input_tokens", 0) or 0
+        return total
     cache_creation = getattr(usage, "cache_creation", None)
     if isinstance(cache_creation, dict):
         return cache_creation.get("ephemeral_1h_input_tokens", 0) or 0
@@ -1911,6 +1914,120 @@ async def test_streamed_tool_round_settles_its_iterations_once(monkeypatch: pyte
     assert final_delta.usage is not None
     assert final_delta.usage.iterations is not None
     assert len(final_delta.usage.iterations) == 1
+
+
+def _settled_figures(events: list[MessageStreamEvent]) -> tuple[int, int, int]:
+    usage = _settled_stream_usage(events)
+    return usage.prompt_tokens, usage.completion_tokens, cache_write_tokens_of(usage)
+
+
+def _iteration(input_tokens: int, output_tokens: int) -> dict[str, Any]:
+    return {
+        "type": "message",
+        "model": "fake",
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+    }
+
+
+async def _stream_answering_after_one_fetch_round(
+    monkeypatch: pytest.MonkeyPatch, start: MessageStartEvent, delta: MessageDeltaEvent
+) -> list[MessageStreamEvent]:
+    """A fetch round whose delta carries no input, and an answering round that does."""
+    return await _stream_two_fetch_rounds(monkeypatch, start, _round_start(0, cache_read=0, cache_write=0), delta)
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_rounds_settle_their_cache_writes_with_real_iterations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A round of a loop that sends real iterations settles at what the rounds spent, not more.
+
+    Settlement prices a usage's iterations in place of its totals, so a total
+    carried as an extra iteration beside the real ones is billed twice over.
+    """
+    events = await _stream_one_round(
+        monkeypatch,
+        _round_start(1_000, cache_read=0, cache_write=200),
+        _msg_delta_event("end_turn", output_tokens=25, iterations=[_iteration(1_000, 25)]),
+    )
+
+    assert _settled_figures(events) == (1_000, 25, 200)
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_rounds_settle_two_cache_writing_rounds_with_real_iterations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two answering rounds, each with its real iteration and its cache writes, settle as the sum of the rounds."""
+    events = await _stream_answering_after_one_fetch_round(
+        monkeypatch,
+        _round_start(1_000, cache_read=0, cache_write=200),
+        _msg_delta_event("end_turn", output_tokens=25, iterations=[_iteration(1_000, 25)]),
+    )
+
+    # The answering round writes no cache of its own, so its 0 is one of the two writes.
+    assert _settled_figures(events) == (2_000, 40, 200)
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_round_settles_real_iterations_without_cache_as_one_round(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One round that sends real iterations and writes no cache settles wherever it reports its figures."""
+    events = await _stream_one_round(
+        monkeypatch,
+        _round_start(1_000, cache_read=0, cache_write=0),
+        _msg_delta_event("end_turn", output_tokens=25, iterations=[_iteration(1_000, 25)]),
+    )
+
+    assert _settled_figures(events) == (1_000, 25, 0)
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_rounds_settle_only_their_final_rounds_real_iterations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every round is owed for, whether or not it sent iterations: the list holds each round's contribution."""
+    events = await _stream_answering_after_one_fetch_round(
+        monkeypatch,
+        _round_start(1_000, cache_read=0, cache_write=0),
+        _msg_delta_event("end_turn", output_tokens=25, iterations=[_iteration(1_000, 25)]),
+    )
+
+    assert _settled_figures(events) == (2_000, 40, 0)
+
+
+def _settled_without_loop(start: MessageStartEvent, delta: MessageDeltaEvent) -> CompletionUsage:
+    """The usage one round settles on with nothing rewriting it between the provider and the route."""
+    usage = CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+    start_usage = _messages_stream_usage(start)
+    if start_usage is not None:
+        usage = merge_stream_usage(usage, start_usage)
+    delta_usage = _messages_stream_usage(delta)
+    assert delta_usage is not None
+    return merge_stream_usage(usage, delta_usage)
+
+
+@pytest.mark.asyncio
+async def test_streamed_one_round_stream_settles_exactly_as_without_a_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A single round that sends no iterations settles byte-identically with and without the loop."""
+    start = _round_start(1_000, cache_read=100, cache_write=40)
+    delta = _msg_delta_event("end_turn", output_tokens=25)
+    events = await _stream_one_round(monkeypatch, start, delta)
+
+    # The route's own reading of the round, with no loop between it and the provider.
+    expected = _settled_without_loop(start, delta)
+
+    # Every figure settlement prices, which a stream with no iterations leaves the loop untouched.
+    billed = ("prompt_tokens", "completion_tokens", "cache_read_tokens", "cache_write_tokens", "cache_write_1h_tokens")
+    settled = _settled_stream_usage(events)
+    assert {field: getattr(settled, field) for field in billed} == {field: getattr(expected, field) for field in billed}
+    # And the delta carries no iteration it did not receive, which settlement would price instead.
+    final_delta = next(event for event in events if event.type == "message_delta")
+    assert getattr(final_delta.usage, "iterations", None) is None
 
 
 @pytest.mark.asyncio
