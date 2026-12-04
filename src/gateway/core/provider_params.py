@@ -1,5 +1,6 @@
 """Provider-call parameters a caller, a default standing in for one, or a tenant's stored key may never set."""
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -125,6 +126,22 @@ TENANT_CLIENT_ARGS: dict[str, frozenset[str]] = {
     "vertexaianthropic": frozenset({"project_id", "region"}),
 }
 
+# The ``client_args`` whose value a provider's SDK turns into the address it
+# calls: Vertex AI and Vertex Anthropic build ``https://{place}-aiplatform.googleapis.com``
+# from a location or region, Azure Anthropic builds its base URL from a resource
+# name, and Bedrock's region reaches boto3's endpoint template. Those calls carry
+# the deployment's own credential for Vertex, so a value holding ``/``, a space
+# or any other separator would dial a host the tenant chose. Each is held to the
+# labels a Google place, an Azure resource or an AWS region is made of.
+TENANT_CLIENT_ARG_PATTERNS: dict[str, re.Pattern[str]] = {
+    "location": re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*"),
+    "region": re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*"),
+    "project": re.compile(r"[a-z][a-z0-9._-]*"),
+    "project_id": re.compile(r"[a-z][a-z0-9._-]*"),
+    "region_name": re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*"),
+    "resource": re.compile(r"[A-Za-z0-9._-]+"),
+}
+
 
 def tenant_client_args_allowed(provider: str) -> frozenset[str]:
     """The ``client_args`` names an organization's key for ``provider`` may carry."""
@@ -137,14 +154,36 @@ def tenant_client_args(provider: str, client_args: Mapping[str, Any] | None) -> 
     return {name: value for name, value in (client_args or {}).items() if name in allowed}
 
 
+def tenant_client_arg_shape(name: str) -> str:
+    """What a place name the SDK concatenates into a URL is made of."""
+    if name == "resource":
+        return "letters, digits, '_' '.' and '-'"
+    return "letters and digits separated by single '-'"
+
+
+def unshaped_client_args(provider: str, client_args: Mapping[str, Any] | None) -> list[str]:
+    """The place names in ``client_args`` whose value the SDK would put somewhere other than a label."""
+    allowed = tenant_client_args_allowed(provider)
+    return sorted(
+        name
+        for name, value in (client_args or {}).items()
+        if name in allowed
+        and (pattern := TENANT_CLIENT_ARG_PATTERNS.get(name)) is not None
+        and not (isinstance(value, str) and pattern.fullmatch(value))
+    )
+
+
 __all__ = [
     "CHAT_GATEWAY_FIELDS",
     "FORBIDDEN_ENDPOINT_DEFAULTS",
     "SENSITIVE_PARAM_FIELDS",
+    "TENANT_CLIENT_ARG_PATTERNS",
     "TENANT_CLIENT_ARGS",
     "TENANT_CLIENT_ARGS_ANY_PROVIDER",
     "TENANT_ENDPOINT_HTTPX2_PROVIDERS",
     "TENANT_ENDPOINT_PROVIDERS",
+    "tenant_client_arg_shape",
     "tenant_client_args",
     "tenant_client_args_allowed",
+    "unshaped_client_args",
 ]

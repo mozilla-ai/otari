@@ -58,6 +58,8 @@ One stored value sent as one header is the only form supported. A proxy that wan
 
 A key's client arguments are the few settings its provider's SDK needs beyond the key: `timeout` and `max_retries` for every provider, plus `region_name`, `aws_access_key_id`, `aws_secret_access_key` and `aws_session_token` for Bedrock, `bill_to` for Hugging Face, `organization` and `project` for OpenAI, `api_version` for Azure OpenAI, `resource` for Azure Anthropic, `project` and `location` for Vertex AI, and `project_id` and `region` for Vertex AI Anthropic. Any other name is refused when the key is saved, and a key saved with one before is served without it.
 
+A place name a provider builds its address from is also held to the shape of a name: `region_name`, Vertex AI's `location` and Vertex AI Anthropic's `region` are lowercase letters and digits separated by single hyphens, the two `project` fields are lowercase letters, digits, `.`, `_` and `-` starting with a letter, and Azure Anthropic's `resource` is letters, digits, `.`, `_` and `-`. A value holding `/`, a space or a colon is refused when the key is saved, because it would read as another host, and a key saved with one before is not served.
+
 ## Set a default key per provider
 
 If you have multiple keys for the same provider, mark one as the default so workspaces inherit it automatically.
