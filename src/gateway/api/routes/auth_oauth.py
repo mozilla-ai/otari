@@ -63,6 +63,7 @@ from gateway.core.config import API_ROOT, OAUTH_PROVIDERS, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.exceptions import TenancyError
 from gateway.exceptions.identity_exceptions import (
+    OAuthAccountSignsInAnotherWayError,
     OAuthIdentityLinkConflictError,
     OAuthNotConfiguredError,
     OAuthProviderUnavailableError,
@@ -311,9 +312,14 @@ async def callback(
             db=db,
         )
         signed_in = await identities.sign_in_with_oauth(external, terms_accepted=body.terms_accepted)
-    except (OAuthIdentityLinkConflictError, SignInBlockedError, TermsNotAcceptedError):
-        # A concurrent sign-in finished first, the address is blocked, or the terms are still to accept, so nobody
-        # failed to authenticate.
+    except (
+        OAuthAccountSignsInAnotherWayError,
+        OAuthIdentityLinkConflictError,
+        SignInBlockedError,
+        TermsNotAcceptedError,
+    ):
+        # A concurrent sign-in finished first, the account signs in another way, the address is blocked, or the
+        # terms are still to accept, so nobody failed to authenticate.
         raise
     except OAuthProviderUnavailableError as exc:
         # Rendered here so the 502 keeps its message, which the tenancy handler would blank.

@@ -25,10 +25,6 @@ from gateway.services.tenancy.email_address import validated_email
 def _refusal_reaching(identity: User, provider: str) -> ProviderSignInRefusal | None:
     """Why a sign-in through ``provider`` may not reach ``identity``, or None where it may.
 
-    A sign-in reaches an account only where ``provider`` is already how that account signs in: one
-    nobody has claimed, or one that names this provider and holds no password, which is how a sign-in
-    made before the provider's own id for the person was stored left an account.
-
     NOTE: This holds a rule of the identity domain, which belongs with the one module that answers
     what an account may be signed in by. It sits here, reading the account's own columns, while that
     module does not exist, and it moves there with them. Nothing else should take this placement as a

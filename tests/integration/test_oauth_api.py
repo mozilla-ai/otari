@@ -1748,7 +1748,7 @@ def test_a_refused_account_is_told_what_its_own_way_in_is(
     assert refused.status_code == 401, refused.text
     assert refused.json()["detail"] == (
         f"The account for that address does not sign in with {label}. "
-        "Sign in with its password, or reset the password if you forgot it."
+        "Sign in with its password, or reset the password if you have forgotten it or never confirmed the address."
     )
 
 

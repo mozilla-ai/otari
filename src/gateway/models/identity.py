@@ -93,8 +93,15 @@ class ProviderSignInRefusal(StrEnum):
     credential of their own, and the third names none this reads.
     """
 
-    HOLDS_A_PASSWORD = ("holds_a_password", "Sign in with its password, or reset the password if you forgot it.")
-    """A password is its way in, and an address a provider asserts is not one."""
+    HOLDS_A_PASSWORD = (
+        "holds_a_password",
+        "Sign in with its password, or reset the password if you have forgotten it or never confirmed the address.",
+    )
+    """A password is its way in, and an address a provider asserts is not one.
+
+    NOTE: The advice names the reset as well, because a password on an address nobody has confirmed
+    does not open a session either, and a reset is what resolves both.
+    """
 
     NAMES_ANOTHER_PROVIDER = ("names_another_provider", "Sign in with the provider that account uses.")
     """A second way in would be a second account, so the provider it names is the only one."""

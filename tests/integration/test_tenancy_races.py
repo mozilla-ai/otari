@@ -37,6 +37,7 @@ from gateway.core.tokens import generate_token, hash_token
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.budget_exceptions import OrganizationScopeNotFoundError
 from gateway.exceptions.identity_exceptions import (
+    CurrentPasswordIncorrectError,
     EmailAlreadyInUseError,
     OAuthAccountSignsInAnotherWayError,
     ResetTokenInvalidError,
@@ -117,7 +118,7 @@ from gateway.services.tenancy.provisioning_service import (
     BOOTSTRAP_IDENTITY_KEY,
     ensure_bootstrap_identity,
 )
-from gateway.services.tenancy.user_service import set_password
+from gateway.services.tenancy.user_service import set_password, update_password
 from gateway.services.tenancy.workspace_activation_service import (
     ACTIVATION_KEY_NAME,
     ActivationApiKeyPublic,
@@ -1710,6 +1711,57 @@ async def test_a_provider_sign_in_refuses_a_password_that_lands_while_it_settles
     assert account is not None
     assert account.hashed_password is not None
     assert account.oauth_provider is None
+
+
+async def test_a_password_change_cannot_undo_a_recovery_it_proved_itself_against(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """The password a caller proves must be the one the account holds when the change is written.
+
+    A session opened before a recovery can prove the password the recovery replaced. Proved against
+    a copy read earlier, that change passed and its write landed after the recovery, so whoever held
+    the old password took the account back.
+    """
+    account_id = await _claimable_member(async_db)
+    async with sessions() as session:
+        identity = await UserRepository(session).get(account_id)
+        assert identity is not None
+        await set_password(
+            session,
+            identity,
+            new_password="the-first-password",  # noqa: S106 - the password under test
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+            authority=AddressAuthority.SESSION,
+        )
+
+    async with sessions() as stale, sessions() as operator:
+        # The copy a caller resolved before the recovery, holding the password it is about to prove.
+        stale_copy = await UserRepository(stale).get(account_id)
+        assert stale_copy is not None
+        recovering = await UserRepository(operator).get(account_id)
+        assert recovering is not None
+        await set_password(
+            operator,
+            recovering,
+            new_password="the-recovered-password",  # noqa: S106 - the password under test
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+            authority=AddressAuthority.OPERATOR,
+        )
+
+        with pytest.raises(CurrentPasswordIncorrectError):
+            await update_password(
+                stale,
+                stale_copy,
+                current_password="the-first-password",  # noqa: S106 - the password under test
+                new_password="the-attackers-password",  # noqa: S106 - the password under test
+                sso_enforcement=NO_SSO_ENFORCEMENT,
+            )
+
+    async_db.expire_all()
+    account = await UserRepository(async_db).get(account_id)
+    assert account is not None
+    assert await verify_password_async("the-recovered-password", account.hashed_password or "")
 
 
 async def test_a_first_password_decides_from_the_account_and_not_from_its_callers_copy(

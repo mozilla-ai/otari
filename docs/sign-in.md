@@ -139,7 +139,8 @@ Otari links each provider account to one Otari account by the provider's ID for
 the person, not by address:
 
 - An account has one way in, so a second provider is refused rather than linked.
-  Signing in a different way gives a different account.
+  A different sign-in method is a different account, and because one address
+  belongs to one account, that second account needs a second address.
 - A linked sign-in keeps working after the address changes at the provider.
 - A second account at the same provider is refused, even with the same address.
 - There is no way to remove a link yet, so a person whose provider account was
@@ -179,8 +180,10 @@ Where no account holds the address, `open_signup` decides, as for
 organization supplied (see [Invitations](members.md#invitations)), the first
 sign-in marks it verified. On an unverified address it also replaces the signup
 display name with the provider's, and renames the organization signup created
-after it, unless someone else belongs to it. It removes no credential, because
-an account that holds one is not an account it can reach.
+after it, unless someone else belongs to it. It removes no password, because an
+account that holds one is not an account it can reach, but it does clear any
+pending verification or reset link, end the sessions and delete the passkeys,
+since none of those was set up by somebody the provider has now vouched for.
 
 Later linked sign-ins leave the password and verification alone, unless the
 address has since lost its proof (an operator's

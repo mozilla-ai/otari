@@ -151,7 +151,15 @@ async def update_password(
     The port, unchanged in substance: no stored password is a refusal rather
     than an opening, a wrong current password is its own 400, and re-submitting
     the same password is refused rather than silently rehashed.
+
+    NOTE: The password the caller proves must be the one the account holds now, so the account is
+    locked and read again before the proof below. Proved against a copy read earlier, a password an
+    operator has since replaced still passes, and the write that follows lands after that
+    replacement and undoes it. The hashing inside ``set_password`` therefore runs under this lock on
+    this path, which is the cheaper of the two costs.
     """
+    await UserRepository(db).lock(identity.id)
+    await db.refresh(identity)
     if identity.hashed_password is None:
         raise PasswordNotSetError
     if not await verify_password_async(current_password, identity.hashed_password):
