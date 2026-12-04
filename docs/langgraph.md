@@ -101,6 +101,14 @@ one to answer, and Otari tracks both under the same key. Give each node's
 or alias name); see [Model format](models.md#model-format) and
 [Routing-policy model names](models.md#routing-policy-model-names).
 
+## One session per run
+
+Send the same `Otari-Conversation-Id` header on every request of one graph run,
+and Otari groups them into one [session](sessions.md) and keeps them on one
+provider, whose prompt cache then stays warm. Build the run's model with
+`ChatOtari(model="openai:gpt-4o", default_headers={"Otari-Conversation-Id": "run-42"})`,
+and give each run its own id.
+
 ## See also
 
 - [LangChain](langchain.md): agents, structured output and streaming with `ChatOtari`.
