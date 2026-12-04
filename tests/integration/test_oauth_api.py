@@ -121,6 +121,42 @@ def add_member(client: TestClient, master_key_header: dict[str, str], *, email: 
     return str(member["user_id"])
 
 
+def _link_directly(db_session: Session, email: str, *, provider: str = "google", subject: str = "ada-subject") -> User:
+    """Link an account to a provider identity without going through a sign-in.
+
+    A sign-in reaches only an account this provider is already the way into, so a state that mixes a
+    link with another credential is reachable as a stored row and not as a sequence of requests.
+    """
+    identity = _identity(db_session, email)
+    db_session.add(
+        OAuthIdentityLink(
+            provider=provider,
+            subject=subject,
+            user_id=identity.id,
+            asserted_email=email,
+            email_assertion=EmailAssertion.VERIFIED,
+        )
+    )
+    db_session.commit()
+    return identity
+
+
+def _record_provider_without_a_link(
+    db_session: Session, email: str, *, provider: str | None, verified: bool = True
+) -> User:
+    """Shape an account the way a sign-in made before the provider's own id was stored left it.
+
+    Such an account names a provider and holds no link row, so the lookup by address is what still
+    resolves it.
+    """
+    identity = _identity(db_session, email)
+    identity.oauth_provider = provider
+    identity.email_verified_at = datetime.now(UTC) if verified else None
+    db_session.add(identity)
+    db_session.commit()
+    return identity
+
+
 # ---------- what the deployment publishes ----------
 
 
@@ -1105,6 +1141,8 @@ def test_a_provider_sign_in_keeps_the_date_an_address_was_first_verified(
     identity = _identity(db_session, "ada@example.com")
     identity.email_verified_at = first_verified_at
     identity.email_proven_at = None
+    # The provider this sign-in uses, so the account is one it may reach.
+    identity.oauth_provider = "google"
     db_session.add(identity)
     db_session.commit()
     stub_exchange(monkeypatch)
@@ -1115,63 +1153,6 @@ def test_a_provider_sign_in_keeps_the_date_an_address_was_first_verified(
     proved = _identity(db_session, "ada@example.com")
     assert proved.email_verified_at == first_verified_at
     assert proved.email_proven_at is not None
-
-
-@pytest.mark.parametrize("open_signup", [True, False], ids=["open-signup", "admin-added"])
-def test_a_provider_sign_in_does_not_unlock_a_password_set_before_it(
-    client: TestClient,
-    master_key_header: dict[str, str],
-    test_config: GatewayConfig,
-    signup_configured: None,
-    monkeypatch: pytest.MonkeyPatch,
-    db_session: Session,
-    open_signup: bool,
-) -> None:
-    # The provider confirms who owns the address, not who set the password.
-    monkeypatch.setattr(test_config, "open_signup", open_signup)
-    if not open_signup:
-        add_member(client, master_key_header, email="ada@example.com")
-    sign_up(client, email="ada@example.com", password=UNPROVEN_PASSWORD)
-    stub_exchange(monkeypatch)
-
-    provider_sign_in = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
-    assert provider_sign_in.status_code == 200, provider_sign_in.text
-    assert SESSION_COOKIE_NAME in provider_sign_in.cookies
-    client.cookies.clear()
-
-    password_sign_in = client.post(
-        f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": UNPROVEN_PASSWORD}
-    )
-
-    assert password_sign_in.status_code == 401, password_sign_in.text
-    identity = _identity(db_session, "ada@example.com")
-    assert identity.email_verified_at is not None
-    assert identity.hashed_password is None
-    assert identity.email_verification_token_hash is None
-    assert identity.email_verification_token_expires_at is None
-
-
-def test_a_password_on_an_already_verified_address_survives_linking_a_provider(
-    client: TestClient,
-    master_key_header: dict[str, str],
-    signup_configured: None,
-    monkeypatch: pytest.MonkeyPatch,
-    db_session: Session,
-    recorded_mail: RecordingTransport,
-) -> None:
-    # The mailed link proved that the password belongs to the owner of the address.
-    add_member(client, master_key_header, email="ada@example.com")
-    sign_up(client, email="ada@example.com", password=PASSWORD)
-    token = token_in(recorded_mail.last)
-    assert client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
-    stub_exchange(monkeypatch)
-
-    assert client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"}).status_code == 200
-    client.cookies.clear()
-
-    assert _identity(db_session, "ada@example.com").oauth_provider == "google"
-    password_sign_in = client.post(f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": PASSWORD})
-    assert password_sign_in.status_code == 200, password_sign_in.text
 
 
 def test_a_linked_sign_in_proves_an_address_an_operator_link_left_unproved(
@@ -1191,10 +1172,8 @@ def test_a_linked_sign_in_proves_an_address_an_operator_link_left_unproved(
     verified = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
     assert verified.status_code == 200, verified.text
     stub_exchange(monkeypatch)
-    linked = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
-    assert linked.status_code == 200, linked.text
-    assert linked.json()["password_removed"] is False
-    client.cookies.clear()
+    # Linked as a stored row, because a sign-in no longer reaches an account that holds a password.
+    _link_directly(db_session, "ada@example.com")
 
     monkeypatch.setattr(test_config, "mail_transport", "none")
     identity = _identity(db_session, "ada@example.com")
@@ -1234,14 +1213,21 @@ def test_a_linked_sign_in_keeps_a_proven_password(
     master_key_header: dict[str, str],
     signup_configured: None,
     monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
     recorded_mail: RecordingTransport,
 ) -> None:
+    """An account that holds both a link and a proven password keeps the password at every sign-in.
+
+    Such an account is a stored row rather than one a sign-in can make, and a migration resolves it
+    to a single way in. Until then its sign-in must not destroy the credential it still uses.
+    """
     add_member(client, master_key_header, email="ada@example.com")
     sign_up(client, email="ada@example.com", password=PASSWORD)
     token = token_in(recorded_mail.last)
     verified = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
     assert verified.status_code == 200, verified.text
     stub_exchange(monkeypatch)
+    _link_directly(db_session, "ada@example.com")
     for _ in range(2):
         signed_in = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
         assert signed_in.status_code == 200, signed_in.text
@@ -1260,7 +1246,6 @@ def test_a_second_provider_sign_in_leaves_the_identity_as_the_first_left_it(
 ) -> None:
     # The owner of the address set this password from the session of the first sign-in.
     add_member(client, master_key_header, email="ada@example.com")
-    sign_up(client, email="ada@example.com", password=UNPROVEN_PASSWORD)
     stub_exchange(monkeypatch)
     assert client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"}).status_code == 200
     assert client.put(f"{API_ROOT}/auth/password", json={"new_password": PASSWORD}).status_code == 200
@@ -1353,25 +1338,23 @@ def test_a_first_sign_in_links_the_account_to_the_provider_identity(
     assert (link.asserted_email, link.email_assertion) == ("ada@example.com", EmailAssertion.VERIFIED)
 
 
-def test_one_account_holds_a_link_at_each_provider(
+def test_a_second_provider_does_not_reach_the_account_the_first_signed_in(
     client: TestClient,
     master_key_header: dict[str, str],
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
 ) -> None:
+    """A second way in is a second account, so GitHub links nothing to the account Google is the way into."""
     user_id = add_member(client, master_key_header, email="ada@example.com")
     stub_exchange(monkeypatch, subject="ada-at-google")
     assert _sign_in(client, "google").status_code == 200
     stub_exchange(monkeypatch, subject="ada-at-github")
-    assert _sign_in(client, "github").status_code == 200
-    stub_exchange(monkeypatch, subject="ada-at-github", email="ada@elsewhere.example.com")
 
     response = _sign_in(client, "github")
 
-    assert response.status_code == 200, response.text
-    assert response.json()["user_id"] == user_id
-    assert _links(db_session, user_id) == [("github", "ada-at-github"), ("google", "ada-at-google")]
+    assert response.status_code == 401, response.text
+    assert _links(db_session, user_id) == [("google", "ada-at-google")]
 
 
 def test_a_linked_identity_is_refused_when_the_provider_denies_its_address(
@@ -1449,23 +1432,23 @@ def test_a_deactivated_account_is_refused_through_its_link(
 def test_a_refused_second_identity_leaves_the_account_and_its_link_as_they_were(
     client: TestClient,
     master_key_header: dict[str, str],
-    signup_configured: None,
+    oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
 ) -> None:
     user_id = add_member(client, master_key_header, email="ada@example.com")
-    sign_up(client, email="ada@example.com", password=UNPROVEN_PASSWORD)
     stub_exchange(monkeypatch, subject="ada-subject")
-    assert client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"}).status_code == 200
-    assert client.put(f"{API_ROOT}/auth/password", json={"new_password": PASSWORD}).status_code == 200
-    client.cookies.clear()
-    before = _identity(db_session, "ada@example.com").hashed_password
+    assert _sign_in(client).status_code == 200
+    db_session.expire_all()
+    before = _identity(db_session, "ada@example.com")
+    left = (before.email_verified_at, before.oauth_provider, before.hashed_password)
     db_session.expire_all()
     stub_exchange(monkeypatch, subject="another-subject")
 
     assert _sign_in(client).status_code == 401
 
-    assert _identity(db_session, "ada@example.com").hashed_password == before
+    after = _identity(db_session, "ada@example.com")
+    assert (after.email_verified_at, after.oauth_provider, after.hashed_password) == left
     assert _links(db_session, user_id) == [("google", "ada-subject")]
 
 
@@ -1526,15 +1509,19 @@ def _passkeys(db_session: Session, identity: User) -> list[WebAuthnCredential]:
     return list(db_session.execute(statement).scalars())
 
 
-def test_a_provider_sign_in_ends_the_access_an_unproved_password_opened(
+def test_a_provider_sign_in_does_not_end_the_access_an_unproved_password_opened(
     client: TestClient,
     master_key_header: dict[str, str],
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
 ) -> None:
-    # The inviter held the link that chose this password, so whatever it opened
-    # cannot outlive the owner proving the mailbox.
+    """The provider no longer takes such an account over, so it destroys none of what the password opened.
+
+    The inviter held the link that chose this password, so the mailbox never answered for it. A
+    migration resolves the account to one way in; until then a sign-in that cannot reach it leaves
+    the credential its owner is still using, rather than destroying it on the way past.
+    """
     invitation = _invite(client, master_key_header, email="ada@example.com")
     token = invitation["accept_link"].split("token=")[1]
     accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "password": UNPROVEN_PASSWORD})
@@ -1544,19 +1531,20 @@ def test_a_provider_sign_in_ends_the_access_an_unproved_password_opened(
     _give_a_passkey_and_a_reset_link(db_session, identity)
     stub_exchange(monkeypatch)
 
-    signed_in = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
-    assert signed_in.status_code == 200, signed_in.text
-    # The person is told, so the password they chose does not just stop working.
-    assert signed_in.json()["password_removed"] is True
+    refused = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
+
+    assert refused.status_code == 401, refused.text
     client.cookies.clear()
-
     client.cookies.set(SESSION_COOKIE_NAME, unproved_cookie)
-    assert client.get(f"{API_ROOT}/organizations/me").status_code == 401
-    assert _passkeys(db_session, identity) == []
-    assert _identity(db_session, "ada@example.com").password_reset_token_hash is None
+    assert client.get(f"{API_ROOT}/organizations/me").status_code == 200
+    db_session.expire_all()
+    after = _identity(db_session, "ada@example.com")
+    assert after.hashed_password is not None
+    assert after.password_reset_token_hash is not None
+    assert _passkeys(db_session, after) != []
 
 
-def test_a_provider_sign_in_keeps_the_access_a_proven_password_opened(
+def test_a_refused_provider_sign_in_keeps_the_access_a_proven_password_opened(
     client: TestClient,
     master_key_header: dict[str, str],
     signup_configured: None,
@@ -1564,6 +1552,7 @@ def test_a_provider_sign_in_keeps_the_access_a_proven_password_opened(
     db_session: Session,
     recorded_mail: RecordingTransport,
 ) -> None:
+    """A proved address is the account's own, and still names no way into it that this sign-in proved."""
     add_member(client, master_key_header, email="ada@example.com")
     sign_up(client, email="ada@example.com", password=PASSWORD)
     token = token_in(recorded_mail.last)
@@ -1574,14 +1563,15 @@ def test_a_provider_sign_in_keeps_the_access_a_proven_password_opened(
     _give_a_passkey_and_a_reset_link(db_session, identity)
     stub_exchange(monkeypatch)
 
-    signed_in = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
-    assert signed_in.status_code == 200, signed_in.text
-    assert signed_in.json()["password_removed"] is False
-    client.cookies.clear()
+    refused = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
 
+    assert refused.status_code == 401, refused.text
+    client.cookies.clear()
     client.cookies.set(SESSION_COOKIE_NAME, proven_cookie)
     assert client.get(f"{API_ROOT}/organizations/me").status_code == 200
     assert len(_passkeys(db_session, identity)) == 1
+    db_session.expire_all()
+    assert _identity(db_session, "ada@example.com").hashed_password is not None
 
 
 @pytest.mark.parametrize(("provider", "label"), [("google", "Google"), ("github", "GitHub")])
@@ -1595,6 +1585,210 @@ def test_a_refusal_names_the_provider_the_way_it_writes_its_name(
 
     assert unknown.json()["detail"].startswith(f"That {label} account")
     assert unverified.json()["detail"].startswith(f"{label} did not confirm")
+
+
+# ---------- which account a provider sign-in with no link row may reach ----------
+
+
+def test_an_account_that_names_this_provider_and_holds_no_password_signs_in(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    oauth_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+) -> None:
+    """The cohort the lookup by address still carries signs in, and gains the link row it lacked."""
+    user_id = add_member(client, master_key_header, email="ada@example.com")
+    _record_provider_without_a_link(db_session, "ada@example.com", provider="google")
+    stub_exchange(monkeypatch)
+
+    signed_in = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
+
+    assert signed_in.status_code == 200, signed_in.text
+    assert _links(db_session, user_id) == [("google", "ada-subject")]
+
+
+def test_an_account_that_names_another_provider_is_refused(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    oauth_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+) -> None:
+    """A second method is a second account, so GitHub does not reach the account Google made."""
+    user_id = add_member(client, master_key_header, email="ada@example.com")
+    _record_provider_without_a_link(db_session, "ada@example.com", provider="github")
+    stub_exchange(monkeypatch)
+
+    refused = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
+
+    assert refused.status_code == 401, refused.text
+    assert _links(db_session, user_id) == []
+    assert _identity(db_session, "ada@example.com").oauth_provider == "github"
+
+
+def test_an_account_holding_a_password_is_refused_a_provider_it_never_linked(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    signup_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+    recorded_mail: RecordingTransport,
+) -> None:
+    """A proved address is not a way into the account that holds it: the password account stays a password account."""
+    user_id = add_member(client, master_key_header, email="ada@example.com")
+    sign_up(client, email="ada@example.com", password=PASSWORD)
+    token = token_in(recorded_mail.last)
+    assert client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
+    stub_exchange(monkeypatch)
+
+    refused = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
+
+    assert refused.status_code == 401, refused.text
+    assert _links(db_session, user_id) == []
+    kept = _identity(db_session, "ada@example.com")
+    assert kept.oauth_provider is None
+    assert kept.hashed_password is not None
+    client.cookies.clear()
+    still_signs_in = client.post(f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": PASSWORD})
+    assert still_signs_in.status_code == 200, still_signs_in.text
+
+
+@pytest.mark.parametrize("open_signup", [True, False], ids=["open-signup", "admin-added"])
+def test_an_account_holding_an_unverified_password_is_refused_a_provider_sign_in(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    signup_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+    open_signup: bool,
+) -> None:
+    """The provider asserting the address no longer takes the account over, so the password it held survives.
+
+    Open signup opens no second door: the address already names an account, so nothing is registered afresh.
+    """
+    monkeypatch.setattr(test_config, "open_signup", open_signup)
+    if not open_signup:
+        add_member(client, master_key_header, email="ada@example.com")
+    sign_up(client, email="ada@example.com", password=UNPROVEN_PASSWORD)
+    stub_exchange(monkeypatch)
+
+    refused = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
+
+    assert refused.status_code == 401, refused.text
+    untouched = _identity(db_session, "ada@example.com")
+    assert untouched.hashed_password is not None
+    assert untouched.email_verified_at is None
+    assert untouched.email_proven_at is None
+    assert untouched.oauth_provider is None
+
+
+def test_an_account_naming_no_provider_that_nobody_can_claim_is_refused(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    oauth_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+) -> None:
+    """A verified address, no password and no provider names no way in, so nothing says this sign-in is its owner's."""
+    add_member(client, master_key_header, email="ada@example.com")
+    _record_provider_without_a_link(db_session, "ada@example.com", provider=None)
+    stub_exchange(monkeypatch)
+
+    refused = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
+
+    assert refused.status_code == 401, refused.text
+    assert _identity(db_session, "ada@example.com").oauth_provider is None
+
+
+def test_an_unclaimed_account_that_names_another_provider_is_refused(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    oauth_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+) -> None:
+    """Naming a provider is a way in even on an account nobody has verified, so the other one is refused.
+
+    ``sign_in_means`` answers from the password and the address stamp and never the provider, so it
+    calls this account unclaimed. Admitting it would leave one account two providers signed in.
+    """
+    user_id = add_member(client, master_key_header, email="ada@example.com")
+    _record_provider_without_a_link(db_session, "ada@example.com", provider="github", verified=False)
+    stub_exchange(monkeypatch)
+
+    refused = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
+
+    assert refused.status_code == 401, refused.text
+    assert _links(db_session, user_id) == []
+    assert _identity(db_session, "ada@example.com").oauth_provider == "github"
+
+
+@pytest.mark.parametrize(("provider", "label"), [("google", "Google"), ("github", "GitHub")])
+def test_a_refused_account_is_told_what_its_own_way_in_is(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    signup_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    label: str,
+) -> None:
+    """The person proved the address to the provider, so the refusal names what is wrong with their own account.
+
+    The unknown-identity refusal cannot stand in for it: it says the address is
+    not registered and asks an administrator to add it, and neither is true here.
+    """
+    add_member(client, master_key_header, email="ada@example.com")
+    sign_up(client, email="ada@example.com", password=UNPROVEN_PASSWORD)
+    stub_exchange(monkeypatch)
+
+    refused = client.post(f"{API_ROOT}/auth/oauth/{provider}/callback", json={"code": "c", "state": "s"})
+
+    assert refused.status_code == 401, refused.text
+    assert refused.json()["detail"] == (
+        f"The account for that address does not sign in with {label}. "
+        "Sign in with its password, or reset the password if you have forgotten it or never confirmed the address."
+    )
+
+
+def test_the_refusal_sends_the_person_to_the_provider_their_account_uses(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    oauth_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+) -> None:
+    """Three reasons, three remedies, and only one of them needs a deployment operator."""
+    add_member(client, master_key_header, email="ada@example.com")
+    _record_provider_without_a_link(db_session, "ada@example.com", provider="github")
+    stub_exchange(monkeypatch)
+
+    refused = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
+
+    assert refused.json()["detail"] == (
+        "The account for that address does not sign in with Google. Sign in with the provider that account uses."
+    )
+
+
+def test_an_account_with_no_way_in_is_told_to_ask_the_deployment_operator(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    oauth_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+) -> None:
+    """A passkey is not read here, so the advice names it rather than claiming the account has nothing."""
+    add_member(client, master_key_header, email="ada@example.com")
+    _record_provider_without_a_link(db_session, "ada@example.com", provider=None)
+    stub_exchange(monkeypatch)
+
+    refused = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
+
+    assert refused.json()["detail"] == (
+        "The account for that address does not sign in with Google. "
+        "Sign in with a passkey if the account holds one, or ask whoever administers this deployment to restore it."
+    )
 
 
 # ---------- the terms a deployment publishes ----------
@@ -1754,36 +1948,28 @@ def test_a_linked_account_signs_in_without_the_terms_published_after_it_was_crea
     assert _identity(db_session, "ada@example.com").terms_accepted_at is None
 
 
-def test_a_claimed_account_links_a_provider_without_the_terms(
+def test_an_account_this_provider_already_signs_in_needs_no_terms(
     client: TestClient,
     master_key_header: dict[str, str],
-    signup_configured: None,
+    oauth_configured: None,
     terms_published: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
-    recorded_mail: RecordingTransport,
 ) -> None:
-    """An account someone already claimed with a password is not a new one, whatever provider it adds."""
+    """An account somebody already holds is not a new one, so its sign-in asks for no acceptance."""
     add_member(client, master_key_header, email="ada@example.com")
-    signed_up = client.post(
-        f"{API_ROOT}/auth/signup",
-        json={"email": "ada@example.com", "password": PASSWORD, "terms_accepted": True},
-    )
-    assert signed_up.status_code == 200, signed_up.text
-    token = token_in(recorded_mail.last)
-    verified = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
-    assert verified.status_code == 200, verified.text
-    accepted_at = _identity(db_session, "ada@example.com").terms_accepted_at
-    assert accepted_at is not None
+    accepted_at = datetime.now(UTC) - timedelta(days=7)
+    identity = _record_provider_without_a_link(db_session, "ada@example.com", provider="google")
+    identity.terms_accepted_at = accepted_at
+    db_session.add(identity)
+    db_session.commit()
     stub_exchange(monkeypatch)
 
-    linked = _callback(client)
+    signed_in = _callback(client)
 
-    assert linked.status_code == 200, linked.text
+    assert signed_in.status_code == 200, signed_in.text
     db_session.expire_all()
-    identity = _identity(db_session, "ada@example.com")
-    assert identity.oauth_provider == "google"
-    assert identity.terms_accepted_at == accepted_at
+    assert _identity(db_session, "ada@example.com").terms_accepted_at == accepted_at
 
 
 def test_without_published_terms_a_provider_sign_up_records_no_acceptance(
