@@ -1002,16 +1002,18 @@ def _server_timing(ctx: RequestContext, now: float) -> dict[str, str]:
 
 
 def _session_anchor(model: str, session: SessionRef | None, signal: RoutingSignal) -> str:
-    """What keeps a conversation on one provider: its session, else the caller's cache key, scoped to the model.
+    """What keeps a conversation on one provider: its session, else its cache key, else its opening messages.
 
     The session is the one traces resolve, so a harness's own session header counts as well as
-    ``Otari-Conversation-Id``. Scoping by model keeps a subagent on another model from taking or
-    dropping the binding.
+    ``Otari-Conversation-Id``. Each is scoped to the requested model, which keeps a subagent on
+    another model from taking or dropping the binding.
     """
     if session is not None:
         anchor = f"session:{session.source}:{session.key}"
     elif signal.prompt_cache_key:
         anchor = f"prompt_cache_key:{signal.prompt_cache_key}"
+    elif signal.opening:
+        anchor = f"opening:{signal.opening}"
     else:
         return ""
     return json.dumps([model, anchor])
