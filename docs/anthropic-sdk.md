@@ -172,6 +172,8 @@ so a failure or a cost can be looked up in Otari by the same id. Read it from
 the raw response:
 
 ```python
+import anthropic
+
 try:
     raw = client.messages.with_raw_response.create(
         model="anthropic:claude-sonnet-4-6",
