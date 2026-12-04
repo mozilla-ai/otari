@@ -264,10 +264,12 @@ class AutomaticObservation:
                 old = self.health.latency.get(self.selection.mode)
                 value = 0.8 * old[0] + 0.2 * elapsed if old and now - old[1] < _TTL else elapsed
                 self.health.latency[self.selection.mode] = (value, now)
-            if success and not slow:
+            if success:
+                # A slow success still recovers from an earlier failure; only its slow start keeps counting.
                 self.health.cooldown = 0
-                self.health.slowed = 0
-                self.health.failures = 0
+                if not slow:
+                    self.health.slowed = 0
+                    self.health.failures = 0
         if credential:
             router.cool_account(self.account, now)
         elif success:
