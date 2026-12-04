@@ -133,13 +133,30 @@ TENANT_CLIENT_ARGS: dict[str, frozenset[str]] = {
 # the deployment's own credential for Vertex, so a value holding ``/``, a space
 # or any other separator would dial a host the tenant chose. Each is held to the
 # labels a Google place, an Azure resource or an AWS region is made of.
+_PLACE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+# A GCP project id starts with a lowercase letter and is 6 to 30 characters of
+# lowercase letters, digits and hyphens. A domain-scoped project is
+# ``example.com:my-project``, and a project number is a decimal integer.
+_GCP_PROJECT_ID = r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
+_GCP_PROJECT_NUMBER = r"[1-9][0-9]{0,19}"
+_GCP_PROJECT_DOMAIN = r"(?:[a-z0-9-]+\.)+[a-z]{2,}:"
+_GCP_PROJECT = re.compile(rf"(?:{_GCP_PROJECT_DOMAIN})?{_GCP_PROJECT_ID}|{_GCP_PROJECT_NUMBER}")
+
 TENANT_CLIENT_ARG_PATTERNS: dict[str, re.Pattern[str]] = {
-    "location": re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*"),
-    "region": re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*"),
-    "project": re.compile(r"[a-z][a-z0-9._-]*"),
-    "project_id": re.compile(r"[a-z][a-z0-9._-]*"),
-    "region_name": re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*"),
+    "location": _PLACE,
+    "region": _PLACE,
+    "project_id": _GCP_PROJECT,
+    "region_name": _PLACE,
     "resource": re.compile(r"[A-Za-z0-9._-]+"),
+}
+
+# ``project`` is the one name two providers share, and each expects its own id
+# there: OpenAI's is ``proj_`` and the key's own alphabet, Vertex's is a GCP
+# project id or number. The provider decides which, so a key saved for one is
+# not refused under the other's shape.
+TENANT_CLIENT_ARG_PROVIDER_PATTERNS: dict[tuple[str, str], re.Pattern[str]] = {
+    ("openai", "project"): re.compile(r"proj_[A-Za-z0-9]+"),
+    ("vertexai", "project"): _GCP_PROJECT,
 }
 
 
@@ -154,8 +171,20 @@ def tenant_client_args(provider: str, client_args: Mapping[str, Any] | None) -> 
     return {name: value for name, value in (client_args or {}).items() if name in allowed}
 
 
-def tenant_client_arg_shape(name: str) -> str:
-    """What a place name the SDK concatenates into a URL is made of."""
+def _client_arg_pattern(provider: str, name: str) -> re.Pattern[str] | None:
+    """The shape ``provider`` expects of the place name ``name``, if the SDK puts it in an address."""
+    return TENANT_CLIENT_ARG_PROVIDER_PATTERNS.get((provider, name), TENANT_CLIENT_ARG_PATTERNS.get(name))
+
+
+def tenant_client_arg_shape(provider: str, name: str) -> str:
+    """What a place name the SDK concatenates into a URL is made of, in this provider's terms."""
+    if (provider, name) == ("openai", "project"):
+        return "an OpenAI project id, 'proj_' followed by letters and digits"
+    if name in {"project", "project_id"}:
+        return (
+            "a GCP project id of 6 to 30 lowercase letters, digits and hyphens starting with a letter, "
+            "optionally prefixed by a lowercase DNS domain and ':', or a project number of digits"
+        )
     if name == "resource":
         return "letters, digits, '_' '.' and '-'"
     return "letters and digits separated by single '-'"
@@ -168,7 +197,7 @@ def unshaped_client_args(provider: str, client_args: Mapping[str, Any] | None) -
         name
         for name, value in (client_args or {}).items()
         if name in allowed
-        and (pattern := TENANT_CLIENT_ARG_PATTERNS.get(name)) is not None
+        and (pattern := _client_arg_pattern(provider, name)) is not None
         and not (isinstance(value, str) and pattern.fullmatch(value))
     )
 
@@ -178,6 +207,7 @@ __all__ = [
     "FORBIDDEN_ENDPOINT_DEFAULTS",
     "SENSITIVE_PARAM_FIELDS",
     "TENANT_CLIENT_ARG_PATTERNS",
+    "TENANT_CLIENT_ARG_PROVIDER_PATTERNS",
     "TENANT_CLIENT_ARGS",
     "TENANT_CLIENT_ARGS_ANY_PROVIDER",
     "TENANT_ENDPOINT_HTTPX2_PROVIDERS",

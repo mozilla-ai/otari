@@ -81,7 +81,7 @@ class OrgProviderKeyClientArgsUnshapedError(TenancyValidationError):
     """
 
     def __init__(self, provider: str, refused: list[str]) -> None:
-        shapes = "; ".join(f"{name} is {tenant_client_arg_shape(name)}" for name in refused)
+        shapes = "; ".join(f"{name} is {tenant_client_arg_shape(provider, name)}" for name in refused)
         super().__init__(f"A {provider} key's client_args place names must be shaped like a place: {shapes}")
 
 
