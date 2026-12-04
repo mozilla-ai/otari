@@ -8545,9 +8545,10 @@ export interface paths {
          * List Videos
          * @description The caller's video jobs, newest first, from the gateway's own records.
          *
-         *     A key sees the jobs its user started in its workspace; the master key sees
-         *     every job. The records say what the gateway knows without asking a
-         *     provider; a job's status is ``GET /api/v1/videos/{video_id}``'s.
+         *     A key sees the jobs its user started in its workspace, and a service key
+         *     also those it started for its owner's end users; the master key sees every
+         *     job. The records say what the gateway knows without asking a provider; a
+         *     job's status is ``GET /api/v1/videos/{video_id}``'s.
          */
         get: operations["videos-list_videos"];
         put?: never;
@@ -8568,6 +8569,9 @@ export interface paths {
          *     - Master key + user field: Use specified user (must exist)
          *     - API key + user field: Use specified user (must exist)
          *     - API key without user field: Use the shared "default" user
+         *     - Service key: a ``user`` field names one of the key owner's end users,
+         *       created on first use on the budget ``Otari-End-User-Budget`` names (or
+         *       the key's default), and the job is reserved against that end user's budget.
          */
         post: operations["videos-create_video"];
         delete?: never;
@@ -8591,7 +8595,8 @@ export interface paths {
          *     model's per-second video price. A job whose length neither the provider
          *     nor the request states is billed what the provider charged for it, else
          *     the length its reservation assumed. A key reads only the jobs its user
-         *     started in its workspace; the master key reads any job.
+         *     started in its workspace, and a service key also those it started for its
+         *     owner's end users; the master key reads any job.
          */
         get: operations["videos-retrieve_video"];
         put?: never;
