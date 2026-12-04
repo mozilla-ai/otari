@@ -870,6 +870,7 @@ class OrganizationService:
                 avatar_face=user.avatar_face,
                 has_password=user.hashed_password is not None,
                 claims_deployment=await password_claims_deployment(self.db, user),
+                signs_in_with_a_provider=user.oauth_provider is not None,
             ),
             deployment_operator=await self._deployment_access().has_administration_access(user),
             provider_key_encryption_available=secret_box_configured(),

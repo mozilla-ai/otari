@@ -7,6 +7,7 @@ import { useOrganizationContext } from "@/shared/api/organizations"
 
 import { PasswordDialog } from "./PasswordDialog"
 import {
+  canSetPassword,
   passwordAction,
   passwordFormShape,
   passwordSummary,
@@ -27,13 +28,15 @@ import {
  *   operator's password is the single act that retires master-key sign-in on
  *   this deployment (mozilla-ai/otari-ai#1716). An operator adopted from an
  *   existing tenancy already has an address, so only a password is asked for.
- * - **Setting a first password.** Somebody who signs in through Google, GitHub
- *   or a passkey holds no password, and neither does a roster entry nobody has
- *   claimed. They have an address already, so only a new password is asked for.
- *   Keying this off the deployment is what used to strand them: a claimed
- *   deployment showed everybody the change form, which asks for a current
- *   password they could never supply and offered no other way through
- *   (mozilla-ai/otari-ai#2099).
+ * - **Setting a first password.** Somebody who signs in with a passkey holds no
+ *   password, and neither does a roster entry nobody has claimed. They have an
+ *   address already, so only a new password is asked for. Keying this off the
+ *   deployment is what used to strand them: a claimed deployment showed
+ *   everybody the change form, which asks for a current password they could
+ *   never supply and offered no other way through.
+ * - **No password to set.** An account a provider signs in has one way in
+ *   already, so the gateway refuses it a first password. The card says so and
+ *   draws no form, because a control that answers 409 is worse than no control.
  * - **Changing.** From then on the server requires the current password from a
  *   cookie-authenticated caller.
  *
@@ -113,28 +116,32 @@ export function PasswordCard() {
             </p>
           ) : null}
 
-          <div>
-            <Button
-              variant="primary"
-              onPress={() => {
-                // The saved line describes a call that is not the one about to
-                // be made, so it goes with the form that replaces it.
-                setOutcome(undefined)
-                setOpenCount((count) => count + 1)
-                setIsOpen(true)
-              }}
-            >
-              {passwordAction(shape)}
-            </Button>
-          </div>
+          {canSetPassword(shape) ? (
+            <>
+              <div>
+                <Button
+                  variant="primary"
+                  onPress={() => {
+                    // The saved line describes a call that is not the one about
+                    // to be made, so it goes with the form that replaces it.
+                    setOutcome(undefined)
+                    setOpenCount((count) => count + 1)
+                    setIsOpen(true)
+                  }}
+                >
+                  {passwordAction(shape)}
+                </Button>
+              </div>
 
-          <PasswordDialog
-            key={openCount}
-            isOpen={isOpen}
-            onOpenChange={setIsOpen}
-            shape={shape}
-            onSaved={setOutcome}
-          />
+              <PasswordDialog
+                key={openCount}
+                isOpen={isOpen}
+                onOpenChange={setIsOpen}
+                shape={shape}
+                onSaved={setOutcome}
+              />
+            </>
+          ) : null}
         </>
       )}
     </Section>

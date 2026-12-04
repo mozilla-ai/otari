@@ -10,26 +10,34 @@ import { DeploymentProvider, useDeployment } from "@/shared/hooks/useDeployment"
 import { bootstrap, organizationContext } from "@/tests/fixtures"
 import { AppProviders } from "@/tests/providers"
 
-// The three identities this card has to tell apart, and none of them is a fact
-// about the deployment: which form applies is `has_password` plus whether there
-// is an address, exactly as `PUT /v1/auth/password` branches on them.
+// The identities this card has to tell apart, and none of them is a fact about
+// the deployment: which form applies is `has_password` plus whether there is an
+// address, and `signs_in_with_a_provider` says whether there is a password to
+// set at all, exactly as `PUT /v1/auth/password` branches on them.
 const OPERATOR_UNCLAIMED: CallerIdentity = {
   user_id: "33333333-3333-3333-3333-333333333333",
   email: null,
   full_name: "Operator",
   has_password: false,
   claims_deployment: true,
+  signs_in_with_a_provider: false,
 }
-// Signed in through GitHub or Google, or invited by address and never given a
-// password: an address, and nothing to prove (mozilla-ai/otari-ai#2099).
+// Signed in with a passkey, or invited by address and never given a password:
+// an address, and nothing to prove.
 const PASSWORDLESS: CallerIdentity = {
   user_id: "44444444-4444-4444-4444-444444444444",
   email: "ada@example.com",
   full_name: "Ada Lovelace",
   has_password: false,
   claims_deployment: false,
+  signs_in_with_a_provider: false,
 }
 const WITH_PASSWORD: CallerIdentity = { ...PASSWORDLESS, has_password: true }
+// A provider is this account's way in, so the gateway refuses it a password.
+const SIGNS_IN_WITH_A_PROVIDER: CallerIdentity = {
+  ...PASSWORDLESS,
+  signs_in_with_a_provider: true,
+}
 
 const CLAIMED = {
   email: "operator@example.com",
@@ -123,6 +131,32 @@ async function fillNewPassword(
 
 afterEach(() => {
   vi.restoreAllMocks()
+})
+
+describe("PasswordCard for an identity a provider signs in", () => {
+  // The gateway refuses a first password for such an account, because the
+  // provider is its one way in. A control that answers 409 is worse than no
+  // control, so the card explains instead of offering one.
+  it("offers no form, and says the provider is the way in", async () => {
+    mockApi(SIGNS_IN_WITH_A_PROVIDER)
+    renderCard(["password"])
+
+    expect(
+      await screen.findByText(/A password would be a second one/),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Set a password" })).toBeNull()
+  })
+
+  it("still offers the change form once such an account holds a password", async () => {
+    // An account that already holds both can use the password it has, so the card
+    // must not withdraw its change form as well.
+    mockApi({ ...SIGNS_IN_WITH_A_PROVIDER, has_password: true })
+    renderCard(["password"])
+
+    expect(
+      await screen.findByRole("button", { name: "Change password" }),
+    ).toBeInTheDocument()
+  })
 })
 
 describe("PasswordCard for an identity that holds no password", () => {

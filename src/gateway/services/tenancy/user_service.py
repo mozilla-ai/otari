@@ -348,6 +348,7 @@ async def describe_caller(db: AsyncSession, identity: User) -> CallerIdentityPub
         avatar_face=identity.avatar_face,
         has_password=identity.hashed_password is not None,
         claims_deployment=await password_claims_deployment(db, identity),
+        signs_in_with_a_provider=identity.oauth_provider is not None,
     )
 
 
