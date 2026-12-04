@@ -500,7 +500,18 @@ model's id is its vendor and its name, `z-ai/glm-5.3`, or the bare name where
 nobody could say the vendor. The vendor is the org of models.dev's
 `canonical_model_id` where the dataset has one, else the org segment of the
 provider's id, else the model family (`claude`, `nemotron`). A dated build, a size or tier, and a mode a
-reseller exposes as its own id stay separate models. models.dev's description,
+reseller exposes as its own id stay separate models, and so does a `+` tier: Command R and Command R+
+are two models with two ids (`cohere/command-r`, `cohere/command-r+`). A request that names a base tier
+never settles on the `+` tier's offering, and one that names either `+` id never settles on the base
+model's, which is what keeps a cheaper model's request from billing at a tier several times its price.
+An id a tier used to be known by, spelling the vendor's `+` model as its base one
+(`cohere/cohere-command-r`), still reaches that tier, bare and in its `instance:` form, so a pin saved on
+the old id keeps reaching the same model. That holds only while no live model carries that id and
+exactly one `+` model reads as it: an id a model now carries, or one two tiers' names drop to, is left
+to them rather than guessed. Put the other way, an id that used to reach a `+` tier only because the
+`+` was dropped reaches the base tier now, or nothing: a base-tier request never settles on a `+`
+offering once the base model is served.
+models.dev's description,
 capabilities and modalities are served to every catalog reader here, where
 `GET /api/v1/models/metadata` stays operator-only.
 
