@@ -1,17 +1,14 @@
-"""Who an organization may put on its roster without the address's owner agreeing.
+"""Who an organization may admit without the address's owner agreeing.
 
 At the service layer, where the caller can be an ordinary owner rather than the
 deployment operator the API tests act as. Three rules:
 
-- under ``open_signup``, adding a member straight to ``active`` is the operator's
-  alone, and everyone else invites;
 - under ``open_signup``, an accept link that was not emailed goes back to the
   operator alone;
+- under ``open_signup``, a membership nobody accepted cannot be made active by
+  an update, which would admit somebody who never agreed;
 - an address at a domain another organization has proven is refused, whether
-  added, invited or reinvited.
-
-Under ``open_signup``, a membership nobody accepted cannot be made active by an
-update either, which would be a direct add by another route.
+  invited or reinvited.
 """
 
 from datetime import UTC, datetime
@@ -21,13 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.organizations_exceptions import (
-    DirectMemberAddUnavailableError,
     MembershipActivationNeedsAcceptanceError,
     OrganizationMemberDomainClaimedError,
 )
 from gateway.models.tenancy import (
     DOMAIN_PROOF_TTL,
-    ActiveOrganizationMemberCreateRequest,
     ActiveOrganizationMemberUpdateRequest,
     BulkInviteOrganizationMembersRequest,
     InviteOrganizationMemberRequest,
@@ -68,21 +63,6 @@ async def _prove(db: AsyncSession, organization: Organization, *, verified_at: d
     await domains.mark_verified(row, verified_at=verified_at or datetime.now(UTC))
 
 
-async def test_an_owner_cannot_add_a_member_directly_under_open_signup(async_db: AsyncSession) -> None:
-    organization = await create_organization(async_db, slug="acme")
-    owner = await create_member(async_db, organization, role="owner", full_name="Owner")
-
-    with pytest.raises(DirectMemberAddUnavailableError):
-        await OrganizationService(async_db, **membership_writes(async_db)).create_active_organization_member_for_user(
-            user=owner,
-            request=ActiveOrganizationMemberCreateRequest(email="ada@example.com"),
-            blocked_addresses=NO_BLOCKED_ADDRESSES,
-            open_signup=True,
-        )
-
-    assert await UserRepository(async_db).get_by_email("ada@example.com") is None
-
-
 async def test_an_owner_can_still_invite_under_open_signup(async_db: AsyncSession) -> None:
     organization = await create_organization(async_db, slug="acme")
     owner = await create_member(async_db, organization, role="owner", full_name="Owner")
@@ -98,23 +78,6 @@ async def test_an_owner_can_still_invite_under_open_signup(async_db: AsyncSessio
     )
 
     assert invited.status == "invited"
-
-
-async def test_an_address_at_a_domain_another_organization_proved_cannot_be_added(async_db: AsyncSession) -> None:
-    proving = await create_organization(async_db, slug="acme")
-    await _prove(async_db, proving)
-    other = await create_organization(async_db, slug="globex")
-    owner = await create_member(async_db, other, role="owner", full_name="Owner")
-
-    with pytest.raises(OrganizationMemberDomainClaimedError):
-        await OrganizationService(async_db, **membership_writes(async_db)).create_active_organization_member_for_user(
-            user=owner,
-            request=ActiveOrganizationMemberCreateRequest(email=ADDRESS),
-            blocked_addresses=NO_BLOCKED_ADDRESSES,
-            open_signup=False,
-        )
-
-    assert await UserRepository(async_db).get_by_email(ADDRESS) is None
 
 
 async def test_an_address_at_a_domain_another_organization_proved_cannot_be_invited(async_db: AsyncSession) -> None:
@@ -328,22 +291,6 @@ async def _operator(db: AsyncSession, organization: Organization) -> User:
     return operator
 
 
-async def test_a_deployment_operator_can_add_a_member_directly_under_open_signup(async_db: AsyncSession) -> None:
-    organization = await create_organization(async_db, slug="acme")
-    operator = await _operator(async_db, organization)
-
-    added = await OrganizationService(
-        async_db, **membership_writes(async_db)
-    ).create_active_organization_member_for_user(
-        user=operator,
-        request=ActiveOrganizationMemberCreateRequest(email="ada@example.com"),
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
-        open_signup=True,
-    )
-
-    assert added.status == "active"
-
-
 async def test_a_deployment_operator_can_invite_an_address_at_a_domain_another_organization_proved(
     async_db: AsyncSession,
 ) -> None:
@@ -361,24 +308,6 @@ async def test_a_deployment_operator_can_invite_an_address_at_a_domain_another_o
     )
 
     assert invited.status == "invited"
-
-
-async def test_a_deployment_operator_can_add_an_address_at_a_domain_another_organization_proved(
-    async_db: AsyncSession,
-) -> None:
-    await _prove(async_db, await create_organization(async_db, slug="acme"))
-    operator = await _operator(async_db, await create_organization(async_db, slug="globex"))
-
-    added = await OrganizationService(
-        async_db, **membership_writes(async_db)
-    ).create_active_organization_member_for_user(
-        user=operator,
-        request=ActiveOrganizationMemberCreateRequest(email=ADDRESS),
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
-        open_signup=True,
-    )
-
-    assert added.status == "active"
 
 
 async def test_a_deployment_operator_can_reissue_once_another_organization_proves_the_domain(

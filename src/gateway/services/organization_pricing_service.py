@@ -541,7 +541,7 @@ class OrganizationPricingService:
         CHECK violation, a foreign key) is not a conflict anybody caused and
         propagates unchanged. The ``except`` stays broad because the error's
         constraint name is dialect-specific, which is how
-        ``OrganizationService.create_active_organization_member_for_user`` handles
+        ``OrganizationService.invite_active_organization_member_for_user`` handles
         the same problem.
 
         ``exclude_id`` is what keeps that read-back honest on the update path. The

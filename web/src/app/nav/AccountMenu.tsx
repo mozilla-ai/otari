@@ -83,7 +83,7 @@ const MENU_DIVIDER = "h-px shrink-0 bg-border"
 // the roster shows the same word in the same place.
 //
 // Three answers, each for a real identity this deployment can hold. A member
-// added to the roster by address has no name until they claim it, so the
+// invited by address has no name until they claim it, so the
 // address stands in and is a better answer than a role. An identity with
 // neither, and a context that has not landed or could not be read, get
 // "Signed in": naming nobody is the honest answer, and it is what the trigger

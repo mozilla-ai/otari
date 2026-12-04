@@ -1243,7 +1243,7 @@ describe("OrganizationMembersPage", () => {
   })
 
   it("leaves the spend cells empty for a member with no spend row", async () => {
-    // A member added by address before any key was issued has no `users` row, so
+    // An invited member before any key was issued has no `users` row, so
     // there is nothing to report. Empty rather than zero: zero would claim they
     // are on the gateway and have spent nothing.
     mockApi({

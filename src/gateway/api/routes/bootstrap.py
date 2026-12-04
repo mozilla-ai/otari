@@ -213,10 +213,10 @@ class DeploymentBootstrap(BaseModel):
     open_signup: bool = Field(
         description=(
             "Whether POST /api/v1/auth/signup creates an account for an address nobody has "
-            "added yet, each with an organization of its own, or only lets an address an admin "
-            "already put on the roster set its password. The signup page reads as registration "
-            "or as claiming an invitation accordingly, and the sign-in screen links to it with "
-            "the wording that matches."
+            "invited yet, each with an organization of its own, or only lets an address an "
+            "organization already invited set its password. The signup page reads as "
+            "registration or as claiming an invitation accordingly, and the sign-in screen "
+            "links to it with the wording that matches."
         )
     )
     feedback_enabled: bool = Field(description="Whether this deployment accepts deliberate feedback submissions.")

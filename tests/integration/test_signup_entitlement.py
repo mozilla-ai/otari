@@ -65,7 +65,7 @@ def _config(*, sends_links: bool = True, open_signup: bool = False) -> GatewayCo
 
 
 async def _seed_unclaimed_identity(session: AsyncSession, *, still_wanted: bool = True) -> None:
-    """An identity an admin added by address: password-less and unclaimed.
+    """An identity an organization invited by address: password-less and unclaimed.
 
     An unverified identity is claimable on a closed deployment only while somebody still wants
     it, which ``still_wanted`` is.
