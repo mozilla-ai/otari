@@ -149,7 +149,7 @@ class SandboxFileBridge:
         """The provider files a completed reply, or one streamed event, of ``dialect`` names."""
         return produced_files_for(dialect, reply)
 
-    async def available_output_ids(self, file_ids: Collection[str]) -> set[str]:
+    async def available_output_ids(self, file_ids: Collection[str]) -> set[str] | None:
         """Which referenced files the inference request's user and workspace can serve."""
         return await self._files.available_output_ids(file_ids, user_id=self._user_id, workspace_id=self._workspace_id)
 

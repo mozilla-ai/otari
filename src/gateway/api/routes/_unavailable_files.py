@@ -61,6 +61,8 @@ class UnavailableFiles:
         if not self._ids:
             return []
         available = await self._bridge.available_output_ids(self._ids.keys()) if self._bridge is not None else set()
+        if available is None:
+            return []
         return [file_id for file_id in self._ids if file_id not in available]
 
     async def add_header(self, response: Response) -> None:

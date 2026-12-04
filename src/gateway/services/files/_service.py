@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Sequence
 from contextlib import aclosing
@@ -47,6 +48,7 @@ DefaultWorkspace = Callable[[], Awaitable[uuid.UUID]]
 # to outlast the slowest write a deployment will accept, because a row younger
 # than this may still be receiving its bytes.
 _PENDING_GRACE = timedelta(hours=1)
+_OUTPUT_AVAILABILITY_TIMEOUT_SECONDS = 1.0
 
 
 class FileDialect(StrEnum):
@@ -366,16 +368,16 @@ class FileService:
 
     async def available_output_ids(
         self, file_ids: Collection[str], *, user_id: str, workspace_id: uuid.UUID
-    ) -> set[str]:
-        """Confirm which outputs have a live storage reference in the request's scope."""
+    ) -> set[str] | None:
+        """Return live output IDs, or `None` if availability could not be checked."""
         try:
-            async with self._uow:
+            async with asyncio.timeout(_OUTPUT_AVAILABILITY_TIMEOUT_SECONDS), self._uow:
                 return await self._files.available_ids(file_ids, user_id=user_id, workspace_id=workspace_id)
         except DATABASE_ERRORS as exc:
             logger.warning("Could not check provider file availability: %s", describe_database_error(exc))
         except Exception as exc:  # noqa: BLE001 - an availability check must not fail the reply
             logger.warning("Could not check provider file availability: %s", type(exc).__name__)
-        return set()
+        return None
 
     async def store_produced(self, output: NewOutput, chunks: AsyncIterator[bytes]) -> int:
         """Store a produced file's bytes under ``output.file_id``, and return the size served.

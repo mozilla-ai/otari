@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Generator
 from datetime import UTC, datetime, timedelta
@@ -464,20 +465,40 @@ def test_a_competing_copy_is_never_repeated(
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_a_failed_final_lookup_reports_even_successfully_copied_ids(
+@pytest.mark.parametrize("failure", ["error", "timeout"])
+def test_an_inconclusive_lookup_omits_the_warning_and_delivers_the_reply(
     client: TestClient,
     api_key_header: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
     file_reads: list[str],
     stream: bool,
+    failure: str,
 ) -> None:
-    lookup = AsyncMock(side_effect=OperationalError(None, None, OSError()))
+    async def lookup_availability(*args: object, **kwargs: object) -> set[str]:
+        if failure == "error":
+            raise OperationalError(None, None, OSError())
+        await asyncio.sleep(3)
+        pytest.fail("The availability deadline did not interrupt the lookup")
+
+    lookup = AsyncMock(side_effect=lookup_availability)
     monkeypatch.setattr(FileRepository, "available_ids", lookup)
     _stub_reply(monkeypatch, "messages", _SAVED, stream=stream)
+    headers = api_key_header | (_OPT_IN if stream else {"Idempotency-Key": "attachment-lookup-failure"})
 
-    response = _post(client, api_key_header | (_OPT_IN if stream else {}), "messages", stream=stream)
+    response = _post(client, headers, "messages", stream=stream)
 
-    _assert_warning(response, "messages", [_SAVED], stream=stream)
+    assert response.status_code == 200, response.text
+    assert _ANSWER in response.text and _SAVED in response.text
+    assert UNAVAILABLE_FILES_HEADER not in response.headers
+    if stream:
+        events = _events(response)
+        assert all(name != _EVENT for name, _ in events)
+        assert events[-1][0] == "message_stop"
+    else:
+        replay = _post(client, headers, "messages")
+        assert replay.headers["Otari-Idempotent-Replayed"] == "true"
+        assert UNAVAILABLE_FILES_HEADER not in replay.headers
+        assert replay.json() == response.json()
     lookup.assert_awaited_once()
     assert file_reads == [_SAVED]
     assert client.get(f"{API_ROOT}/files/{_SAVED}/content", headers=api_key_header).content == CHART

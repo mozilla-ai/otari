@@ -321,7 +321,8 @@ produced file is streamed from the sandbox into the store and never held whole.
 For Messages and Responses, Otari reports provider-issued file IDs that lack
 live storage metadata for the request's user and workspace. With the Files API
 disabled, all referenced provider IDs count as unavailable. Warnings list each
-ID once, in first-seen order, and are omitted when the list is empty.
+ID once, in first-seen order. Otari omits the warning when the list is empty
+or the lookup fails or exceeds its one-second deadline.
 
 **Non-streaming.** Successful Messages replies and successful Responses
 replies with status `completed` or `incomplete` include this header:
