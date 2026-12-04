@@ -54,6 +54,9 @@ from gateway.services.url_safety import UnsafeURLError, validate_provider_api_ba
 # applies to direct callers (e.g. tests).
 _ADHOC_DISCOVERY_TIMEOUT_SECONDS = 10.0
 
+# Where Tinfoil's routers serve the OpenAI API, and so its model list.
+_TINFOIL_API_BASE = "https://inference.tinfoil.sh/v1"
+
 # The undiscovered declared ids last warned about per instance, so a mismatch
 # that persists across refreshes is logged once rather than on every refresh.
 _warned_undiscovered: dict[str, frozenset[str]] = {}
@@ -291,19 +294,39 @@ def get_model_cache() -> ModelCache:
 
 
 def _supports_list_models(provider_name: str) -> bool:
-    """Check whether a provider supports model listing without instantiating it.
-
-    Tinfoil answers no: building its provider attests an enclave, blocking for
-    seconds, and its models are served only through the relay.
-    """
-    if provider_name == LLMProvider.TINFOIL.value:
-        return False
+    """Check whether a provider supports model listing without instantiating it."""
     try:
         provider_class = AnyLLM.get_provider_class(provider_name)
         metadata = provider_class.get_provider_metadata()
         return metadata.list_models
     except (ImportError, AttributeError, Exception):
         return False
+
+
+async def _list_models(
+    provider: LLMProvider,
+    *,
+    api_key: str | None,
+    api_base: str | None,
+    client_args: dict[str, Any] | None,
+    **kwargs: Any,
+) -> Sequence[Model]:
+    """The provider's models as any-llm lists them, except Tinfoil's, read from its public list.
+
+    any-llm's Tinfoil provider attests an enclave before it sends anything, blocking for seconds,
+    and the list it would read through that enclave is published in the clear.
+    """
+    if provider != LLMProvider.TINFOIL:
+        return await alist_models(
+            provider=provider, api_key=api_key, api_base=api_base, client_args=client_args, **kwargs
+        )
+    async with httpx.AsyncClient() as client:
+        response = await client.get(
+            f"{(api_base or _TINFOIL_API_BASE).rstrip('/')}/models",
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else None,
+        )
+    response.raise_for_status()
+    return [Model.model_validate(entry) for entry in response.json()["data"]]
 
 
 # Lists one provider's models on a credential the caller already holds,
@@ -399,8 +422,8 @@ async def _discover_for_provider(
         # timeout (any-llm builds an AsyncOpenAI with no timeout, so that
         # default is ~600s with 2 retries).
         models: Sequence[Model] = await asyncio.wait_for(
-            alist_models(
-                provider=provider_enum,
+            _list_models(
+                provider_enum,
                 api_key=api_key,
                 api_base=api_base,
                 client_args=client_args,
@@ -749,8 +772,8 @@ async def test_provider_credentials(
         # Bounded like the stored-provider path so a black-holed endpoint cannot
         # hang the test button for the SDK's ~600s default.
         models = await asyncio.wait_for(
-            alist_models(
-                provider=provider_enum,
+            _list_models(
+                provider_enum,
                 api_key=api_key,
                 api_base=api_base,
                 client_args=client_args,
