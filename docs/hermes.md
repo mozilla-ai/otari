@@ -44,6 +44,14 @@ routed id, or the name of a [routing policy](routing.md). See
 Hermes's `--reasoning` level is sent as `reasoning_effort`, with `max` sent as
 `xhigh`.
 
+## Sessions
+
+The plugin sends no session id, so each of Hermes's requests is a
+[session](sessions.md) of its own. Hermes sends its conversation id only to a
+provider you declare yourself with `session_affinity_header`; to group runs into
+sessions, declare Otari that way instead, as in
+[Agents that send a session id when asked](sessions-reference.md#agents-that-send-a-session-id-when-asked).
+
 ## See also
 
 - [Pydantic AI](pydantic-ai.md)

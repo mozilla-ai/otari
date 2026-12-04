@@ -101,6 +101,12 @@ key.
 `web_fetch` runs on your machine, through dsh's own HTTP fetcher, which can
 reach local and private-network addresses.
 
+## Sessions
+
+dsh sends no session id on the provider this guide sets up, and offers no
+setting to turn one on, so each of its requests is a [session](sessions.md) of
+its own.
+
 ## See also
 
 - [Hermes Agent](hermes.md)
