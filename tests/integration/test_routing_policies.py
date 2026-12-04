@@ -2805,6 +2805,27 @@ def test_sticky_session_survives_price_change_but_new_sessions_reconsider(catalo
     ]
 
 
+def test_a_harness_session_keeps_its_provider(catalog_client: TestClient) -> None:
+    """A harness's own session header keeps the conversation on its provider without ``Otari-Conversation-Id``."""
+    _create_user(catalog_client)
+    _price_catalog(catalog_client, openai=1, anthropic=2)
+
+    def turn(session: str) -> Any:
+        return catalog_client.post(
+            f"{API_ROOT}/chat/completions",
+            json={"model": _CATALOG_ID, "messages": [{"role": "user", "content": "hi"}], "user": "test-user"},
+            headers={**HEADERS, "x-opencode-session-id": session},
+        )
+
+    mock = AsyncMock(return_value=_completion("m1"))
+    with patch("gateway.api.routes.chat.acompletion", new=mock):
+        assert turn("ses_1").status_code == 200
+        _price_catalog(catalog_client, openai=20, anthropic=2)
+        assert turn("ses_1").status_code == 200
+        assert turn("ses_2").status_code == 200
+    assert [c.kwargs["model"] for c in mock.await_args_list] == ["openai:m1-a", "openai:m1-a", "anthropic:m1-b"]
+
+
 def test_sticky_session_changes_region(catalog_client: TestClient) -> None:
     """An explicit region change moves the conversation to the matching offering."""
     from gateway.core.settings.routing import AutomaticRouting

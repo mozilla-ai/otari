@@ -11,9 +11,11 @@ from any_llm import LLMProvider
 from pydantic import ValidationError
 from starlette.datastructures import Headers
 
+from gateway.api.routes._pipeline import _session_anchor
 from gateway.core.config import GatewayConfig
 from gateway.core.settings.routing import AutomaticRouting
 from gateway.services.routing import AutomaticRouter, CompiledPlan, preferred_region
+from gateway.services.traces import SessionRef
 from gateway.types.attempt import Attempt
 
 
@@ -290,7 +292,7 @@ def test_other_regions_prices_do_not_drown_out_local_load(router: AutomaticRoute
 
 
 def test_session_requires_an_explicit_id(router: AutomaticRouter) -> None:
-    """Successful calls without a conversation ID never create session affinity."""
+    """Successful calls with nothing to anchor them never create session affinity."""
     plan = _rank(router, anchor="")
     assert plan.automatic is not None
     plan.automatic.start(plan.attempts[1]).finish(success=True)
@@ -949,3 +951,17 @@ def test_a_missing_model_is_remembered_per_endpoint(router: AutomaticRouter) -> 
     plan.automatic.start(plan.head).finish(missing=True)
     assert _rank(router, tenant="workspace-a").head.instance == "eu"
     assert _rank(router, tenant="workspace-a", mode="responses:completion").head.instance == "us"
+
+
+def test_the_anchor_is_the_session_whichever_signal_named_it() -> None:
+    """A harness's session header anchors a conversation as ``Otari-Conversation-Id`` does, and apart from it."""
+    harness = _session_anchor("m", SessionRef(source="harness", key="ses_1"))
+    client = _session_anchor("m", SessionRef(source="client", key="ses_1"))
+    assert harness and client and harness != client
+    assert _session_anchor("m", None) == ""
+
+
+def test_the_anchor_is_scoped_to_the_requested_model() -> None:
+    """A subagent on another model shares the session id but not the binding."""
+    harness = SessionRef(source="harness", key="ses_1")
+    assert _session_anchor("main", harness) != _session_anchor("small", harness)
