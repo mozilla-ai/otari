@@ -1702,8 +1702,31 @@ def test_an_account_naming_no_provider_that_nobody_can_claim_is_refused(
     assert _identity(db_session, "ada@example.com").oauth_provider is None
 
 
+def test_an_unclaimed_account_that_names_another_provider_is_refused(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    oauth_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+) -> None:
+    """Naming a provider is a way in even on an account nobody has verified, so the other one is refused.
+
+    ``sign_in_means`` answers from the password and the address stamp and never the provider, so it
+    calls this account unclaimed. Admitting it would leave one account two providers signed in.
+    """
+    user_id = add_member(client, master_key_header, email="ada@example.com")
+    _record_provider_without_a_link(db_session, "ada@example.com", provider="github", verified=False)
+    stub_exchange(monkeypatch)
+
+    refused = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
+
+    assert refused.status_code == 401, refused.text
+    assert _links(db_session, user_id) == []
+    assert _identity(db_session, "ada@example.com").oauth_provider == "github"
+
+
 @pytest.mark.parametrize(("provider", "label"), [("google", "Google"), ("github", "GitHub")])
-def test_a_refused_account_is_told_it_signs_in_another_way(
+def test_a_refused_account_is_told_what_its_own_way_in_is(
     client: TestClient,
     master_key_header: dict[str, str],
     signup_configured: None,
@@ -1725,7 +1748,46 @@ def test_a_refused_account_is_told_it_signs_in_another_way(
     assert refused.status_code == 401, refused.text
     assert refused.json()["detail"] == (
         f"The account for that address does not sign in with {label}. "
-        "Sign in the way it already does, or ask whoever administers this deployment to restore it."
+        "Sign in with its password, or reset the password if you forgot it."
+    )
+
+
+def test_the_refusal_sends_the_person_to_the_provider_their_account_uses(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    oauth_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+) -> None:
+    """Three reasons, three remedies, and only one of them needs a deployment operator."""
+    add_member(client, master_key_header, email="ada@example.com")
+    _record_provider_without_a_link(db_session, "ada@example.com", provider="github")
+    stub_exchange(monkeypatch)
+
+    refused = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
+
+    assert refused.json()["detail"] == (
+        "The account for that address does not sign in with Google. Sign in with the provider that account uses."
+    )
+
+
+def test_an_account_with_no_way_in_is_told_to_ask_the_deployment_operator(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    oauth_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+) -> None:
+    """A passkey is not read here, so the advice names it rather than claiming the account has nothing."""
+    add_member(client, master_key_header, email="ada@example.com")
+    _record_provider_without_a_link(db_session, "ada@example.com", provider=None)
+    stub_exchange(monkeypatch)
+
+    refused = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
+
+    assert refused.json()["detail"] == (
+        "The account for that address does not sign in with Google. "
+        "Sign in with a passkey if the account holds one, or ask whoever administers this deployment to restore it."
     )
 
 

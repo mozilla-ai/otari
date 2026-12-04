@@ -86,6 +86,34 @@ class AddressAuthority(StrEnum):
         return member
 
 
+class ProviderSignInRefusal(StrEnum):
+    """Why a provider sign-in cannot reach the account that holds the address it asserted.
+
+    ``advice`` is what the person can do about it, and it differs by member: two of the three name a
+    credential of their own, and the third names none this reads.
+    """
+
+    HOLDS_A_PASSWORD = ("holds_a_password", "Sign in with its password, or reset the password if you forgot it.")
+    """A password is its way in, and an address a provider asserts is not one."""
+
+    NAMES_ANOTHER_PROVIDER = ("names_another_provider", "Sign in with the provider that account uses.")
+    """A second way in would be a second account, so the provider it names is the only one."""
+
+    NAMES_NO_WAY_IN = (
+        "names_no_way_in",
+        "Sign in with a passkey if the account holds one, or ask whoever administers this deployment to restore it.",
+    )
+    """Nothing this reads names a way in. A passkey is not read here, so the advice names it as a possibility."""
+
+    advice: str
+
+    def __new__(cls, value: str, advice: str) -> "ProviderSignInRefusal":
+        member = str.__new__(cls, value)
+        member._value_ = value
+        member.advice = advice
+        return member
+
+
 class MailedLinkStatus(StrEnum):
     """Whether a mailed verification or password reset link can still be used.
 
