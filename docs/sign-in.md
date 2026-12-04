@@ -186,8 +186,9 @@ was set up through the passed-on link.
 
 **Terms.** With `terms_url` set, a sign-in that creates an account, or is the
 first way in to one an owner or admin added or invited, needs the person to
-accept the terms. The dashboard asks before sending them to the provider and
-returns the acceptance with the callback (`terms_accepted`). Without it, the
+accept the terms. The dashboard shows a notice under the provider buttons that
+continuing accepts them, and returns the acceptance with the callback
+(`terms_accepted`). Without it, the
 sign-in is refused with `terms_not_accepted` and nothing is kept (no account,
 organization, workspace, link or session). Sign-ins to an already claimed
 account, or through an already linked provider account, do not ask.
@@ -259,8 +260,9 @@ has signed in to yet.
 - With `open_signup` disabled, an unverified address gets a link, and the link
   completes, only while it is an active member or has an invitation it can
   accept.
-- Where terms are published and the account accepted none, the reset page asks
-  for them.
+- Where terms are published, the reset page says that setting the password
+  accepts them, and the gateway records that acceptance for an account that
+  accepted none.
 - An address that signs in only through a provider gets no link, but the same
   notice signup sends.
 
