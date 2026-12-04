@@ -97,12 +97,13 @@ services:
   # dependency group from it, into an environment outside the mount.
   tools:
     <<: *others
-    # Built, not pulled: the published uv images carry either a Python flavour or
-    # a version, never both, and the flavour tag's uv is older than the range
-    # pyproject.toml declares, which uv then refuses every command for.
+    # Built, not pulled: the published uv images carry either a Python flavor or
+    # a version, never both, and the flavor tag's uv lags behind the range
+    # pyproject.toml requires, which uv then refuses every command for. The
+    # context is the repository root because the image reads .tool-versions.
     build:
-      context: .
-      dockerfile: uv-tools.Dockerfile
+      context: ..
+      dockerfile: loadtest/uv-tools.Dockerfile
     working_dir: /work/loadtest
     volumes:
       - ../:/work

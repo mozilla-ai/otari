@@ -37,6 +37,11 @@ updates:
   # A direct dependency moves by raising its floor. An indirect one with no
   # advisory stays where it is locked until someone runs `uv lock --upgrade`
   # (CONTRIBUTING.md).
+  #
+  # Dependabot runs the uv it bundles, not the one `.tool-versions` names, and
+  # gives up when pyproject.toml's `required-version` refuses it. That range
+  # therefore has to admit Dependabot's uv until dependabot/dependabot-core#16847
+  # makes it install the required one.
   - package-ecosystem: "uv"
     directory: "/"
     schedule:
