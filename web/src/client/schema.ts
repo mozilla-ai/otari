@@ -6055,7 +6055,7 @@ export interface paths {
         head?: never;
         /**
          * Update Org Web Search Key
-         * @description Rename a key, replace its secret, or change its api_base or options. Organization owners and admins only.
+         * @description Change a key's name, secret, api_base, options or fetch_tool. Organization owners and admins only.
          *
          *     Its kind and provider are fixed. A new api_base on a key that holds a secret
          *     needs that secret in the same request, `api_key` and any masked `options`
@@ -12955,7 +12955,7 @@ export interface components {
             api_base?: string | null;
             /**
              * Fetch Tool
-             * @description A search instance's enrichment fetch instance. Null means the fetch default enriches it.
+             * @description A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.
              */
             fetch_tool?: string | null;
             /**
@@ -13500,7 +13500,7 @@ export interface components {
             api_key?: string | null;
             /**
              * Fetch Tool
-             * @description For a search instance: the fetch instance that enriches its results, a configured or stored one or builtin_fetch. Omit it for the fetch default.
+             * @description For a search instance: the fetch instance that enriches its results, a configured or stored one or builtin_fetch, or none to read no page. Omit it for the fetch default.
              */
             fetch_tool?: string | null;
             /**
@@ -13627,7 +13627,7 @@ export interface components {
             decryptable: boolean;
             /**
              * Fetch Tool
-             * @description A search instance's enrichment fetch instance. Null means the fetch default enriches it.
+             * @description A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.
              */
             fetch_tool?: string | null;
             /**
@@ -16945,7 +16945,7 @@ export interface components {
             decryptable: boolean;
             /**
              * Fetch Tool
-             * @description A search instance's enrichment fetch instance. Null means the fetch default enriches it.
+             * @description A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.
              */
             fetch_tool?: string | null;
             /**
@@ -19219,6 +19219,11 @@ export interface components {
              */
             api_key?: string | null;
             /**
+             * Fetch Tool
+             * @description On a search key, none reads no page of its results. Refused on a fetch key.
+             */
+            fetch_tool?: string | null;
+            /**
              * Kind
              * @description Whether the key serves the search tool or the fetch tool, and enrichment. Fixed once created.
              * @default search
@@ -19257,6 +19262,11 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /**
+             * Fetch Tool
+             * @description none on a search key that reads no page.
+             */
+            fetch_tool?: string | null;
             /**
              * Id
              * Format: uuid
@@ -19297,7 +19307,7 @@ export interface components {
         };
         /**
          * OrgWebSearchKeyUpdateRequest
-         * @description A partial update: only what is set is applied, and ``null`` clears ``api_base`` or ``options``.
+         * @description A partial update: only what is set is applied, and ``null`` clears ``api_base``, ``options`` or ``fetch_tool``.
          *
          *     ``kind`` is fixed once a key is created, so sending it is refused.
          */
@@ -19306,6 +19316,11 @@ export interface components {
             api_base?: string | null;
             /** Api Key */
             api_key?: string | null;
+            /**
+             * Fetch Tool
+             * @description none, on a search key; null clears it.
+             */
+            fetch_tool?: string | null;
             /** Name */
             name?: string | null;
             /** Options */
@@ -23106,7 +23121,7 @@ export interface components {
             api_key?: string | null;
             /**
              * Fetch Tool
-             * @description For a search instance: the fetch instance that enriches its results, a configured or stored one or builtin_fetch. Omit it for the fetch default.
+             * @description For a search instance: the fetch instance that enriches its results, a configured or stored one or builtin_fetch, or none to read no page. Omit it for the fetch default.
              */
             fetch_tool?: string | null;
             /**
@@ -23687,7 +23702,7 @@ export interface components {
             decryptable: boolean;
             /**
              * Fetch Tool
-             * @description A search instance's enrichment fetch instance. Null means the fetch default enriches it.
+             * @description A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.
              */
             fetch_tool?: string | null;
             /**
@@ -24854,7 +24869,7 @@ export interface components {
             expected_updated_at?: string | null;
             /**
              * Fetch Tool
-             * @description For a search instance: the fetch instance that enriches its results. Null clears it.
+             * @description For a search instance: the fetch instance that enriches its results, or none. Null clears it.
              */
             fetch_tool?: string | null;
             /**

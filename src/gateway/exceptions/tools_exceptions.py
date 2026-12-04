@@ -529,7 +529,7 @@ class WebSearchKeyOptionsUnreadableError(TenancyValidationError):
 
 
 class WebSearchKeySettingRefusedError(TenancyValidationError):
-    """A key's ``api_base`` or ``options`` its provider, or this deployment, does not take."""
+    """A key's ``api_base``, ``options`` or ``fetch_tool`` its provider, its kind or this deployment does not take."""
 
     def __init__(self, field: str, problem: str):
         super().__init__(f"{field}: {problem}")

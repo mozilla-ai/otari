@@ -6406,7 +6406,7 @@
                 "type": "null"
               }
             ],
-            "description": "A search instance's enrichment fetch instance. Null means the fetch default enriches it.",
+            "description": "A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.",
             "title": "Fetch Tool"
           },
           "has_api_key": {
@@ -7655,7 +7655,7 @@
                 "type": "null"
               }
             ],
-            "description": "For a search instance: the fetch instance that enriches its results, a configured or stored one or builtin_fetch. Omit it for the fetch default.",
+            "description": "For a search instance: the fetch instance that enriches its results, a configured or stored one or builtin_fetch, or none to read no page. Omit it for the fetch default.",
             "title": "Fetch Tool"
           },
           "kind": {
@@ -7884,7 +7884,7 @@
                 "type": "null"
               }
             ],
-            "description": "A search instance's enrichment fetch instance. Null means the fetch default enriches it.",
+            "description": "A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.",
             "title": "Fetch Tool"
           },
           "kind": {
@@ -14844,7 +14844,7 @@
                 "type": "null"
               }
             ],
-            "description": "A search instance's enrichment fetch instance. Null means the fetch default enriches it.",
+            "description": "A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.",
             "title": "Fetch Tool"
           },
           "kind": {
@@ -19548,6 +19548,19 @@
             "description": "Required unless the provider takes no key.",
             "title": "Api Key"
           },
+          "fetch_tool": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a search key, none reads no page of its results. Refused on a fetch key.",
+            "title": "Fetch Tool"
+          },
           "kind": {
             "default": "search",
             "description": "Whether the key serves the search tool or the fetch tool, and enrichment. Fixed once created.",
@@ -19621,6 +19634,18 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "fetch_tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "none on a search key that reads no page.",
+            "title": "Fetch Tool"
           },
           "id": {
             "format": "uuid",
@@ -19708,7 +19733,7 @@
         "type": "object"
       },
       "OrgWebSearchKeyUpdateRequest": {
-        "description": "A partial update: only what is set is applied, and ``null`` clears ``api_base`` or ``options``.\n\n``kind`` is fixed once a key is created, so sending it is refused.",
+        "description": "A partial update: only what is set is applied, and ``null`` clears ``api_base``, ``options`` or ``fetch_tool``.\n\n``kind`` is fixed once a key is created, so sending it is refused.",
         "properties": {
           "api_base": {
             "anyOf": [
@@ -19733,6 +19758,19 @@
               }
             ],
             "title": "Api Key"
+          },
+          "fetch_tool": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "none, on a search key; null clears it.",
+            "title": "Fetch Tool"
           },
           "name": {
             "anyOf": [
@@ -27373,7 +27411,7 @@
                 "type": "null"
               }
             ],
-            "description": "For a search instance: the fetch instance that enriches its results, a configured or stored one or builtin_fetch. Omit it for the fetch default.",
+            "description": "For a search instance: the fetch instance that enriches its results, a configured or stored one or builtin_fetch, or none to read no page. Omit it for the fetch default.",
             "title": "Fetch Tool"
           },
           "kind": {
@@ -28537,7 +28575,7 @@
                 "type": "null"
               }
             ],
-            "description": "A search instance's enrichment fetch instance. Null means the fetch default enriches it.",
+            "description": "A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.",
             "title": "Fetch Tool"
           },
           "kind": {
@@ -31046,7 +31084,7 @@
                 "type": "null"
               }
             ],
-            "description": "For a search instance: the fetch instance that enriches its results. Null clears it.",
+            "description": "For a search instance: the fetch instance that enriches its results, or none. Null clears it.",
             "title": "Fetch Tool"
           },
           "kind": {
@@ -57759,7 +57797,7 @@
         ]
       },
       "patch": {
-        "description": "Rename a key, replace its secret, or change its api_base or options. Organization owners and admins only.\n\nIts kind and provider are fixed. A new api_base on a key that holds a secret\nneeds that secret in the same request, `api_key` and any masked `options`\nentry, since the next call sends it to the new host. Clearing api_base needs\nneither.",
+        "description": "Change a key's name, secret, api_base, options or fetch_tool. Organization owners and admins only.\n\nIts kind and provider are fixed. A new api_base on a key that holds a secret\nneeds that secret in the same request, `api_key` and any masked `options`\nentry, since the next call sends it to the new host. Clearing api_base needs\nneither.",
         "operationId": "web-search-keys-update_org_web_search_key",
         "parameters": [
           {

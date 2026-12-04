@@ -869,7 +869,9 @@ completion; both are described in [Built-in tools](tools.md#direct-fetch).
 
 `web_fetch_enabled` governs this endpoint as it governs the `otari_web_fetch`
 tool, read on every request: while it is off, a call is refused with `400`.
-Search result enrichment follows `web_search_extract` instead.
+Search result enrichment follows `web_search_extract` and the `fetch_tool` of the
+search tool or [organization search key](tools.md#organization-search-keys)
+instead.
 
 **Which tool.** The path names the tool. On `POST /api/v1/fetch`, the body's
 `fetch_tool_name` does, else the deployment's `web_fetch_default_tool`, else
