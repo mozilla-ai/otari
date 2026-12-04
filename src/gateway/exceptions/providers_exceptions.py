@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 
+from gateway.core.provider_params import tenant_client_arg_shape
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyError,
@@ -68,6 +69,20 @@ class OrgProviderKeyClientArgsRefusedError(TenancyValidationError):
         super().__init__(
             f"A {provider} key cannot set client_args {', '.join(refused)}; it may set {', '.join(allowed)}"
         )
+
+
+class OrgProviderKeyClientArgsUnshapedError(TenancyValidationError):
+    """A ``client_args`` place name the provider's SDK would put somewhere other than a name.
+
+    Vertex builds its request host from the place, so a value holding a
+    separator reaches an address the tenant chose with the deployment's own
+    credential. Refused rather than dropped, because the key would silently call
+    another place than the one it names.
+    """
+
+    def __init__(self, provider: str, refused: list[str]) -> None:
+        shapes = "; ".join(f"{name} is {tenant_client_arg_shape(provider, name)}" for name in refused)
+        super().__init__(f"A {provider} key's client_args place names must be shaped like a place: {shapes}")
 
 
 class OrgProviderKeyClientArgsUnreadableError(TenancyValidationError):
@@ -527,6 +542,7 @@ __all__ = [
     "OrgProviderKeyArchivedError",
     "OrgProviderKeyClientArgsRefusedError",
     "OrgProviderKeyClientArgsUnreadableError",
+    "OrgProviderKeyClientArgsUnshapedError",
     "OrgProviderKeyDisabledForWorkspaceError",
     "OrgProviderKeyEndpointAuthRefusedError",
     "OrgProviderKeyNameRequiredError",
