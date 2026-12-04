@@ -2833,6 +2833,29 @@ def test_a_conversation_without_a_conversation_id_keeps_its_provider(catalog_cli
     assert [c.kwargs["model"] for c in mock.await_args_list] == ["openai:m1-a", "openai:m1-a", "anthropic:m1-b"]
 
 
+def test_a_messages_prompt_cache_key_keeps_its_provider(catalog_client: TestClient) -> None:
+    """The Messages route keeps turns sharing a ``prompt_cache_key`` together, as chat completions does."""
+    _create_user(catalog_client)
+    _price_catalog(catalog_client, openai=1, anthropic=2)
+
+    def turn(key: str) -> Any:
+        body = {
+            "model": _CATALOG_ID,
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": key}],
+            "metadata": {"user_id": "test-user"},
+            "prompt_cache_key": "conversation",
+        }
+        return catalog_client.post(f"{API_ROOT}/messages", json=body, headers=HEADERS)
+
+    mock = AsyncMock(return_value=_message_response())
+    with patch("gateway.api.routes.messages.amessages", new=mock):
+        assert turn("first").status_code == 200
+        _price_catalog(catalog_client, openai=20, anthropic=2)
+        assert turn("second").status_code == 200
+    assert [c.kwargs["model"] for c in mock.await_args_list] == ["openai:m1-a", "openai:m1-a"]
+
+
 def test_sticky_session_changes_region(catalog_client: TestClient) -> None:
     """An explicit region change moves the conversation to the matching offering."""
     from gateway.core.settings.routing import AutomaticRouting
