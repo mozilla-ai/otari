@@ -1013,3 +1013,11 @@ def test_the_cache_key_anchors_a_conversation_outside_a_session() -> None:
     assert _session_anchor("m", None, keyed) == _session_anchor("m", None, RoutingSignal(prompt_cache_key="run-1"))
     assert _session_anchor("m", None, keyed) != _session_anchor("m", None, RoutingSignal(prompt_cache_key="run-2"))
     assert _session_anchor("m", None, keyed) not in {"", _session_anchor("m", harness, RoutingSignal())}
+
+
+def test_the_opening_anchors_a_conversation_last() -> None:
+    """The opening messages keep a conversation together only when no session or cache key names it."""
+    opening = RoutingSignal(opening="digest")
+    assert _session_anchor("m", None, opening) not in {"", _session_anchor("m", None, RoutingSignal(opening="other"))}
+    keyed = RoutingSignal(prompt_cache_key="run-1", opening="digest")
+    assert _session_anchor("m", None, keyed) == _session_anchor("m", None, RoutingSignal(prompt_cache_key="run-1"))

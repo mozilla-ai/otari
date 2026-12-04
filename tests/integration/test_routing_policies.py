@@ -2805,9 +2805,9 @@ def test_sticky_session_survives_price_change_but_new_sessions_reconsider(catalo
     ]
 
 
-@pytest.mark.parametrize("signal", ["harness session", "prompt cache key"])
+@pytest.mark.parametrize("signal", ["harness session", "prompt cache key", "opening messages"])
 def test_a_conversation_without_a_conversation_id_keeps_its_provider(catalog_client: TestClient, signal: str) -> None:
-    """A harness's own session header, or else the caller's cache key, keeps the conversation on its provider."""
+    """A harness's session header, the caller's cache key, or else the opening messages keep a conversation together."""
     _create_user(catalog_client)
     _price_catalog(catalog_client, openai=1, anthropic=2)
 
@@ -2820,8 +2820,13 @@ def test_a_conversation_without_a_conversation_id_keeps_its_provider(catalog_cli
         headers = dict(HEADERS)
         if signal == "harness session":
             headers["x-opencode-session-id"] = session
-        else:
+        elif signal == "prompt cache key":
             body["prompt_cache_key"] = session
+        else:
+            body["messages"] = [
+                {"role": "system", "content": "You are a coding agent."},
+                {"role": "user", "content": session},
+            ]
         return catalog_client.post(f"{API_ROOT}/chat/completions", json=body, headers=headers)
 
     mock = AsyncMock(return_value=_completion("m1"))

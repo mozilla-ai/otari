@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -125,13 +127,48 @@ _ROUTER_HEADER_OFF = frozenset({"off", "false", "0", "no", "none", "disabled"})
 _ROUTER_HEADER_ON = frozenset({"on", "true", "1", "yes", "auto", "default"})
 
 
-def routing_signal(raw_request: Request, *, prompt_cache_key: str | None = None) -> RoutingSignal:
-    """Build the router's view of a request from its routing headers and the caller's cache key."""
+def routing_signal(
+    raw_request: Request, *, prompt_cache_key: str | None = None, opening: str | None = None
+) -> RoutingSignal:
+    """Build the router's view of a request from its routing headers and what its body says about the conversation."""
     return RoutingSignal(
         conversation_id=_header_value(raw_request, CONVERSATION_HEADER),
         opted_out=routing_opted_out(raw_request),
         prompt_cache_key=prompt_cache_key or None,
+        opening=opening,
     )
+
+
+_INSTRUCTION_ROLES = frozenset({"system", "developer"})
+
+
+def opening_digest(instructions: Any, items: Any) -> str | None:
+    """Digest a conversation's instructions and first other message, which every later turn repeats.
+
+    ``items`` is the request's message list, or a bare string prompt. Instructions come from
+    ``instructions`` or else the first system or developer message. Only text is read, so a cache
+    breakpoint that moves between turns does not change the digest. None when there is no message.
+    """
+    leading = text_from_content(instructions) if instructions is not None else None
+    if isinstance(items, str):
+        first = items
+    elif isinstance(items, list):
+        first = None
+        for item in items:
+            if not isinstance(item, dict):
+                return None
+            if item.get("role") in _INSTRUCTION_ROLES:
+                if leading is None:
+                    leading = text_from_content(item.get("content"))
+                continue
+            first = text_from_content(item.get("content")) or json.dumps(item, sort_keys=True, default=str)
+            break
+    else:
+        return None
+    if not first:
+        return None
+    payload = json.dumps([leading or "", first], ensure_ascii=False)
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _header_value(raw_request: Request, header: str) -> str | None:

@@ -781,16 +781,19 @@ Selection uses these signals:
   another offering becomes cheaper or faster. The session is named by
   `Otari-Conversation-Id` or by the session header an agent harness such as Claude
   Code or opencode sends. Outside a session, requests that send the same
-  `prompt_cache_key` are kept together the same way. Either is scoped to the API
-  key, the user and the requested model. The binding is reused only
+  `prompt_cache_key` are kept together the same way, and failing that, requests
+  with the same instructions and first other message, which every turn repeats.
+  Each is scoped to the API key, the user and the requested model. Two
+  conversations that open identically therefore share a provider; send
+  `Otari-Conversation-Id` to keep them apart. The binding is reused only
   while the provider is healthy, matches the current region preference, remains
   allowed, and passes budget and rate-limit admission (including concurrency).
   An unhealthy or refused bound provider loses its binding; a successful fallback
   becomes the new binding. Cancellation does not invalidate or refresh it.
   Sessions expire after one hour without a successful response by default,
-  configurable with `automatic_routing.session_ttl_seconds`. Without a session or
-  a cache key, each request is ranked independently; matching prompt text is not a
-  session.
+  configurable with `automatic_routing.session_ttl_seconds`. A Responses request
+  that continues a stored response or conversation carries no opening messages, so
+  without a session or cache key it is ranked independently.
   Stickiness does not require cache pricing. It improves the chance of reusing a
   provider prompt cache but neither enables caching nor guarantees a hit, and
   never discounts the budget reservation.
