@@ -168,7 +168,8 @@ def models_by_identity(
     described by its other offerings, and lists its private ones in
     ``private_inference``. A model only private offerings serve is described by
     them and marked ``private_only``. Without ``private_inference_allowed`` they
-    are left out, as is an offering of a private provider its relay cannot reach.
+    are left out, as is an offering of a private provider its relay cannot reach
+    or that has no price.
     """
     names: dict[str, ModelObject] = {}
     offerings: dict[str, ModelObject] = {}
@@ -184,10 +185,11 @@ def models_by_identity(
     for selector, (_seed, _metadata, instance, model_id, provider_type) in seeded.items():
         implementation = offering_implementation(instance, provider_type)
         route = private_route(implementation, instance)
-        if route is not None and private_inference_allowed:
+        if route is not None and private_inference_allowed and offerings[selector].pricing is not None:
             private[selector] = PrivateInference.of(implementation, route, model_id)
         elif is_private_provider(implementation):
-            # Not for this caller, or on an instance its relay does not serve: no request of theirs reaches it.
+            # Not for this caller, on an instance its relay does not serve, or unpriced, which the relay
+            # refuses: no request of theirs reaches it.
             unreachable.add(selector)
     rows = dict(names)
     for identity in group_offerings(seeds).values():
