@@ -364,6 +364,19 @@ class FileService:
         async with self._uow:
             return await self._files.existing_ids(file_ids)
 
+    async def available_output_ids(
+        self, file_ids: Collection[str], *, user_id: str, workspace_id: uuid.UUID
+    ) -> set[str]:
+        """Confirm which outputs have a live storage reference in the request's scope."""
+        try:
+            async with self._uow:
+                return await self._files.available_ids(file_ids, user_id=user_id, workspace_id=workspace_id)
+        except DATABASE_ERRORS as exc:
+            logger.warning("Could not check provider file availability: %s", describe_database_error(exc))
+        except Exception as exc:  # noqa: BLE001 - an availability check must not fail the reply
+            logger.warning("Could not check provider file availability: %s", type(exc).__name__)
+        return set()
+
     async def store_produced(self, output: NewOutput, chunks: AsyncIterator[bytes]) -> int:
         """Store a produced file's bytes under ``output.file_id``, and return the size served.
 

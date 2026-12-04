@@ -33,6 +33,7 @@ from gateway.services.files._provider_files import (
     responses_produced_files,
     store_inline_outputs,
 )
+from gateway.services.tools import SERVER_TOOL_USE_ID_PREFIX
 from gateway.types.provider_account import ResolvedCredential
 from gateway.types.provider_file import ProviderFile
 
@@ -124,6 +125,16 @@ def test_a_streamed_messages_result_block_names_its_files() -> None:
     assert produced_files_for("messages", reply) == [ProviderFile(file_id="file_01abc")]
 
 
+def test_a_gateway_minted_messages_result_is_outside_provider_file_reporting() -> None:
+    reply = _anthropic_reply([{"file_id": "file_otari"}])
+    block = reply.content[0]
+    block.tool_use_id = f"{SERVER_TOOL_USE_ID_PREFIX}gateway"
+    event = SimpleNamespace(type="content_block_start", index=0, content_block=block)
+
+    assert produced_files_for("messages", event) == []
+    assert produced_files_for("messages", reply) == []
+
+
 def test_a_streamed_responses_completion_names_its_files() -> None:
     citation = SimpleNamespace(
         type="container_file_citation", file_id="cfile_1", filename="bar_plot.png", container_id="cntr_1"
@@ -145,12 +156,15 @@ def test_a_responses_stream_names_a_file_before_it_completes() -> None:
     expected = [ProviderFile(file_id="cfile_1", filename="plot.png", container_id="c_1")]
 
     annotation_added = SimpleNamespace(type="response.output_text.annotation.added", annotation=citation)
+    part_added = SimpleNamespace(type="response.content_part.added", part=part)
     part_done = SimpleNamespace(type="response.content_part.done", part=part)
-    item_done = SimpleNamespace(type="response.output_item.done", item=SimpleNamespace(content=[part]))
+    item = SimpleNamespace(content=[part])
+    item_added = SimpleNamespace(type="response.output_item.added", item=item)
+    item_done = SimpleNamespace(type="response.output_item.done", item=item)
+    snapshot = SimpleNamespace(type="response.in_progress", response=SimpleNamespace(output=[item]))
 
-    assert produced_files_for("responses", annotation_added) == expected
-    assert produced_files_for("responses", part_done) == expected
-    assert produced_files_for("responses", item_done) == expected
+    for event in (annotation_added, part_added, part_done, item_added, item_done, snapshot):
+        assert produced_files_for("responses", event) == expected
 
 
 def test_a_citation_field_that_is_not_text_is_dropped() -> None:

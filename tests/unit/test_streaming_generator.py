@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from typing import Never
 
 import anyio
 import anyio.lowlevel
@@ -18,6 +19,7 @@ from gateway.streaming import (
     OPENAI_STREAM_FORMAT,
     RESPONSES_STREAM_FORMAT,
     IncompleteStreamError,
+    TerminalPrefix,
     streaming_generator,
 )
 
@@ -47,6 +49,48 @@ def _extract_usage(chunk: str) -> CompletionUsage | None:
 async def _items(*values: str) -> AsyncIterator[str]:
     for value in values:
         yield value
+
+
+@pytest.mark.asyncio
+async def test_disconnect_before_stream_exhaustion_omits_the_buffered_terminal_prefix() -> None:
+    waiting_after_terminal = asyncio.Event()
+    incomplete = False
+
+    async def upstream() -> AsyncIterator[str]:
+        yield "answer"
+        yield "terminal"
+        waiting_after_terminal.set()
+        await asyncio.Future()
+
+    async def unexpected(*_args: object) -> Never:
+        pytest.fail("A disconnected stream must not finish or format its terminal prefix")
+
+    async def on_incomplete() -> None:
+        nonlocal incomplete
+        incomplete = True
+
+    stream = streaming_generator(
+        stream=upstream(),
+        format_chunk=_format_chunk,
+        extract_usage=_extract_usage,
+        fmt=RESPONSES_STREAM_FORMAT,
+        on_complete=unexpected,
+        on_error=unexpected,
+        on_incomplete=on_incomplete,
+        label="test:model",
+        keepalive_interval_seconds=_KEEPALIVE_INTERVAL,
+        terminal_prefix=TerminalPrefix(lambda chunk: chunk == "terminal", unexpected),
+    )
+    while (event := await anext(stream)) == RESPONSES_STREAM_FORMAT.keepalive:
+        pass
+    assert event == _format_chunk("answer")
+    async with asyncio.timeout(1):
+        while not waiting_after_terminal.is_set():
+            assert await anext(stream) == RESPONSES_STREAM_FORMAT.keepalive
+
+    await stream.aclose()
+
+    assert incomplete
 
 
 @pytest.mark.asyncio
@@ -727,8 +771,8 @@ async def test_on_first_chunk_fires_on_flush_not_on_buffering() -> None:
     assert calls == 0
 
     release.set()
-    # "trailing" also gets buffered (buffering_terminal stays true), the
-    # stream then ends and the terminal buffer flushes both chunks: this is
+    # "trailing" also gets buffered behind the carrier. When the stream
+    # ends, the terminal buffer flushes both chunks: this is
     # the first point anything is actually sent, and where TTFT must land.
     assert await gen.__anext__() == "data: carrier\n\n"
     assert calls == 1
@@ -828,6 +872,39 @@ async def test_a_carrier_followed_by_more_than_a_terminal_suffix_is_not_held() -
 
 def _is_stop(chunk: str) -> bool:
     return chunk == "stop"
+
+
+@pytest.mark.asyncio
+async def test_an_eligible_terminal_event_stays_buffered_when_the_cost_buffer_overflows() -> None:
+    buffered = ["usage", *(f"filler-{i}" for i in range(_MAX_TERMINAL_BUFFER_CHUNKS - 1))]
+    warning = "event: otari.unavailable_files\ndata: warning\n\n"
+    settled = False
+
+    async def on_complete(_usage: CompletionUsage) -> None:
+        nonlocal settled
+        settled = True
+
+    async def format_prefix() -> str:
+        assert settled
+        return warning
+
+    frames = [
+        frame
+        async for frame in streaming_generator(
+            stream=_items("citation", *buffered, "stop"),
+            format_chunk=_format_chunk,
+            extract_usage=_extract_usage,
+            fmt=ANTHROPIC_STREAM_FORMAT,
+            on_complete=on_complete,
+            on_error=_fail_on_error,
+            label="test:model",
+            is_cost_carrier=lambda chunk: chunk == "usage",
+            completes_stream=_is_stop,
+            terminal_prefix=TerminalPrefix(_is_stop, format_prefix),
+        )
+    ]
+
+    assert frames == [*map(_format_chunk, ("citation", *buffered)), warning + _format_chunk("stop")]
 
 
 async def _run_with_completion_check(

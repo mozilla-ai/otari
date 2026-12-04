@@ -288,10 +288,10 @@ keepalive while it waits (`streaming_keepalive_interval_ms`).
 
 Some files are not copied: one past an allowance below or past the time limit,
 one the provider will not serve, and any file from a provider other than
-Anthropic or OpenAI. Such a file's ID still appears in the reply, and Otari
-answers 404 for it. A provider that merely refused is retried on a later event
-naming the same file, where the response offers one; an allowance it ran past
-is not, because the allowance only shrinks.
+Anthropic or OpenAI. The file's ID still appears in the reply. If it remains
+absent from Otari's store, a download returns 404. A provider read that fails
+can be retried on a later event that names the same file. A file that ran
+past an allowance stays skipped because the allowance only shrinks.
 
 Gemini is the exception to keeping the provider's ID: its code returns what it
 produced as bytes in the reply, with no ID at all. Otari stores each such file
@@ -316,6 +316,57 @@ produced file is streamed from the sandbox into the store and never held whole.
 > file-reference list empty, so with it collection depends on `ListFiles`, which
 > it implements. A backend that neither names nor lists a file does not have it
 > collected.
+
+#### Unavailable file warnings
+
+Successful non-streaming Messages replies automatically return an
+`Otari-Unavailable-Files` header when a referenced provider file is unavailable.
+Successful non-streaming Responses replies include the header when their body
+status is `completed` or `incomplete`. The provider's answer and file IDs stay
+in the response body.
+
+```http
+Otari-Unavailable-Files: {"file_ids":["file_01chart"],"truncated":false}
+```
+
+Each unavailable ID appears once, in the order it first appears in the reply.
+The header value is limited to 4,096 bytes. When the list would exceed that
+limit, the header shows the longest prefix that fits with `"truncated":true`.
+Check Files metadata with your usual credentials before offering downloads for
+omitted IDs. An `Idempotency-Key` replay repeats the original warning exactly
+as sent, even if a file's availability has changed.
+
+For streams, send `Otari-Report-Unavailable-Files: 1` and use a raw SSE reader.
+An omitted or blank header leaves the stream in its usual format. Other
+nonblank values return HTTP 400 before inference starts.
+
+```text
+event: otari.unavailable_files
+data: {"type":"otari.unavailable_files","file_ids":["file_01chart"],"truncated":false}
+
+```
+
+The event comes immediately before `message_stop` on Messages or
+`response.completed` or `response.incomplete` on Responses. It has the full
+list, with no truncation or sequence number. Provider events keep their order
+and sequence numbers. You can show streamed text as it arrives and wait for
+the terminal event before enabling attachment downloads. A failed, disconnected,
+or cut-off stream has no warning.
+
+Otari checks that each file named in the final reply or client-visible stream
+has live storage metadata for the request's user and workspace. With the Files
+API disabled, all referenced provider IDs are unavailable. For eligible replies
+and opted-in streams that reach an eligible terminal event, Otari omits the
+warning when there are no IDs to report. Access, retention, and storage can
+change after this check. The warning applies to provider-issued IDs in Messages
+and Responses. Gemini's inline files and outputs from Otari's own sandbox
+follow their existing storage rules.
+
+In mocked streams, the pinned Python helpers in Anthropic 1.17.0 and OpenAI
+3.55.0 exposed the custom event and reached their normal completion events.
+The OpenAI Responses resume helper with `starting_after` raised an error
+before completion because the event has no sequence number. For the initial
+release, raw SSE is the supported opt-in client path.
 
 ## What Otari does per attachment
 
