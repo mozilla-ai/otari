@@ -39,6 +39,7 @@ from gateway.ports.feedback_delivery_port import FeedbackDeliveryPort
 from gateway.ports.growth_signal_port import GrowthSignalPort
 from gateway.ports.identity_provider_port import IdentityProviderPort
 from gateway.ports.model_provider_port import ModelProviderPort
+from gateway.ports.signup_address_port import SignupAddressPort
 from gateway.ports.signup_invite_port import SignupInvitePort
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
 
@@ -208,6 +209,14 @@ def model_provider_port_on(request: Request, db: AsyncSession) -> ModelProviderP
 def account_country_port_on(request: Request, db: AsyncSession) -> AccountCountryPort:
     """Resolve the account country adapter on ``db``, for the provider country gate."""
     return get_container(request).resolve(AccountCountryPort, db)
+
+
+def get_signup_address_port(container: ContainerDep) -> SignupAddressPort:
+    """Resolve the address policy without opening a database session."""
+    return container.resolve(SignupAddressPort, None)
+
+
+SignupAddressPortDep = Annotated[SignupAddressPort, Depends(get_signup_address_port)]
 
 
 def get_signup_invite_port(
