@@ -96,11 +96,6 @@ class _EndUsers:
         _require_service_key(api_key)
         return await self._repositories.end_users.owns(str(api_key.user_id), user_id)
 
-    async def ids(self, api_key: APIKey) -> list[str]:
-        """The row ids of the key owner's live end users."""
-        _require_service_key(api_key)
-        return await self._repositories.end_users.ids(str(api_key.user_id))
-
     async def put(self, api_key: APIKey, external_id: str, budget_id: str) -> tuple[EndUserPublic, bool]:
         """Put the end user on ``budget_id``, creating it when there is none, and say whether it was created.
 

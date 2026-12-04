@@ -136,13 +136,6 @@ class EndUserRepository(BaseRepository[User, Never, Never]):
         )
         return int(result.scalar_one()) > 0
 
-    async def ids(self, owner_user_id: str) -> list[str]:
-        """The ids of the owner's live end users."""
-        result = await self.db.execute(
-            select(User.user_id).where(*_live_end_users(owner_user_id, external_id=None, budget_id=None, blocked=None))
-        )
-        return list(result.scalars().all())
-
     async def add(self, user: User) -> bool:
         """Stage a new end user, returning False when a concurrent request created it first.
 
