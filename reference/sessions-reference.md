@@ -21,6 +21,7 @@ Otari never guesses from content.
 | opencode's own session id | `x-opencode-session-id`, sent on every request | `harness` |
 | Amp's own thread id | `x-amp-thread-id`, sent on every request | `harness` |
 | goose's own session id | `agent-session-id`, sent on every request | `harness` |
+| DeepSeek Harness's own session id | `x-deepseek-harness-session-id`, sent on every request of its DeepSeek provider | `harness` |
 | Codex's own session id | `thread-id`, or `session-id` without one, when `originator` or `User-Agent` starts with `codex` | `harness` |
 | Kilo Code's own session id | `x-session-id`, when `User-Agent` starts with `Kilo-Code/` or `kilo/` | `harness` |
 | Crush's own session id | `x-session-id`, when `User-Agent` starts with `Charm-Crush/` | `harness` |
@@ -28,6 +29,7 @@ Otari never guesses from content.
 | Roo Code's own task id | `session_id`, when `originator` is `roo-code` or `User-Agent` starts with `roo-code/` | `harness` |
 | Mistral Vibe's root session id | `x-affinity`, when `User-Agent` starts with `Mistral-Vibe/` or `mistral-client-python/Mistral-Vibe/` | `harness` |
 | OpenClaw's own session id | `session_id`, else `x-session-affinity`, when `originator` is `openclaw` or `User-Agent` starts with `openclaw/` | `harness` |
+| oh-my-pi's own session id | `x-session-id`, sent from version 19.2.0 on the APIs other than Anthropic's, when `User-Agent` starts with `omp/` | `harness` |
 | A LiteLLM session id, which OpenHands sends | `x-litellm-session-id` | `harness` |
 | A Claude Code span's session | `session.id` on an exported span | `otlp` |
 | An OTLP span's Claude session | `anthropic.session.id` on an exported span | `otlp` |
