@@ -30,6 +30,7 @@ from any_llm.types.video import VideoJob
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from gateway.api.deps import (
+    BudgetServiceDep,
     PortSessionDep,
     VideoJobServiceDep,
     billing_port_on,
@@ -124,6 +125,7 @@ async def create_video(
     config: ConfigDep,
     log_writer: LogWriterDep,
     jobs: VideoJobServiceDep,
+    budgets: BudgetServiceDep,
 ) -> VideoJobResponse:
     """Start a video generation job.
 
@@ -140,6 +142,9 @@ async def create_video(
     - Master key + user field: Use specified user (must exist)
     - API key + user field: Use specified user (must exist)
     - API key without user field: Use the shared "default" user
+    - Service key: a ``user`` field names one of the key owner's end users,
+      created on first use on the budget ``Otari-End-User-Budget`` names (or
+      the key's default), and the job is reserved against that end user's budget.
     """
     api_key, _ = auth_result
     estimated_seconds = request.seconds if request.seconds is not None else ESTIMATED_VIDEO_SECONDS
@@ -190,6 +195,7 @@ async def create_video(
         log_writer=log_writer,
         model=request.model,
         user=request.user,
+        budgets=budgets,
         call_provider=call_provider,
         request_params=request.model_fields_set,
         estimate=lambda pricing: estimate_video_cost(pricing, estimated_seconds, facts=facts),

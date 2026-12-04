@@ -817,3 +817,89 @@ def test_an_embedding_the_gateway_refuses_is_answered_and_recorded_under_its_req
     assert settled.status_code == 200, settled.text
     assert settled.json()["status"] == "error"
     assert _group_ids(db_session_factory, api_key_obj["user_id"]) == [request_id]
+
+
+def _service_key(client: TestClient, master_key_header: dict[str, str], *, budget: float) -> tuple[str, dict[str, str]]:
+    """A service key for ``svc``, billing the end users it names on a budget of their own."""
+    budget_row = client.post(f"{API_ROOT}/budgets", json={"max_budget": budget}, headers=master_key_header)
+    assert budget_row.status_code == 200, budget_row.text
+    key = client.post(
+        f"{API_ROOT}/keys",
+        json={
+            "key_name": "svc",
+            "user_id": "svc",
+            "is_service_key": True,
+            "end_user_budget_id": budget_row.json()["budget_id"],
+            "scopes": ["inference:run", "end-users:read"],
+        },
+        headers=master_key_header,
+    )
+    assert key.status_code == 200, key.text
+    return str(budget_row.json()["budget_id"]), {"Authorization": f"Bearer {key.json()['key']}"}
+
+
+def _end_user_spend(client: TestClient, master_key_header: dict[str, str], user_id: str) -> float:
+    """What the user at ``user_id`` has spent."""
+    spend: float = client.get(f"{API_ROOT}/users/{user_id}", headers=master_key_header).json()["spend"]
+    return spend
+
+
+def test_a_service_keys_embedding_bills_the_end_user_it_names(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    """A service key naming one of its end users bills that end user, not its own uncapped owner."""
+    priced = client.post(
+        f"{API_ROOT}/pricing",
+        json={
+            "model_key": "openai:text-embedding-3-small",
+            "input_price_per_million": 0.02,
+            "output_price_per_million": 0.0,
+        },
+        headers=master_key_header,
+    )
+    assert priced.status_code == 200, priced.text
+    end_user_budget, headers = _service_key(client, master_key_header, budget=1.0)
+    mock_resp = _mock_embedding_response(prompt_tokens=1_000)
+
+    with patch("gateway.api.routes.embeddings.aembedding", new_callable=AsyncMock, return_value=mock_resp):
+        resp = client.post(
+            f"{API_ROOT}/embeddings",
+            json={"model": "openai:text-embedding-3-small", "input": "hello", "user": "customer-1"},
+            headers=headers,
+        )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["Otari-End-User-Budget"] == end_user_budget
+    (customer,) = client.get(f"{API_ROOT}/end-users", headers=headers).json()
+    assert (customer["external_id"], customer["budget_id"]) == ("customer-1", end_user_budget)
+    assert customer["spend"] == 0.00002
+    assert _end_user_spend(client, master_key_header, "svc") == 0.0
+
+
+def test_an_end_user_budget_refuses_an_embedding_it_cannot_pay_for(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    priced = client.post(
+        f"{API_ROOT}/pricing",
+        json={
+            "model_key": "openai:text-embedding-3-small",
+            "input_price_per_million": 1_000_000,
+            "output_price_per_million": 0.0,
+        },
+        headers=master_key_header,
+    )
+    assert priced.status_code == 200, priced.text
+    end_user_budget, headers = _service_key(client, master_key_header, budget=0.001)
+    mock_resp = _mock_embedding_response(prompt_tokens=1_000)
+
+    with patch("gateway.api.routes.embeddings.aembedding", new_callable=AsyncMock, return_value=mock_resp) as called:
+        resp = client.post(
+            f"{API_ROOT}/embeddings",
+            json={"model": "openai:text-embedding-3-small", "input": "hello", "user": "customer-1"},
+            headers=headers,
+        )
+
+    assert resp.status_code == 403, resp.text
+    assert resp.headers["Otari-Error-Code"] == "budget_exceeded"
+    assert resp.headers["Otari-End-User-Budget"] == end_user_budget
+    called.assert_not_awaited()
