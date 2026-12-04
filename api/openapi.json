@@ -66419,7 +66419,7 @@
     },
     "/api/v1/videos": {
       "get": {
-        "description": "The caller's video jobs, newest first, from the gateway's own records.\n\nA key sees the jobs its user started in its workspace; the master key sees\nevery job. The records say what the gateway knows without asking a\nprovider; a job's status is ``GET /api/v1/videos/{video_id}``'s.",
+        "description": "The caller's video jobs, newest first, from the gateway's own records.\n\nA key sees the jobs its user started in its workspace, and a service key\nalso those it started for its owner's end users; the master key sees every\njob. The records say what the gateway knows without asking a provider; a\njob's status is ``GET /api/v1/videos/{video_id}``'s.",
         "operationId": "videos-list_videos",
         "parameters": [
           {
@@ -66476,7 +66476,7 @@
         ]
       },
       "post": {
-        "description": "Start a video generation job.\n\nThe job is returned at once. Poll ``GET /api/v1/videos/{video_id}`` until\nits status is ``completed``, then fetch the video from\n``GET /api/v1/videos/{video_id}/content``. The model must have a per-second\nvideo price, from the catalog or set through the pricing API; one with none\nis refused with 402. The length asked for is reserved against the budget at\nthat price while the job starts, and the job is billed when a retrieval\nfinds it completed. A provider that renders inside this call returns the\njob already completed, billed, and ready for its content.\n\nAuthentication modes:\n- Master key + user field: Use specified user (must exist)\n- API key + user field: Use specified user (must exist)\n- API key without user field: Use the shared \"default\" user",
+        "description": "Start a video generation job.\n\nThe job is returned at once. Poll ``GET /api/v1/videos/{video_id}`` until\nits status is ``completed``, then fetch the video from\n``GET /api/v1/videos/{video_id}/content``. The model must have a per-second\nvideo price, from the catalog or set through the pricing API; one with none\nis refused with 402. The length asked for is reserved against the budget at\nthat price while the job starts, and the job is billed when a retrieval\nfinds it completed. A provider that renders inside this call returns the\njob already completed, billed, and ready for its content.\n\nAuthentication modes:\n- Master key + user field: Use specified user (must exist)\n- API key + user field: Use specified user (must exist)\n- API key without user field: Use the shared \"default\" user\n- Service key: a ``user`` field names one of the key owner's end users,\n  created on first use on the budget ``Otari-End-User-Budget`` names (or\n  the key's default), and the job is reserved against that end user's budget.",
         "operationId": "videos-create_video",
         "requestBody": {
           "content": {
@@ -66529,7 +66529,7 @@
     },
     "/api/v1/videos/{video_id}": {
       "get": {
-        "description": "The job's status, from its record once it completed, else from the provider that runs it.\n\nThe first retrieval that finds the job completed bills its length at the\nmodel's per-second video price. A job whose length neither the provider\nnor the request states is billed what the provider charged for it, else\nthe length its reservation assumed. A key reads only the jobs its user\nstarted in its workspace; the master key reads any job.",
+        "description": "The job's status, from its record once it completed, else from the provider that runs it.\n\nThe first retrieval that finds the job completed bills its length at the\nmodel's per-second video price. A job whose length neither the provider\nnor the request states is billed what the provider charged for it, else\nthe length its reservation assumed. A key reads only the jobs its user\nstarted in its workspace, and a service key also those it started for its\nowner's end users; the master key reads any job.",
         "operationId": "videos-retrieve_video",
         "parameters": [
           {

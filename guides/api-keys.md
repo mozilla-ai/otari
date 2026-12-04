@@ -55,7 +55,8 @@ spend this period against it. See [Budgets](budgets.md).
 
 A request can name a user (`user` on most routes, `metadata.user_id` on
 Messages). By default, an API key only accepts its own user there and refuses
-anything else with `403` (`user_mismatch`).
+anything else with `403` (`user_mismatch`). A [service key](end-users.md) is not
+governed by this check: anyone but its own user names one of its end users.
 
 Some clients fill that field with a value of their own: Claude Code and Junie
 do, and so do applications that pass their customers' ids. For those keys, set
@@ -69,7 +70,8 @@ form:
 | **Always accept** | Accepted, and billed to the key's own user |
 
 On an ordinary key, spend always stays with the key's user, so accepting a
-mismatch never lets a key charge someone else.
+mismatch never lets a key charge someone else. A service key instead bills the
+end user it names, on that end user's budget.
 
 An application that passes its own customer ids has two options:
 
@@ -166,7 +168,7 @@ Membership changes switch keys off:
 
 Overlapping role updates apply these rules to the member's latest committed role.
 
-The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/d864a370f4dd410f7b5e98512e2cfe21e0c64e3b/docs/public/openapi.json).
+The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/454901ecfa9d8bf92633f97171f5ab78a79a4357/docs/public/openapi.json).
 
 ### Model and search tool access
 
@@ -280,7 +282,7 @@ answer rather than the caller's. A call that attaches a stored file by its
 container, because the container still holds what earlier runs staged into it.
 A key without `files:read` can still open a fresh container; only resuming an
 existing one is refused. The master key holds
-every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/d864a370f4dd410f7b5e98512e2cfe21e0c64e3b/docs/public/openapi.json)
+every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/454901ecfa9d8bf92633f97171f5ab78a79a4357/docs/public/openapi.json)
 lists the scope it asks of every caller in `x-otari-key-scopes`, empty where
 every key may call it. A scope a request needs only for something it asked for,
 such as `files:read` for a `file_id` or a container, is named in this page

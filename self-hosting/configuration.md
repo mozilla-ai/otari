@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/d864a370f4dd410f7b5e98512e2cfe21e0c64e3b/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/454901ecfa9d8bf92633f97171f5ab78a79a4357/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -565,9 +565,9 @@ weight, default 1, not a limit. Use rate-limit rules for enforced limits, includ
 
 A conversation in a [session](https://docs.otari.ai/reference/gateway/sessions-reference), named by
 `Otari-Conversation-Id` or an agent harness's own session header, or outside one
-sharing a `prompt_cache_key`, reuses the provider and credential that served it.
-`session_ttl_seconds` sets the inactivity expiry (1–86400 seconds, default 3600),
-refreshed by successful responses. Other requests are ranked independently.
+sharing a `prompt_cache_key` or its opening messages, reuses the provider and
+credential that served it. `session_ttl_seconds` sets the inactivity expiry
+(1–86400 seconds, default 3600), refreshed by successful responses.
 
 Both `country_header` and `default_region` are unset by default. With a trusted
 country header, US visitors prefer US endpoints and visitors in EU member
@@ -911,7 +911,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/d864a370f4dd410f7b5e98512e2cfe21e0c64e3b/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/454901ecfa9d8bf92633f97171f5ab78a79a4357/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -2023,7 +2023,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/d864a370f4dd410f7b5e98512e2cfe21e0c64e3b/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/454901ecfa9d8bf92633f97171f5ab78a79a4357/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team
