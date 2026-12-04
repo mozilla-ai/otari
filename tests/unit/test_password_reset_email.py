@@ -64,3 +64,17 @@ def test_render_account_exists_email_says_how_the_account_signs_in(
     assert expected in message.text
     assert "https://gw.example.com/" in message.html
     assert "token=" not in message.text
+
+
+def test_the_account_exists_notice_never_offers_to_add_a_password() -> None:
+    """An account that signs in another way is refused a password, so the notice does not offer one.
+
+    Only the branch for an account that holds a password names one, and it names the reset link.
+    """
+    for provider in ("GitHub", None):
+        message = render_account_exists_email(
+            sign_in_link="https://gw.example.com/", has_password=False, provider=provider, asset_root=None
+        )
+
+        assert "add a password" not in message.text
+        assert "Account settings" not in message.text

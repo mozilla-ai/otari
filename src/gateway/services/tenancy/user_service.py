@@ -775,8 +775,8 @@ async def request_password_reset(
     password, unverified), since the link proves the mailbox and "forgot my
     password" is what that person tries. Completing it verifies the address.
     An unverified identity is held to ``unverified_identity_is_claimable``. A verified
-    identity with no password signs in with a provider and adds a password from
-    its account, so it gets no link; it is mailed a notice saying how it signs in instead.
+    identity with no password signs in with a provider, which is the one way in it
+    has, so it gets no link; it is mailed a notice saying how it signs in instead.
     An identity some organization's own SSO enforcement refuses gets the same silent
     no-op, rather than a refusal that would confirm which address that is.
     """

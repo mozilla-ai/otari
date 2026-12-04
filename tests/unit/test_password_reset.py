@@ -739,7 +739,9 @@ def test_an_operator_password_link_is_refused_where_it_could_not_help(
 
     assert deactivated_status == 200
     assert provider_only.status_code == 409, provider_only.text
-    assert "Account settings" in provider_only.json()["detail"]
+    # The refusal states what the account signs in with and offers nothing further, because the
+    # owner of such an account cannot add a password either.
+    assert provider_only.json()["detail"] == ("This account has no password and signs in with a provider or a passkey.")
     assert unknown.status_code == 404, unknown.text
     assert deactivated.status_code == 409, deactivated.text
     assert _reset_token_hash(tmp_path, email="grace@example.com") is None
