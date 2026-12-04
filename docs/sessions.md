@@ -37,8 +37,9 @@ off or change how long sessions are kept.
   Mistral Vibe and OpenHands** are recognized automatically when they route
   through Otari, by the session id each one sends
   ([the full list](sessions-reference.md#what-makes-a-session)). oh-my-pi sends
-  one only on the Anthropic API, from version 18.1.6; on other APIs each of its
-  requests is a session of its own. Hermes Agent and OpenClaw send one once it is
+  one on the Anthropic API from version 18.1.6, and on the others from 19.2.0.
+  DeepSeek Harness sends one on DeepSeek's own models, and on the others once
+  session affinity is turned on for the model. Hermes Agent and OpenClaw send one once it is
   turned on ([how](sessions-reference.md#agents-that-send-a-session-id-when-asked)).
   Claude Code can also send its sessions without routing its model
   traffic; see [Send Claude Code sessions to Otari](claude-code.md#send-claude-code-sessions-to-otari).
