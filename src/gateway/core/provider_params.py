@@ -103,6 +103,7 @@ TENANT_ENDPOINT_PROVIDERS: frozenset[str] = TENANT_ENDPOINT_HTTPX2_PROVIDERS | {
     "sambanova",
     "telnyx",
     "together",
+    "verda",
     "vllm",
     "zai",
 }
