@@ -125,7 +125,17 @@ _IMAGE_ONLY = [
 
 
 @pytest.mark.parametrize(
-    "items", [None, [], [{"role": "system", "content": "Only instructions."}], "", ["not a dict"], _IMAGE_ONLY]
+    "items",
+    [
+        None,
+        [],
+        [{"role": "system", "content": "Only instructions."}],
+        "",
+        "   ",
+        ["not a dict"],
+        _IMAGE_ONLY,
+        [{"role": "user", "content": [{"type": "text", "text": ""}, {"type": "text", "text": ""}]}],
+    ],
 )
 def test_nothing_to_open_with_has_no_digest(items: object) -> None:
     assert opening_digest(None, items) is None
