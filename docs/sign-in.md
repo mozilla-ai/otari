@@ -142,8 +142,9 @@ the person, not by address:
   Signing in a different way gives a different account.
 - A linked sign-in keeps working after the address changes at the provider.
 - A second account at the same provider is refused, even with the same address.
-- There is no way to remove a link yet. A person whose provider account was
-  replaced signs in with a password or passkey instead.
+- There is no way to remove a link yet, so a person whose provider account was
+  replaced cannot sign in. The refusal names the account they already hold
+  rather than admitting the new identity.
 
 **First sign-in.** An address is not a way in, so a first sign-in reaches an
 existing account only where this provider is already how that account signs in.

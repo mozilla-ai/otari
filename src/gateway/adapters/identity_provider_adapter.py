@@ -168,12 +168,9 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
                 raise OAuthAccountSignsInAnotherWayError(label, refusal)
         if identity.oauth_provider is None:
             identity.oauth_provider = external.provider
-        password_removed = False
         if identity.email_proven_at is None:
-            password_removed = identity.hashed_password is not None
             record_address(identity, now=datetime.now(UTC), authority=AddressAuthority.TRUSTED_PROVIDER)
             # The address was not proved when these were set, so they may not be this person's.
-            identity.hashed_password = None
             identity.email_verification_token_hash = None
             identity.email_verification_token_expires_at = None
             identity.password_reset_token_hash = None
@@ -182,9 +179,8 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
         if not identity.full_name and external.full_name:
             identity.full_name = external.full_name
         self._users.stage(identity)
-        return IdentityResolution(
-            identity=identity, new_account=created or first_claim, password_removed=password_removed
-        )
+        # No account this reaches holds a password, so this path never retires one.
+        return IdentityResolution(identity=identity, new_account=created or first_claim, password_removed=False)
 
 
 __all__ = ["DeploymentIdentityProviderAdapter"]
