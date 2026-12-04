@@ -15,6 +15,7 @@ from gateway.core.endpoint_urls import bare_url, url_path
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.tools import WorkspaceMcpServer
 from gateway.repositories.base_repository import BaseRepository
+from gateway.repositories.tools.mcp_user_connection_repository import McpUserConnectionRepository
 
 
 class WorkspaceMcpServerRepository(BaseRepository[WorkspaceMcpServer, Never, Never]):
@@ -262,17 +263,27 @@ class WorkspaceMcpServerRepository(BaseRepository[WorkspaceMcpServer, Never, Nev
     async def forget_secrets(
         self, organization_ids: Collection[uuid.UUID], workspace_ids: Collection[uuid.UUID]
     ) -> None:
-        """Stage clearing the bearer token of every server in these workspaces or of these organizations."""
+        """Stage clearing every stored credential of the servers in these workspaces or organizations.
+
+        That is the bearer token, the OAuth client with the endpoints it was discovered for, and every
+        user's connection to the server, which holds that user's tokens.
+        """
         if not workspace_ids and not organization_ids:
             return
+        servers = or_(
+            WorkspaceMcpServer.workspace_id.in_(list(workspace_ids)),
+            WorkspaceMcpServer.organization_id.in_(list(organization_ids)),
+        )
+        await McpUserConnectionRepository(self.db).remove_for_every_server(select(WorkspaceMcpServer.id).where(servers))
         await self.db.execute(
             update(WorkspaceMcpServer)
-            .where(
-                or_(
-                    WorkspaceMcpServer.workspace_id.in_(list(workspace_ids)),
-                    WorkspaceMcpServer.organization_id.in_(list(organization_ids)),
-                )
+            .where(servers)
+            .values(
+                encrypted_token=None,
+                oauth_client=None,
+                oauth_client_issuer=None,
+                oauth_client_token_endpoint=None,
+                oauth_client_revocation_endpoint=None,
             )
-            .values(encrypted_token=None)
             .execution_options(synchronize_session=False)
         )

@@ -25,7 +25,7 @@ from gateway.models.platform import RuntimeSetting
 from gateway.models.provider_keys import OrgProviderKey
 from gateway.models.providers import ProviderEndpoint
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace
-from gateway.models.tools import OrgWebSearchKey, WorkspaceMcpServer
+from gateway.models.tools import McpUserConnection, OrgWebSearchKey, WorkspaceMcpServer
 from gateway.models.usage import UsageLog
 from gateway.models.users import User as BillingUser
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
@@ -418,6 +418,50 @@ def test_an_organization_left_to_nobody_loses_its_stored_credentials(
             .all()
         )
         assert [token for (token,) in servers] == [None, None]
+    finally:
+        session.close()
+
+
+def test_an_organization_left_to_nobody_forgets_its_mcp_sign_ins(
+    client: TestClient, db_session_factory: Callable[[], Session]
+) -> None:
+    account = _add_account(db_session_factory)
+    _add_secrets(db_session_factory, account)
+    session = db_session_factory()
+    try:
+        server = session.query(WorkspaceMcpServer).filter(WorkspaceMcpServer.name == "ada-mcp").one()
+        server.oauth_client = {"client_id": "ada-client", "encrypted_secret": "encrypted"}
+        server.oauth_client_issuer = "https://auth.example.com"
+        server.oauth_client_token_endpoint = "https://auth.example.com/token"
+        server.oauth_client_revocation_endpoint = "https://auth.example.com/revoke"
+        server_id = server.id
+        session.add(
+            McpUserConnection(
+                server_id=server_id,
+                user_id=str(account.identity_id),
+                encrypted_access_token="encrypted",
+                encrypted_refresh_token="encrypted",
+                client_id="ada-client",
+                client_auth_method="client_secret_post",
+                token_endpoint="https://auth.example.com/token",
+                server_url="https://mcp.example.com",
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    assert _delete(client, account, current_password=PASSWORD).status_code == 204
+
+    session = db_session_factory()
+    try:
+        released = session.get(WorkspaceMcpServer, server_id)
+        assert released is not None
+        assert released.oauth_client is None
+        assert released.oauth_client_issuer is None
+        assert released.oauth_client_token_endpoint is None
+        assert released.oauth_client_revocation_endpoint is None
+        assert session.query(McpUserConnection).filter(McpUserConnection.server_id == server_id).count() == 0
     finally:
         session.close()
 
