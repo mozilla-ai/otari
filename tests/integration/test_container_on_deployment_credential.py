@@ -165,6 +165,13 @@ def _responses(client: TestClient, container: object = None, **fields: Any) -> t
     return response, provider
 
 
+def _forwarded_input(provider: AsyncMock) -> list[Any]:
+    """The first turn's input as the provider was sent it, through the typed field or the raw body."""
+    kwargs = provider.call_args.kwargs
+    extra_body = kwargs.get("extra_body") or {}
+    return list(extra_body.get("input") or kwargs.get("input_data") or [])
+
+
 @pytest.fixture(autouse=True)
 def _user(client: TestClient) -> None:
     assert client.post(f"{API_ROOT}/users", json={"user_id": "u1"}, headers=MASTER).status_code == 200
@@ -257,16 +264,20 @@ def test_a_streamed_stored_state_id_is_refused_on_the_deployments_credential(cli
     provider.assert_not_called()
 
 
-def test_a_shell_call_container_id_is_refused_on_the_deployments_credential(client: TestClient) -> None:
+def test_a_replayed_shell_call_is_served_on_the_deployments_credential_without_its_environment(
+    client: TestClient,
+) -> None:
+    """Turn two echoes turn one back, environment and all, which is the way OpenAI documents continuing a turn."""
     shell_call = {"type": "shell_call", "call_id": "call_1", "action": {"commands": ["ls"]}, "environment": _REFERENCE}
     response, provider = _responses(client, input=[{"type": "message", "role": "user", "content": "Hi"}, shell_call])
 
-    assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
-    assert REFUSED in response.text
-    provider.assert_not_called()
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert provider.call_args.kwargs["api_key"] == "fleet-key"
+    forwarded = _forwarded_input(provider)
+    assert forwarded[1] == {"type": "shell_call", "call_id": "call_1", "action": {"commands": ["ls"]}}
 
 
-def test_a_shell_call_container_id_is_refused_on_a_plan(client: TestClient) -> None:
+def test_a_replayed_shell_call_is_served_natively_on_a_plan(client: TestClient) -> None:
     # The fallback is served on the fleet and natively, so an attempt that reached it has passed the check.
     shell_call = {"type": "shell_call", "call_id": "call_1", "action": {"commands": ["ls"]}, "environment": _REFERENCE}
     body = {"model": "fleet_first", "input": [shell_call], "user": "u1"}
@@ -275,7 +286,84 @@ def test_a_shell_call_container_id_is_refused_on_a_plan(client: TestClient) -> N
         response = client.post(f"{API_ROOT}/responses", json=body, headers=MASTER)
 
     assert response.status_code == status.HTTP_200_OK, response.text
-    assert [call.kwargs["api_key"] for call in provider.call_args_list] == ["sk-azure"]
+    assert [call.kwargs["api_key"] for call in provider.call_args_list] == ["fleet-key"]
+    assert _forwarded_input(provider)[0] == {"type": "shell_call", "call_id": "call_1", "action": {"commands": ["ls"]}}
+
+
+def test_a_replayed_shell_call_in_the_raw_body_is_still_stripped(client: TestClient) -> None:
+    """A Codex turn sends its input in the raw body, which is a second copy to strip."""
+    shell_call = {"type": "shell_call", "call_id": "call_1", "action": {"commands": ["ls"]}, "environment": _REFERENCE}
+    raw = [{**shell_call, "internal_chat_message_metadata_passthrough": {"turn": 2}}]
+    body = {"model": "openai:gpt-4o", "input": raw, "user": "u1", "client_metadata": {"turn": "2"}}
+    provider = AsyncMock(return_value=_response())
+    with patch("gateway.api.routes.responses.aresponses", new=provider):
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=MASTER)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    # Turn two is sent both ways the route carries it, and the environment is off each copy.
+    assert provider.call_args.kwargs["input_data"] == [
+        {"type": "shell_call", "call_id": "call_1", "action": {"commands": ["ls"]}}
+    ]
+    assert _forwarded_input(provider) == [
+        {
+            "type": "shell_call",
+            "call_id": "call_1",
+            "action": {"commands": ["ls"]},
+            "internal_chat_message_metadata_passthrough": {"turn": 2},
+        }
+    ]
+
+
+def test_a_replayed_interpreter_call_is_served_on_the_deployments_credential_without_its_container(
+    client: TestClient,
+) -> None:
+    call = {
+        "type": "code_interpreter_call",
+        "id": "ci_abc",
+        "call_id": "call_1",
+        "code": "print(1)",
+        "container_id": "cntr_abc",
+        "status": "completed",
+    }
+    response, provider = _responses(client, input=[call])
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert _forwarded_input(provider) == [{key: value for key, value in call.items() if key != "container_id"}]
+
+
+def test_a_shell_tool_container_reference_is_refused_on_the_deployments_credential(client: TestClient) -> None:
+    shell = {"type": "shell", "environment": _REFERENCE}
+    response, provider = _responses(client, tools=[shell])
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
+    assert REFUSED in response.text
+    provider.assert_not_called()
+
+
+def test_a_shell_tool_auto_container_is_served_on_the_deployments_credential(client: TestClient) -> None:
+    shell = {"type": "shell", "environment": {"type": "container_auto"}}
+    response, provider = _responses(client, tools=[shell])
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert provider.call_args.kwargs["api_key"] == "fleet-key"
+
+
+def test_a_shell_tool_mounting_raw_file_ids_is_refused_on_the_deployments_credential(client: TestClient) -> None:
+    """A raw file id names a file on the account that minted it, which every workspace shares."""
+    shell = {"type": "shell", "environment": {"type": "container_auto", "file_ids": ["file-abc"]}}
+    response, provider = _responses(client, tools=[shell])
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
+    assert "file_ids cannot be used on this route" in response.text
+    provider.assert_not_called()
+
+
+def test_a_shell_tool_mounting_an_empty_file_list_is_served_on_the_deployments_credential(client: TestClient) -> None:
+    shell = {"type": "shell", "environment": {"type": "container_auto", "file_ids": []}}
+    response, provider = _responses(client, tools=[shell])
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert provider.call_args.kwargs["api_key"] == "fleet-key"
 
 
 def test_a_shell_call_with_a_local_environment_is_served_on_the_deployments_credential(client: TestClient) -> None:

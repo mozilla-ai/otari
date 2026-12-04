@@ -182,6 +182,18 @@ class ContainerOnManagedCredentialError(TenancyValidationError):
         )
 
 
+class FileOnManagedCredentialError(TenancyValidationError):
+    """A request mounted a file by a raw id on a provider account this gateway shares across workspaces."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "file_ids cannot be used on this route: it resolves to a provider account this gateway "
+            "manages on behalf of many workspaces, and a file id addresses a file on that account "
+            "rather than on your workspace. Attach the file as an input item, or use a model served "
+            "by your own provider key."
+        )
+
+
 class McpSignInRequiredError(TenancyForbiddenError):
     """A per-user MCP server the caller may reach, whose user has no connection to it.
 

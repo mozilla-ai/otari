@@ -178,6 +178,7 @@ from gateway.exceptions.tools_exceptions import (
     CodeExecutionDeclarationError,
     CodeExecutionRefusedError,
     ContainerOnManagedCredentialError,
+    FileOnManagedCredentialError,
     GatewayToolPricingRequiredError,
     McpConnectionUnavailableError,
     McpServerConfigurationError,
@@ -255,6 +256,8 @@ from gateway.services.code_execution import (
     ContainerLease,
     SandboxContainerRegistry,
     names_provider_container,
+    names_provider_file,
+    without_replayed_container_environment,
 )
 from gateway.services.files import SandboxFileBridge
 from gateway.services.guardrail_catalog import (
@@ -6754,12 +6757,14 @@ def refuse_provider_state_on_deployment_credential(
 ) -> None:
     """Refuse to send a caller-chosen id for provider-side state on a credential the deployment owns.
 
-    A provider ``container``, a stored response or conversation, or a referenced
-    input item is addressed on the provider account that minted it, not on an
-    Otari workspace. The deployment's own account is shared by every
+    A provider ``container``, a raw file id, a stored response or conversation, or
+    a referenced input item is addressed on the provider account that minted it,
+    not on an Otari workspace. The deployment's own account is shared by every
     organization it serves, so forwarding an id the caller picked would let one
-    workspace resume another's state. The id cannot be namespaced, so the
-    candidate is refused.
+    workspace reach another's state. The id cannot be namespaced, so the
+    candidate is refused. A replayed input item that names the container it ran in
+    is not one of these: :func:`without_replayed_provider_containers` takes the id
+    off the copy sent, because continuing a turn means echoing the item back.
 
     Raises:
         CandidateCannotServe: ``deployment_paid`` and ``call_kwargs`` names provider-side state.
@@ -6768,8 +6773,27 @@ def refuse_provider_state_on_deployment_credential(
         return
     if names_provider_container(call_kwargs):
         raise CandidateCannotServe(domain_error(adapter, ContainerOnManagedCredentialError()))
+    if names_provider_file(call_kwargs):
+        raise CandidateCannotServe(domain_error(adapter, FileOnManagedCredentialError()))
     if (name := names_stored_provider_state(call_kwargs)) is not None:
         raise CandidateCannotServe(domain_error(adapter, StoredStateOnManagedCredentialError(name)))
+
+
+def without_replayed_provider_containers(call_kwargs: dict[str, Any]) -> dict[str, Any]:
+    """What a deployment-paid candidate is sent: ``call_kwargs`` with each replayed item's container taken off.
+
+    The input reaches a provider through ``input_data`` and, for a Codex turn,
+    through the raw body's ``input``, so both are rewritten. A copy is returned and
+    the caller's dict is left as it was, because the request is logged as sent.
+    """
+    stripped = dict(call_kwargs)
+    input_data = stripped.get("input_data")
+    if isinstance(input_data, list):
+        stripped["input_data"] = without_replayed_container_environment(input_data)
+    extra_body = stripped.get("extra_body")
+    if isinstance(extra_body, Mapping) and "input" in extra_body:
+        stripped["extra_body"] = {**extra_body, "input": without_replayed_container_environment(extra_body["input"])}
+    return stripped
 
 
 def _failover_kwargs(
@@ -6791,6 +6815,8 @@ def _failover_kwargs(
         fields = with_request_fields(config, attempt.instance, fields, ctx.request_extras)
         call_kwargs = with_failover_retries(attempt.provider, adapter.local_attempt_kwargs(attempt, fields))
         refuse_provider_state_on_deployment_credential(adapter, call_kwargs, deployment_paid=attempt.deployment_paid)
+        if attempt.deployment_paid:
+            call_kwargs = without_replayed_provider_containers(call_kwargs)
         return _without_unused_reasoning(attempt, call_kwargs)
 
     return _build
@@ -6886,6 +6912,8 @@ async def _admitted_and_prepared(
             refuse_provider_state_on_deployment_credential(adapter, call_kwargs, deployment_paid=ctx.deployment_paid)
         except CandidateCannotServe as exc:
             raise exc.refusal from exc
+        if ctx.deployment_paid:
+            call_kwargs = without_replayed_provider_containers(call_kwargs)
         return await _prepared(adapter, prepare_kwargs, instance, call_kwargs)
     except BaseException:
         if hold is not None:
