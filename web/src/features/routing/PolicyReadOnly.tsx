@@ -7,7 +7,10 @@ import { PolicyGroup } from "./PolicyGroup"
 import {
   buildInitialPool,
   computeShares,
+  DECISIONS_BACKEND,
   findBudgetConditions,
+  findCriteria,
+  findDecisionModel,
   findFallthroughTarget,
   findRouterBackend,
   findWeights,
@@ -31,10 +34,13 @@ export function PolicyReadOnly({ row }: { row: RoutingRow }) {
   const { spec } = row
   const pool = buildInitialPool(spec)
   const target = findFallthroughTarget(spec)
+  const backend = findRouterBackend(spec)
   const shares =
-    findRouterBackend(spec) === WEIGHTED_BACKEND
+    backend === WEIGHTED_BACKEND
       ? computeShares(pool.map((selector) => findWeights(spec)[selector] ?? 0))
       : []
+  const decisionModel = findDecisionModel(spec)
+  const criteria = findCriteria(spec)
   const backups = spec.on_failure ?? []
   const tierDowns = findBudgetConditions(spec)
   const guardrails = spec.guardrails ?? []
@@ -47,6 +53,12 @@ export function PolicyReadOnly({ row }: { row: RoutingRow }) {
         ) : (
           <div className="flex flex-col gap-2">
             <p className="text-caption">{routerLabelOf(spec)} router</p>
+            {backend === DECISIONS_BACKEND ? (
+              <p className="text-sm text-foreground">
+                <code>{decisionModel}</code> picks one of these for each task.
+                Criteria: {criteria}
+              </p>
+            ) : null}
             <ol className="flex flex-col gap-1 text-sm text-foreground">
               {pool.map((selector, index) => (
                 <li key={selector}>

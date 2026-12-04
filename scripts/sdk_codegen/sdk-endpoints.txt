@@ -183,6 +183,8 @@ GET /api/v1/routing/recommenders                    # dashboard-only
 POST /api/v1/routing/recommenders                   # dashboard-only
 PATCH /api/v1/routing/recommenders/{recommender_id}  # dashboard-only
 DELETE /api/v1/routing/recommenders/{recommender_id} # dashboard-only
+# The same models, by name only, for a policy's smart-routing chooser
+GET /api/v1/routing/decision-models                 # dashboard-only
 GET /api/v1/organizations/me/subagent-savings       # dashboard-only
 PUT /api/v1/organizations/me/private-inference     # dashboard-only
 # Provider credentials (runtime provider management)

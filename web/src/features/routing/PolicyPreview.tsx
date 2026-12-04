@@ -4,7 +4,7 @@ import { offeringPhrase } from "@/features/models/offerings"
 import { useSelectorOwner } from "@/features/models/useSelectorOwner"
 import { useNarrowingWorkspace } from "@/shared/hooks/SelectedWorkspace"
 
-import { WEIGHTED_BACKEND } from "./policyModel"
+import { DECISIONS_BACKEND, WEIGHTED_BACKEND } from "./policyModel"
 
 /** One target in words, named from the catalog once it answers. */
 function Offering({ selector }: { selector: string }) {
@@ -32,7 +32,7 @@ export function PolicyPreview({
   target: string
   backups: string[]
   /** The routed pool, when a router decides instead of one target. */
-  pool?: { backend: string; size: number }
+  pool?: { backend: string; size: number; decidedBy?: string }
   tierDowns: { threshold: number; target: string }[]
   /** The heading; the policy page says what is in force rather than a preview. */
   label?: string
@@ -64,6 +64,16 @@ export function PolicyPreview({
         ) : pool.backend === WEIGHTED_BACKEND ? (
           <>
             {subject} are split across {pool.size} models by weight.
+          </>
+        ) : pool.backend === DECISIONS_BACKEND ? (
+          <>
+            {subject} go to whichever of {pool.size} models{" "}
+            {pool.decidedBy ? (
+              <code>{pool.decidedBy}</code>
+            ) : (
+              "the decision model"
+            )}{" "}
+            picks for the task.
           </>
         ) : (
           <>

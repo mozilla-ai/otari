@@ -11,7 +11,10 @@ import type { PolicyGuardrail, PolicySpec } from "@/client"
 import {
   buildInitialPool,
   computeShares,
+  DECISIONS_BACKEND,
   findBudgetConditions,
+  findCriteria,
+  findDecisionModel,
   findFallthroughIndex,
   findFallthroughTarget,
   findRouterBackend,
@@ -21,7 +24,10 @@ import {
   WEIGHTED_BACKEND,
 } from "./policyModel"
 
-export type RouterBackend = typeof WEIGHTED_BACKEND | typeof PRIORITY_BACKEND
+export type RouterBackend =
+  | typeof WEIGHTED_BACKEND
+  | typeof PRIORITY_BACKEND
+  | typeof DECISIONS_BACKEND
 
 export interface TierDown {
   threshold: number
@@ -33,7 +39,9 @@ export interface TierDown {
  *
  * `weights` runs parallel to `models` whatever the backend, as the text the
  * operator typed, so a share follows its model and a half-typed decimal
- * survives a render. Only the weighted backend writes it.
+ * survives a render. Only the weighted backend writes it. `decisionModel` and
+ * `criteria` are the smart router's two fields, and only that backend writes
+ * them.
  */
 export interface PoolDraft {
   backend: RouterBackend
@@ -41,6 +49,10 @@ export interface PoolDraft {
   weights: string[]
   /** Which model serves when the router declines or a caller opts out. */
   safeIndex: number
+  /** The decision model the smart router asks, as `<provider>:<model>`. */
+  decisionModel: string
+  /** What the smart router's decision model is told the routing must be. */
+  criteria: string
 }
 
 export interface PolicyDraft {
@@ -54,7 +66,12 @@ export interface PolicyDraft {
 }
 
 /** What a new policy is for, picked before its form opens. */
-export type Intent = "fallback" | "weighted" | "priority" | "tierdown"
+export type Intent =
+  | "fallback"
+  | "weighted"
+  | "priority"
+  | typeof DECISIONS_BACKEND
+  | "tierdown"
 
 /** How the main selection is made, on the policy page. */
 export type Selection = "single" | RouterBackend
@@ -81,6 +98,12 @@ export const INTENTS: readonly {
       "Models in priority order; the next takes over when one is full.",
   },
   {
+    value: DECISIONS_BACKEND,
+    label: "Smart routing",
+    description:
+      "A decision model picks a model for each task, from criteria you write.",
+  },
+  {
     value: "tierdown",
     label: "Tier down on budget",
     description: "Switch to a cheaper model once the budget fills up.",
@@ -91,12 +114,20 @@ export const SELECTIONS: readonly { value: Selection; label: string }[] = [
   { value: "single", label: "One model" },
   { value: WEIGHTED_BACKEND, label: "Split traffic" },
   { value: PRIORITY_BACKEND, label: "Spill over" },
+  { value: DECISIONS_BACKEND, label: "Smart routing" },
 ]
 
 export function emptyPool(
   backend: RouterBackend = WEIGHTED_BACKEND,
 ): PoolDraft {
-  return { backend, models: [], weights: [], safeIndex: 0 }
+  return {
+    backend,
+    models: [],
+    weights: [],
+    safeIndex: 0,
+    decisionModel: "",
+    criteria: "",
+  }
 }
 
 /** A new pool of two, the first being the model the policy already names. */
@@ -108,12 +139,16 @@ function seedPool(backend: RouterBackend, first: string): PoolDraft {
     // weights are carried and never written.
     weights: backend === WEIGHTED_BACKEND ? ["50", "50"] : ["0", "0"],
     safeIndex: 0,
+    decisionModel: "",
+    criteria: "",
   }
 }
 
 /** A backend name the form can write, or undefined for one it cannot. */
 function writableBackend(name: string | undefined): RouterBackend | undefined {
-  return name === WEIGHTED_BACKEND || name === PRIORITY_BACKEND
+  return name === WEIGHTED_BACKEND ||
+    name === PRIORITY_BACKEND ||
+    name === DECISIONS_BACKEND
     ? name
     : undefined
 }
@@ -133,6 +168,8 @@ export function draftFromSpec(spec: PolicySpec): PolicyDraft {
             models,
             weights: models.map((selector) => String(declared[selector] ?? 0)),
             safeIndex: findFallthroughIndex(spec),
+            decisionModel: findDecisionModel(spec),
+            criteria: findCriteria(spec),
           },
     backups: spec.on_failure ?? [],
     tierDowns: findBudgetConditions(spec),
@@ -228,6 +265,10 @@ export interface PoolProblems {
   hasBadShare: boolean
   /** Every share zero, so the split could never send traffic. */
   isSplitEmpty: boolean
+  /** A smart router with no decision model to ask. */
+  isMissingDecisionModel: boolean
+  /** A smart router with nothing to decide by. */
+  isMissingCriteria: boolean
 }
 
 export function poolProblems(pool: PoolDraft): PoolProblems {
@@ -236,6 +277,7 @@ export function poolProblems(pool: PoolDraft): PoolProblems {
     .filter((entry) => entry !== "")
   const values = parseWeights(pool.weights)
   const weighted = pool.backend === WEIGHTED_BACKEND
+  const smart = pool.backend === DECISIONS_BACKEND
   const hasBadShare =
     weighted && !values.every((value) => Number.isFinite(value) && value >= 0)
   return {
@@ -245,6 +287,8 @@ export function poolProblems(pool: PoolDraft): PoolProblems {
     hasBadShare,
     isSplitEmpty:
       weighted && !hasBadShare && !values.some((value) => value > 0),
+    isMissingDecisionModel: smart && pool.decisionModel.trim() === "",
+    isMissingCriteria: smart && pool.criteria.trim() === "",
   }
 }
 
@@ -331,6 +375,14 @@ export function buildSpec(draft: PolicyDraft): PolicySpec {
                         ]
                       }),
                     ),
+                  }
+                : {}),
+              // Likewise only for the smart router: `model` and `criteria` are
+              // what it asks, and the API refuses them on any other backend.
+              ...(pool.backend === DECISIONS_BACKEND
+                ? {
+                    model: pool.decisionModel.trim(),
+                    criteria: pool.criteria.trim(),
                   }
                 : {}),
             },

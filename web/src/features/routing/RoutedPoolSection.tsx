@@ -9,7 +9,10 @@ import { FieldAction } from "@/design-system/forms/FieldAction"
 import { ControlField } from "@/design-system/forms/FieldMessages"
 import { ModelComboBox } from "@/features/models/ModelComboBox"
 import { useNarrowingWorkspace } from "@/shared/hooks/SelectedWorkspace"
-
+import {
+  DecisionModelField,
+  SmartRoutingCriteriaField,
+} from "./DecisionModelField"
 import {
   type PoolDraft,
   parseWeights,
@@ -17,6 +20,7 @@ import {
   poolShares,
 } from "./policyDraft"
 import {
+  DECISIONS_BACKEND,
   MAX_CANDIDATES,
   PRIORITY_BACKEND,
   WEIGHTED_BACKEND,
@@ -37,6 +41,13 @@ const COPY = {
       "In this order. A model is full when one of its per-model rate limits is, and the next one takes the request. No pricing needed.",
     mark: "Serves on opt-out",
     tooFew: "Ordering one",
+  },
+  [DECISIONS_BACKEND]: {
+    label: "Let a decision model choose between",
+    description:
+      "It picks one of these for each task, following your criteria, and the one it picks serves the request. The choice is kept for the session, so a follow-up turn does not ask again.",
+    mark: "Serves on opt-out",
+    tooFew: "Choosing between one",
   },
 } as const
 
@@ -61,6 +72,7 @@ export function RoutedPoolSection({
   const { backend, models, weights, safeIndex } = pool
   const isWeighted = backend === WEIGHTED_BACKEND
   const isPriority = backend === PRIORITY_BACKEND
+  const isDecisions = backend === DECISIONS_BACKEND
   const copy = COPY[backend]
   const values = parseWeights(weights)
   const shares = poolShares(pool)
@@ -115,6 +127,20 @@ export function RoutedPoolSection({
 
   return (
     <div className="flex flex-col gap-3">
+      {isDecisions ? (
+        <>
+          <DecisionModelField
+            value={pool.decisionModel}
+            onChange={(decisionModel) => onChange({ ...pool, decisionModel })}
+            isRequired
+          />
+          <SmartRoutingCriteriaField
+            value={pool.criteria}
+            onChange={(criteria) => onChange({ ...pool, criteria })}
+            isRequired
+          />
+        </>
+      ) : null}
       <ControlField label={copy.label} description={copy.description} />
       {models.map((entry, index) => (
         <SectionRow key={index} id={`pool-hint-${index}`} modelValue={entry}>
@@ -215,6 +241,18 @@ export function RoutedPoolSection({
           Name at least two models. {copy.tooFew} is not a routing decision.
         </p>
       ) : null}
+      {problems.isMissingDecisionModel ? (
+        <p className="text-caption text-danger">
+          Pick the decision model to ask. Without one nothing chooses, and every
+          request would go to the marked model.
+        </p>
+      ) : null}
+      {problems.isMissingCriteria ? (
+        <p className="text-caption text-danger">
+          Write the criteria. A decision model asked to choose with no rule
+          chooses arbitrarily.
+        </p>
+      ) : null}
       {problems.hasDuplicate ? (
         <p className="text-caption text-danger">
           Name each model once.{" "}
@@ -265,6 +303,17 @@ export function RoutedPoolSection({
             moves the request to another in this pool, by the same shares,
             before any backup. Each request is drawn independently, so the
             shares hold over traffic rather than over any ten requests.
+          </>
+        ) : isDecisions ? (
+          <>
+            The decision model reads the criteria and the request&apos;s task
+            (its first user message, never stored) and picks one of these. A
+            conversation is decided once and keeps that model, under{" "}
+            <code>Otari-Conversation-Id</code> or, for a client that sends none,
+            once per task. A model that fails before responding moves the
+            request down this list before any backup. The marked model serves a
+            caller who sends <code>Otari-Router: off</code>, and every request
+            while no decision model can answer.
           </>
         ) : (
           <>

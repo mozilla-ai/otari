@@ -22,6 +22,7 @@ export type RoutingRow = RoutingPolicyResponse & { kind: "policy" | "alias" }
  *  than rewritten as one of these on save. */
 export const WEIGHTED_BACKEND = "weighted"
 export const PRIORITY_BACKEND = "priority"
+export const DECISIONS_BACKEND = "decisions"
 
 /** Server-side cap on a compiled plan (`MAX_CANDIDATES` in models/routing.py). */
 export const MAX_CANDIDATES = 5
@@ -74,6 +75,16 @@ export function findRouterBackend(spec: PolicySpec): string | undefined {
 /** The declared traffic split, empty unless the policy is weighted. */
 export function findWeights(spec: PolicySpec): Record<string, number> {
   return spec.select.find((entry) => entry.router !== undefined)?.weights ?? {}
+}
+
+/** The decision model a smart-routing policy asks, or "" when it names none. */
+export function findDecisionModel(spec: PolicySpec): string {
+  return spec.select.find((entry) => entry.router !== undefined)?.model ?? ""
+}
+
+/** What a smart-routing policy says the routing must be, or "". */
+export function findCriteria(spec: PolicySpec): string {
+  return spec.select.find((entry) => entry.router !== undefined)?.criteria ?? ""
 }
 
 /** Each candidate's percentage of the traffic, normalized like the server does.
@@ -198,6 +209,14 @@ export function isEditableInForm(spec: PolicySpec): boolean {
       if ((entry.candidates?.length ?? 0) === 0) return false
       const backend = normalizeBackend(entry.router)
       if (backend === PRIORITY_BACKEND) return true
+      // A decision model with no criteria, or criteria with no decision model,
+      // cannot be saved back (the API refuses it), so the form would have to
+      // invent one of the two.
+      if (backend === DECISIONS_BACKEND)
+        return (
+          (entry.model ?? "").trim() !== "" &&
+          (entry.criteria ?? "").trim() !== ""
+        )
       // A weighted entry without weights cannot be saved back (the API
       // refuses it), so the form would have to invent a split.
       return (

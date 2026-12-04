@@ -168,6 +168,7 @@ _SETTING_NAMES = frozenset(
         "sandbox_url",
         "search_tools",
         "site_url",
+        "smart_routing",
         "smtp_host",
         "smtp_password",
         "smtp_port",

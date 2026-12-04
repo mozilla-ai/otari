@@ -56,7 +56,9 @@ from gateway.models.money import UsdCost, UsdRate
 
 __all__ = [
     "AGENT_RECOMMENDER_ENABLED_INDEX",
+    "DECISIONS_BACKEND",
     "MAX_CANDIDATES",
+    "MAX_CRITERIA_CHARS",
     "WEIGHTED_BACKEND",
     "AgentRecommender",
     "PolicyGuardrail",
@@ -73,11 +75,18 @@ __all__ = [
 # shortened chain is a failover policy that does less than it says.
 MAX_CANDIDATES = 5
 
-# The one backend name this schema knows, because it is the only one whose
-# parameters live in the policy document (`weights`). Defined here rather than
-# imported from ``services.routing.backends`` because that module imports this
-# one; ``backends`` re-exports it, so there is still a single spelling.
+# The two backend names this schema knows, because theirs are the only
+# parameters that live in the policy document (`weights`, and `model` with
+# `criteria`). Defined here rather than imported from
+# ``services.routing.backends`` because that module imports this one; ``backends``
+# re-exports them, so there is still a single spelling.
 WEIGHTED_BACKEND = "weighted"
+DECISIONS_BACKEND = "decisions"
+
+# The most a policy's criteria may say. Bounded because the criteria is sent to
+# the decision model on every session it has not already decided, and an
+# operator pasting a document into it should be told rather than billed.
+MAX_CRITERIA_CHARS = 4000
 
 _COMPARATORS = ("gte", "gt", "lte", "lt")
 
@@ -221,6 +230,25 @@ class SelectEntry(BaseModel):
             "no traffic; that is how a provider is drained without being deleted."
         ),
     )
+    model: str | None = Field(
+        default=None,
+        max_length=256,
+        description=(
+            "The decision model that does the choosing, for a `router: decisions` entry: `<provider>:<model>`, "
+            "naming a decision model configured on the Subagent router page. Sent the policy's `criteria` "
+            "and the request's task, once per session rather than once per request."
+        ),
+    )
+    criteria: str | None = Field(
+        default=None,
+        max_length=MAX_CRITERIA_CHARS,
+        description=(
+            "What the routing must be, in plain words, for a `router: decisions` entry: the instruction the "
+            "decision model follows when it picks one of `candidates` for a request. The policy's whole "
+            "routing rule, in the operator's own terms, such as 'prefer the cheapest model that can finish "
+            "this task; use the largest only for architecture or security work'."
+        ),
+    )
 
     @model_validator(mode="after")
     def _exactly_one_destination(self) -> SelectEntry:
@@ -309,6 +337,44 @@ class SelectEntry(BaseModel):
             raise ValueError(
                 "every weight is 0, so this entry could never select anything and the policy would "
                 "always serve its default target. Give at least one candidate a positive weight."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _decision_fields_belong_to_the_decisions_router(self) -> SelectEntry:
+        """``model`` and ``criteria`` are what the decisions backend asks, so nothing else reads them.
+
+        Required there and refused elsewhere, for the reason ``weights`` is: an
+        entry carrying them on another backend reads as configured smart routing
+        and would do nothing. A criteria that is only whitespace is refused too,
+        because the decision model would be asked to follow an empty rule and the
+        operator would have no way to tell that from a rule it ignored.
+        """
+        is_decisions = self.router is not None and self.router.strip().lower() == DECISIONS_BACKEND
+        if not is_decisions:
+            named = [name for name in ("model", "criteria") if getattr(self, name) is not None]
+            if named:
+                raise ValueError(
+                    f"`{'` and `'.join(named)}` only applies to a `router: {DECISIONS_BACKEND}` entry: "
+                    "it is what that backend is asked. No other entry reads it."
+                )
+            return self
+        model = (self.model or "").strip()
+        if not model:
+            raise ValueError(
+                f"a `router: {DECISIONS_BACKEND}` entry needs `model`: the decision model that does the "
+                "choosing, as `<provider>:<model>`. Without one there is nothing to ask."
+            )
+        provider, separator, bare = model.partition(":")
+        if not separator or not provider.strip() or not bare.strip():
+            raise ValueError(
+                f"`model` is '{model}', which names no decision model. Write it as `<provider>:<model>`, "
+                "as the decisions endpoint takes it (for example 'typesafe:jev-latest')."
+            )
+        if not (self.criteria or "").strip():
+            raise ValueError(
+                f"a `router: {DECISIONS_BACKEND}` entry needs `criteria`: what the routing must be, in "
+                "plain words. A decision model asked to choose with no rule chooses arbitrarily."
             )
         return self
 
@@ -432,6 +498,19 @@ class PolicySpec(BaseModel):
         for entry in self.select:
             if entry.router is not None:
                 return entry.router
+        return None
+
+    @property
+    def router_entry(self) -> SelectEntry | None:
+        """The ``select`` entry that names a router, if any.
+
+        The one entry a backend's parameters live on, so a caller that needs them
+        (``model`` and ``criteria`` for decisions, ``weights`` for weighted) reads
+        them from one place rather than repeating the search.
+        """
+        for entry in self.select:
+            if entry.router is not None:
+                return entry
         return None
 
     @property

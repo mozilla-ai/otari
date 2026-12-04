@@ -199,11 +199,78 @@ routing:
   still refuse a request while every candidate has room.
 - `Otari-Router: off` skips the order and starts from the default.
 
+## Let a decision model choose (smart routing)
+
+A smart-routing policy names a decision model and says, in plain words, how the
+routing must be. For each task the decision model reads that rule plus what the
+request asks for, and picks one of the policy's candidates:
+
+```yaml
+routing:
+  policies:
+    tuned:
+      select:
+        - router: decisions
+          model: typesafe:jev-latest
+          criteria: >-
+            Prefer the cheapest model that can finish the task well. Use the
+            largest only for architecture, security, or an ambiguous bug.
+          candidates:
+            - openai:gpt-5-nano
+            - anthropic:claude-sonnet-4-6
+            - openai:gpt-5
+        - default: openai:gpt-5-nano
+```
+
+- `model` is a decision model this deployment stores, as `<provider>:<model>`.
+  Decision models are added on the dashboard's **Subagent router** page
+  (`/api/v1/routing/recommenders`), and `GET /api/v1/routing/decision-models`
+  lists the ones a policy may name. The switch on that page decides which one
+  answers a *subagent's* question; a policy asks the model it names whether or
+  not it is switched on there.
+- `criteria` is the whole routing rule, in the operator's own words. It is sent
+  with the request's task as one `choice` question, the same question
+  `POST /api/v1/decisions` answers, and the option the model picks leads the
+  plan. The rest of `candidates` follows in the order written, so a failure
+  falls over the way any policy's does.
+- The task is the request's **first user message**, truncated to 8,000
+  characters. It is read to decide and never stored or logged.
+- The answer is kept for the session, so a conversation is decided once instead
+  of on every turn. The session is `Otari-Conversation-Id`; a client that sends
+  none is decided once per task, since the first user message is then what
+  identifies it. `smart_routing.session_ttl_seconds` (30 minutes by default) is
+  how long a kept answer stands.
+- Every failure declines rather than failing the request: no such decision
+  model stored, no answer within 4 seconds, an unreadable answer, or a choice
+  outside the pool. The policy then serves its default target, the routing plan
+  records the reason, and the first failure per policy is logged once.
+- The decision call is **billed to the caller**, at the rates stored with the
+  decision model, exactly as a [subagent recommendation](#agent-model-recommendations)
+  of the same model is. It gets a usage row of its own, naming that decision
+  model rather than the model it chose, and the cost is committed to the
+  caller's spend when the call returns. A decision remembered for the session is
+  not charged again, so a conversation pays once; a decision model that answers
+  nothing costs nothing. Set both rates to 0 for a free one, such as a local
+  model.
+- Because the decision is made before the request's own budget hold exists, its
+  cost is committed rather than held: a request refused afterwards for budget or
+  pricing still pays for the decision it caused, as a vision describe side-call
+  does. The request's hold does not include it, so one decision can take a caller
+  that is exactly at a cap slightly past it.
+
+A caller's model allow-list filters `candidates` before the decision model sees
+them, and a pool narrowed to one model asks nothing: there is no decision to
+make.
+
+`otari routing explain` and the dashboard's **Test** section show the candidates
+as declared and say that the order is decided per session, because a decision
+needs a task those surfaces do not have.
+
 ## Per-request control
 
-Send `Otari-Router: off` to skip weighted or priority selection for one request
-and use the policy default. There is no header that forces a router on: the
-policy decides that.
+Send `Otari-Router: off` to skip weighted, priority or smart selection for one
+request and use the policy default. There is no header that forces a router on:
+the policy decides that.
 
 ## Mandatory guardrails
 
@@ -392,6 +459,9 @@ request schemas.
 
 - A plan may contain at most five candidates, including router pools and
   `on_failure`.
+- A smart-routing pool needs at least two candidates and a decision model this
+  deployment stores; a policy written through the API is refused at save time
+  if either is missing.
 - Targets must be concrete provider or instance selectors, or name one of the
   workspace's [provider keys by its request prefix](model-providers.md#add-a-key-for-your-own-endpoint),
   so a policy can fall over between two keys on the same endpoint. Policies and
@@ -523,6 +593,12 @@ The Routing page manages stored policies.
   the models with the arrows, and add the limit under Settings, Rate limit
   rules, counted for "Each model". On an existing policy, pick "Spill over" in
   its Main selection section.
+- **Smart routing**
+  ([a decision model chooses](#let-a-decision-model-choose-smart-routing)): pick
+  the decision model from the ones stored on the Subagent router page, write the
+  criteria, then list the models it chooses between and mark the one that serves
+  on an opt-out. On an existing policy, pick "Smart routing" in its Main
+  selection section.
 - **Combining kinds**: open the policy from the list once it exists. Its page
   has a section each for the main selection, the fallback chain, a budget
   tier-down and guardrails, and each section saves on its own, writing the rest

@@ -6990,6 +6990,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/routing/decision-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Decision Models
+         * @description List the decision models a routing policy may name.
+         *
+         *     A policy with `router: decisions` names one in `model`, as
+         *     `<provider>:<model>`, and asks it which candidate should serve a task. The
+         *     switch on the Subagent router page decides which of these answers subagent
+         *     recommendations; it has no bearing on which ones policies may ask.
+         */
+        get: operations["routing-list_decision_models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/routing/decisions/{decision_id}/outcome": {
         parameters: {
             query?: never;
@@ -13707,6 +13732,44 @@ export interface components {
             type: string;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * DecisionModelPublic
+         * @description One decision model a routing policy may name, as a policy form offers it.
+         *
+         *     No key and no price: this is a chooser, not the admin surface. A decision
+         *     model is named in a policy by ``selector``, which is also what the decisions
+         *     endpoint spells ``model`` as.
+         */
+        DecisionModelPublic: {
+            /**
+             * Enabled
+             * @description Whether it answers subagent recommendations. A policy asks the decision model it names whether or not it is switched on there.
+             */
+            enabled: boolean;
+            /**
+             * Model
+             * @description The decision model, as the provider names it.
+             */
+            model: string;
+            /**
+             * Provider
+             * @description The decision provider: typesafe, openrouter, gemini or llamacpp.
+             */
+            provider: string;
+            /**
+             * Selector
+             * @description `<provider>:<model>`, which is what a policy's `model` field carries.
+             */
+            selector: string;
+        };
+        /**
+         * DecisionModelsPublic
+         * @description The decision models stored on this deployment, oldest first.
+         */
+        DecisionModelsPublic: {
+            /** Data */
+            data: components["schemas"]["DecisionModelPublic"][];
         };
         /**
          * DecisionRequest
@@ -38913,6 +38976,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "routing-list_decision_models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionModelsPublic"];
                 };
             };
         };

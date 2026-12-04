@@ -38,7 +38,7 @@ from gateway.api.deps import (
 from gateway.api.error_body import BodyHTTPException
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import messages_targets
-from gateway.api.routes._helpers import routing_signal, with_retry_hint
+from gateway.api.routes._helpers import routing_signal, task_text, with_retry_hint
 from gateway.api.routes._idempotency import IdempotencyGuardDep, IdempotentReplay
 from gateway.api.routes._normalize import (
     container_copies_step,
@@ -1082,7 +1082,9 @@ async def create_message(
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
             user_forbidden_detail=_USER_FORBIDDEN,
             streaming=bool(request.stream),
-            routing_signal=lambda: routing_signal(raw_request, prompt_cache_key=request.prompt_cache_key),
+            routing_signal=lambda: routing_signal(
+                raw_request, task_text(request.messages), prompt_cache_key=request.prompt_cache_key
+            ),
             normalize_messages=_normalize,
             declared=declared,
             code_execution_policies=tool_ports.code_execution_policy,

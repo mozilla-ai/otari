@@ -5,8 +5,10 @@ import { describeOffering } from "@/features/models/offerings"
 
 import {
   computeShares,
+  DECISIONS_BACKEND,
   findBudgetConditions,
   findCandidates,
+  findDecisionModel,
   findFallthroughTarget,
   findRouterBackend,
   findWeights,
@@ -26,6 +28,7 @@ export function routerLabelOf(spec: PolicySpec): string {
   const backend = findRouterBackend(spec)
   if (backend === WEIGHTED_BACKEND) return "Weighted"
   if (backend === PRIORITY_BACKEND) return "Priority"
+  if (backend === DECISIONS_BACKEND) return "Smart"
   return "Routed"
 }
 
@@ -47,6 +50,14 @@ function routedSummary(spec: PolicySpec, pool: string[]): string {
       .map((share) => `${Math.round(share)}%`)
       .join(" / ")
     return `Weighted · ${split} across ${full.length} models`
+  }
+  if (findRouterBackend(spec) === DECISIONS_BACKEND) {
+    // Which model serves is a per-task answer, so the one fact worth a row here
+    // is who decides it and what they are told.
+    const decided = findDecisionModel(spec)
+    return `Smart · ${pool.length} candidates, chosen per session${
+      decided === "" ? "" : ` by ${decided}`
+    }`
   }
   return `${routerLabelOf(spec)} · ${pool.length} candidates, ${selectorText(target)} by default`
 }

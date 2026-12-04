@@ -1,4 +1,4 @@
-"""The stored recommenders, held in memory for the adapter's quote.
+"""The stored decision models, held in memory for the adapter's quote and for smart routing.
 
 The decisions scaffold asks the port for its price before every call,
 synchronously and with no session, so the stored row cannot be read per
@@ -6,9 +6,13 @@ request. This keeps a copy per worker: loaded when the app starts, reloaded
 every ``REFRESH_SECONDS``, and replaced at once by the worker that served a
 write. Another worker sees a write within ``REFRESH_SECONDS``.
 
-Which recommender answers follows the rows: the one switched on answers at
-its rates. With none stored, or every row off, nothing does, and nothing
-answers until the first load lands either.
+Which recommender answers a subagent's question follows the rows: the one
+switched on answers at its rates. With none stored, or every row off, nothing
+does, and nothing answers until the first load lands either.
+
+Every row is kept, not only the switched-on one, because a routing policy names
+its own decision model (``router: decisions``) and several policies may ask
+different ones. The switch on the page is about subagent recommendations alone.
 """
 
 import asyncio
@@ -29,7 +33,7 @@ REFRESH_SECONDS = 30.0
 
 @dataclass(frozen=True)
 class StoredRecommender:
-    """A stored recommender that can answer: where to ask, on what key, and what one answer costs."""
+    """A stored decision model: where to ask, on what key, and what one answer costs."""
 
     id: uuid.UUID
     provider: str
@@ -37,9 +41,17 @@ class StoredRecommender:
     api_base: str | None
     price: RecommenderPrice
     api_key: str | None = field(default=None, repr=False)
+    enabled: bool = False
+    """Whether it answers subagent recommendations. It answers a policy whether or not it is on."""
+
+    @property
+    def selector(self) -> str:
+        """The name a policy writes to name this decision model, as the decisions endpoint spells one."""
+        return f"{self.provider}:{self.model}"
 
 
 _active: StoredRecommender | None = None
+_stored: tuple[StoredRecommender, ...] = ()
 # Counts replacements, so a reload that read before a write cannot undo it.
 _version = 0
 
@@ -49,6 +61,20 @@ def active_agent_recommender() -> StoredRecommender | None:
     return _active
 
 
+def stored_decision_model(selector: str) -> StoredRecommender | None:
+    """The stored decision model ``selector`` names, or None when no row matches.
+
+    Matched on ``<provider>:<model>`` as the decisions endpoint spells one. The
+    switched-on row wins when two rows name the same pair, so a policy and a
+    subagent recommendation never disagree about which row answers.
+    """
+    wanted = selector.strip().lower()
+    matches = [row for row in _stored if row.selector.lower() == wanted]
+    if not matches:
+        return None
+    return next((row for row in matches if row.enabled), matches[0])
+
+
 def _from_row(row: AgentRecommender) -> StoredRecommender | None:
     api_key = None
     if row.encrypted_api_key is not None:
@@ -56,7 +82,10 @@ def _from_row(row: AgentRecommender) -> StoredRecommender | None:
             api_key = decrypt_secret(row.encrypted_api_key)
         except (SecretDecryptionError, SecretBoxUnavailableError):
             logger.error(
-                "The subagent router's key cannot be decrypted with OTARI_SECRET_KEY; no recommendation is served"
+                "The decision model '%s:%s' has a key that cannot be decrypted with OTARI_SECRET_KEY; "
+                "it cannot answer, for a subagent or for a routing policy",
+                row.provider,
+                row.model,
             )
             return None
     return StoredRecommender(
@@ -68,16 +97,17 @@ def _from_row(row: AgentRecommender) -> StoredRecommender | None:
             input_price_per_million=row.input_price_per_million, output_price_per_million=row.output_price_per_million
         ),
         api_key=api_key,
+        enabled=row.enabled,
     )
 
 
 def apply_agent_recommenders(rows: Sequence[AgentRecommender]) -> None:
-    """Take ``rows`` as every recommender stored, as the worker that wrote them does."""
-    global _active, _version  # noqa: PLW0603
+    """Take ``rows`` as every decision model stored, as the worker that wrote them does."""
+    global _active, _stored, _version  # noqa: PLW0603
 
     _version += 1
-    enabled = next((row for row in rows if row.enabled), None)
-    _active = _from_row(enabled) if enabled is not None else None
+    _stored = tuple(row for row in (_from_row(item) for item in rows) if row is not None)
+    _active = next((row for row in _stored if row.enabled), None)
 
 
 async def refresh_agent_recommenders(uow: UnitOfWork) -> None:
@@ -91,9 +121,10 @@ async def refresh_agent_recommenders(uow: UnitOfWork) -> None:
 
 def reset_agent_recommenders() -> None:
     """Forget the rows, so nothing answers until the next load (startup and tests)."""
-    global _active  # noqa: PLW0603
+    global _active, _stored  # noqa: PLW0603
 
     _active = None
+    _stored = ()
 
 
 async def _refresh_on_a_session_of_its_own() -> None:
