@@ -125,11 +125,12 @@ _ROUTER_HEADER_OFF = frozenset({"off", "false", "0", "no", "none", "disabled"})
 _ROUTER_HEADER_ON = frozenset({"on", "true", "1", "yes", "auto", "default"})
 
 
-def routing_signal(raw_request: Request) -> RoutingSignal:
-    """Build the router's view of a request from its routing headers."""
+def routing_signal(raw_request: Request, *, prompt_cache_key: str | None = None) -> RoutingSignal:
+    """Build the router's view of a request from its routing headers and the caller's cache key."""
     return RoutingSignal(
         conversation_id=_header_value(raw_request, CONVERSATION_HEADER),
         opted_out=routing_opted_out(raw_request),
+        prompt_cache_key=prompt_cache_key or None,
     )
 
 

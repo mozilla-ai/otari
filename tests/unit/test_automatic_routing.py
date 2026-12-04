@@ -14,7 +14,7 @@ from starlette.datastructures import Headers
 from gateway.api.routes._pipeline import _session_anchor
 from gateway.core.config import GatewayConfig
 from gateway.core.settings.routing import AutomaticRouting
-from gateway.services.routing import AutomaticRouter, CompiledPlan, preferred_region
+from gateway.services.routing import AutomaticRouter, CompiledPlan, RoutingSignal, preferred_region
 from gateway.services.traces import SessionRef
 from gateway.types.attempt import Attempt
 
@@ -955,13 +955,23 @@ def test_a_missing_model_is_remembered_per_endpoint(router: AutomaticRouter) -> 
 
 def test_the_anchor_is_the_session_whichever_signal_named_it() -> None:
     """A harness's session header anchors a conversation as ``Otari-Conversation-Id`` does, and apart from it."""
-    harness = _session_anchor("m", SessionRef(source="harness", key="ses_1"))
-    client = _session_anchor("m", SessionRef(source="client", key="ses_1"))
+    harness = _session_anchor("m", SessionRef(source="harness", key="ses_1"), RoutingSignal())
+    client = _session_anchor("m", SessionRef(source="client", key="ses_1"), RoutingSignal())
     assert harness and client and harness != client
-    assert _session_anchor("m", None) == ""
+    assert _session_anchor("m", None, RoutingSignal()) == ""
 
 
 def test_the_anchor_is_scoped_to_the_requested_model() -> None:
     """A subagent on another model shares the session id but not the binding."""
     harness = SessionRef(source="harness", key="ses_1")
-    assert _session_anchor("main", harness) != _session_anchor("small", harness)
+    assert _session_anchor("main", harness, RoutingSignal()) != _session_anchor("small", harness, RoutingSignal())
+
+
+def test_the_cache_key_anchors_a_conversation_outside_a_session() -> None:
+    """A session wins over the cache key, which otherwise keeps the turns that share it together."""
+    harness = SessionRef(source="harness", key="ses_1")
+    keyed = RoutingSignal(prompt_cache_key="run-1")
+    assert _session_anchor("m", harness, keyed) == _session_anchor("m", harness, RoutingSignal())
+    assert _session_anchor("m", None, keyed) == _session_anchor("m", None, RoutingSignal(prompt_cache_key="run-1"))
+    assert _session_anchor("m", None, keyed) != _session_anchor("m", None, RoutingSignal(prompt_cache_key="run-2"))
+    assert _session_anchor("m", None, keyed) not in {"", _session_anchor("m", harness, RoutingSignal())}

@@ -564,10 +564,10 @@ weight, default 1, not a limit. Use rate-limit rules for enforced limits, includ
 `max_concurrent`. A sticky session falls back when those limits refuse its provider.
 
 A conversation in a [session](sessions-reference.md), named by
-`Otari-Conversation-Id` or an agent harness's own session header, reuses the
-provider and credential that served it. `session_ttl_seconds` sets the inactivity
-expiry (1–86400 seconds, default 3600), refreshed by successful responses. Requests
-outside a session are ranked independently.
+`Otari-Conversation-Id` or an agent harness's own session header, or outside one
+sharing a `prompt_cache_key`, reuses the provider and credential that served it.
+`session_ttl_seconds` sets the inactivity expiry (1–86400 seconds, default 3600),
+refreshed by successful responses. Other requests are ranked independently.
 
 Both `country_header` and `default_region` are unset by default. With a trusted
 country header, US visitors prefer US endpoints and visitors in EU member
