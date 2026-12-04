@@ -18,9 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlmodel import SQLModel
 
 import gateway.models  # noqa: F401  (registers every table on the shared metadata)
-from gateway.models.budgets import Budget, BudgetReservation
+from gateway.models.budgets import RESERVATION_SETTLED, Budget, BudgetReservation
 from gateway.models.users import User
-from gateway.services.budgets import reconcile_reservation, refund_reservation, reserve_budget
+from gateway.repositories.budgets import reservation_repository
+from gateway.services.budgets import increase_reservation, reconcile_reservation, refund_reservation, reserve_budget
 from gateway.services.budgets._ledger import reclaim_expired_for_user, sweep_expired
 
 T = TypeVar("T")
@@ -131,3 +132,42 @@ def test_a_sweep_releases_a_leaked_hold_of_a_soft_deleted_user(sweep: str) -> No
         return user.reserved
 
     assert _run(lambda session: scenario(session, sweep)) == Decimal(0)
+
+
+def test_a_reclaimed_hold_gives_its_growth_back_after_a_soft_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The growth a top-up takes after its hold was reclaimed is released, deleted user or not.
+
+    The per-user delta is held and committed before the ledger row is asked to
+    record it, so a user deleted in that window is a user whose delta the cleanup
+    still has to give back. Skipping a deleted row there leaves the growth on the
+    counter for good, and the revived user keeps a hold no request owns.
+    """
+
+    async def scenario(session: AsyncSession) -> Decimal:
+        await _seed(session)
+        handle = await reserve_budget(session, "alice", Decimal(1))
+        assert handle.reserved is True
+
+        # The hold was reclaimed while the request ran.
+        # Grow by $2, with the deletion landing in the window a request outliving
+        # its user leaves open: after the delta is committed, before the row is grown.
+        await session.execute(
+            update(BudgetReservation)
+            .where(BudgetReservation.id == handle.reservation_id)
+            .values(status=RESERVATION_SETTLED)
+        )
+        await session.commit()
+
+        original_grow = reservation_repository.ReservationRepository.grow
+
+        async def grow_after_deletion(self: Any, reservation_id: str, **kwargs: Any) -> bool:
+            await _soft_delete(session)
+            return await original_grow(self, reservation_id, **kwargs)
+
+        monkeypatch.setattr(reservation_repository.ReservationRepository, "grow", grow_after_deletion)
+        await increase_reservation(session, handle, estimate=Decimal(3))
+
+        user = await _revive(session)
+        return user.reserved
+
+    assert _run(scenario) == Decimal(1)
