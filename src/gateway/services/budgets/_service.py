@@ -148,9 +148,7 @@ class BudgetService:
             ceiling = await self._ceiling_in_reach(ceiling_id, organization_id)
             if ceiling is None:
                 return None
-            budget = await self._budgets.get(ceiling.budget_id)
-            if budget is None:  # pragma: no cover - RESTRICT keeps the budget alive
-                raise OrganizationBudgetNotFoundError(ceiling.budget_id)
+            budget = await self._budget_of(ceiling)
             return ScopedBudgetResponse.from_model(ceiling, budget)
 
     async def create_deployment_ceiling(
@@ -201,9 +199,7 @@ class BudgetService:
             ceiling = await self._ceiling_in_reach(ceiling_id, organization_id)
             if ceiling is None:
                 return None
-            budget = await self._budgets.get(ceiling.budget_id)
-            if budget is None:  # pragma: no cover - RESTRICT keeps the budget alive
-                raise OrganizationBudgetNotFoundError(ceiling.budget_id)
+            budget = await self._budget_of(ceiling)
             if request.budget_id is not None and request.budget_id != ceiling.budget_id:
                 budget = await self._require_reachable_budget(request.budget_id, organization_id)
                 ceiling.budget_id = budget.budget_id
@@ -232,6 +228,13 @@ class BudgetService:
         """The ceiling with this ID when its scope sits in this organization."""
         scopes = await self._scopes.get_scope_ids_in(organization_id)
         return await self._repositories.ceilings.get_in_scopes(ceiling_id, scopes)
+
+    async def _budget_of(self, ceiling: ScopedBudget) -> Budget:
+        """The budget a ceiling names, which the foreign key's RESTRICT keeps alive."""
+        budget = await self._budgets.get(ceiling.budget_id)
+        if budget is None:  # pragma: no cover - RESTRICT keeps the budget alive
+            raise OrganizationBudgetNotFoundError(ceiling.budget_id)
+        return budget
 
     async def _require_reachable_budget(self, budget_id: str, organization_id: uuid.UUID) -> Budget:
         """The budget a ceiling names, refused as not found when it is out of the caller's reach.
