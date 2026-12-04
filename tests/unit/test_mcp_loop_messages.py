@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
+from any_llm.types.completion import CompletionUsage
 from any_llm.types.messages import (
     CompactionBlock,
     CompactionDelta,
@@ -31,6 +32,8 @@ from any_llm.types.messages import (
 )
 
 from any_search import SearchHit
+from gateway.api.routes.messages import _messages_stream_usage
+from gateway.core.usage import cache_read_tokens_of, cache_write_tokens_of
 from gateway.log_config import logger
 from gateway.services import mcp_loop_messages as messages_loop_module
 from gateway.services._tool_loop import FINAL_ROUND_NOTE, INVALID_ARGUMENTS_ERROR
@@ -50,6 +53,7 @@ from gateway.services.tools import (
     WEB_SEARCH_TOOL_NAME,
     ToolUseBudget,
 )
+from gateway.streaming import merge_stream_usage
 from gateway.types.code_execution import ResultBlock
 
 
@@ -1481,6 +1485,84 @@ async def test_stream_renumbers_blocks_across_iterations(monkeypatch: pytest.Mon
     ]
     assert [e.type for e in events].count("message_start") == 1
     assert pool.calls == [("fetch_url", {"u": "x"})]
+
+
+def _settled_stream_usage(events: list[MessageStreamEvent]) -> CompletionUsage:
+    """The usage a stream settles on, as the Messages route reads the events it sends."""
+    usage = CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+    for event in events:
+        chunk_usage = _messages_stream_usage(event)
+        if chunk_usage is not None:
+            usage = merge_stream_usage(usage, chunk_usage)
+    return usage
+
+
+def _round_start(input_tokens: int, cache_read: int, cache_write: int) -> MessageStartEvent:
+    message = _message_response(stop_reason="end_turn", content=[], input_tokens=input_tokens, output_tokens=0)
+    assert message.usage is not None
+    message.usage.cache_read_input_tokens = cache_read
+    message.usage.cache_creation_input_tokens = cache_write
+    return MessageStartEvent(type="message_start", message=cast(Any, message))
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_rounds_bill_every_rounds_input_and_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each round is a provider call, billed on its own ``message_start``.
+
+    The loop shows the client one message, so the later rounds' ``message_start``
+    never reaches it, and Anthropic reports a round's input and cache tokens
+    there rather than on ``message_delta``. Those tokens have to ride on the
+    final delta, or settlement prices only the first round's input.
+    """
+    iter_streams = iter(
+        [
+            _async_iter(
+                _round_start(1_000, cache_read=100, cache_write=40),
+                _tool_use_block_start(0, "tu_1", "fetch_url"),
+                _input_json_delta(0, "{}"),
+                _content_block_stop(0),
+                _msg_delta_event("tool_use", output_tokens=15),
+                _msg_stop_event(),
+            ),
+            _async_iter(
+                _round_start(2_500, cache_read=800, cache_write=10),
+                _text_block_start(0),
+                _text_delta(0, "done"),
+                _content_block_stop(0),
+                _msg_delta_event("end_turn", output_tokens=25),
+                _msg_stop_event(),
+            ),
+        ]
+    )
+
+    async def fake_amessages(**kwargs: Any) -> AsyncIterator[MessageStreamEvent]:
+        return next(iter_streams)
+
+    monkeypatch.setattr(messages_loop_module, "amessages", fake_amessages)
+
+    pool = _FakePool(tool_names=["fetch_url"], results={"fetch_url": "ok"})
+    events = [
+        event
+        async for event in anthropic_tool_loop_stream(
+            completion_kwargs={"model": "fake", "messages": [{"role": "user", "content": "go"}], "max_tokens": 100},
+            pool=cast(Any, pool),
+            max_iterations=5,
+        )
+    ]
+
+    assert pool.calls == [("fetch_url", {})]
+    # The first round reported 15 output tokens and the second 25, and the client
+    # saw one envelope, so the delta it sees carries both rounds.
+    final_delta = next(event for event in events if event.type == "message_delta")
+    assert final_delta.usage is not None
+    assert final_delta.usage.input_tokens == 2_500
+    assert final_delta.usage.cache_read_input_tokens == 800
+    assert final_delta.usage.cache_creation_input_tokens == 10
+    assert final_delta.usage.output_tokens == 40
+    usage = _settled_stream_usage(events)
+    # Settlement keeps the last non-zero figure, and the delta now carries the
+    # hidden round's own input and cache counts, so nothing is undercounted.
+    assert (cache_read_tokens_of(usage), cache_write_tokens_of(usage)) == (800, 10)
 
 
 @pytest.mark.asyncio
