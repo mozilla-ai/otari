@@ -232,7 +232,11 @@ async def admit_deployment_paid(
     actor_user_id = actor_user_id_for(user_id)
     await billing.apply_due_credit(organization_id=organization_id)
     await billing.require_funds_on_deposit(
-        organization_id=organization_id, billed=billed, tools=tools, actor_user_id=actor_user_id
+        organization_id=organization_id,
+        billed=billed,
+        tools=tools,
+        actor_user_id=actor_user_id,
+        api_key_id=api_key_id,
     )
     limit = (
         await billing.concurrency_limit(organization_id=organization_id, billed=billed, actor_user_id=actor_user_id)
