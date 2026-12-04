@@ -155,15 +155,12 @@ async def update_password(
     NOTE: The password the caller proves must be the one the account holds now, so the account is
     locked and read again before the proof below. Proved against a copy read earlier, a password an
     operator has since replaced still passes, and the write that follows lands after that
-    replacement and undoes it. The hashing inside ``set_password`` therefore runs under this lock on
-    this path, which is the cheaper of the two costs.
+    replacement and undoes it.
 
-    NOTE: The lock does not reach the write. ``set_password`` asks an organization's own sign-in
-    enforcement first, through a block that commits where no caller holds one, and a commit releases
-    every row lock the transaction holds. So a replacement committed between that point and the
-    write is still overwritten, and the proof above is not asked again. Closing it wants the write
-    itself to carry the condition, the shape ``UserRepository.claim_first_password`` uses, which
-    decides without a lock at all.
+    NOTE: The lock does not reach the write, so the hash proved here is handed to ``set_password``
+    and asked again there. ``set_password`` asks an organization's own sign-in enforcement first,
+    through a block that commits where no caller holds one, and a commit releases every row lock the
+    transaction holds, so a replacement can land between this proof and the write.
     """
     await UserRepository(db).lock(identity.id)
     await db.refresh(identity)
@@ -184,6 +181,7 @@ async def update_password(
         sso_enforcement=sso_enforcement,
         authority=AddressAuthority.SESSION,
         keep_session_token_hash=keep_session_token_hash,
+        proved_hash=identity.hashed_password,
     )
 
 
@@ -196,6 +194,7 @@ async def set_password(
     authority: AddressAuthority,
     email: str | None = None,
     keep_session_token_hash: str | None = None,
+    proved_hash: str | None = None,
 ) -> None:
     """Set a password without proof of the previous one, and commit.
 
@@ -260,6 +259,11 @@ async def set_password(
     # come out holding a password and a provider, because nothing here refuses the second kind.
     await UserRepository(db).lock(identity.id)
     await db.refresh(identity)
+    # The caller proved a password against a row this lock did not cover, because the check above
+    # commits where no caller holds a block and a commit drops every row lock. So the proof is asked
+    # again here, where nothing commits between this read and the write below.
+    if proved_hash is not None and identity.hashed_password != proved_hash:
+        raise CurrentPasswordIncorrectError
     if email is not None:
         identity.email = await _claimable_email(db, identity, email)
         record_address(identity, now=datetime.now(UTC), authority=authority)

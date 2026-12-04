@@ -1764,6 +1764,90 @@ async def test_a_password_change_cannot_undo_a_recovery_it_proved_itself_against
     assert await verify_password_async("the-recovered-password", account.hashed_password or "")
 
 
+class _CommittingEnforcement:
+    """An ``SsoEnforcement`` whose check commits, the way the real one's Unit of Work block does.
+
+    `OIDCConnectionService.refuses_every_membership` opens a block on the caller's own session, which
+    commits wherever no caller holds one, and a commit drops every row lock the transaction holds.
+    ``NO_SSO_ENFORCEMENT`` refuses nothing and commits nothing, so it hides the window this models.
+    """
+
+    def __init__(self, session: AsyncSession, inside_the_window: Callable[[], Awaitable[None]]) -> None:
+        self._session = session
+        self._inside_the_window = inside_the_window
+
+    async def refuses_every_membership(self, *, user: User) -> bool:
+        del user
+        await self._session.commit()
+        await self._inside_the_window()
+        return False
+
+    async def blocks_membership(self, *, user: User, organization: Organization) -> bool:
+        return await NO_SSO_ENFORCEMENT.blocks_membership(user=user, organization=organization)
+
+    async def blocks_joining(
+        self, *, organization_id: uuid.UUID, role: OrganizationMemberRole, user_id: uuid.UUID
+    ) -> bool:
+        return await NO_SSO_ENFORCEMENT.blocks_joining(organization_id=organization_id, role=role, user_id=user_id)
+
+    async def revoke_refused_sessions(self, *, organization: Organization) -> None:
+        await NO_SSO_ENFORCEMENT.revoke_refused_sessions(organization=organization)
+
+
+async def test_a_password_change_refuses_a_recovery_that_landed_after_its_proof(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """The hash a caller proved must still be the one the row holds when the new one is written.
+
+    The lock taken before the proof does not reach the write. The sign-in enforcement check commits,
+    which drops that lock, and the new password is hashed after it, so a recovery can land between
+    the proof and the write while nothing asks the proof again.
+    """
+    account_id = await _claimable_member(async_db)
+    async with sessions() as seed:
+        first = await UserRepository(seed).get(account_id)
+        assert first is not None
+        await set_password(
+            seed,
+            first,
+            new_password="the-first-password",  # noqa: S106 - the password under test
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+            authority=AddressAuthority.SESSION,
+        )
+
+    async def recover() -> None:
+        """What a deployment operator's recovery commits, in the window the enforcement check opens."""
+        async with sessions() as operator:
+            recovering = await UserRepository(operator).get(account_id)
+            assert recovering is not None
+            await set_password(
+                operator,
+                recovering,
+                new_password="the-recovered-password",  # noqa: S106 - the password under test
+                sso_enforcement=NO_SSO_ENFORCEMENT,
+                authority=AddressAuthority.OPERATOR,
+            )
+
+    async with sessions() as caller:
+        copy = await UserRepository(caller).get(account_id)
+        assert copy is not None
+
+        with pytest.raises(CurrentPasswordIncorrectError):
+            await update_password(
+                caller,
+                copy,
+                current_password="the-first-password",  # noqa: S106 - the password under test
+                new_password="the-attackers-password",  # noqa: S106 - the password under test
+                sso_enforcement=_CommittingEnforcement(caller, recover),
+            )
+
+    async_db.expire_all()
+    account = await UserRepository(async_db).get(account_id)
+    assert account is not None
+    assert await verify_password_async("the-recovered-password", account.hashed_password or "")
+
+
 async def test_a_first_password_decides_from_the_account_and_not_from_its_callers_copy(
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
