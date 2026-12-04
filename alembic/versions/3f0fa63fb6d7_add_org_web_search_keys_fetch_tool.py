@@ -1,4 +1,8 @@
-"""Add org_web_search_keys fetch_tool column.
+"""Let an organization search key read no page of its results.
+
+``org_web_search_keys`` gains a nullable ``fetch_tool``: ``none`` on a search key
+whose searches keep the provider's snippets and read no page, and null on every
+other key, whose searches read pages through the fetch order.
 
 Revision ID: 3f0fa63fb6d7
 Revises: b7d2e9a4c1f3
@@ -19,10 +23,8 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Upgrade schema."""
     op.add_column("org_web_search_keys", sa.Column("fetch_tool", sa.String(length=255), nullable=True))
 
 
 def downgrade() -> None:
-    """Downgrade schema."""
     op.drop_column("org_web_search_keys", "fetch_tool")
