@@ -103,7 +103,7 @@ dependencies = [
     "pyyaml>=6.0",
     "sqlalchemy[asyncio]>=2.1.6",
     "sqlmodel>=0.0.24",
-    "uvicorn[standard]>=0.54.0",
+    "uvicorn[standard]>=0.55.0",
     "opentelemetry-proto>=1.39.1",
     # Reads an uploaded audio file's length, which bills a transcription priced
     # per minute or per second when its model reports tokens and no duration.
