@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from any_llm.exceptions import ModelNotFoundError
 from any_llm.types.model import Model
@@ -1627,6 +1628,62 @@ class TestTogetherServingModes:
             result = await discover_all_models(config)
 
         assert [model.id for _, model in result] == ["served"]
+
+
+class TestTinfoilListing:
+    """Tinfoil's models are read from its public list, without the attestation any-llm makes first."""
+
+    @staticmethod
+    async def _test(
+        response: httpx.Response, seen: list[httpx.Request], client_args: dict[str, object] | None = None
+    ) -> ProviderDiscovery:
+        def _handle(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return response
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(_handle))
+        listing = AsyncMock()
+        with (
+            patch("gateway.services.model_discovery_service.httpx.AsyncClient", return_value=client),
+            patch("gateway.services.model_discovery_service.alist_models", listing),
+        ):
+            result = await run_credentials_test("tinfoil", api_key="tk-key", client_args=client_args, declared=True)
+        listing.assert_not_awaited()
+        return result
+
+    @pytest.mark.asyncio
+    async def test_its_models_are_read_from_its_public_list(self) -> None:
+        seen: list[httpx.Request] = []
+        entries = [
+            {"id": "gpt-oss-120b", "object": "model", "created": 1, "owned_by": "tinfoil", "type": "chat"},
+            {"id": "nomic-embed-text", "object": "model", "created": 1, "owned_by": "tinfoil"},
+        ]
+
+        result = await self._test(httpx.Response(200, json={"object": "list", "data": entries}), seen)
+
+        assert result.error is None
+        assert result.discovery_unsupported is False
+        assert [model.id for model in result.models] == ["gpt-oss-120b", "nomic-embed-text"]
+        assert str(seen[0].url) == "https://inference.tinfoil.sh/v1/models"
+        assert seen[0].headers["authorization"] == "Bearer tk-key"
+
+    @pytest.mark.asyncio
+    async def test_the_configured_default_headers_go_with_it(self) -> None:
+        seen: list[httpx.Request] = []
+        client_args: dict[str, object] = {"default_headers": {"Proxy-Authorization": "pa", "Authorization": "other"}}
+
+        await self._test(httpx.Response(200, json={"data": []}), seen, client_args)
+
+        assert seen[0].headers["proxy-authorization"] == "pa"
+        assert seen[0].headers["authorization"] == "Bearer tk-key"
+
+    @pytest.mark.asyncio
+    async def test_a_failed_list_is_reported_as_a_failure(self) -> None:
+        result = await self._test(httpx.Response(503, json={"error": "unavailable"}), [])
+
+        assert result.models == []
+        assert result.error is not None
+        assert result.discovery_unsupported is False
 
 
 def test_a_copy_of_a_discovery_keeps_that_its_models_are_declared_only() -> None:
