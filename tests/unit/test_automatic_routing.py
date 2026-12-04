@@ -153,18 +153,33 @@ def test_streams_that_keep_starting_slowly_cool_for_longer(router: AutomaticRout
     us = _plan().attempts[0]
     key = router.candidate_key(us)
     _stream(router, now, 20, anchor="", plan=CompiledPlan("acme/model", [us]))
-    first = router.health[key].cooldown - now[0]
+    first = router.health[key].slowed - now[0]
     now[0] += first + 1
     _stream(router, now, 20, anchor="", plan=CompiledPlan("acme/model", [us]))
-    assert router.health[key].cooldown - now[0] == 2 * first
+    assert router.health[key].slowed - now[0] == 2 * first
 
 
-def test_a_slow_start_does_not_bind_the_session(router: AutomaticRouter, now: list[float]) -> None:
-    """A session is not kept on an offering that started slowly, nor left bound to one it was on."""
-    _stream(router, now, 1)
-    assert router.affinities
+def test_a_slow_start_keeps_the_session_where_its_cache_is(router: AutomaticRouter, now: list[float]) -> None:
+    """A session stays on an offering that started slowly, while new sessions start elsewhere."""
+    assert _stream(router, now, 1).head.instance == "us"
+    assert _stream(router, now, 20).head.instance == "us"
+    assert _rank(router, mode="chat:stream").head.instance == "us"
+    assert _rank(router, mode="chat:stream", anchor="another conversation").head.instance == "eu"
+
+
+def test_a_slow_first_turn_binds_the_session(router: AutomaticRouter, now: list[float]) -> None:
+    """The offering that answered, however slowly, is the one holding the conversation's cache."""
     _stream(router, now, 20)
-    assert not router.affinities
+    assert _rank(router, mode="chat:stream").head.instance == "us"
+
+
+def test_a_failure_still_moves_a_session_that_started_slowly(router: AutomaticRouter, now: list[float]) -> None:
+    """Only a slow start is tolerated: a failed call moves the session as before."""
+    _stream(router, now, 20)
+    plan = _rank(router, mode="chat:stream")
+    assert plan.automatic is not None
+    plan.automatic.start(plan.head).finish(unhealthy=True)
+    assert _rank(router, mode="chat:stream").head.instance == "eu"
 
 
 def test_outage_overrides_locality_then_recovers(router: AutomaticRouter, now: list[float]) -> None:
