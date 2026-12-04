@@ -732,8 +732,9 @@ flowchart LR
 A conversation keeps its binding while each turn names the same
 [session](sessions-reference.md): `Otari-Conversation-Id`, or the session header an
 agent harness such as opencode sends on its own. Without a session, requests sharing
-a `prompt_cache_key` keep one binding, and every other request is ranked
-independently. Region remains a preference, so fallback can cross regions.
+a `prompt_cache_key` keep one binding, and failing that, requests opening with the
+same instructions and first message. Region remains a preference, so fallback can
+cross regions.
 
 Selection uses these signals:
 

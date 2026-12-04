@@ -110,6 +110,22 @@ def test_separate_instructions_read_like_a_system_message() -> None:
     assert opening_digest("You are a coding agent.", "Fix the bug.") == opening_digest(None, _chat())
 
 
-@pytest.mark.parametrize("items", [None, [], [{"role": "system", "content": "Only instructions."}], "", ["not a dict"]])
+_IMAGE_ONLY = [
+    {
+        "role": "user",
+        "content": [
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/png;base64,AAAA"},
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
+    }
+]
+
+
+@pytest.mark.parametrize(
+    "items", [None, [], [{"role": "system", "content": "Only instructions."}], "", ["not a dict"], _IMAGE_ONLY]
+)
 def test_nothing_to_open_with_has_no_digest(items: object) -> None:
     assert opening_digest(None, items) is None
