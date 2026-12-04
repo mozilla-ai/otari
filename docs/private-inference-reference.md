@@ -129,7 +129,8 @@ fails the check is not sent.
 `GET /api/v1/usage` returns the attestation as `enclave_attestation`, on each
 request whose answer came back encrypted to the client, since only that proves
 the enclave received an encrypted request. **Activity** marks those requests
-**TEE**.
+**TEE**. In **Traces**, a session's tree marks them **TEE** too, **At a glance**
+counts them, and the sessions list marks a session that has one.
 
 | Field | Meaning |
 | --- | --- |
