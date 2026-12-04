@@ -1001,16 +1001,20 @@ def _server_timing(ctx: RequestContext, now: float) -> dict[str, str]:
     }
 
 
-def _session_anchor(model: str, session: SessionRef | None) -> str:
-    """What keeps a conversation on one provider: its session, scoped to the requested model.
+def _session_anchor(model: str, session: SessionRef | None, signal: RoutingSignal) -> str:
+    """What keeps a conversation on one provider: its session, else the caller's cache key, scoped to the model.
 
     The session is the one traces resolve, so a harness's own session header counts as well as
     ``Otari-Conversation-Id``. Scoping by model keeps a subagent on another model from taking or
     dropping the binding.
     """
-    if session is None:
+    if session is not None:
+        anchor = f"session:{session.source}:{session.key}"
+    elif signal.prompt_cache_key:
+        anchor = f"prompt_cache_key:{signal.prompt_cache_key}"
+    else:
         return ""
-    return json.dumps([model, f"session:{session.source}:{session.key}"])
+    return json.dumps([model, anchor])
 
 
 def scope_prompt_cache_key(
@@ -2760,13 +2764,14 @@ async def resolve_request_context(
                 facts=price_facts,
             ),
         )
+        signal = routing_signal() if routing_signal is not None else RoutingSignal()
         plan = automatic_router.rank(
             plan,
             settings=config.automatic_routing,
             costs=costs,
             scope=f"{workspace_id}:{user_id}:{api_key_id}:{adapter.endpoint}",
             organization=str(organization_id or workspace_id),
-            anchor=_session_anchor(model, session),
+            anchor=_session_anchor(model, session, signal),
             region=preferred_region(config.automatic_routing, raw_request.headers),
             mode=f"{adapter.endpoint}:{'stream' if streaming else 'completion'}",
             own=organization_offerings(workspace_id=workspace_id, organization_id=organization_id),

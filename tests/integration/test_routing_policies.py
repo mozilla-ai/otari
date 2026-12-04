@@ -2805,17 +2805,24 @@ def test_sticky_session_survives_price_change_but_new_sessions_reconsider(catalo
     ]
 
 
-def test_a_harness_session_keeps_its_provider(catalog_client: TestClient) -> None:
-    """A harness's own session header keeps the conversation on its provider without ``Otari-Conversation-Id``."""
+@pytest.mark.parametrize("signal", ["harness session", "prompt cache key"])
+def test_a_conversation_without_a_conversation_id_keeps_its_provider(catalog_client: TestClient, signal: str) -> None:
+    """A harness's own session header, or else the caller's cache key, keeps the conversation on its provider."""
     _create_user(catalog_client)
     _price_catalog(catalog_client, openai=1, anthropic=2)
 
     def turn(session: str) -> Any:
-        return catalog_client.post(
-            f"{API_ROOT}/chat/completions",
-            json={"model": _CATALOG_ID, "messages": [{"role": "user", "content": "hi"}], "user": "test-user"},
-            headers={**HEADERS, "x-opencode-session-id": session},
-        )
+        body: dict[str, Any] = {
+            "model": _CATALOG_ID,
+            "messages": [{"role": "user", "content": "hi"}],
+            "user": "test-user",
+        }
+        headers = dict(HEADERS)
+        if signal == "harness session":
+            headers["x-opencode-session-id"] = session
+        else:
+            body["prompt_cache_key"] = session
+        return catalog_client.post(f"{API_ROOT}/chat/completions", json=body, headers=headers)
 
     mock = AsyncMock(return_value=_completion("m1"))
     with patch("gateway.api.routes.chat.acompletion", new=mock):
