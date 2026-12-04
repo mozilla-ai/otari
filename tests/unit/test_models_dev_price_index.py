@@ -411,6 +411,27 @@ def test_bedrock_geo_less_request_with_disagreeing_geo_listings_is_not_priced_at
     assert index.resolve("bedrock", "moonshot.kimi-x") is None
 
 
+def test_bedrock_geo_less_request_with_disagreeing_geo_listings_is_not_priced_from_an_exact_id_elsewhere() -> None:
+    """Another provider listing the exact geo-less id does not settle a price Bedrock's regions disagree on."""
+    index = ModelsDevPriceIndex.from_document(
+        {
+            "amazon-bedrock": {
+                "id": "amazon-bedrock",
+                "models": {
+                    "us.zai.glm-x": {"id": "us.zai.glm-x", "cost": {"input": 2, "output": 8}},
+                    "eu.zai.glm-x": {"id": "eu.zai.glm-x", "cost": {"input": 3, "output": 9}},
+                },
+            },
+            "reseller": {
+                "id": "reseller",
+                "models": {"zai.glm-x": {"id": "zai.glm-x", "cost": {"input": 1, "output": 4}}},
+            },
+        }
+    )
+
+    assert index.resolve("bedrock", "zai.glm-x") is None
+
+
 def test_bedrock_vendor_prefixed_id_is_not_priced_at_the_vendor_through_the_implementation() -> None:
     """A hosted provider named anything is Bedrock when its implementation is, and the vendor row is no substitute."""
     index = ModelsDevPriceIndex.from_document(
