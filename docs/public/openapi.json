@@ -18455,7 +18455,7 @@
           },
           "password_removed": {
             "default": false,
-            "description": "Whether this sign-in removed a password the account held: the first provider sign-in on an address nobody had proven removes the password set before then. The person can set a new one from Account settings.",
+            "description": "Whether this sign-in removed a password the account held: a sign-in through a link the account already holds retires the credentials set before it where its address carried no proof.",
             "title": "Password Removed",
             "type": "boolean"
           },
@@ -27019,7 +27019,7 @@
                 "type": "null"
               }
             ],
-            "description": "The native options a tool may set, under the provider's own names. Null when there is no schema for the provider yet, so a tool's options are passed unchecked.",
+            "description": "The native options a tool may set, under the provider's own names.",
             "title": "Options"
           },
           "query_in_url": {
@@ -28490,7 +28490,7 @@
           },
           "password_removed": {
             "default": false,
-            "description": "Whether this sign-in removed a password the account held: the first provider sign-in on an address nobody had proven removes the password set before then.",
+            "description": "Whether this sign-in removed a password the account held: a sign-in through a link the account already holds retires the credentials set before it where its address carried no proof.",
             "title": "Password Removed",
             "type": "boolean"
           },

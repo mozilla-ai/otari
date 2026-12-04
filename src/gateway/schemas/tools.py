@@ -247,10 +247,7 @@ class SearchProviderSchema(SQLModel):
     )
     options: list[SearchProviderOptionSchema] | None = Field(
         default=None,
-        description=(
-            "The native options a tool may set, under the provider's own names. "
-            "Null when there is no schema for the provider yet, so a tool's options are passed unchecked."
-        ),
+        description="The native options a tool may set, under the provider's own names.",
     )
     instances: list[str] = Field(
         default_factory=list,

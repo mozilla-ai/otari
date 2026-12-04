@@ -664,7 +664,9 @@ async def run_chat_completion(
             user_forbidden_detail=USER_MISMATCH_METADATA_DETAIL,
             session_principal=session_principal,
             streaming=bool(request.stream),
-            routing_signal=lambda: routing_signal(raw_request, task_text(request.messages)),
+            routing_signal=lambda: routing_signal(
+                raw_request, task_text(request.messages), prompt_cache_key=request.prompt_cache_key
+            ),
             normalize_messages=_normalize,
             declared=declared,
             code_execution_policies=tool_ports.code_execution_policy,

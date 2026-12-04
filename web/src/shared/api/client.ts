@@ -352,10 +352,10 @@ export async function startOAuthSignIn(
 // ignores it otherwise. A refusal for want of them throws an `ApiError` whose
 // `code` is `terms_not_accepted`.
 //
-// `passwordRemoved` carries the gateway's `password_removed`: the first
-// provider sign-in on an address nobody had proven removes the password set on
-// it before then, and the person has to be told rather than find out at the
-// next password sign-in.
+// `passwordRemoved` carries the gateway's `password_removed`: a sign-in through
+// a link the account already holds retires the credentials set before it where
+// its address carried no proof, and the person has to be told rather than find
+// out at the next password sign-in.
 export async function completeOAuthSignIn(
   provider: string,
   code: string,

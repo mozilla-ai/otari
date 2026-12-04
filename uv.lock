@@ -313,7 +313,7 @@ wheels = [
 
 [[package]]
 name = "any-llm-sdk"
-version = "1.56.1"
+version = "1.57.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anthropic" },
@@ -324,9 +324,9 @@ dependencies = [
     { name = "rich" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/82/d7/08fef9e39b93335b1bc16a09fb5e19a207ea426f9753ec97862693740797/any_llm_sdk-1.56.1.tar.gz", hash = "sha256:200fe47eb16624530c5c518a5af3b96c82808d41ce84fc1ef876a547efcf7801", size = 365315, upload-time = "2026-12-03T12:37:07.433Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/58/ab/a28c3e0c44cbb313f0a0a50ee68b1080ba10a81c8711568629d30367c5ea/any_llm_sdk-1.57.0.tar.gz", hash = "sha256:29ba3970bc30a45ec5ddba407ccae85bbb3af7d1cff41cd4ba8d3695d0abb3a8", size = 367040, upload-time = "2026-12-04T09:41:59.706Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/74/c4/ba32560bec539453b93a2d31373e3415cf36d880f4fd2982f9af269aa7d0/any_llm_sdk-1.56.1-py3-none-any.whl", hash = "sha256:313dc29e908588fb9b6c470e4b8f8a3abbefdbfbcdd9310f926914e61e774aa8", size = 439243, upload-time = "2026-12-03T12:37:06.078Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/d6/b1cf2694b632cddb097ed6a7174d9e150e3023f18ef1624c0b98745ee983/any_llm_sdk-1.57.0-py3-none-any.whl", hash = "sha256:4e1c5dd1feb9a05ffae1e00a234691eeb7cfed19932c4e8514831298e8af9dbd", size = 441326, upload-time = "2026-12-04T09:41:57.945Z" },
 ]
 
 [package.optional-dependencies]
@@ -1465,7 +1465,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.13.0" },
     { name = "any-fetch", editable = "any-fetch" },
     { name = "any-guardrail", extras = ["azure-content-safety", "bedrock", "openai", "watsonx"], specifier = ">=0.7.7,<0.8.0" },
-    { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.56.1" },
+    { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.57.0" },
     { name = "any-search", editable = "any-search" },
     { name = "apron-auth", specifier = ">=0.24.0,<0.25.0" },
     { name = "asyncpg", specifier = ">=0.32.0" },
@@ -1911,7 +1911,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'" },
+    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
     { name = "httpx" },
     { name = "packaging" },
     { name = "pyyaml" },

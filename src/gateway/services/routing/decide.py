@@ -74,6 +74,8 @@ class RoutingSignal:
     the surface has no prompt, which leaves such a policy serving its default
     target.
     """
+    prompt_cache_key: str | None = None
+    """The caller's own ``prompt_cache_key``, which automatic routing keeps a conversation on without a session."""
     opted_out: bool = False
     """The client sent ``Otari-Router: off`` for this request."""
 

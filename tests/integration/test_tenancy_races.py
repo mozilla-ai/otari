@@ -37,7 +37,9 @@ from gateway.core.tokens import generate_token, hash_token
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.budget_exceptions import OrganizationScopeNotFoundError
 from gateway.exceptions.identity_exceptions import (
+    CurrentPasswordIncorrectError,
     EmailAlreadyInUseError,
+    OAuthAccountSignsInAnotherWayError,
     ResetTokenInvalidError,
     VerificationTokenInvalidError,
 )
@@ -116,7 +118,7 @@ from gateway.services.tenancy.provisioning_service import (
     BOOTSTRAP_IDENTITY_KEY,
     ensure_bootstrap_identity,
 )
-from gateway.services.tenancy.user_service import set_password
+from gateway.services.tenancy.user_service import set_password, update_password
 from gateway.services.tenancy.workspace_activation_service import (
     ACTIVATION_KEY_NAME,
     ActivationApiKeyPublic,
@@ -1637,6 +1639,249 @@ async def test_concurrent_oauth_claims_of_an_unwanted_identity_found_one_organiz
 
     assert outcomes == [identity_id] * _RACERS
     assert await _organization_count(async_db) == organizations_before + 1
+
+
+async def _claimable_member(db: AsyncSession) -> uuid.UUID:
+    """An account an organization still wants, holding an address nobody has verified and no way in."""
+    organization, _ = await _seed_owner(db)
+    account = await UserRepository(db).create_local_identity(
+        email="ada@example.com", full_name=None, active_organization_id=organization.id
+    )
+    await OrganizationMemberRepository(db).create_membership(
+        organization_id=organization.id, user_id=account.id, role="member"
+    )
+    await db.commit()
+    return account.id
+
+
+async def test_a_provider_sign_in_refuses_a_password_that_lands_while_it_settles_a_tenancy(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rule is asked again on the account read after the tenancy is settled.
+
+    Settling it commits wherever the caller holds no block of its own, which releases the account's
+    row lock, so a first password can land before the sign-in reads the account again. Asked only
+    once, the sign-in admitted the account on the row it read before that and then destroyed the
+    password, reporting ``password_removed``.
+    """
+    account_id = await _claimable_member(async_db)
+
+    async with sessions() as session:
+        organizations = OrganizationService(session, **membership_writes(session))
+        settle = organizations.provision_tenancy_for_claim
+
+        async def settle_then_let_a_password_land(identity: User, **kwargs: object) -> bool:
+            """Settle the tenancy, which commits, and set a first password in the window that opens."""
+            settled = await settle(identity, **kwargs)  # type: ignore[arg-type]
+            async with sessions() as other:
+                holder = await UserRepository(other).get(account_id)
+                assert holder is not None
+                await set_password(
+                    other,
+                    holder,
+                    new_password="a-first-password",  # noqa: S106 - the password under test
+                    sso_enforcement=NO_SSO_ENFORCEMENT,
+                    authority=AddressAuthority.SESSION,
+                )
+            return settled
+
+        monkeypatch.setattr(organizations, "provision_tenancy_for_claim", settle_then_let_a_password_land)
+        adapter = DeploymentIdentityProviderAdapter(
+            UserRepository(session),
+            organizations,
+            functools.partial(user_service.forget_unproven_access, session),
+            open_signup=False,
+        )
+
+        with pytest.raises(OAuthAccountSignsInAnotherWayError):
+            await adapter.resolve(
+                ProviderIdentity(
+                    provider="google",
+                    subject="ada-subject",
+                    email="ada@example.com",
+                    full_name=None,
+                    email_verified=EmailAssertion.VERIFIED,
+                )
+            )
+
+    async_db.expire_all()
+    account = await UserRepository(async_db).get(account_id)
+    assert account is not None
+    assert account.hashed_password is not None
+    assert account.oauth_provider is None
+
+
+async def test_a_password_change_cannot_undo_a_recovery_it_proved_itself_against(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """The password a caller proves must be the one the account holds when the change is written.
+
+    A session opened before a recovery can prove the password the recovery replaced. Proved against
+    a copy read earlier, that change passed and its write landed after the recovery, so whoever held
+    the old password took the account back.
+    """
+    account_id = await _claimable_member(async_db)
+    async with sessions() as session:
+        identity = await UserRepository(session).get(account_id)
+        assert identity is not None
+        await set_password(
+            session,
+            identity,
+            new_password="the-first-password",  # noqa: S106 - the password under test
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+            authority=AddressAuthority.SESSION,
+        )
+
+    async with sessions() as stale, sessions() as operator:
+        # The copy a caller resolved before the recovery, holding the password it is about to prove.
+        stale_copy = await UserRepository(stale).get(account_id)
+        assert stale_copy is not None
+        recovering = await UserRepository(operator).get(account_id)
+        assert recovering is not None
+        await set_password(
+            operator,
+            recovering,
+            new_password="the-recovered-password",  # noqa: S106 - the password under test
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+            authority=AddressAuthority.OPERATOR,
+        )
+
+        with pytest.raises(CurrentPasswordIncorrectError):
+            await update_password(
+                stale,
+                stale_copy,
+                current_password="the-first-password",  # noqa: S106 - the password under test
+                new_password="the-attackers-password",  # noqa: S106 - the password under test
+                sso_enforcement=NO_SSO_ENFORCEMENT,
+            )
+
+    async_db.expire_all()
+    account = await UserRepository(async_db).get(account_id)
+    assert account is not None
+    assert await verify_password_async("the-recovered-password", account.hashed_password or "")
+
+
+class _CommittingEnforcement:
+    """An ``SsoEnforcement`` whose check commits, the way the real one's Unit of Work block does.
+
+    `OIDCConnectionService.refuses_every_membership` opens a block on the caller's own session, which
+    commits wherever no caller holds one, and a commit drops every row lock the transaction holds.
+    ``NO_SSO_ENFORCEMENT`` refuses nothing and commits nothing, so it hides the window this models.
+    """
+
+    def __init__(self, session: AsyncSession, inside_the_window: Callable[[], Awaitable[None]]) -> None:
+        self._session = session
+        self._inside_the_window = inside_the_window
+
+    async def refuses_every_membership(self, *, user: User) -> bool:
+        del user
+        await self._session.commit()
+        await self._inside_the_window()
+        return False
+
+    async def blocks_membership(self, *, user: User, organization: Organization) -> bool:
+        return await NO_SSO_ENFORCEMENT.blocks_membership(user=user, organization=organization)
+
+    async def blocks_joining(
+        self, *, organization_id: uuid.UUID, role: OrganizationMemberRole, user_id: uuid.UUID
+    ) -> bool:
+        return await NO_SSO_ENFORCEMENT.blocks_joining(organization_id=organization_id, role=role, user_id=user_id)
+
+    async def revoke_refused_sessions(self, *, organization: Organization) -> None:
+        await NO_SSO_ENFORCEMENT.revoke_refused_sessions(organization=organization)
+
+
+async def test_a_password_change_refuses_a_recovery_that_landed_after_its_proof(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """The hash a caller proved must still be the one the row holds when the new one is written.
+
+    The lock taken before the proof does not reach the write. The sign-in enforcement check commits,
+    which drops that lock, and the new password is hashed after it, so a recovery can land between
+    the proof and the write while nothing asks the proof again.
+    """
+    account_id = await _claimable_member(async_db)
+    async with sessions() as seed:
+        first = await UserRepository(seed).get(account_id)
+        assert first is not None
+        await set_password(
+            seed,
+            first,
+            new_password="the-first-password",  # noqa: S106 - the password under test
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+            authority=AddressAuthority.SESSION,
+        )
+
+    async def recover() -> None:
+        """What a deployment operator's recovery commits, in the window the enforcement check opens."""
+        async with sessions() as operator:
+            recovering = await UserRepository(operator).get(account_id)
+            assert recovering is not None
+            await set_password(
+                operator,
+                recovering,
+                new_password="the-recovered-password",  # noqa: S106 - the password under test
+                sso_enforcement=NO_SSO_ENFORCEMENT,
+                authority=AddressAuthority.OPERATOR,
+            )
+
+    async with sessions() as caller:
+        copy = await UserRepository(caller).get(account_id)
+        assert copy is not None
+
+        with pytest.raises(CurrentPasswordIncorrectError):
+            await update_password(
+                caller,
+                copy,
+                current_password="the-first-password",  # noqa: S106 - the password under test
+                new_password="the-attackers-password",  # noqa: S106 - the password under test
+                sso_enforcement=_CommittingEnforcement(caller, recover),
+            )
+
+    async_db.expire_all()
+    account = await UserRepository(async_db).get(account_id)
+    assert account is not None
+    assert await verify_password_async("the-recovered-password", account.hashed_password or "")
+
+
+async def test_a_first_password_decides_from_the_account_and_not_from_its_callers_copy(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """The password path decides from the row under its lock, not from the copy its caller resolved.
+
+    A route resolves the account before calling, so anything that commits between that read and the
+    lock is invisible to the copy. Re-reading under the lock is what stops a date already recorded
+    being read as absent and stamped again.
+    """
+    account_id = await _claimable_member(async_db)
+    verified_at = datetime.now(UTC) - timedelta(days=30)
+    async with sessions() as holder, sessions() as writer:
+        caller_copy = await UserRepository(writer).get(account_id)
+        assert caller_copy is not None
+        already_verified = await UserRepository(holder).get(account_id)
+        assert already_verified is not None
+        already_verified.email_verified_at = verified_at
+        holder.add(already_verified)
+        await holder.commit()
+
+        await set_password(
+            writer,
+            caller_copy,
+            new_password="a-first-password",  # noqa: S106 - the password under test
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+            authority=AddressAuthority.SESSION,
+        )
+
+    async_db.expire_all()
+    account = await UserRepository(async_db).get(account_id)
+    assert account is not None
+    assert account.hashed_password is not None
+    assert account.email_verified_at == verified_at
 
 
 async def test_a_lost_registration_whose_winner_cannot_be_read_is_unresolved(

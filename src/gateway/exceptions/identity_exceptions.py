@@ -10,6 +10,7 @@ from gateway.exceptions import (
     TenancyNotFoundError,
     TenancyValidationError,
 )
+from gateway.models.identity import ProviderSignInRefusal
 
 
 class DeploymentAdministrationUnavailableError(TenancyNotFoundError):
@@ -391,6 +392,27 @@ class OAuthIdentityUnknownError(TenancyError):
             f"That {provider} account is not registered on this gateway. "
             "Ask whoever administers it to add your email address, then sign in again."
         )
+
+
+class OAuthAccountSignsInAnotherWayError(TenancyError):
+    """The account holding the address does not sign in through the provider presenting it.
+
+    401, and named, for the reason ``OAuthEmailNotVerifiedError`` gives: the provider has confirmed
+    that the person at the browser holds the address, so the reason tells them about their own
+    account and nobody else's.
+
+    ``OAuthIdentityUnknownError`` cannot stand in for it. That message says the address is not
+    registered and asks an administrator to add it, and neither half is true here: the account
+    exists, and adding the address restores nothing.
+
+    The advice comes from ``refusal`` rather than being one sentence for every case, because the three
+    reasons have three remedies and only one of them needs a deployment operator.
+    """
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+
+    def __init__(self, provider: str, refusal: ProviderSignInRefusal) -> None:
+        super().__init__(f"The account for that address does not sign in with {provider}. {refusal.advice}")
 
 
 class SsoIdentityNotAdmittedError(TenancyError):
@@ -795,6 +817,7 @@ __all__ = [
     "InvalidCredentialsError",
     "InvalidEmailError",
     "OAuthAccountLinkedElsewhereError",
+    "OAuthAccountSignsInAnotherWayError",
     "OAuthEmailMissingError",
     "OAuthEmailNotVerifiedError",
     "OAuthExchangeError",

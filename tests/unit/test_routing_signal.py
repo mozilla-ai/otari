@@ -63,3 +63,8 @@ def test_the_conversation_id_is_extracted_and_trimmed() -> None:
 def test_an_absent_or_blank_conversation_id_is_none(headers: dict[str, str]) -> None:
     # Blank is treated as absent rather than keying on an empty identity.
     assert routing_signal(_request(headers)).conversation_id is None
+
+
+def test_a_blank_prompt_cache_key_is_none() -> None:
+    assert routing_signal(_request({}), prompt_cache_key="").prompt_cache_key is None
+    assert routing_signal(_request({}), prompt_cache_key="run-1").prompt_cache_key == "run-1"

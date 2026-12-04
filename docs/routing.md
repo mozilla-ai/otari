@@ -360,15 +360,20 @@ different model would not have used exactly the same tokens.
 
 The **Savings** tab of the dashboard's Routing page adds these up for a
 window: what the routed subagents would have cost, what they did cost, and the
-difference less what the recommendations themselves cost. It reads the
-workspace selected in the dashboard, or the one Activity showed when opened from
-Activity's **See router savings**, which for an owner or admin is any
-workspace of the organization and for anyone else one they belong to, and
-**Just me** narrows it to the reader's own subagents. Three things keep the figure
-honest. Every recommendation's cost comes off, also one whose subagent never
-reported or could not be priced, so a saving can be negative. An outcome with
-no price on either side is shown as not priced and left out of the money. And
-the baseline assumes a subagent with no model asked for would have run on the
+difference less what the recommendations themselves cost. The saving rate
+leads: the difference as a share of the baseline, beside what was spent and
+what the baseline would have cost. It reads the workspace selected in the
+dashboard, or the one Activity showed when opened from Activity's **See router
+savings**, which for an owner or admin is any workspace of the organization
+and for anyone else one they belong to, and **Just me** narrows it to the
+reader's own subagents. The breakdown of it is one list of subagent types and
+one of model switches, and the switches leave out a subagent that ran on the
+model it would have started on: its saving is the part of its work that ran on
+a cheaper model, not a change of model. Three things keep the figure honest.
+Every recommendation's cost comes off, also one whose subagent never reported
+or could not be priced, so a saving can be negative. An outcome with no price
+on either side is shown as not priced and left out of the money. And the
+baseline assumes a subagent with no model asked for would have run on the
 parent's, which reads high for a subagent type that sets a model of its own
 unless the harness names that model as the one asked for. pi-otari does, in
 releases newer than 0.8.0, where pi-subagents can say which model the subagent

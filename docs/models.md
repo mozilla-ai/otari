@@ -731,17 +731,18 @@ flowchart LR
 
 A conversation keeps its binding while each turn names the same
 [session](sessions-reference.md): `Otari-Conversation-Id`, or the session header an
-agent harness such as opencode sends on its own. Without a session, every request
-is ranked independently. Region remains a preference, so fallback can cross regions.
+agent harness such as opencode sends on its own. Without a session, requests sharing
+a `prompt_cache_key` keep one binding, and every other request is ranked
+independently. Region remains a preference, so fallback can cross regions.
 
 Selection uses these signals:
 
 - **Health:** recent upstream 429s, 5xx responses, connection failures and timeouts
   put an offering behind healthy alternatives for 15 seconds, doubling with each
   consecutive failure up to 10 minutes; a success resets it. A stream whose first
-  output took more than 15 seconds still answers its caller, but counts as such a
-  failure, so the next request starts elsewhere and the session is not kept on
-  that offering; a stream running the gateway's own tools is exempt, since its
+  output took more than 15 seconds still answers its caller and keeps its session,
+  whose prompt cache that provider now holds, but new sessions start elsewhere for
+  the same backoff; a stream running the gateway's own tools is exempt, since its
   first output also waits on them. A 402 or a rejected
   credential cools every model served on that credential the same way, for the
   workspace that saw it. An offering the deployment refuses to serve a caller on its
@@ -779,15 +780,17 @@ Selection uses these signals:
   [session](sessions-reference.md) keeps its provider and credential, even if
   another offering becomes cheaper or faster. The session is named by
   `Otari-Conversation-Id` or by the session header an agent harness such as Claude
-  Code or opencode sends, and is scoped to the API key, the user and the requested
-  model. The binding is reused only
+  Code or opencode sends. Outside a session, requests that send the same
+  `prompt_cache_key` are kept together the same way. Either is scoped to the API
+  key, the user and the requested model. The binding is reused only
   while the provider is healthy, matches the current region preference, remains
   allowed, and passes budget and rate-limit admission (including concurrency).
   An unhealthy or refused bound provider loses its binding; a successful fallback
   becomes the new binding. Cancellation does not invalidate or refresh it.
   Sessions expire after one hour without a successful response by default,
-  configurable with `automatic_routing.session_ttl_seconds`. Without a session,
-  each request is ranked independently; matching prompt text is not a session.
+  configurable with `automatic_routing.session_ttl_seconds`. Without a session or
+  a cache key, each request is ranked independently; matching prompt text is not a
+  session.
   Stickiness does not require cache pricing. It improves the chance of reusing a
   provider prompt cache but neither enables caching nor guarantees a hit, and
   never discounts the budget reservation.

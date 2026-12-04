@@ -14,7 +14,7 @@ from starlette.datastructures import Headers
 from gateway.api.routes._pipeline import _session_anchor
 from gateway.core.config import GatewayConfig
 from gateway.core.settings.routing import AutomaticRouting
-from gateway.services.routing import AutomaticRouter, CompiledPlan, preferred_region
+from gateway.services.routing import AutomaticRouter, CompiledPlan, RoutingSignal, preferred_region
 from gateway.services.traces import SessionRef
 from gateway.types.attempt import Attempt
 
@@ -153,18 +153,56 @@ def test_streams_that_keep_starting_slowly_cool_for_longer(router: AutomaticRout
     us = _plan().attempts[0]
     key = router.candidate_key(us)
     _stream(router, now, 20, anchor="", plan=CompiledPlan("acme/model", [us]))
-    first = router.health[key].cooldown - now[0]
+    first = router.health[key].slowed - now[0]
     now[0] += first + 1
     _stream(router, now, 20, anchor="", plan=CompiledPlan("acme/model", [us]))
-    assert router.health[key].cooldown - now[0] == 2 * first
+    assert router.health[key].slowed - now[0] == 2 * first
 
 
-def test_a_slow_start_does_not_bind_the_session(router: AutomaticRouter, now: list[float]) -> None:
-    """A session is not kept on an offering that started slowly, nor left bound to one it was on."""
-    _stream(router, now, 1)
-    assert router.affinities
+def test_a_slow_start_keeps_the_session_where_its_cache_is(router: AutomaticRouter, now: list[float]) -> None:
+    """A session stays on an offering that started slowly, while new sessions start elsewhere."""
+    assert _stream(router, now, 1).head.instance == "us"
+    assert _stream(router, now, 20).head.instance == "us"
+    assert _rank(router, mode="chat:stream").head.instance == "us"
+    assert _rank(router, mode="chat:stream", anchor="another conversation").head.instance == "eu"
+
+
+def test_a_slow_first_turn_binds_the_session(router: AutomaticRouter, now: list[float]) -> None:
+    """The offering that answered, however slowly, is the one holding the conversation's cache."""
     _stream(router, now, 20)
-    assert not router.affinities
+    assert _rank(router, mode="chat:stream").head.instance == "us"
+
+
+def test_a_failing_own_key_does_not_take_a_slow_session(router: AutomaticRouter, now: list[float]) -> None:
+    """A session that started slowly elsewhere stays put while the own key is still cooling from a failure."""
+    own = frozenset({"us:model"})
+    for _ in range(2):
+        failed = _rank(router, own=own, anchor="another conversation")
+        assert failed.automatic is not None
+        failed.automatic.start(next(a for a in failed.attempts if a.instance == "us")).finish(unhealthy=True)
+    assert _stream(router, now, 20, own=own).head.instance == "eu"
+    assert _rank(router, mode="chat:stream", own=own).head.instance == "eu"
+
+
+def test_a_slow_recovery_from_a_failure_keeps_the_session(router: AutomaticRouter, now: list[float]) -> None:
+    """A slow success ends the offering's failure cooldown, so the session it binds is not dropped next turn."""
+    for instance in ("us", "us", "eu"):
+        failed = _rank(router, anchor="another conversation")
+        assert failed.automatic is not None
+        failed.automatic.start(next(a for a in failed.attempts if a.instance == instance)).finish(unhealthy=True)
+    now[0] += 1
+    assert _stream(router, now, 20).head.instance == "us"
+    assert _rank(router, mode="chat:stream").head.instance == "us"
+    assert _rank(router, mode="chat:stream", anchor="a new conversation").head.instance == "eu"
+
+
+def test_a_failure_still_moves_a_session_that_started_slowly(router: AutomaticRouter, now: list[float]) -> None:
+    """Only a slow start is tolerated: a failed call moves the session as before."""
+    _stream(router, now, 20)
+    plan = _rank(router, mode="chat:stream")
+    assert plan.automatic is not None
+    plan.automatic.start(plan.head).finish(unhealthy=True)
+    assert _rank(router, mode="chat:stream").head.instance == "eu"
 
 
 def test_outage_overrides_locality_then_recovers(router: AutomaticRouter, now: list[float]) -> None:
@@ -955,13 +993,23 @@ def test_a_missing_model_is_remembered_per_endpoint(router: AutomaticRouter) -> 
 
 def test_the_anchor_is_the_session_whichever_signal_named_it() -> None:
     """A harness's session header anchors a conversation as ``Otari-Conversation-Id`` does, and apart from it."""
-    harness = _session_anchor("m", SessionRef(source="harness", key="ses_1"))
-    client = _session_anchor("m", SessionRef(source="client", key="ses_1"))
+    harness = _session_anchor("m", SessionRef(source="harness", key="ses_1"), RoutingSignal())
+    client = _session_anchor("m", SessionRef(source="client", key="ses_1"), RoutingSignal())
     assert harness and client and harness != client
-    assert _session_anchor("m", None) == ""
+    assert _session_anchor("m", None, RoutingSignal()) == ""
 
 
 def test_the_anchor_is_scoped_to_the_requested_model() -> None:
     """A subagent on another model shares the session id but not the binding."""
     harness = SessionRef(source="harness", key="ses_1")
-    assert _session_anchor("main", harness) != _session_anchor("small", harness)
+    assert _session_anchor("main", harness, RoutingSignal()) != _session_anchor("small", harness, RoutingSignal())
+
+
+def test_the_cache_key_anchors_a_conversation_outside_a_session() -> None:
+    """A session wins over the cache key, which otherwise keeps the turns that share it together."""
+    harness = SessionRef(source="harness", key="ses_1")
+    keyed = RoutingSignal(prompt_cache_key="run-1")
+    assert _session_anchor("m", harness, keyed) == _session_anchor("m", harness, RoutingSignal())
+    assert _session_anchor("m", None, keyed) == _session_anchor("m", None, RoutingSignal(prompt_cache_key="run-1"))
+    assert _session_anchor("m", None, keyed) != _session_anchor("m", None, RoutingSignal(prompt_cache_key="run-2"))
+    assert _session_anchor("m", None, keyed) not in {"", _session_anchor("m", harness, RoutingSignal())}

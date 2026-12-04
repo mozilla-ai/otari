@@ -113,6 +113,7 @@ from gateway.api.routes._tools import (
     _resolve_sandbox_purpose_hint,
     _resolve_web_search_purpose_hint,
 )
+from gateway.api.routes._unavailable_files import UnavailableFiles, eligible_for_file_header
 from gateway.api.trace_capture import begin_request_trace
 from gateway.core.config import (
     ATTEMPT_COUNT_HEADER,
@@ -465,6 +466,8 @@ from gateway.services.workspace_scope import (
 from gateway.streaming import (
     IncompleteStreamError,
     StreamFormat,
+    TerminalPrefix,
+    close_stream_quietly,
     hold_for_first_chunk,
     merge_stream_usage,
     streaming_generator,
@@ -999,16 +1002,20 @@ def _server_timing(ctx: RequestContext, now: float) -> dict[str, str]:
     }
 
 
-def _session_anchor(model: str, session: SessionRef | None) -> str:
-    """What keeps a conversation on one provider: its session, scoped to the requested model.
+def _session_anchor(model: str, session: SessionRef | None, signal: RoutingSignal) -> str:
+    """What keeps a conversation on one provider: its session, else the caller's cache key, scoped to the model.
 
     The session is the one traces resolve, so a harness's own session header counts as well as
     ``Otari-Conversation-Id``. Scoping by model keeps a subagent on another model from taking or
     dropping the binding.
     """
-    if session is None:
+    if session is not None:
+        anchor = f"session:{session.source}:{session.key}"
+    elif signal.prompt_cache_key:
+        anchor = f"prompt_cache_key:{signal.prompt_cache_key}"
+    else:
         return ""
-    return json.dumps([model, f"session:{session.source}:{session.key}"])
+    return json.dumps([model, anchor])
 
 
 def scope_prompt_cache_key(
@@ -2825,13 +2832,14 @@ async def resolve_request_context(
                 facts=price_facts,
             ),
         )
+        signal = routing_signal() if routing_signal is not None else RoutingSignal()
         plan = automatic_router.rank(
             plan,
             settings=config.automatic_routing,
             costs=costs,
             scope=f"{workspace_id}:{user_id}:{api_key_id}:{adapter.endpoint}",
             organization=str(organization_id or workspace_id),
-            anchor=_session_anchor(model, session),
+            anchor=_session_anchor(model, session, signal),
             region=preferred_region(config.automatic_routing, raw_request.headers),
             mode=f"{adapter.endpoint}:{'stream' if streaming else 'completion'}",
             own=organization_offerings(workspace_id=workspace_id, organization_id=organization_id),
@@ -4862,18 +4870,22 @@ async def _copying_produced_files(
     stream: AsyncIterator[ChunkT],
     dialect: str,
     copy: Callable[[list[ProviderFile]], Awaitable[None]],
-    files_bridge: SandboxFileBridge,
+    files_bridge: SandboxFileBridge | None,
+    report: UnavailableFiles | None = None,
 ) -> AsyncIterator[ChunkT]:
-    """Forward ``stream``, copying the provider-held files an event cites before that event goes on.
-
-    So the caller never sees a file ID before Otari holds the file's bytes. A file
-    the provider sent inline (Gemini) is stored and the event rewritten to name it.
-    """
-    async for chunk in stream:
-        await files_bridge.store_inline_outputs(dialect, chunk)
-        if files := files_bridge.produced_files(dialect, chunk):
-            await copy(files)
-        yield chunk
+    """Track and try to copy the provider files an outgoing event cites before forwarding it."""
+    try:
+        async for chunk in stream:
+            files = SandboxFileBridge.produced_files(dialect, chunk)
+            if report is not None:
+                report.record(files)
+            if files_bridge is not None:
+                await files_bridge.store_inline_outputs(dialect, chunk)
+                if files:
+                    await copy(files)
+            yield chunk
+    finally:
+        await close_stream_quietly(stream)
 
 
 async def _log_unpriced_tool_rejection(adapter: FormatAdapter[Any, Any], ctx: RequestContext, tool: PricedTool) -> None:
@@ -6275,6 +6287,7 @@ def build_streaming_response(
     prompt_chars: int | None = None,
     price_facts: PriceFacts = NO_FACTS,
     requested_model: str | None = None,
+    terminal_prefix: TerminalPrefix | None = None,
 ) -> StreamingResponse:
     """Wrap an already-opened upstream stream in an SSE response.
 
@@ -6716,6 +6729,7 @@ def build_streaming_response(
             error_payload=lambda exc: adapter.stream_error_payload(exc, provider),
             is_external_failure=lambda exc: UpstreamFailure(exc).is_external,
             completes_stream=adapter.stream_completion(),
+            terminal_prefix=terminal_prefix,
         ),
         media_type="text/event-stream",
         headers=headers,
@@ -6979,6 +6993,7 @@ async def run_single_attempt_stream(
     base_request_fields: dict[str, Any] | None = None,
     prepare_kwargs: PrepareKwargs | None = None,
     response: Response | None = None,
+    report_unavailable_files: bool = False,
 ) -> StreamingResponse:
     """Open a single-attempt stream and wrap it with settlement callbacks.
 
@@ -7124,12 +7139,13 @@ async def run_single_attempt_stream(
         ) from exc
 
     files_bridge = tool_ctx.sandbox_files
-    if files_bridge is not None:
+    file_report = UnavailableFiles(adapter.name, files_bridge) if report_unavailable_files else None
+    if files_bridge is not None or file_report is not None:
 
         async def _copy(files: list[ProviderFile]) -> None:
             await _copy_provider_files(ctx, files_bridge, files, instance=provider)
 
-        stream = _copying_produced_files(stream, adapter.name, _copy, files_bridge)
+        stream = _copying_produced_files(stream, adapter.name, _copy, files_bridge, file_report)
 
     return build_streaming_response(
         adapter=adapter,
@@ -7168,6 +7184,9 @@ async def run_single_attempt_stream(
         tags=ctx.tags,
         source_label=ctx.source_label,
         requested_model=ctx.requested_model,
+        terminal_prefix=TerminalPrefix(file_report.ends_stream, file_report.terminal_prefix)
+        if file_report is not None
+        else None,
         safety_identifier=ctx.upstream_user,
         tool_loop=served_tools.use_tool_loop,
         deployment_charge=ctx.deployment_charge,
@@ -7651,9 +7670,18 @@ async def run_non_stream(
         if refused is not None:
             raise refused
         _attach_settled_cost(adapter, result, logged)
-        if (bridge := tool_ctx.sandbox_files) is not None:
-            await bridge.store_inline_outputs(adapter.name, result)
-            await _copy_provider_files(ctx, bridge, bridge.produced_files(adapter.name, result), instance=provider)
+        bridge = tool_ctx.sandbox_files
+        report_files = eligible_for_file_header(adapter.name, result, response)
+        if bridge is not None or report_files:
+            files = SandboxFileBridge.produced_files(adapter.name, result)
+            file_report = UnavailableFiles(adapter.name, bridge) if files and report_files else None
+            if file_report is not None:
+                file_report.record(files)
+            if bridge is not None:
+                await bridge.store_inline_outputs(adapter.name, result)
+                await _copy_provider_files(ctx, bridge, files, instance=provider)
+            if file_report is not None:
+                await file_report.add_header(response)
         if display_model is not None:
             relabel_model(result, display_model)
         return result

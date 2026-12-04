@@ -150,17 +150,22 @@ _ROUTER_HEADER_OFF = frozenset({"off", "false", "0", "no", "none", "disabled"})
 _ROUTER_HEADER_ON = frozenset({"on", "true", "1", "yes", "auto", "default"})
 
 
-def routing_signal(raw_request: Request, task: str | None = None) -> RoutingSignal:
-    """Build the router's view of a request from its routing headers and its task.
+def routing_signal(
+    raw_request: Request, task: str | None = None, *, prompt_cache_key: str | None = None
+) -> RoutingSignal:
+    """Build the router's view of a request from its routing headers, its task and the caller's cache key.
 
     ``task`` is what the caller asked for (see :func:`task_text`), which is what a
     policy naming a decision model is decided about. It is a parameter rather than
     something read here because only the route knows its own wire format.
+    ``prompt_cache_key`` is the caller's own cache key, which automatic routing
+    keeps a conversation on when no session names one.
     """
     return RoutingSignal(
         conversation_id=_header_value(raw_request, CONVERSATION_HEADER),
         task=task,
         opted_out=routing_opted_out(raw_request),
+        prompt_cache_key=prompt_cache_key or None,
     )
 
 

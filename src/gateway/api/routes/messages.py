@@ -67,6 +67,7 @@ from gateway.api.routes._request_tags import (
 )
 from gateway.api.routes._schema_derive import SESSION_LABEL_DESC, SESSION_LABEL_MAX_LENGTH, derive_request_base
 from gateway.api.routes._tools import _strip_gateway_fields
+from gateway.api.routes._unavailable_files import report_unavailable_files
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import INVALID_REQUEST, ErrorKind, body_fields_of, error_headers
 from gateway.core.unit_of_work import UnitOfWork
@@ -976,6 +977,9 @@ async def create_message(
     web_search.
     """
     adapter = _adapter_for(config)
+    report_files = report_unavailable_files(
+        raw_request, lambda detail: adapter.error(400, detail, ErrorKind.INVALID_REQUEST)
+    )
     user_from_metadata = request.metadata.get("user_id") if request.metadata else None
     merged_betas = _merge_anthropic_betas(request.betas, raw_request)
     if merged_betas is not None:
@@ -1078,7 +1082,9 @@ async def create_message(
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
             user_forbidden_detail=_USER_FORBIDDEN,
             streaming=bool(request.stream),
-            routing_signal=lambda: routing_signal(raw_request, task_text(request.messages)),
+            routing_signal=lambda: routing_signal(
+                raw_request, task_text(request.messages), prompt_cache_key=request.prompt_cache_key
+            ),
             normalize_messages=_normalize,
             declared=declared,
             code_execution_policies=tool_ports.code_execution_policy,
@@ -1195,6 +1201,7 @@ async def create_message(
             base_request_fields=request_fields,
             prepare_kwargs=prepare_kwargs,
             response=response,
+            report_unavailable_files=report_files,
         )
 
     # ------------------------------------------------------------------
