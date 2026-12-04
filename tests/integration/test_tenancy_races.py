@@ -38,6 +38,7 @@ from gateway.core.tokens import generate_token, hash_token
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.budget_exceptions import OrganizationScopeNotFoundError
 from gateway.exceptions.identity_exceptions import (
+    AccountSignsInWithAProviderError,
     CurrentPasswordIncorrectError,
     EmailAlreadyInUseError,
     OAuthAccountSignsInAnotherWayError,
@@ -2360,6 +2361,62 @@ async def test_a_password_change_refuses_a_recovery_that_landed_after_its_proof(
     account = await UserRepository(async_db).get(account_id)
     assert account is not None
     assert await verify_password_async("the-recovered-password", account.hashed_password or "")
+
+
+async def test_a_provider_sign_in_and_a_first_password_leave_one_kind_either_way_round(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """Whichever of the two commits first, the account comes out with one kind of credential.
+
+    The sign-in refuses an account that holds a password and the password path refuses one that
+    names a provider, so each order is caught by the other's door. The lock is what makes the
+    second read see the first writer: the password path re-reads under it, and the sign-in holds it
+    across its own checks.
+
+    This drives the order the lock alone cannot settle. The sign-in commits inside the window the
+    enforcement check opens, so the password path's own pre-lock read saw no provider, and only the
+    read under the lock can refuse it.
+    """
+    account_id = await _claimable_member(async_db)
+
+    async def sign_in() -> None:
+        """A first provider sign-in, committed in the window the enforcement check opens."""
+        async with sessions() as signing_in:
+            await DeploymentIdentityProviderAdapter(
+                UserRepository(signing_in),
+                OrganizationService(signing_in, **membership_writes(signing_in)),
+                functools.partial(user_service.forget_unproven_access, signing_in),
+                open_signup=False,
+            ).resolve(
+                ProviderIdentity(
+                    provider="google",
+                    subject="ada-subject",
+                    email="ada@example.com",
+                    full_name=None,
+                    email_verified=EmailAssertion.VERIFIED,
+                )
+            )
+            await signing_in.commit()
+
+    async with sessions() as caller:
+        copy = await UserRepository(caller).get(account_id)
+        assert copy is not None
+
+        with pytest.raises(AccountSignsInWithAProviderError):
+            await set_password(
+                caller,
+                copy,
+                new_password="a-first-password",  # noqa: S106 - the password under test
+                sso_enforcement=_CommittingEnforcement(caller, sign_in),
+                authority=AddressAuthority.SESSION,
+            )
+
+    async_db.expire_all()
+    account = await UserRepository(async_db).get(account_id)
+    assert account is not None
+    assert account.oauth_provider == "google"
+    assert account.hashed_password is None
 
 
 async def test_a_first_password_decides_from_the_account_and_not_from_its_callers_copy(

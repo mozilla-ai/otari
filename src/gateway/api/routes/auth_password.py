@@ -28,13 +28,13 @@ row has a reason:
 | Session cookie | no | nothing further: the session itself is the proof |
 | Session cookie | yes | the current password |
 
-A cookie-authenticated caller with no password is the ordinary state of somebody
-who signs in through Google, GitHub or a passkey, and of a roster entry that
-never set one. There is no old password to prove, and the session in hand is
-already a completed sign-in, so this is where such an identity gains a password
-rather than a wall it cannot get past (mozilla-ai/otari-ai#2099). The dashboard
-renders that form from ``has_password`` on the membership context's ``caller``,
-which is the same question asked ahead of the request.
+A cookie-authenticated caller with no password has nothing to prove, because the
+session in hand is already a completed sign-in. **An identity a provider signs in
+is refused a first password instead**, so the rows above serve the identity that
+names no provider: the deployment's own operator claiming it, and an identity an
+owner or admin added that nobody has claimed. The dashboard asks the same
+questions ahead of the request, from the caller published on the membership
+context.
 
 The master key never has to present the current one because it is the
 deployment-wide credential: a caller holding it can already do anything the
@@ -178,6 +178,11 @@ async def set_dashboard_password(
     password; an address another account holds is refused with 409. To help a
     member who forgot their password, send them a link with
     ``POST /api/v1/admin/users/{user_id}/password-link``.
+
+    Refused with 409 for an account that signs in through a provider and holds no
+    password: the provider it names is how that account signs in, so this route
+    does not give it a password as well. An account that holds both already can
+    still change the password it has.
 
     Every other session this identity holds ends, the caller's own excepted, so
     a cookie stolen before the change does not outlive it.

@@ -234,6 +234,31 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         result = await self.db.execute(select(User).where(col(User.password_reset_token_hash) == token_hash))
         return result.scalars().first()
 
+    async def lock_for_a_first_password(self, user_id: uuid.UUID) -> bool:
+        """Take the row for a first password, and say whether a password may be its way in.
+
+        False where the account names a provider, because an account has one kind of credential.
+
+        The rule is a condition on a write rather than a check before one, which is the reason
+        ``claim_first_password`` gives for deciding in its own ``UPDATE``: a check followed by a
+        plain write lets a concurrent provider sign-in land between the two. A write the caller
+        makes after this one is in the same transaction, so it is covered by what this took.
+
+        NOTE: Callers must ask this only for an account holding no password. Replacing a password an
+        account already holds is not this rule's business, and this answers False for one that holds
+        a password beside a provider.
+        """
+        taken = cast(
+            "CursorResult[Any]",
+            await self.db.execute(
+                update(User)
+                .where(col(User.id) == user_id, col(User.oauth_provider).is_(None))
+                .values(id=User.id)
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        return bool(taken.rowcount)
+
     async def lock(self, user_id: uuid.UUID) -> None:
         """Take a row lock on the identity, held to the end of the transaction.
 
@@ -313,8 +338,9 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         the second writer waits on the first's row lock and then matches no
         row, and on SQLite writes are serialized outright.
 
-        ``require_unverified`` also refuses an identity with a verified address,
-        which is what a provider sign-in leaves on one that never set a password.
+        A provider the account names is its one way in, so the condition says so outright rather
+        than leaving it to ``require_unverified``, which excludes such an account only because a
+        provider sign-in leaves a verified address behind.
 
         Staged, not committed, and not synchronized into the session: a caller
         that won commits, and one that lost rolls back.
@@ -322,6 +348,7 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         statement = update(User).where(
             col(User.id) == user_id,
             col(User.hashed_password).is_(None),
+            col(User.oauth_provider).is_(None),
             col(User.is_active).is_(True),
         )
         if require_unverified:
