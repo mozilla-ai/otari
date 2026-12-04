@@ -27,13 +27,15 @@ SESSION_TAG = "session_id"
 # Headers in which an agent harness sends its own session id, and the harness each
 # one belongs to. Each name is the harness's own, so it counts from any client: Claude
 # Code sends ``x-claude-code-session-id`` on every request of a session, opencode
-# ``x-opencode-session-id``, Amp its thread id, and goose its session id. An opencode or
-# goose subagent runs in a session of its own, so it sends its own id.
+# ``x-opencode-session-id``, Amp its thread id, goose its session id, and DeepSeek Harness
+# its session id on DeepSeek's own models. An opencode or goose subagent runs in a session
+# of its own, so it sends its own id.
 HARNESS_SESSION_HEADERS: Mapping[str, str] = {
     "x-claude-code-session-id": "claude-code",
     "x-opencode-session-id": "opencode",
     "x-amp-thread-id": "amp",
     "agent-session-id": "goose",
+    "x-deepseek-harness-session-id": "deepseek-harness",
 }
 
 # Session headers that name no harness: LiteLLM's convention, which OpenHands sends with
@@ -67,7 +69,9 @@ class _MarkedHarness:
 # session's id as ``x-affinity``, so a subagent shares it. OpenClaw sends ``session_id`` and
 # ``x-session-affinity`` once its session affinity is turned on, and its own User-Agent only
 # where it is configured. oh-my-pi sends ``x-claude-code-session-id`` on the Anthropic API,
-# which names the session; its mark names the harness.
+# which names the session, and ``x-session-id`` to other hosts; its mark names the harness.
+# DeepSeek Harness reaches models other than DeepSeek's through pi's client library, which
+# sends pi's names once session affinity is turned on.
 _MARKED_HARNESSES = (
     _MarkedHarness("codex", (("originator", "codex"), ("user-agent", "codex")), ("thread-id", "session-id")),
     _MarkedHarness("kilo-code", (("user-agent", "kilo-code/"), ("user-agent", "kilo/")), ("x-session-id",)),
@@ -82,7 +86,12 @@ _MARKED_HARNESSES = (
     _MarkedHarness(
         "openclaw", (("originator", "openclaw"), ("user-agent", "openclaw/")), ("session_id", "x-session-affinity")
     ),
-    _MarkedHarness("oh-my-pi", (("user-agent", "omp/"),), ()),
+    _MarkedHarness("oh-my-pi", (("user-agent", "omp/"),), ("x-session-id",)),
+    _MarkedHarness(
+        "deepseek-harness",
+        (("user-agent", "deepseek-harness/"),),
+        ("session-id", "session_id", "x-session-affinity", "x-session-id"),
+    ),
 )
 
 # ``User-Agent`` product names a harness is known by, where it differs from the name shown.

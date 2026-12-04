@@ -52,6 +52,13 @@ _ROO_CODE = {
 }
 _MISTRAL_VIBE = {"user-agent": "Mistral-Vibe/2.14.0", "x-affinity": "a8f3c2d1-5e6b-4c7d"}
 _OPENCLAW = {"user-agent": "openclaw/2026.11.3", "session_id": "7d2e9b10", "x-session-affinity": "7d2e9b10"}
+_OH_MY_PI = {"user-agent": "omp/19.4.3", "x-session-id": "019a7c1e-3b2d"}
+_DEEPSEEK_HARNESS = {
+    "user-agent": "deepseek-harness/0.9.0 (+https://github.com/deepseek-ai/deepseek-harness)",
+    "session_id": "session-5f2a",
+    "x-client-request-id": "session-5f2a",
+    "x-session-affinity": "session-5f2a",
+}
 _MARKED = {
     "kilo-code": (_KILO_CODE, "x-session-id"),
     "crush": (_CRUSH, "x-session-id"),
@@ -59,6 +66,8 @@ _MARKED = {
     "roo-code": (_ROO_CODE, "session_id"),
     "mistral-vibe": (_MISTRAL_VIBE, "x-affinity"),
     "openclaw": (_OPENCLAW, "session_id"),
+    "oh-my-pi": (_OH_MY_PI, "x-session-id"),
+    "deepseek-harness": (_DEEPSEEK_HARNESS, "session_id"),
 }
 
 
@@ -112,7 +121,10 @@ def test_a_session_id_header_from_another_client_names_no_session() -> None:
     assert harness_of(headers) == "python-httpx"
 
 
-@pytest.mark.parametrize(("header", "harness"), [("x-amp-thread-id", "amp"), ("agent-session-id", "goose")])
+@pytest.mark.parametrize(
+    ("header", "harness"),
+    [("x-amp-thread-id", "amp"), ("agent-session-id", "goose"), ("x-deepseek-harness-session-id", "deepseek-harness")],
+)
 def test_a_harnesss_own_session_header_names_the_session_from_any_client(header: str, harness: str) -> None:
     headers = {header: "T-7f3e"}
 
@@ -142,6 +154,8 @@ def test_a_generic_session_header_without_its_harnesss_mark_names_no_session(har
         {"user-agent": "kilo/stable/7.2.4/cli", "x-session-id": "ses_4f1a"},
         {"user-agent": "pi/0.112.0", "session_id": "ses_4f1a"},
         {"user-agent": "pi/0.112.0", "x-session-affinity": "ses_4f1a"},
+        {"user-agent": "deepseek-harness/0.9.0", "x-session-affinity": "ses_4f1a"},
+        {"user-agent": "deepseek-harness/0.9.0", "x-session-id": "ses_4f1a"},
         {"user-agent": "roo-code/3.36.0", "session_id": "ses_4f1a"},
         {"user-agent": "mistral-client-python/Mistral-Vibe/2.14.0", "x-affinity": "ses_4f1a"},
         {"user-agent": "openclaw/2026.11.3", "x-session-affinity": "ses_4f1a"},
