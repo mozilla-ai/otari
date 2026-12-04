@@ -722,6 +722,16 @@ async def _normalize_block(
 # Content parts the Responses API also accepts as bare ``input`` items.
 _RESPONSES_ITEM_TYPES = frozenset({"input_file", "input_image"})
 
+# Fields whose value is a list of content blocks the provider reads, under a
+# block the top-level walk does not descend into. Anthropic's ``tool_result``
+# nests them, and so does a Responses ``function_call_output`` whose output is
+# a list rather than the usual string.
+_NESTED_CONTENT_FIELDS = frozenset({"tool_result", "function_call_output"})
+
+# Top-level Responses items the normalizer walks: the content parts it rewrites,
+# and the outputs that nest the same parts.
+_RESPONSES_WALKED_ITEM_TYPES = _RESPONSES_ITEM_TYPES | _NESTED_CONTENT_FIELDS
+
 
 def _wrap_bare_responses_item(item: Any) -> Any:
     """Put a bare item the normalizer turned into text back into a valid position.
@@ -809,17 +819,29 @@ async def normalize_messages(
             inline_limit=inline_limit,
         )
 
+    async def _blocks(blocks: list[Any]) -> list[Any]:
+        """Normalize a list of blocks, descending into the ones that nest their own."""
+        out: list[Any] = []
+        for block in blocks:
+            rewritten = await _block(block)
+            if isinstance(rewritten, dict) and rewritten.get("type") in _NESTED_CONTENT_FIELDS:
+                field = "content" if rewritten["type"] == "tool_result" else "output"
+                nested = rewritten.get(field)
+                if isinstance(nested, list):
+                    rewritten = {**rewritten, field: await _blocks(nested)}
+            out.append(rewritten)
+        return out
+
     out: list[dict[str, Any]] = []
     for message in messages:
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, list):
-            if fmt == "responses" and isinstance(message, dict) and message.get("type") in _RESPONSES_ITEM_TYPES:
-                out.append(_wrap_bare_responses_item(await _block(message)))
+            if fmt == "responses" and isinstance(message, dict) and message.get("type") in _RESPONSES_WALKED_ITEM_TYPES:
+                out.append(_wrap_bare_responses_item((await _blocks([message]))[0]))
             else:
                 out.append(message)
             continue
-        new_content = [await _block(block) for block in content]
-        out.append({**message, "content": new_content})
+        out.append({**message, "content": await _blocks(content)})
 
     if stats.touched:
         logger.info(
