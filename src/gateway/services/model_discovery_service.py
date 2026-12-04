@@ -323,7 +323,10 @@ async def _list_models(
     async with httpx.AsyncClient() as client:
         response = await client.get(
             f"{(api_base or _TINFOIL_API_BASE).rstrip('/')}/models",
-            headers={"Authorization": f"Bearer {api_key}"} if api_key else None,
+            headers={
+                **(_default_headers(client_args) or {}),
+                **({"Authorization": f"Bearer {api_key}"} if api_key else {}),
+            },
         )
     response.raise_for_status()
     return [Model.model_validate(entry) for entry in response.json()["data"]]
