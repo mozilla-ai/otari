@@ -55,18 +55,24 @@ class KeyOwnerBlocklist:
     def __init__(self, uow: UnitOfWork, repositories: IdentityRepositories) -> None:
         self._uow = uow
         self._users = repositories.users
+        self._links = repositories.links
         self._blocked_emails = repositories.blocked_emails
 
     async def blocks(self, owner_id: str | None) -> bool:
-        """Whether the blocklist matches the address of the identity ``owner_id`` names.
+        """Whether the blocklist matches an address of the identity ``owner_id`` names.
 
-        An owner that names no identity, or one with no address, is never matched.
+        An identity holds an address of its own or was reached through a provider that asserted one, as
+        an account an organization's own connection admits is; a match on either blocks it.
+        An owner that names no identity, or one with no address either way, is never matched.
         """
         account_id = _account_id_of(owner_id)
         if account_id is None:
             return False
         async with self._uow:
+            # One read for the account's own address and one for its provider identities' asserted addresses.
             email = await self._users.email_of(account_id)
-            if not email:
+            asserted = await self._links.asserted_addresses_of(account_id)
+            keys = {key for address in (email, *asserted) if address for key in blocklist_keys(address)}
+            if not keys:
                 return False
-            return bool(await self._blocked_emails.patterns_among(blocklist_keys(email)))
+            return bool(await self._blocked_emails.patterns_among(keys))

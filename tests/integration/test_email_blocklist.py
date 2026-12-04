@@ -14,6 +14,7 @@ from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail, token_in
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
+from gateway.models.identity import EmailAssertion, OAuthIdentityLink, oidc_identity_provider
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 
@@ -247,6 +248,44 @@ def test_a_blocked_accounts_keys_stop_until_the_entry_is_removed_and_no_others_d
 
     assert client.delete(f"{_BLOCKED}/{entry['id']}", headers=master_key_header).status_code == 204
     assert client.get(f"{API_ROOT}/key/budget", headers=farmed).status_code == 200
+
+
+def test_an_sso_accounts_keys_stop_when_the_address_its_provider_asserts_is_blocked(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    organization_id: uuid.UUID,
+) -> None:
+    """An account reached through an organization's own connection holds no address of its own."""
+    session = db_session_factory()
+    try:
+        account = User(active_organization_id=organization_id)
+        session.add(account)
+        session.commit()
+        session.refresh(account)
+        session.add(
+            OrganizationMember(organization_id=organization_id, user_id=account.id, role="member", status="active")
+        )
+        session.add(
+            OAuthIdentityLink(
+                provider=oidc_identity_provider("https://idp.corp.example"),
+                subject="idp-subject-ada",
+                user_id=account.id,
+                asserted_email="ada@responses.crm.example",
+                email_assertion=EmailAssertion.VERIFIED,
+            )
+        )
+        session.commit()
+        sso_id = account.id
+        # The entry matches the account's only address, the one its provider asserted.
+        assert _block(client, master_key_header, "crm.example")["blocked_account_count"] == 1
+    finally:
+        session.close()
+
+    sso = _key_for(client, master_key_header, str(sso_id))
+    refused = client.get(f"{API_ROOT}/key/budget", headers=sso)
+    assert refused.status_code == 401, refused.text
+    assert "blocked" in refused.json()["detail"]
 
 
 def test_signup_resend_and_reset_send_nothing_to_a_blocked_address(
