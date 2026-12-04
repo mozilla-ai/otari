@@ -157,6 +157,13 @@ async def update_password(
     operator has since replaced still passes, and the write that follows lands after that
     replacement and undoes it. The hashing inside ``set_password`` therefore runs under this lock on
     this path, which is the cheaper of the two costs.
+
+    NOTE: The lock does not reach the write. ``set_password`` asks an organization's own sign-in
+    enforcement first, through a block that commits where no caller holds one, and a commit releases
+    every row lock the transaction holds. So a replacement committed between that point and the
+    write is still overwritten, and the proof above is not asked again. Closing it wants the write
+    itself to carry the condition, the shape ``UserRepository.claim_first_password`` uses, which
+    decides without a lock at all.
     """
     await UserRepository(db).lock(identity.id)
     await db.refresh(identity)
