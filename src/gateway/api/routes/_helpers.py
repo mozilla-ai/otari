@@ -147,7 +147,7 @@ def opening_digest(instructions: Any, items: Any) -> str | None:
 
     ``items`` is the request's message list, or a bare string prompt. Instructions come from
     ``instructions`` or else the first system or developer message. Only text is read, so a cache
-    breakpoint that moves between turns does not change the digest. None when there is no message.
+    breakpoint that moves between turns does not change the digest. None when the first message has no text.
     """
     leading = text_from_content(instructions) if instructions is not None else None
     if isinstance(items, str):
@@ -161,7 +161,7 @@ def opening_digest(instructions: Any, items: Any) -> str | None:
                 if leading is None:
                     leading = text_from_content(item.get("content"))
                 continue
-            first = text_from_content(item.get("content")) or json.dumps(item, sort_keys=True, default=str)
+            first = text_from_content(item.get("content"))
             break
     else:
         return None
