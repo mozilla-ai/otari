@@ -154,8 +154,8 @@ class SelectorIndex:
     name that writes its version with a dot (``claude-opus-5.5``). Asked only when ``bare`` knows no such name."""
 
     plus: dict[str, str] = field(default_factory=dict)
-    """A catalog ID a ``+`` tier's ID reads as a base-tier one (``cohere/cohere-command-r``), lowercased, to that
-    tier's ID (:func:`_plus_aliases`)."""
+    """A catalog ID a ``+`` tier's ID was known by before the ``+`` reached the slug
+    (``cohere/cohere-command-r``), lowercased, to that tier's ID (:func:`_plus_aliases`)."""
 
     organizations: dict[uuid.UUID, OrganizationSelectors] = field(default_factory=dict)
     """Each organization's own view, keyed by organization."""
@@ -203,8 +203,9 @@ def resolve_catalog_selector(
     None for a selector that already names an offering (nothing to rewrite),
     for one the index does not know, and while the index is empty. The caller's
     organization, named directly or through its workspace, is answered from its
-    own view first and the deployment's second. An ID a ``+`` tier's own ID
-    reads as a base-tier one reaches that tier (:func:`_plus_aliases`).
+    own view first and the deployment's second. An ID a ``+`` tier's ID was
+    known by before ``+`` reached the slug reaches that tier, bare or pinned
+    (:func:`_plus_aliases`).
     """
     index = _index
     view = _organization_view(index, workspace_id, organization_id)
@@ -218,42 +219,69 @@ def resolve_catalog_selector(
             return str(hit)
         if (hit := getattr(index, attr).get(key)) is not None:
             return str(hit)
-    instance, colon, rest = spelling.partition(":")
-    if colon:
-        plus = _plus_alias(index, view, rest)
-        if plus == rest:
-            return None
-        key = f"{instance}:{plus}"
-        if view is not None and (hit := view.pinned.get(key)) is not None:
+    for attr, spelled in (
+        ("pinned", _pinned_plus_spelling(index, view, spelling)),
+        ("models", _plus_alias(index, view, _catalog_id(index, view, spelling))),
+    ):
+        if spelled is None:
+            continue
+        if view is not None and (hit := getattr(view, attr).get(spelled)) is not None:
             return str(hit)
-        return index.pinned.get(key)
-    if (plus := _plus_alias(index, view, spelling)) == spelling:
-        return None
-    if view is not None and (hit := view.models.get(plus)) is not None:
-        return str(hit)
-    return index.models.get(plus)
+        if (hit := getattr(index, attr).get(spelled)) is not None:
+            return str(hit)
+    return None
 
 
-def _plus_alias(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str:
-    """The catalog ID a ``+`` tier took over from ``spelling``, or ``spelling`` itself.
+def _plus_alias(index: SelectorIndex, view: OrganizationSelectors | None, catalog_id: str) -> str | None:
+    """The ``+`` tier's ID ``catalog_id`` was known by before ``+`` reached the slug, or None.
 
     The organization's own models decide first, as they do for a bare name, and
     an alias it does not keep falls through to the deployment's.
     """
-    if view is not None and (alias := view.plus.get(spelling)) is not None:
+    if view is not None and (alias := view.plus.get(catalog_id)) is not None:
         return alias
-    return index.plus.get(spelling, spelling)
+    return index.plus.get(catalog_id)
+
+
+def _pinned_plus_spelling(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str | None:
+    """``instance:<id>`` with that instance's ``+`` tier's ID, where the ID is one the tier was known by."""
+    instance, colon, rest = spelling.partition(":")
+    if not colon:
+        return None
+    alias = _plus_alias(index, view, rest)
+    return None if alias is None else f"{instance}:{alias}"
 
 
 def _catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str:
     """The catalog ID a lowercased spelling names: itself, or the one ID its bare model name stands for."""
     if "/" in spelling or ":" in spelling or spelling in index.models or (view is not None and spelling in view.models):
         return spelling
-    candidates = _bare_candidates(index.bare, view.bare if view is not None else None, spelling)
+    return _bare_catalog_id(index, view, spelling) or _bare_plus_catalog_id(index, view, spelling) or spelling
+
+
+def _bare_catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str | None:
+    """The one catalog ID whose bare model name is ``spelling``, or ``spelling`` with its dots written as dashes."""
+    deployment = view.bare if view is not None else None
+    candidates = _bare_candidates(index.bare, deployment, spelling)
     if not candidates:
         dashed = spelling.replace(".", "-")
-        candidates = _bare_candidates(index.dashed, view.dashed if view is not None else None, dashed)
-    return candidates[0] if len(candidates) == 1 else spelling
+        candidates = _bare_candidates(index.dashed, deployment, dashed)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _bare_plus_catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str | None:
+    """The one catalog ID a ``+`` tier is named by where ``spelling`` is its name with a dash for the ``+``.
+
+    A provider lists ``command-r-plus`` for Command R+, so a client that sends
+    its own id unprefixed still reaches the model, as it did before its slug
+    kept the ``+``. The ``+`` closes the tier's name, so only the dash that
+    ends the name stands for one.
+    """
+    if "/" in spelling or ":" in spelling or "+" in spelling or not spelling.endswith("-plus"):
+        return None
+    spelled = f"{spelling.removesuffix('-plus')}+"
+    candidates = _bare_candidates(index.bare, view.bare if view is not None else None, spelled)
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def _bare_candidates(
@@ -324,7 +352,8 @@ def resolve_catalog_offerings(
 
     A catalog ID spelled like the legacy ``provider/model`` of one of its own offerings
     (``openai/gpt-4o`` while ``openai:gpt-4o`` is served) lists that offering first,
-    then the others in their usual order. An ID a ``+`` tier took over from lists that tier's offerings.
+    then the others in their usual order. An ID a ``+`` tier was known by before
+    ``+`` reached the slug lists that tier's offerings (:func:`_plus_aliases`).
     Empty for a pinned spelling, for a full selector, for a legacy spelling of an offering of another model,
     and for a selector the index does not know.
     """
@@ -333,7 +362,8 @@ def resolve_catalog_offerings(
     if _names_verbatim(index, view, model_selector):
         return ()
     spelling = _catalog_id(index, view, model_selector.lower())
-    spelling = _plus_alias(index, view, spelling)
+    if spelling not in index.offerings and (view is None or spelling not in view.offerings):
+        spelling = _plus_alias(index, view, spelling) or spelling
     offerings = view.offerings.get(spelling) if view is not None else None
     if offerings is None:
         offerings = index.offerings.get(spelling, ())
@@ -413,25 +443,47 @@ def _ranked(
 
 
 def _plus_aliases(ids: Sequence[str]) -> dict[str, str]:
-    """The catalog ID a ``+`` tier's ID reads as a base-tier one, to that tier's ID.
+    """The catalog ID a ``+`` tier's ID was known by before the ``+`` reached the slug, to that tier's ID.
 
-    A model's slug carries its ``+``, so the catalog ID of Command R+ on a
-    reseller that names it for the vendor (``cohere/cohere-command-r``) spells
-    the same as the ID of Command R. That ID named these offerings before the
-    ``+`` reached the slug and is kept for the same offering, which is what a
-    pin or a client saved on it means. Only an ID no model of its own carries
-    is aliased, so a base model served here is never read as its plus tier.
+    A model's slug carries its ``+``, so the ID of Command R+ on a reseller that
+    names it for the vendor (``cohere/cohere-command-r+``) reads as the ID of
+    Command R does with a dash for a space. Before the ``+`` reached the slug a
+    reader of these spellings dropped it, so that ID named the same offering,
+    and it is kept for it: what a pin or a client saved on it means.
+
+    An ID is aliased only where exactly one of the ids the deployment serves
+    reads as it, and no model carries that ID itself. Two ``+`` tiers may read
+    as one old ID (``Command A+`` as kilo and OpenRouter spell it), and nothing
+    says which of them it named, so it is left unreachable rather than decided
+    by build order.
     """
     known = {catalog_id.lower() for catalog_id in ids}
-    aliases: dict[str, str] = {}
+    claims: dict[str, set[str]] = {}
     for catalog_id in ids:
-        vendor, slash, name = catalog_id.partition("/")
-        base = name.split("+", 1)[0]
-        spelled = f"{vendor}/{base if base.startswith(f'{vendor}-') else f'{vendor}-{base}'}"
-        if "+" not in name or spelled.lower() in known:
-            continue
-        aliases[spelled] = catalog_id
+        if "+" in _plus_segment(catalog_id):
+            claims.setdefault(_unplus(catalog_id), set()).add(catalog_id)
+    aliases: dict[str, str] = {}
+    for spelling, claimants in claims.items():
+        if len(claimants) == 1 and spelling not in known:
+            aliases[spelling] = next(iter(claimants))
     return aliases
+
+
+def _plus_segment(catalog_id: str) -> str:
+    """The model's own segment of a catalog ID: ``cohere/cohere-command-r+`` is ``cohere-command-r+``."""
+    _vendor, slash, name = catalog_id.partition("/")
+    return name if slash else catalog_id
+
+
+def _unplus(catalog_id: str) -> str:
+    """``catalog_id`` as a reader that drops the ``+`` reaches it.
+
+    A ``+`` ends a word the way a space does, and ``slugify`` writes a space
+    as a dash, so ``Command A+`` was ``cohere-command-a`` and now reads as one.
+    """
+    vendor, slash, name = catalog_id.partition("/")
+    name = name.replace("+", "")
+    return f"{vendor}/{name}" if slash else name
 
 
 def _build_maps(

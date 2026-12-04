@@ -502,9 +502,11 @@ nobody could say the vendor. The vendor is the org of models.dev's
 provider's id, else the model family (`claude`, `nemotron`). A dated build, a size or tier, and a mode a
 reseller exposes as its own id stay separate models, and so does a `+` tier: Command R and Command R+
 are two models with two ids (`cohere/command-r`, `cohere/command-r+`), and a request that names one never
-settles on the other's offering. An id the tier took over from, spelling the vendor's `+` model as its
+settles on the other's offering. An id the tier used to be known by, spelling the vendor's `+` model as its
 base one (`cohere/cohere-command-r`), reaches that tier, and so does its `instance:` form, so a pin saved
-on the old id keeps reaching the same model. models.dev's description,
+on the old id keeps reaching the same model. That holds only where one `+` model reads as that id: two
+tiers whose names drop to the same id leave it unresolved rather than guessing which one was meant.
+models.dev's description,
 capabilities and modalities are served to every catalog reader here, where
 `GET /api/v1/models/metadata` stays operator-only.
 

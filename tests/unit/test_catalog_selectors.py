@@ -8,7 +8,9 @@ import pytest
 from gateway.core.config import GatewayConfig
 from gateway.services import catalog as selectors
 from gateway.services.model_identity import OfferingSeed, group_offerings
+from gateway.services.pricing import bundled_catalog
 from gateway.services.provider_kwargs import resolve_provider_selector
+from gateway.types.models_dev import ModelsDevCatalog
 
 _ROWS = [
     selectors.OfferingRow("nebius:zai-org/GLM-5.3", "nebius", "nebius", 0.5),
@@ -654,71 +656,165 @@ def test_a_bare_name_an_organizations_own_model_makes_ambiguous_resolves_to_noth
         selectors.reset_selector_index()
 
 
-def test_a_plus_tier_catalog_id_reaches_only_its_own_offerings() -> None:
-    """Command R and Command R+ are priced apart, so one id never lists the other's offering."""
+# What main's catalog answered for each Cohere id it exposed, generated from its own code against
+# src/gateway/data/models_dev_catalog.json. ``None`` is an id no one instance serves, which names no
+# offering to rewrite.
+_MAIN_COHERE_IDS: dict[str, str | None] = {
+    "cohere/cohere-command-a": "kilo:cohere/command-a-plus",
+    "cohere/cohere-command-r": "nano-gpt:cohere/command-r-plus-08-2024",
+    "cohere/command-a": "cohere:command-a-03-2025",
+    "cohere/command-a-03-2025": None,
+    "cohere/command-a-plus": "cohere:command-a-plus-05-2026",
+    "cohere/command-a-reasoning": "cohere:command-a-reasoning-08-2025",
+    "cohere/command-a-translate": "cohere:command-a-translate-08-2025",
+    "cohere/command-a-vision": "cohere:command-a-vision-07-2025",
+    "cohere/command-r": "cohere:command-r-plus-08-2024",
+    "cohere/command-r-08-2024": None,
+    "cohere/command-r7b": "cohere:command-r7b-12-2024",
+    "cohere/command-r7b-12-2024": None,
+    "cohere/command-r7b-arabic": "cohere:command-r7b-arabic-02-2025",
+}
+
+# The `+` models the snapshot names, each under the id it carries now, and the offering a request on that id
+# reaches. main had no id for the two a provider names for the vendor, and folded the other three into the
+# base tier's id, which is why the base tier's id answered a plus model's offering.
+_INTENDED_PLUS_IDS: dict[str, str] = {
+    "cohere/cohere-command-a+": "kilo:cohere/command-a-plus",
+    "cohere/cohere-command-r+": "nano-gpt:cohere/command-r-plus-08-2024",
+    "cohere/command-a+": "openrouter:cohere/command-a-plus",
+    "cohere/command-r+": "cohere:command-r-plus-08-2024",
+    "cohere/command-r+-08-2024": "merge-gateway:cohere/command-r-plus-08-2024",
+}
+
+# The two base ids main answered with a plus model's offering, and what they answer now.
+_INTENDED_BASE_IDS: dict[str, str] = {
+    "cohere/command-a": "cohere:command-a-03-2025",
+    "cohere/command-r": "cohere:command-r-08-2024",
+}
+
+
+def _snapshot_seeds(catalog: ModelsDevCatalog, order: str) -> list[OfferingSeed]:
+    """The snapshot's offerings, A-Z so grouping is stable, in the order the case asks for."""
+    seeds = sorted(
+        (
+            OfferingSeed(f"{provider.id}:{model.id}", provider.id, model.id, model.name, model.canonical_model_id)
+            for provider, model in catalog.models()
+        ),
+        key=lambda seed: seed.selector,
+    )
+    return seeds if order == "sorted" else list(reversed(seeds))
+
+
+@pytest.fixture(params=["sorted", "reversed"])
+def snapshot(request: pytest.FixtureRequest) -> Iterator[selectors.SelectorIndex]:
+    """The index the deployment builds from the bundled snapshot, with its seeds in either order."""
+    catalog = bundled_catalog()
+    seeds = _snapshot_seeds(catalog, request.param)
+    rows = []
+    for seed in seeds:
+        model = catalog.model_for(seed.provider_type, seed.model_id)
+        listed = model.cost.rates.input if model is not None and model.cost is not None else None
+        rows.append(
+            selectors.OfferingRow(
+                seed.selector,
+                seed.selector.partition(":")[0],
+                seed.provider_type,
+                None if listed is None else float(listed),
+            )
+        )
+    index = selectors.build_selector_index(
+        rows, {identity.id: (identity.key, identity.selectors) for identity in group_offerings(seeds).values()}
+    )
+    selectors.set_selector_index(index)
+    yield index
+    selectors.reset_selector_index()
+
+
+def test_five_plus_models_of_the_snapshot_are_models_of_their_own(snapshot: selectors.SelectorIndex) -> None:
+    """Each `+` model the snapshot names has an id of its own, and that id reaches its own offering."""
+    assert {cid for cid in snapshot.offerings if "+" in cid} == set(_INTENDED_PLUS_IDS)
+    for plus_id, reached in _INTENDED_PLUS_IDS.items():
+        assert selectors.resolve_catalog_selector(plus_id) == reached
+        assert snapshot.model_selectors[reached] == f"{reached.partition(':')[0]}:{plus_id}"
+
+
+def test_no_id_without_a_plus_reaches_a_plus_model_of_the_snapshot(snapshot: selectors.SelectorIndex) -> None:
+    """Naming a base model never reaches a plus tier's offering, which is the whole point of two ids."""
+    plus_offerings = set(_INTENDED_PLUS_IDS.values())
+    for catalog_id, offerings in snapshot.offerings.items():
+        if "+" not in catalog_id:
+            assert set(offerings).isdisjoint(plus_offerings), catalog_id
+
+
+@pytest.mark.parametrize("build", ["sorted", "reversed"])
+def test_every_cohere_id_main_named_still_answers_what_main_answered(
+    build: str, snapshot: selectors.SelectorIndex
+) -> None:
+    """Each Cohere id main exposed reaches what it reached, except the two the plus models moved.
+
+    The answer must not depend on the order the seeds were grouped in, which is
+    why this runs once per order.
+    """
+    for catalog_id, main_answer in _MAIN_COHERE_IDS.items():
+        expected = _INTENDED_BASE_IDS.get(catalog_id, main_answer)
+        assert selectors.resolve_catalog_selector(catalog_id) == expected, catalog_id
+
+
+def test_an_instance_form_of_a_cohere_id_reaches_that_instances_own_offering(
+    snapshot: selectors.SelectorIndex,
+) -> None:
+    """``instance:id`` reaches the offering that instance serves of it, or the one of the plus model it became.
+
+    Main answered each pinned form with that instance's offering of the same
+    catalog id. Here the plus models have ids of their own, so a form resolves
+    to the same instance's offering of the id the plain form now answers.
+    """
+    for catalog_id, main_answer in _MAIN_COHERE_IDS.items():
+        if catalog_id in _INTENDED_BASE_IDS or main_answer is None:
+            continue
+        # The id that answers for the model, on the instance main answered from.
+        for instance in sorted({selector.partition(":")[0] for selector in snapshot.full}):
+            spelled = f"{instance}:{catalog_id}"
+            if spelled in snapshot.full:
+                assert selectors.resolve_catalog_selector(spelled) is None
+                continue
+            answer = selectors.resolve_catalog_selector(spelled)
+            if answer is None:
+                continue
+            assert answer.partition(":")[0] == instance, spelled
+            served = snapshot.model_selectors.get(answer)
+            assert served is not None and served.partition(":")[0] == instance, spelled
+
+
+def test_a_plus_model_still_answers_the_id_main_knew_its_offering_by(snapshot: selectors.SelectorIndex) -> None:
+    """``cohere/cohere-command-a`` and ``-r`` were a plus model's id before ``+`` reached the slug.
+
+    A pin or a client saved on either still reaches that offering, bare and on
+    the instance that serves it.
+    """
+    for old in ("cohere/cohere-command-a", "cohere/cohere-command-r"):
+        reached = _MAIN_COHERE_IDS[old]
+        assert reached is not None
+        assert selectors.resolve_catalog_selector(old) == reached
+        assert selectors.resolve_catalog_offerings(old) == (reached,)
+        instance = reached.partition(":")[0]
+        assert selectors.resolve_catalog_selector(f"{instance}:{old}") == reached
+
+
+def test_a_provider_id_spelled_with_a_dash_reaches_the_plus_model() -> None:
+    """A client that sends the provider's own ``command-r-plus`` unprefixed reaches Command R+."""
     rows = [
         selectors.OfferingRow("openrouter:cohere/command-r-08-2024", "openrouter", "openrouter", 0.15),
         selectors.OfferingRow("openrouter:cohere/command-r-plus-08-2024", "openrouter", "openrouter", 2.5),
     ]
-    identities: dict[str, tuple[str, tuple[str, ...]]] = {
+    identities = {
         "cohere/command-r": ("commandr", ("openrouter:cohere/command-r-08-2024",)),
         "cohere/command-r+": ("commandr+", ("openrouter:cohere/command-r-plus-08-2024",)),
     }
     selectors.set_selector_index(selectors.build_selector_index(rows, identities))
     try:
-        assert selectors.resolve_catalog_selector("cohere/command-r") == "openrouter:cohere/command-r-08-2024"
-        assert selectors.resolve_catalog_selector("cohere/command-r+") == "openrouter:cohere/command-r-plus-08-2024"
-        assert selectors.resolve_catalog_offerings("cohere/command-r") == ("openrouter:cohere/command-r-08-2024",)
-        assert selectors.resolve_catalog_offerings("cohere/command-r+") == ("openrouter:cohere/command-r-plus-08-2024",)
-        # A dash standing for a dot never reads a plus tier as a base one.
-        assert selectors.resolve_catalog_selector("command-r-plus") is None
-    finally:
-        selectors.reset_selector_index()
-
-
-def test_an_id_a_plus_tier_took_over_still_reaches_that_tier() -> None:
-    """``cohere/cohere-command-r`` named Command R+ before the plus tier had an id of its own.
-
-    It lost only its ``+``, so it still reaches the same offering, as does its
-    pinned form; neither reads the base model, which has its own id.
-    """
-    rows = [
-        selectors.OfferingRow("openrouter:cohere/command-r-08-2024", "openrouter", "openrouter", 0.15),
-        selectors.OfferingRow("nano-gpt:cohere/command-r-plus", "nano-gpt", "nano-gpt", 2.5),
-    ]
-    identities = {
-        "cohere/command-r": ("commandr", ("openrouter:cohere/command-r-08-2024",)),
-        "cohere/cohere-command-r+": ("commandr+", ("nano-gpt:cohere/command-r-plus",)),
-    }
-    selectors.set_selector_index(selectors.build_selector_index(rows, identities))
-    try:
-        assert selectors.resolve_catalog_selector("cohere/cohere-command-r") == "nano-gpt:cohere/command-r-plus"
-        assert selectors.resolve_catalog_offerings("cohere/cohere-command-r") == ("nano-gpt:cohere/command-r-plus",)
-        assert (
-            selectors.resolve_catalog_selector("nano-gpt:cohere/cohere-command-r") == "nano-gpt:cohere/command-r-plus"
-        )
-        # The model the old id named has an id of its own now, and it still resolves.
-        assert selectors.resolve_catalog_selector("cohere/cohere-command-r+") == "nano-gpt:cohere/command-r-plus"
-    finally:
-        selectors.reset_selector_index()
-
-
-def test_the_plus_tiers_the_snapshot_really_names_keep_their_old_ids_reachable() -> None:
-    """Group real seeds, so the ids come from the rule rather than from a hand-written table."""
-    seeds = [
-        OfferingSeed("openrouter:cohere/command-r-08-2024", "openrouter", "cohere/command-r-08-2024", "Command R"),
-        OfferingSeed("nano-gpt:cohere/command-r-plus", "nano-gpt", "cohere/command-r-plus", "Command R+"),
-        OfferingSeed("kilo:cohere/command-a-plus", "kilo", "cohere/command-a-plus", "Command A+"),
-    ]
-    identities = {identity.id: (identity.key, identity.selectors) for identity in group_offerings(seeds).values()}
-    rows = [selectors.OfferingRow(seed.selector, seed.provider_type, seed.provider_type, None) for seed in seeds]
-    selectors.set_selector_index(selectors.build_selector_index(rows, identities))
-    try:
-        for old, new in (
-            ("cohere/cohere-command-r", "nano-gpt:cohere/command-r-plus"),
-            ("cohere/cohere-command-a", "kilo:cohere/command-a-plus"),
-        ):
-            assert selectors.resolve_catalog_selector(old) == new
-            assert selectors.resolve_catalog_offerings(old) == (new,)
+        assert selectors.resolve_catalog_selector("command-r-plus") == "openrouter:cohere/command-r-plus-08-2024"
+        # The bare name still reaches each model by its own id, and the dash never stands for a ``+`` here.
+        assert selectors.resolve_catalog_selector("command-r") == "openrouter:cohere/command-r-08-2024"
     finally:
         selectors.reset_selector_index()
