@@ -7,6 +7,7 @@ import pytest
 
 from gateway.core.config import GatewayConfig
 from gateway.services import catalog as selectors
+from gateway.services.model_identity import OfferingSeed, group_offerings
 from gateway.services.provider_kwargs import resolve_provider_selector
 
 _ROWS = [
@@ -303,6 +304,28 @@ def test_an_organization_reaches_its_own_offerings_by_every_spelling(
     assert selectors.model_selector_for_slug("deepseek/deepseek-v4.1-flash", organization_id=_ORG_A) == _BYO_DEEPSEEK
     # The deployment's own spellings still answer inside the organization's view.
     assert selectors.resolve_catalog_selector("z-ai/glm-5.3", organization_id=_ORG_A) == "nebius:zai-org/GLM-5.3"
+
+
+def test_an_organizations_own_plus_tier_answers_its_old_id_for_that_organization_only() -> None:
+    own = [selectors.OfferingRow("nano-gpt:cohere/command-r-plus", "nano-gpt", "nano-gpt", 1.0)]
+    identities = {"cohere/cohere-command-r+": ("commandr+", ("nano-gpt:cohere/command-r-plus",))}
+    selectors.set_selector_index(
+        selectors.build_selector_index(
+            [],
+            {},
+            organizations={_ORG_A: selectors.build_organization_selectors([], own, identities)},
+            workspace_organization={_WORKSPACE_A: _ORG_A},
+        )
+    )
+    try:
+        assert selectors.resolve_catalog_selector("cohere/cohere-command-r", workspace_id=_WORKSPACE_A) is not None
+        assert selectors.resolve_catalog_offerings("cohere/cohere-command-r", organization_id=_ORG_A) == (
+            "nano-gpt:cohere/command-r-plus",
+        )
+        assert selectors.resolve_catalog_selector("cohere/cohere-command-r", organization_id=_ORG_B) is None
+        assert selectors.resolve_catalog_offerings("cohere/cohere-command-r", organization_id=_ORG_B) == ()
+    finally:
+        selectors.reset_selector_index()
 
 
 def test_an_offering_on_one_organizations_key_resolves_for_nobody_else(
@@ -649,5 +672,53 @@ def test_a_plus_tier_catalog_id_reaches_only_its_own_offerings() -> None:
         assert selectors.resolve_catalog_offerings("cohere/command-r+") == ("openrouter:cohere/command-r-plus-08-2024",)
         # A dash standing for a dot never reads a plus tier as a base one.
         assert selectors.resolve_catalog_selector("command-r-plus") is None
+    finally:
+        selectors.reset_selector_index()
+
+
+def test_an_id_a_plus_tier_took_over_still_reaches_that_tier() -> None:
+    """``cohere/cohere-command-r`` named Command R+ before the plus tier had an id of its own.
+
+    It lost only its ``+``, so it still reaches the same offering, as does its
+    pinned form; neither reads the base model, which has its own id.
+    """
+    rows = [
+        selectors.OfferingRow("openrouter:cohere/command-r-08-2024", "openrouter", "openrouter", 0.15),
+        selectors.OfferingRow("nano-gpt:cohere/command-r-plus", "nano-gpt", "nano-gpt", 2.5),
+    ]
+    identities = {
+        "cohere/command-r": ("commandr", ("openrouter:cohere/command-r-08-2024",)),
+        "cohere/cohere-command-r+": ("commandr+", ("nano-gpt:cohere/command-r-plus",)),
+    }
+    selectors.set_selector_index(selectors.build_selector_index(rows, identities))
+    try:
+        assert selectors.resolve_catalog_selector("cohere/cohere-command-r") == "nano-gpt:cohere/command-r-plus"
+        assert selectors.resolve_catalog_offerings("cohere/cohere-command-r") == ("nano-gpt:cohere/command-r-plus",)
+        assert (
+            selectors.resolve_catalog_selector("nano-gpt:cohere/cohere-command-r") == "nano-gpt:cohere/command-r-plus"
+        )
+        # The model the old id named has an id of its own now, and it still resolves.
+        assert selectors.resolve_catalog_selector("cohere/cohere-command-r+") == "nano-gpt:cohere/command-r-plus"
+    finally:
+        selectors.reset_selector_index()
+
+
+def test_the_plus_tiers_the_snapshot_really_names_keep_their_old_ids_reachable() -> None:
+    """Group real seeds, so the ids come from the rule rather than from a hand-written table."""
+    seeds = [
+        OfferingSeed("openrouter:cohere/command-r-08-2024", "openrouter", "cohere/command-r-08-2024", "Command R"),
+        OfferingSeed("nano-gpt:cohere/command-r-plus", "nano-gpt", "cohere/command-r-plus", "Command R+"),
+        OfferingSeed("kilo:cohere/command-a-plus", "kilo", "cohere/command-a-plus", "Command A+"),
+    ]
+    identities = {identity.id: (identity.key, identity.selectors) for identity in group_offerings(seeds).values()}
+    rows = [selectors.OfferingRow(seed.selector, seed.provider_type, seed.provider_type, None) for seed in seeds]
+    selectors.set_selector_index(selectors.build_selector_index(rows, identities))
+    try:
+        for old, new in (
+            ("cohere/cohere-command-r", "nano-gpt:cohere/command-r-plus"),
+            ("cohere/cohere-command-a", "kilo:cohere/command-a-plus"),
+        ):
+            assert selectors.resolve_catalog_selector(old) == new
+            assert selectors.resolve_catalog_offerings(old) == (new,)
     finally:
         selectors.reset_selector_index()
