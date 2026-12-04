@@ -25,7 +25,7 @@ from gateway.models.platform import RuntimeSetting
 from gateway.models.provider_keys import OrgProviderKey
 from gateway.models.providers import ProviderEndpoint
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace
-from gateway.models.tools import McpUserConnection, OrgWebSearchKey, WorkspaceMcpServer
+from gateway.models.tools import McpSharedConnection, McpUserConnection, OrgWebSearchKey, WorkspaceMcpServer
 from gateway.models.usage import UsageLog
 from gateway.models.users import User as BillingUser
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
@@ -422,46 +422,102 @@ def test_an_organization_left_to_nobody_loses_its_stored_credentials(
         session.close()
 
 
+def _signed_in_as(
+    session_factory: Callable[[], Session], account: Account, server_id: uuid.UUID, *, shared: bool
+) -> str:
+    """Sign ``account``'s service owner in to ``server_id``, alone or for everyone, and return its billing id."""
+    session = session_factory()
+    try:
+        service_key = session.get(APIKey, account.service_key_id)
+        assert service_key is not None
+        user_id = service_key.user_id
+        assert user_id is not None
+        if shared:
+            session.add(
+                McpSharedConnection(
+                    server_id=server_id,
+                    connected_by=account.identity_id,
+                    encrypted_access_token="encrypted",
+                    encrypted_refresh_token="encrypted",
+                    client_id="ada-client",
+                    client_auth_method="client_secret_post",
+                    token_endpoint="https://auth.example.com/token",
+                    server_url="https://mcp.example.com",
+                )
+            )
+        else:
+            session.add(
+                McpUserConnection(
+                    server_id=server_id,
+                    user_id=user_id,
+                    encrypted_access_token="encrypted",
+                    encrypted_refresh_token="encrypted",
+                    client_id="ada-client",
+                    client_auth_method="client_secret_post",
+                    token_endpoint="https://auth.example.com/token",
+                    server_url="https://mcp.example.com",
+                )
+            )
+        session.commit()
+        return user_id
+    finally:
+        session.close()
+
+
 def test_an_organization_left_to_nobody_forgets_its_mcp_sign_ins(
     client: TestClient, db_session_factory: Callable[[], Session]
 ) -> None:
     account = _add_account(db_session_factory)
     _add_secrets(db_session_factory, account)
+    unrelated = _add_account(db_session_factory, email="grace@example.com")
     session = db_session_factory()
     try:
-        server = session.query(WorkspaceMcpServer).filter(WorkspaceMcpServer.name == "ada-mcp").one()
-        server.oauth_client = {"client_id": "ada-client", "encrypted_secret": "encrypted"}
-        server.oauth_client_issuer = "https://auth.example.com"
-        server.oauth_client_token_endpoint = "https://auth.example.com/token"
-        server.oauth_client_revocation_endpoint = "https://auth.example.com/revoke"
-        server_id = server.id
-        session.add(
-            McpUserConnection(
-                server_id=server_id,
-                user_id=str(account.identity_id),
-                encrypted_access_token="encrypted",
-                encrypted_refresh_token="encrypted",
-                client_id="ada-client",
-                client_auth_method="client_secret_post",
-                token_endpoint="https://auth.example.com/token",
-                server_url="https://mcp.example.com",
-            )
+        released = session.query(WorkspaceMcpServer).filter(WorkspaceMcpServer.name == "ada-mcp").one()
+        released.oauth_client = {"client_id": "ada-client", "encrypted_secret": "encrypted"}
+        released.oauth_client_issuer = "https://auth.example.com"
+        released.oauth_client_token_endpoint = "https://auth.example.com/token"
+        released.oauth_client_revocation_endpoint = "https://auth.example.com/revoke"
+        released_id = released.id
+        kept = WorkspaceMcpServer(
+            organization_id=unrelated.organization_id,
+            name="grace-mcp",
+            url="https://mcp.example.com",
+            encrypted_token="encrypted",
         )
+        session.add(kept)
         session.commit()
+        kept_id = kept.id
     finally:
         session.close()
+    # Signed in by someone else than the account being deleted, so no cascade reaches them.
+    released_user = _signed_in_as(db_session_factory, account, released_id, shared=False)
+    unrelated_user = _signed_in_as(db_session_factory, unrelated, kept_id, shared=False)
+    _signed_in_as(db_session_factory, account, released_id, shared=True)
+    _signed_in_as(db_session_factory, unrelated, kept_id, shared=True)
 
     assert _delete(client, account, current_password=PASSWORD).status_code == 204
 
     session = db_session_factory()
     try:
-        released = session.get(WorkspaceMcpServer, server_id)
-        assert released is not None
-        assert released.oauth_client is None
-        assert released.oauth_client_issuer is None
-        assert released.oauth_client_token_endpoint is None
-        assert released.oauth_client_revocation_endpoint is None
-        assert session.query(McpUserConnection).filter(McpUserConnection.server_id == server_id).count() == 0
+        released_server = session.get(WorkspaceMcpServer, released_id)
+        assert released_server is not None
+        assert released_server.oauth_client is None
+        assert released_server.oauth_client_issuer is None
+        assert released_server.oauth_client_token_endpoint is None
+        assert released_server.oauth_client_revocation_endpoint is None
+        assert session.query(McpUserConnection).filter(McpUserConnection.server_id == released_id).count() == 0
+        assert session.query(McpSharedConnection).filter(McpSharedConnection.server_id == released_id).count() == 0
+        # The other organization's server keeps what it held.
+        assert session.get(BillingUser, unrelated_user) is not None
+        assert (
+            session.query(McpUserConnection)
+            .filter(McpUserConnection.server_id == kept_id, McpUserConnection.user_id == unrelated_user)
+            .count()
+            == 1
+        )
+        assert session.query(McpSharedConnection).filter(McpSharedConnection.server_id == kept_id).count() == 1
+        # Deleted, but after this: no cascade took the other user's connection with it.
+        assert session.get(BillingUser, released_user) is not None
     finally:
         session.close()
 

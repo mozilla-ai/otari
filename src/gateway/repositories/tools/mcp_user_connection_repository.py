@@ -397,6 +397,7 @@ class McpUserConnectionRepository(BaseRepository[McpUserConnection, Never, Never
         """Stage the removal of every connection to a server."""
         await self.db.execute(delete(McpUserConnection).where(McpUserConnection.server_id == server_id))
 
-    async def remove_for_every_server(self, server_ids: Select[Any]) -> None:
-        """Stage the removal of every connection to any server ``server_ids`` selects."""
+    async def remove_all_for_every_server(self, server_ids: Select[Any]) -> None:
+        """Stage the removal of every connection to any server ``server_ids`` selects, shared accounts included."""
         await self.db.execute(delete(McpUserConnection).where(McpUserConnection.server_id.in_(server_ids)))
+        await self.db.execute(delete(McpSharedConnection).where(McpSharedConnection.server_id.in_(server_ids)))

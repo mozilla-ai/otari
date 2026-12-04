@@ -266,7 +266,8 @@ class WorkspaceMcpServerRepository(BaseRepository[WorkspaceMcpServer, Never, Nev
         """Stage clearing every stored credential of the servers in these workspaces or organizations.
 
         That is the bearer token, the OAuth client with the endpoints it was discovered for, and every
-        user's connection to the server, which holds that user's tokens.
+        connection to the server, a user's own or the one account a shared server signs in with, which
+        hold the tokens.
         """
         if not workspace_ids and not organization_ids:
             return
@@ -274,7 +275,9 @@ class WorkspaceMcpServerRepository(BaseRepository[WorkspaceMcpServer, Never, Nev
             WorkspaceMcpServer.workspace_id.in_(list(workspace_ids)),
             WorkspaceMcpServer.organization_id.in_(list(organization_ids)),
         )
-        await McpUserConnectionRepository(self.db).remove_for_every_server(select(WorkspaceMcpServer.id).where(servers))
+        await McpUserConnectionRepository(self.db).remove_all_for_every_server(
+            select(WorkspaceMcpServer.id).where(servers)
+        )
         await self.db.execute(
             update(WorkspaceMcpServer)
             .where(servers)
