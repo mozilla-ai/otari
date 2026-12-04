@@ -114,7 +114,10 @@ workspace's files only through that workspace's key. Anything they cannot see
 answers 404, not 403, and a request that attaches a `file_id` it cannot see is
 refused with a 400 that names the ID, never forwarded to the provider. That
 covers every turn the request carries, so a conversation that still attaches a
-deleted or expired file is refused until the client drops that block.
+deleted or expired file is refused until the client drops that block. It covers
+a file block placed inside a tool result too: Anthropic's `tool_result.content`
+and a Responses `function_call_output.output` are resolved the same way, so a
+provider file ID passed back from a tool cannot ride through to the provider.
 
 A [service key](end-users.md) that sends `user` naming one of its end users acts
 as that end user on every verb: the upload is theirs, and the listing, the

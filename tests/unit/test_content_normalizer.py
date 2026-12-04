@@ -660,6 +660,105 @@ async def test_container_upload_naming_an_unknown_file_refuses() -> None:
 
 
 @pytest.mark.asyncio
+async def test_nested_text_is_rendered_in_the_format_of_the_block_that_holds_it() -> None:
+    """Content inside a tool result is rewritten like top-level content, keeping the block around it."""
+    msgs: list[dict[str, Any]] = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_01",
+                    "content": [{"type": "image", "source": {"type": "file", "file_id": "file-csv"}}],
+                }
+            ],
+        }
+    ]
+
+    out, _ = await normalize_messages(
+        msgs,
+        config=GatewayConfig(),
+        caps=_TEXT_ONLY,
+        fmt="anthropic",
+        files=_files(_stored()),
+        user_id="u",
+        may_read_files=True,
+    )
+
+    tool_result = out[0]["content"][0]
+    assert tool_result["type"] == "tool_result"
+    assert tool_result["tool_use_id"] == "toolu_01"
+    assert tool_result["content"][0]["type"] == "text"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fmt", "message"),
+    [
+        (
+            "anthropic",
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_01",
+                        "content": [{"type": "image", "source": {"type": "file", "file_id": "file-nope"}}],
+                    }
+                ],
+            },
+        ),
+        (
+            "anthropic",
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_01",
+                        "content": [{"type": "document", "source": {"type": "file", "file_id": "file-nope"}}],
+                    }
+                ],
+            },
+        ),
+        (
+            "anthropic",
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_01",
+                        "content": [{"type": "container_upload", "file_id": "file-nope"}],
+                    }
+                ],
+            },
+        ),
+        (
+            "responses",
+            {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": [{"type": "input_file", "file_id": "file-nope"}],
+            },
+        ),
+    ],
+)
+async def test_a_file_id_inside_a_tool_result_refuses(fmt: Any, message: dict[str, Any]) -> None:
+    """A block nested under a tool result names a provider file the same way a top-level block does."""
+    with pytest.raises(AttachedFileUnavailableError, match="file-nope"):
+        await normalize_messages(
+            [message],
+            config=GatewayConfig(),
+            caps=_TEXT_ONLY,
+            fmt=fmt,
+            files=_files(_stored()),
+            user_id="u",
+            may_read_files=True,
+        )
+
+
+@pytest.mark.asyncio
 async def test_a_container_upload_whose_lookup_fails_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
     """A lookup that errors must not forward the caller's own file id to the provider.
 
