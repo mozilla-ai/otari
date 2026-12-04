@@ -103,9 +103,10 @@ reach local and private-network addresses.
 
 ## Sessions
 
-dsh sends no session id on the provider this guide sets up, and offers no
-setting to turn one on, so each of its requests is a [session](sessions.md) of
-its own.
+dsh sends no session id on the provider this guide sets up, so each of its
+requests is a [session](sessions.md) of its own. The provider's `headers`
+setting can send `Otari-Conversation-Id`, but only a fixed value, which groups
+every run into one session until you change it.
 
 ## See also
 

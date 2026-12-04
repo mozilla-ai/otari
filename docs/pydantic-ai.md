@@ -134,8 +134,10 @@ on a retryable failure. See
 ## One session per run
 
 Send the same `Otari-Conversation-Id` header on every request of one run, and
-Otari groups them into one [session](sessions.md) and keeps them on one provider,
-whose prompt cache then stays warm. Pass it per run as a model setting:
+Otari groups them into one [session](sessions.md). Automatic routing also keeps
+the session's requests on the provider that served them, which keeps its prompt
+cache warm, until that provider fails or a budget or rate limit refuses it
+([how](models.md#automatic-provider-selection)). Pass it per run as a model setting:
 `agent.run_sync(prompt, model_settings={"extra_headers": {"Otari-Conversation-Id": "run-42"}})`.
 Give each run its own id; without one, each request is a session of its own.
 

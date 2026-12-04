@@ -104,8 +104,11 @@ or alias name); see [Model format](models.md#model-format) and
 ## One session per run
 
 Send the same `Otari-Conversation-Id` header on every request of one graph run,
-and Otari groups them into one [session](sessions.md) and keeps them on one
-provider, whose prompt cache then stays warm. Build the run's model with
+and Otari groups them into one [session](sessions.md). Automatic routing also
+keeps the session's requests to each model on the provider that served them,
+which keeps its prompt cache warm, until that provider fails or a budget or rate
+limit refuses it ([how](models.md#automatic-provider-selection)); nodes on
+different models still reach their own providers. Build the run's model with
 `ChatOtari(model="openai:gpt-4o", default_headers={"Otari-Conversation-Id": "run-42"})`,
 and give each run its own id.
 
