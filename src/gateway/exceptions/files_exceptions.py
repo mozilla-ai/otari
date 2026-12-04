@@ -57,8 +57,17 @@ class WorkspaceStorageFullError(TenancyError):
 
     status_code = status.HTTP_413_CONTENT_TOO_LARGE
 
+    def __init__(
+        self, message: str = "This upload would exceed the workspace's file storage limit; delete files to upload more"
+    ) -> None:
+        super().__init__(message)
+
+
+class OwnerStorageFullError(WorkspaceStorageFullError):
+    """The upload would take its owner past the storage their plan grants."""
+
     def __init__(self) -> None:
-        super().__init__("This upload would exceed the workspace's file storage limit; delete files to upload more")
+        super().__init__("This upload would exceed your plan's file storage; delete files to upload more")
 
 
 class UnknownPageCursorError(TenancyValidationError):

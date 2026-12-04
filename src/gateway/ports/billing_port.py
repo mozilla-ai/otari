@@ -62,6 +62,18 @@ NO_TOOLS: Mapping[str, ToolUse] = MappingProxyType({})
 """The ``tools`` of a charge that pays for no gateway-run tool call."""
 
 
+@dataclass(frozen=True)
+class FileAllowance:
+    """What one member may keep in Files, counted over their own files in their organization's workspaces."""
+
+    max_bytes: int
+    """Bytes of the member's files, all together."""
+    max_file_bytes: int
+    """Bytes of any one file."""
+    max_files: int | None = None
+    """How many files, or ``None`` for no count."""
+
+
 class InsufficientFundsError(Exception):
     """Raised when an organization's funds cannot cover a deployment-paid request.
 
@@ -156,6 +168,15 @@ class BillingPort(Protocol):
         briefly for a slot before it is refused.
         """
         ...
+
+    async def file_allowance(self, *, organization_id: uuid.UUID, actor_user_id: uuid.UUID) -> FileAllowance | None:
+        """What ``actor_user_id`` may keep in Files, or ``None`` to leave them on the deployment's workspace limits.
+
+        For funds that buy storage for one member, such as a plan: the member's
+        uploads are then held to this allowance instead of their workspace's. An
+        adapter that does not override it leaves every member on those limits.
+        """
+        return None
 
     async def hold(self, *, organization_id: uuid.UUID, amount: Decimal) -> None:
         """Claim ``amount`` against the organization's unheld funds.
