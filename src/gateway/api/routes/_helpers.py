@@ -121,14 +121,45 @@ def text_from_content(content: Any) -> str:
     return ""
 
 
+def task_text(items: Any) -> str | None:
+    """What a request asks for: its first user message, flattened to plain text.
+
+    The *first* user message rather than the last, because a routing decision is
+    about the task a conversation is doing, and a later turn of that conversation
+    is a follow-up on it (a tool result, a clarification). Taking the first one
+    also means a client with no conversation id gets the same text on every turn,
+    which is what lets a decision be remembered without one.
+
+    Reads the Chat and Messages ``messages`` list and the Responses ``input``, as
+    strings or as item lists, and returns ``None`` when there is no user text.
+    """
+    if isinstance(items, str):
+        return items.strip() or None
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, dict) or item.get("role") != "user":
+            continue
+        text = text_from_content(item.get("content")).strip()
+        if text:
+            return text
+    return None
+
+
 _ROUTER_HEADER_OFF = frozenset({"off", "false", "0", "no", "none", "disabled"})
 _ROUTER_HEADER_ON = frozenset({"on", "true", "1", "yes", "auto", "default"})
 
 
-def routing_signal(raw_request: Request) -> RoutingSignal:
-    """Build the router's view of a request from its routing headers."""
+def routing_signal(raw_request: Request, task: str | None = None) -> RoutingSignal:
+    """Build the router's view of a request from its routing headers and its task.
+
+    ``task`` is what the caller asked for (see :func:`task_text`), which is what a
+    policy naming a decision model is decided about. It is a parameter rather than
+    something read here because only the route knows its own wire format.
+    """
     return RoutingSignal(
         conversation_id=_header_value(raw_request, CONVERSATION_HEADER),
+        task=task,
         opted_out=routing_opted_out(raw_request),
     )
 

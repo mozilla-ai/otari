@@ -107,6 +107,7 @@ the corresponding startup value after the database is available.
 | `federation_allow_private_hosts` | Let a federation issuer's discovery document and signing keys be fetched from a private address. Defaults to `false`. |
 | `federation_access_token_ttl_sec` | How long an access token from the workload identity token exchange lasts, in seconds. Defaults to 600; between 60 and 3600. See [Claude Code and the Anthropic SDKs](workload-identity.md#claude-code-and-the-anthropic-sdks). |
 | `automatic_routing` | Request-aware ordering of providers for unpinned catalog IDs. Enabled by default. See [Automatic routing](#automatic-routing). |
+| `smart_routing` | How long one session's [smart-routing](routing.md#let-a-decision-model-choose-smart-routing) decision stands, in seconds. Defaults to 1800. See [Smart routing](#smart-routing). |
 | `provider_max_retries` | How many times a provider SDK retries a failed call before Otari sees the failure. Unset keeps each SDK's default. See [Provider retries](#provider-retries). |
 | `provider_supported_countries` | The countries each provider type serves, such as `openai: [US, DE]`. A request from another country skips that provider. Empty, the default, turns it off. See [Supported countries](#supported-countries). |
 | `client_country_header` | A header a trusted proxy sets to the client's country code, such as `CF-IPCountry`. See [Supported countries](#supported-countries). |
@@ -581,6 +582,23 @@ This is startup configuration, also accepted as JSON in
 `OTARI_AUTOMATIC_ROUTING`. Set `enabled: false` to use the baseline catalog order.
 The [model guide](models.md#automatic-provider-selection) explains cost, load,
 latency, sticky sessions and the limits of local feedback.
+
+### Smart routing
+
+```yaml
+smart_routing:
+  session_ttl_seconds: 1800
+```
+
+How long one session's smart-routing decision stands before the next request
+asks the decision model again, from 1 to 86400 seconds (default 1800). A
+[policy](routing.md#let-a-decision-model-choose-smart-routing) with
+`router: decisions` asks a decision model once per session and keeps its answer;
+the session is `Otari-Conversation-Id`, or, for a client that sends none, the
+request's task. There is no switch here: the policy naming the backend is the
+switch, as it is for the other router backends.
+
+This is startup configuration, also accepted as JSON in `OTARI_SMART_ROUTING`.
 
 ### Provider retries
 

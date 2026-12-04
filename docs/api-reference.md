@@ -1105,7 +1105,10 @@ and any other failure returns 502.
 Routing-policy management lives under `/api/v1/routing/policies`.
 A subagent model recommendation is asked at `POST /api/v1/routing/recommend`, and the
 operator manages the subagent routers that answer it under `/api/v1/routing/recommenders`
-(see [Routing recommendations](#routing-recommendations)).
+(see [Routing recommendations](#routing-recommendations)). The decision models a
+smart-routing policy may name are listed, without their keys or prices, at
+`GET /api/v1/routing/decision-models`; any management caller may read it, because
+an organization's owner or admin writes policies too.
 See [Routing policies](routing.md) for configuration and behavior, and OpenAPI for
 the request schemas.
 

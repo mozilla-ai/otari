@@ -359,3 +359,28 @@ class AgentRecommendersPublic(BaseModel):
     """Every stored subagent router, oldest first."""
 
     data: list[AgentRecommenderPublic]
+
+
+class DecisionModelPublic(BaseModel):
+    """One decision model a routing policy may name, as a policy form offers it.
+
+    No key and no price: this is a chooser, not the admin surface. A decision
+    model is named in a policy by ``selector``, which is also what the decisions
+    endpoint spells ``model`` as.
+    """
+
+    provider: str = Field(description="The decision provider: typesafe, openrouter, gemini or llamacpp.")
+    model: str = Field(description="The decision model, as the provider names it.")
+    selector: str = Field(description="`<provider>:<model>`, which is what a policy's `model` field carries.")
+    enabled: bool = Field(
+        description=(
+            "Whether it answers subagent recommendations. A policy asks the decision model it names whether "
+            "or not it is switched on there."
+        )
+    )
+
+
+class DecisionModelsPublic(BaseModel):
+    """The decision models stored on this deployment, oldest first."""
+
+    data: list[DecisionModelPublic]

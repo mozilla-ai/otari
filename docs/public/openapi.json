@@ -8091,6 +8091,56 @@
         "title": "DecisionAnswer",
         "type": "object"
       },
+      "DecisionModelPublic": {
+        "description": "One decision model a routing policy may name, as a policy form offers it.\n\nNo key and no price: this is a chooser, not the admin surface. A decision\nmodel is named in a policy by ``selector``, which is also what the decisions\nendpoint spells ``model`` as.",
+        "properties": {
+          "enabled": {
+            "description": "Whether it answers subagent recommendations. A policy asks the decision model it names whether or not it is switched on there.",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "model": {
+            "description": "The decision model, as the provider names it.",
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The decision provider: typesafe, openrouter, gemini or llamacpp.",
+            "title": "Provider",
+            "type": "string"
+          },
+          "selector": {
+            "description": "`<provider>:<model>`, which is what a policy's `model` field carries.",
+            "title": "Selector",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "selector",
+          "enabled"
+        ],
+        "title": "DecisionModelPublic",
+        "type": "object"
+      },
+      "DecisionModelsPublic": {
+        "description": "The decision models stored on this deployment, oldest first.",
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionModelPublic"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "DecisionModelsPublic",
+        "type": "object"
+      },
       "DecisionRequest": {
         "description": "A decisions request: typed questions to answer about one state.",
         "example": {
@@ -60537,6 +60587,36 @@
         ],
         "x-otari-key-scopes": [
           "inference:run"
+        ]
+      }
+    },
+    "/api/v1/routing/decision-models": {
+      "get": {
+        "description": "List the decision models a routing policy may name.\n\nA policy with `router: decisions` names one in `model`, as\n`<provider>:<model>`, and asks it which candidate should serve a task. The\nswitch on the Subagent router page decides which of these answers subagent\nrecommendations; it has no bearing on which ones policies may ask.",
+        "operationId": "routing-list_decision_models",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionModelsPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Decision Models",
+        "tags": [
+          "routing"
         ]
       }
     },

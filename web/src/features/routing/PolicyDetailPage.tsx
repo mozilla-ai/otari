@@ -108,6 +108,7 @@ export function PolicyDetailPage({ name }: { name: string }) {
               ? {
                   backend: stored.pool.backend,
                   size: stored.pool.models.length,
+                  decidedBy: stored.pool.decisionModel.trim(),
                 }
               : undefined
           }

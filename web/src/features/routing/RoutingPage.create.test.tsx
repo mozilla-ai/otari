@@ -105,11 +105,12 @@ describe("Creating a routing policy", () => {
 
     await user.click(await createTrigger())
     expect(screen.getByRole("dialog")).toHaveAccessibleName("New policy")
-    expect(dialog().getAllByRole("radio")).toHaveLength(4)
+    expect(dialog().getAllByRole("radio")).toHaveLength(5)
     for (const choice of [
       "Fallback",
       "Split traffic",
       "Spill over at rate limits",
+      "Smart routing",
       "Tier down on budget",
     ]) {
       expect(dialog().getByRole("radio", { name: choice })).toBeInTheDocument()
@@ -466,6 +467,69 @@ describe("Creating a routing policy", () => {
         { default: "openai:gpt-5" },
       ],
     })
+  })
+
+  it("creates a smart-routing policy from a decision model and criteria", async () => {
+    const { calls } = mockApi([], "http://guardrails:8000", [], {
+      decisionModels: [
+        {
+          provider: "typesafe",
+          model: "jev-latest",
+          selector: "typesafe:jev-latest",
+          enabled: true,
+        },
+      ],
+    })
+    const user = userEvent.setup()
+    renderPage(<RoutingPage />)
+
+    await startCreate(user, "Smart routing")
+    await user.type(screen.getByRole("textbox", { name: /^name$/i }), "tuned")
+    // The list is the deployment's stored decision models, and picking one
+    // writes the selector the policy names it by.
+    await user.click(
+      screen.getByRole("combobox", { name: /^decision model$/i }),
+    )
+    await user.click(
+      await screen.findByRole("option", {
+        name: "typesafe:jev-latest (typesafe)",
+      }),
+    )
+    await user.type(
+      screen.getByRole("textbox", { name: /^criteria$/i }),
+      "Prefer the cheapest model that can finish the task well.",
+    )
+    await typeModel(user, /model 1/i, "openai:gpt-5-nano")
+    await typeModel(user, /model 2/i, "anthropic:claude-sonnet-4-5")
+    await submitDialog(user)
+
+    expect(lastSpec(calls)).toEqual({
+      select: [
+        {
+          router: "decisions",
+          candidates: ["openai:gpt-5-nano", "anthropic:claude-sonnet-4-5"],
+          model: "typesafe:jev-latest",
+          criteria: "Prefer the cheapest model that can finish the task well.",
+        },
+        { default: "openai:gpt-5-nano" },
+      ],
+    })
+  })
+
+  it("will not save a smart-routing policy with no criteria to decide by", async () => {
+    const { calls } = mockApi([])
+    const user = userEvent.setup()
+    renderPage(<RoutingPage />)
+
+    await startCreate(user, "Smart routing")
+    await user.type(screen.getByRole("textbox", { name: /^name$/i }), "tuned")
+    await typeModel(user, /^decision model$/i, "typesafe:jev-latest")
+    await typeModel(user, /model 1/i, "openai:gpt-5-nano")
+    await typeModel(user, /model 2/i, "anthropic:claude-sonnet-4-5")
+
+    expect(screen.getByText(/write the criteria/i)).toBeInTheDocument()
+    await submitDialog(user)
+    expect(policyWrites(calls)).toHaveLength(0)
   })
 
   it("will not save a pool of one, which is not a routing decision", async () => {

@@ -193,6 +193,9 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     # The decision models that pick a subagent's model, and their prices.
     # Operator-only, and answered 404 to anyone else like /admin.
     agent_recommenders.router,
+    # The same models, by name only, for the policy form's chooser: an
+    # organization's owner or admin writes policies and administers nothing.
+    agent_recommenders.decision_models_router,
     keys.router,
     # A service key managing its own end users, rather than the operator gate
     # ``keys.router`` holds over every key's.

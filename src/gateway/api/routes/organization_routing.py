@@ -65,6 +65,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
 from gateway.api.deps import (
+    AgentRecommenderServiceDep,
     CurrentIdentity,
     PersonGrowthSignalPortDep,
     RequestSessionModelProviderPortDep,
@@ -373,6 +374,7 @@ async def set_organization_routing_policy(
     growth: PersonGrowthSignalPortDep,
     background_tasks: BackgroundTasks,
     routing: RoutingServiceDep,
+    recommenders: AgentRecommenderServiceDep,
 ) -> PolicyResponse:
     """Create or update a stored policy in one of the organization's workspaces.
 
@@ -390,7 +392,9 @@ async def set_organization_routing_policy(
         model_provider=model_provider,
         catalog_spellings=True,
     )
-    policy, created = await upsert_policy_in_workspace(request, db, config, workspace_id=workspace.id)
+    policy, created = await upsert_policy_in_workspace(
+        request, db, config, workspace_id=workspace.id, recommenders=recommenders
+    )
     if created and growth is not None:
         await growth.record_action(
             background_tasks=background_tasks,

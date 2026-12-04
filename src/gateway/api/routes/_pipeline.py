@@ -470,6 +470,7 @@ from gateway.streaming import (
     streaming_generator,
 )
 from gateway.types.attempt import Attempt
+from gateway.types.decision_charge import DecisionCharge
 from gateway.types.key_scope import KeyScope
 from gateway.types.normalization_target import NormalizationTarget
 from gateway.types.provider_account import ResolvedCredential
@@ -1956,6 +1957,73 @@ async def _bill_vision_side_call(
     )
 
 
+async def _bill_router_decision(
+    *,
+    db: AsyncSession,
+    log_writer: LogWriter,
+    config: GatewayConfig,
+    api_key_id: str | None,
+    user_id: str,
+    endpoint: str,
+    charge: DecisionCharge,
+    counts_toward_budget: bool,
+    request_id: str | None = None,
+    tags: dict[str, str] | None = None,
+    source_label: str | None = None,
+    safety_identifier: str | None = None,
+) -> None:
+    """Meter and bill the decision a routing policy's backend made for this request.
+
+    The decision model already answered, so its cost is recorded as its own usage
+    row, priced at the rates stored with that decision model, and committed
+    directly to ``users.spend``. Like the vision describe side-call it is not gated
+    or refundable: the cost is already incurred, so refusing it here would lose it
+    and refunding the main request must not erase it.
+
+    A remembered decision reports no charge (``RouterOrdering.charge`` is ``None``),
+    so a conversation pays once for the session rather than on every turn.
+
+    ``latency_ms`` is left NULL, as the vision row's is: this row bills the
+    decision model, so the enclosing request's duration would misattribute the
+    caller's wall-clock to it. ``GET /usage/requests/{id}`` relies on that NULL to
+    tell this row from the one that settles the request.
+    """
+    cost = await log_usage(
+        db=db,
+        log_writer=log_writer,
+        api_key_id=api_key_id,
+        model=charge.model,
+        provider=charge.provider,
+        endpoint=endpoint,
+        user_id=user_id,
+        usage_override=CompletionUsage(
+            prompt_tokens=charge.input_tokens,
+            completion_tokens=charge.output_tokens,
+            total_tokens=charge.input_tokens + charge.output_tokens,
+        ),
+        # The decision model's own rates price it. A price row for its selector
+        # wins, which is the same price `/decisions` charges for the same call.
+        cost_override=charge.cost,
+        counts_toward_budget=counts_toward_budget,
+        request_id=request_id,
+        tags=tags,
+        source_label=source_label,
+        safety_identifier=safety_identifier,
+    )
+    await reconcile_reservation(
+        db,
+        ReservationHandle(
+            user_id=user_id,
+            estimate=ZERO,
+            reserved=False,
+            strategy=config.budget_strategy,
+            counts_toward_budget=counts_toward_budget,
+            scope_ceilings=(),
+        ),
+        cost or Decimal(0),
+    )
+
+
 @dataclass(frozen=True)
 class RoutingAttribution:
     """Which policy produced a usage row, and where in its plan.
@@ -2980,6 +3048,28 @@ async def resolve_request_context(
     budget_exempt = (api_key is not None and api_key.exclude_from_budget) or (
         resolved_provider is not None and resolved_provider.owned_endpoint is not None
     )
+    # A plan whose router asked a decision model owes for that answer, and the call
+    # already happened: bill it before the gates below, so a request refused for
+    # anything else still pays for the decision it caused. A remembered decision
+    # carries no charge, so a session pays once.
+    router_charge = plan.router_ordering.charge if plan is not None and plan.router_ordering is not None else None
+    # Nothing to bill against without a billed user, which the preamble has already
+    # resolved for every path that reaches here.
+    if router_charge is not None and user_id is not None:
+        await _bill_router_decision(
+            db=db,
+            log_writer=log_writer,
+            config=config,
+            api_key_id=api_key_id,
+            user_id=user_id,
+            endpoint=adapter.endpoint,
+            charge=router_charge,
+            counts_toward_budget=not budget_exempt,
+            request_id=request_id,
+            tags=tags,
+            source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
+            safety_identifier=upstream_user,
+        )
     # Before the rate limit and the reservation, so a read that fails or never finishes holds nothing to give back,
     # and before normalization, so the content is what the client sent and not an attachment rendered as text.
     capture = (

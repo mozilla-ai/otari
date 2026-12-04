@@ -23,6 +23,8 @@ from gateway.schemas.routing import (
     AgentRecommenderPublic,
     AgentRecommendersPublic,
     AgentRecommenderUpdate,
+    DecisionModelPublic,
+    DecisionModelsPublic,
 )
 from gateway.services.providers import last4, normalize_api_base, public_api_base
 from gateway.services.routing._agent_recommender_price import RecommenderPrice
@@ -62,6 +64,26 @@ class AgentRecommenderService:
         async with self._uow:
             rows = await self._rows.list_all()
         return AgentRecommendersPublic(data=[_public(row) for row in rows])
+
+    async def decision_models(self) -> DecisionModelsPublic:
+        """The decision models a smart-routing policy may name, by selector.
+
+        The same rows, known by their provider and model rather than by their id,
+        and without a key or a price: this is what a policy form offers and what a
+        policy write is checked against. Read from the database rather than from
+        this worker's copy of it, so a decision model another worker just added can
+        be named in a policy at once.
+        """
+        async with self._uow:
+            rows = await self._rows.list_all()
+        return DecisionModelsPublic(
+            data=[
+                DecisionModelPublic(
+                    provider=row.provider, model=row.model, selector=f"{row.provider}:{row.model}", enabled=row.enabled
+                )
+                for row in rows
+            ]
+        )
 
     async def create(self, body: AgentRecommenderCreate) -> AgentRecommenderPublic:
         """Add a recommender, switched on when it is the first stored.

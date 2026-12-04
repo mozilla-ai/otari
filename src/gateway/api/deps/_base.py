@@ -58,7 +58,8 @@ def reset_config() -> None:
     _config = None
     # Router backends are cached per config signature and hold a per-process
     # decision cache, so a test that swaps config must not inherit the previous
-    # one's trace stickiness.
+    # one's trace stickiness. Smart routing's session memory outlives a request
+    # the same way, and clearing the backends clears it with them.
     clear_router_backend_cache()
 
 

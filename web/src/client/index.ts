@@ -442,6 +442,12 @@ export type AgentRecommenders = Schemas["AgentRecommendersPublic"]
 export type CreateAgentRecommenderRequest = Schemas["AgentRecommenderCreate"]
 export type UpdateAgentRecommenderRequest = Schemas["AgentRecommenderUpdate"]
 
+// The same decision models, by name only, for a policy's smart-routing chooser.
+// No key and no price, and readable by any management caller, because an
+// organization's owner or admin writes policies and administers nothing.
+export type DecisionModel = Schemas["DecisionModelPublic"]
+export type DecisionModels = Schemas["DecisionModelsPublic"]
+
 // What the subagent router saved: the tokens routed subagents consumed, priced
 // at the models they ran on and at the models they would have started on.
 export type SubagentSavings = Schemas["SubagentSavingsPublic"]
