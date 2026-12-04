@@ -184,6 +184,18 @@ def test_a_failing_own_key_does_not_take_a_slow_session(router: AutomaticRouter,
     assert _rank(router, mode="chat:stream", own=own).head.instance == "eu"
 
 
+def test_a_slow_recovery_from_a_failure_keeps_the_session(router: AutomaticRouter, now: list[float]) -> None:
+    """A slow success ends the offering's failure cooldown, so the session it binds is not dropped next turn."""
+    for instance in ("us", "us", "eu"):
+        failed = _rank(router, anchor="another conversation")
+        assert failed.automatic is not None
+        failed.automatic.start(next(a for a in failed.attempts if a.instance == instance)).finish(unhealthy=True)
+    now[0] += 1
+    assert _stream(router, now, 20).head.instance == "us"
+    assert _rank(router, mode="chat:stream").head.instance == "us"
+    assert _rank(router, mode="chat:stream", anchor="a new conversation").head.instance == "eu"
+
+
 def test_a_failure_still_moves_a_session_that_started_slowly(router: AutomaticRouter, now: list[float]) -> None:
     """Only a slow start is tolerated: a failed call moves the session as before."""
     _stream(router, now, 20)
