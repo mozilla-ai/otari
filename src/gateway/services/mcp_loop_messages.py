@@ -272,8 +272,10 @@ def _server_tool_requests(usage: Any) -> tuple[int, int]:
 
 class _MessagesStreamAccumulator(TypedDict):
     output_tokens: int
-    # Input and cache tokens counted on hidden rounds' usage, from their
-    # ``message_start`` or, for the Responses bridge, their ``message_delta``.
+    # Every round's input and cache tokens, the first round's included, each taken
+    # from its start or from its delta where the start left it unset. The first
+    # round's start reaches settlement on its own, so a later figure replaces it
+    # rather than adding to it.
     input_tokens: int
     cache_read_input_tokens: int
     cache_creation_input_tokens: int
@@ -287,10 +289,11 @@ class _MessagesStreamAccumulator(TypedDict):
 
 
 def _fold_message_start_usage(event: Any, acc: _MessagesStreamAccumulator) -> None:
-    """Add a hidden round's ``message_start`` usage to ``acc``.
+    """Add a round's ``message_start`` usage to ``acc``.
 
     Anthropic reports a round's input and cache tokens there and leaves them
-    unset on its delta, so the delta alone prices only the first round.
+    unset on its delta, so the delta alone prices only the round that ends the
+    stream.
     """
     usage = getattr(getattr(event, "message", None), "usage", None)
     for field in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
@@ -301,6 +304,25 @@ def _fold_message_start_usage(event: Any, acc: _MessagesStreamAccumulator) -> No
     acc["iterations"].extend(getattr(usage, "iterations", None) or [])
 
 
+def _fold_message_delta_input(event: Any, state: _MessagesStreamState, acc: _MessagesStreamAccumulator) -> None:
+    """Add the input a round's ``message_delta`` reports that its ``message_start`` did not.
+
+    The Responses bridge reports a round's input only there, while a provider that
+    repeats what its start said is already counted. A figure the start left unset
+    and the delta leaves at zero, as the bridge does for a provider that sent
+    none, is not a count either.
+    """
+    usage = getattr(event, "usage", None)
+    if usage is None:
+        return
+    if not state.start_input_tokens:
+        acc["input_tokens"] += getattr(usage, "input_tokens", 0) or 0
+    if not state.start_cache_read_tokens:
+        acc["cache_read_input_tokens"] += getattr(usage, "cache_read_input_tokens", 0) or 0
+    if not state.start_cache_creation_tokens:
+        acc["cache_creation_input_tokens"] += getattr(usage, "cache_creation_input_tokens", 0) or 0
+
+
 def _maybe_fold_message_delta(event: Any, acc: _MessagesStreamAccumulator) -> Any:
     """Fold usage and context-management telemetry from hidden iterations."""
     if getattr(event, "type", None) != "message_delta":
@@ -309,16 +331,13 @@ def _maybe_fold_message_delta(event: Any, acc: _MessagesStreamAccumulator) -> An
     if usage is None or not hasattr(usage, "model_copy"):
         return event
 
-    # Anthropic's ``message_delta`` reports output and leaves the input figures
-    # unset, and settlement keeps the last non-zero figure but reads an explicit
-    # 0 as the provider's own count, so a hidden round's input is added to what
-    # the delta reported, or stands in for a figure it left as zero.
+    # Settlement merges the events it sees keeping the last non-zero figure per
+    # field, so the final delta carries every round's own count: the first round's
+    # forwarded start is counted by settlement too, and the total replaces it.
     usage_update: dict[str, Any] = {"output_tokens": (usage.output_tokens or 0) + acc["output_tokens"]}
     for field in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
-        if not acc[field]:
-            continue
-        reported = getattr(usage, field, None)
-        usage_update[field] = reported + acc[field] if reported else acc[field]
+        if acc[field]:
+            usage_update[field] = acc[field]
     if acc["web_search_requests"] or acc["web_fetch_requests"]:
         searches, fetches = _server_tool_requests(usage)
         usage_update["server_tool_use"] = ServerToolUsage(
@@ -385,6 +404,11 @@ class _MessagesStreamState:
         # blocks start again at 0 upstream, but the client is being shown one
         # single message, so forwarded blocks are renumbered.
         self.visible_index: dict[int, int] = {}
+        # The input figures this iteration's ``message_start`` reported, which its
+        # ``message_delta`` must not be added a second time for.
+        self.start_input_tokens = 0
+        self.start_cache_read_tokens = 0
+        self.start_cache_creation_tokens = 0
 
 
 def _parsed_stream_input(state: _MessagesStreamState, spec: dict[str, Any]) -> dict[str, Any]:
@@ -713,13 +737,19 @@ class _MessagesToolLoopStrategy:
         event_type = getattr(event, "type", None)
 
         if event_type == "message_start":
+            usage = getattr(getattr(event, "message", None), "usage", None)
+            state.start_input_tokens = getattr(usage, "input_tokens", 0) or 0
+            state.start_cache_read_tokens = getattr(usage, "cache_read_input_tokens", 0) or 0
+            state.start_cache_creation_tokens = getattr(usage, "cache_creation_input_tokens", 0) or 0
             if acc["started"]:
                 # A hidden round: the client saw the first envelope, so this round's
                 # input is folded onto the final delta rather than dropped.
                 _fold_message_start_usage(event, acc)
                 return StreamAction.DEFER, event
             # One envelope per response, no matter how many upstream messages the
-            # tool loop consumed to produce it.
+            # tool loop consumed to produce it. Its start is counted like a hidden
+            # round's, since the delta that ends a continuing round reports none.
+            _fold_message_start_usage(event, acc)
             acc["started"] = 1
             if self._container is not None:
                 _attach_container(event, self._container)
@@ -761,6 +791,10 @@ class _MessagesToolLoopStrategy:
                 block_dict["signature"] = (block_dict.get("signature") or "") + (getattr(delta, "signature", "") or "")
 
         elif event_type == "message_delta":
+            # The input this round reports on its delta rather than its start, as
+            # the Responses bridge does, is counted now: the round's usage is whole
+            # once both events have arrived, whether or not the loop continues.
+            _fold_message_delta_input(event, state, acc)
             state.stop_reason = getattr(event.delta, "stop_reason", None) or state.stop_reason  # type: ignore[union-attr]
             state.deferred_terminal.append(event)
             return StreamAction.DEFER, event
@@ -859,15 +893,11 @@ class _MessagesToolLoopStrategy:
         for term in state.deferred_terminal:
             if getattr(term, "type", None) != "message_delta":
                 continue
+            # The round's input was counted as it arrived, from its start or its
+            # delta; this adds the output and telemetry only the delta carries.
             usage = getattr(term, "usage", None)
             if usage is not None:
-                for field in (
-                    "output_tokens",
-                    "input_tokens",
-                    "cache_read_input_tokens",
-                    "cache_creation_input_tokens",
-                ):
-                    acc[field] += getattr(usage, field, 0) or 0
+                acc["output_tokens"] += getattr(usage, "output_tokens", 0) or 0
                 searches, fetches = _server_tool_requests(usage)
                 acc["web_search_requests"] += searches
                 acc["web_fetch_requests"] += fetches
