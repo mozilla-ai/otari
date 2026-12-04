@@ -165,7 +165,7 @@ def opening_digest(instructions: Any, items: Any) -> str | None:
             break
     else:
         return None
-    if not first:
+    if not first or not first.strip():
         return None
     payload = json.dumps([leading or "", first], ensure_ascii=False)
     return hashlib.sha256(payload.encode()).hexdigest()

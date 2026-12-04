@@ -784,8 +784,10 @@ Selection uses these signals:
   Code or opencode sends. Outside a session, requests that send the same
   `prompt_cache_key` are kept together the same way, and failing that, requests
   with the same instructions and first other message, which every turn repeats.
-  Each is scoped to the API key, the user and the requested model. Two
-  conversations that open identically therefore share a provider; send
+  Only the text of those messages counts, so openings that differ only in their
+  images share a binding, and one whose first message has no text is ranked
+  independently. Each is scoped to the API key, the user and the requested model.
+  Two conversations that open identically therefore share a provider; send
   `Otari-Conversation-Id` to keep them apart. The binding is reused only
   while the provider is healthy, matches the current region preference, remains
   allowed, and passes budget and rate-limit admission (including concurrency).
