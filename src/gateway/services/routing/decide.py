@@ -65,7 +65,7 @@ class RoutingSignal:
     """
 
     conversation_id: str | None = None
-    """The client's ``Otari-Conversation-Id``, which automatic routing keeps a conversation on."""
+    """The client's ``Otari-Conversation-Id``."""
     opted_out: bool = False
     """The client sent ``Otari-Router: off`` for this request."""
 
