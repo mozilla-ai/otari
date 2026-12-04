@@ -153,9 +153,9 @@ That is an account nobody has claimed, meaning one an owner or admin added or
 invited that holds no password and no verified address, or an account that names
 this provider and holds no password, which is how a sign-in made before Otari
 stored the provider's ID left one. Any other account is refused, and the person
-is told that their account signs in another way. See
-[Restore a sign-in](restore-a-sign-in.md) for what a deployment operator does
-about a refusal the person cannot clear themselves.
+is told which way that is, so most refusals need nobody else. See
+[When a provider sign-in is refused](provider-sign-in-refused.md) for the three
+it gives and the one case that has no repair yet.
 
 Where no account holds the address, `open_signup` decides, as for
 [signup](#signup):

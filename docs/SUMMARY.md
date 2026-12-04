@@ -98,6 +98,7 @@
 * [Update check](update-check.md)
 * [Store agent traces](trace-storage.md)
 * [Service keys on a deployment you run](operator-service-keys.md)
+* [When a provider sign-in is refused](provider-sign-in-refused.md)
 
 # Reference
 
