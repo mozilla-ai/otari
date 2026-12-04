@@ -28,6 +28,7 @@
 
 ## Integrations
 
+* [Anthropic SDK](anthropic-sdk.md)
 * [Claude Code](claude-code.md)
 * [Codex](codex.md)
 * [Cursor](cursor.md)
