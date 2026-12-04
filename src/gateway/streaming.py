@@ -388,8 +388,11 @@ async def streaming_generator(
             for buffered_chunk in terminal_buffer:
                 yield _format_and_mark_first(buffered_chunk)
             prefix = ""
-            if terminal_prefix is not None and terminal_prefix.matches(final_chunk):
-                prefix = await terminal_prefix.format()
+            try:
+                if terminal_prefix is not None and terminal_prefix.matches(final_chunk):
+                    prefix = await terminal_prefix.format()
+            except Exception as exc:  # noqa: BLE001 - optional metadata must not fail the settled stream
+                logger.warning("Could not add terminal stream metadata: %s", type(exc).__name__)
             yield prefix + _format_and_mark_first(final_chunk)
         terminal_buffer.clear()
         if fmt.done_marker is not None:

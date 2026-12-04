@@ -397,14 +397,15 @@ def test_lookup_uses_the_billed_user_workspace_and_metadata_state(
     monkeypatch: pytest.MonkeyPatch,
     file_reads: list[str],
 ) -> None:
-    rows = [db_session.get_one(FileObject, _upload(client, api_key_header)) for _ in range(8)]
-    permanent, future, foreign_user, foreign_workspace, pending, deleted, expired, missing_storage = rows
+    rows = [db_session.get_one(FileObject, _upload(client, api_key_header)) for _ in range(9)]
+    permanent, future, expiring_now, foreign_user, foreign_workspace, pending, deleted, expired, missing_storage = rows
     workspace = db_session.get_one(Workspace, foreign_workspace.workspace_id)
     other_workspace = Workspace(name="another workspace", organization_id=workspace.organization_id)
     db_session.add(other_workspace)
     db_session.flush()
     now = datetime.now(UTC)
     future.expires_at = now + timedelta(hours=1)
+    expiring_now.expires_at = now
     foreign_user.user_id = test_user["user_id"]
     foreign_workspace.workspace_id = other_workspace.id
     pending.pending_since = now
@@ -412,8 +413,9 @@ def test_lookup_uses_the_billed_user_workspace_and_metadata_state(
     expired.expires_at = now - timedelta(seconds=1)
     missing_storage.storage_ref = None
     ids = [row.id for row in rows]
-    unavailable = ids[2:]
+    unavailable = ids[3:]
     db_session.commit()
+    monkeypatch.setattr("gateway.repositories.files.file_repository.datetime", Mock(now=Mock(return_value=now)))
     observed = AsyncMock(side_effect=FileRepository.available_ids)
     monkeypatch.setattr(FileRepository, "available_ids", lambda self, *args, **kwargs: observed(self, *args, **kwargs))
     _stub_reply(monkeypatch, "responses", *ids)
@@ -423,7 +425,7 @@ def test_lookup_uses_the_billed_user_workspace_and_metadata_state(
     _assert_warning(response, "responses", unavailable, stream=False)
     observed.assert_awaited_once()
     assert file_reads == []
-    assert permanent.id in response.text and future.id in response.text
+    assert all(row.id in response.text for row in (permanent, future, expiring_now))
 
 
 @pytest.mark.parametrize("competing_copy_finishes", [False, True])

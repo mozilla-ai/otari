@@ -240,7 +240,7 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
                 FileObject.workspace_id == workspace_id,
                 FileObject.pending_since.is_(None),
                 FileObject.deleted_at.is_(None),
-                or_(FileObject.expires_at.is_(None), FileObject.expires_at > datetime.now(UTC)),
+                or_(FileObject.expires_at.is_(None), FileObject.expires_at >= datetime.now(UTC)),
                 FileObject.storage_ref.is_not(None),
             )
         )

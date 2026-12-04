@@ -907,6 +907,40 @@ async def test_an_eligible_terminal_event_stays_buffered_when_the_cost_buffer_ov
     assert frames == [*map(_format_chunk, ("citation", *buffered)), warning + _format_chunk("stop")]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["matches", "format"])
+async def test_terminal_prefix_failure_delivers_the_settled_terminal_event(failure: str) -> None:
+    settlements: list[CompletionUsage] = []
+
+    async def on_complete(usage: CompletionUsage) -> None:
+        settlements.append(usage)
+
+    def matches(_chunk: str) -> bool:
+        assert len(settlements) == 1
+        if failure == "matches":
+            raise RuntimeError("could not match")
+        return True
+
+    async def format_prefix() -> str:
+        assert len(settlements) == 1
+        raise RuntimeError("could not format")
+
+    stream = streaming_generator(
+        stream=_items("usage"),
+        format_chunk=_format_chunk,
+        extract_usage=_extract_usage,
+        fmt=OPENAI_STREAM_FORMAT,
+        on_complete=on_complete,
+        on_error=_fail_on_error,
+        label="test:model",
+        is_cost_carrier=lambda chunk: chunk == "usage",
+        terminal_prefix=TerminalPrefix(matches, format_prefix),
+    )
+
+    assert [frame async for frame in stream] == [_format_chunk("usage"), OPENAI_STREAM_FORMAT.done_marker]
+    assert len(settlements) == 1
+
+
 async def _run_with_completion_check(
     *chunks: str, carries_cost: bool = False
 ) -> tuple[list[str], list[BaseException], list[str]]:
