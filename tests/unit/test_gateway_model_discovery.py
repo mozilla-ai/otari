@@ -1751,7 +1751,9 @@ class TestTinfoilListing:
     """Tinfoil's models are read from its public list, without the attestation any-llm makes first."""
 
     @staticmethod
-    async def _test(response: httpx.Response, seen: list[httpx.Request]) -> ProviderDiscovery:
+    async def _test(
+        response: httpx.Response, seen: list[httpx.Request], client_args: dict[str, object] | None = None
+    ) -> ProviderDiscovery:
         def _handle(request: httpx.Request) -> httpx.Response:
             seen.append(request)
             return response
@@ -1762,7 +1764,7 @@ class TestTinfoilListing:
             patch("gateway.services.model_discovery_service.httpx.AsyncClient", return_value=client),
             patch("gateway.services.model_discovery_service.alist_models", listing),
         ):
-            result = await run_credentials_test("tinfoil", api_key="tk-key", declared=True)
+            result = await run_credentials_test("tinfoil", api_key="tk-key", client_args=client_args, declared=True)
         listing.assert_not_awaited()
         return result
 
@@ -1780,6 +1782,16 @@ class TestTinfoilListing:
         assert result.discovery_unsupported is False
         assert [model.id for model in result.models] == ["gpt-oss-120b", "nomic-embed-text"]
         assert str(seen[0].url) == "https://inference.tinfoil.sh/v1/models"
+        assert seen[0].headers["authorization"] == "Bearer tk-key"
+
+    @pytest.mark.asyncio
+    async def test_the_configured_default_headers_go_with_it(self) -> None:
+        seen: list[httpx.Request] = []
+        client_args: dict[str, object] = {"default_headers": {"Proxy-Authorization": "pa", "Authorization": "other"}}
+
+        await self._test(httpx.Response(200, json={"data": []}), seen, client_args)
+
+        assert seen[0].headers["proxy-authorization"] == "pa"
         assert seen[0].headers["authorization"] == "Bearer tk-key"
 
     @pytest.mark.asyncio
