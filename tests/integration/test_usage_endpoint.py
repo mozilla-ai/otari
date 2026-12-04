@@ -354,6 +354,7 @@ def test_list_usage_response_shape(
         "reasoning_tokens": None,
         "provider_latency_ms": None,
         "ttft_ms": None,
+        "dispatch_ms": None,
         "output_tokens_per_second": None,
         "billing_meters": None,
         "pricing_breakdown": None,

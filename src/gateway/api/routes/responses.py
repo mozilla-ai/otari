@@ -1,6 +1,7 @@
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable
+from functools import partial
 from typing import Annotated, Any
 
 from any_llm import LLMProvider
@@ -31,11 +32,18 @@ from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import responses_targets
 from gateway.api.routes._helpers import USER_MISMATCH_METADATA_DETAIL, routing_signal, with_retry_hint
 from gateway.api.routes._idempotency import IdempotencyGuardDep, IdempotentReplay
-from gateway.api.routes._normalize import normalize_request_messages, sandbox_requested
+from gateway.api.routes._normalize import (
+    interpreter_copies_step,
+    interpreter_file_ids,
+    normalize_request_messages,
+    resolve_interpreter_files,
+    sandbox_requested,
+)
 from gateway.api.routes._pipeline import (
     DeclaredTools,
     ToolBackends,
     ToolContext,
+    domain_error,
     prepare_gateway_tools,
     release_reservation,
     resolve_dispatch_provider,
@@ -78,7 +86,7 @@ from gateway.services.mcp_loop_responses import (
     responses_tool_loop_stream,
 )
 from gateway.services.pricing import PriceFacts
-from gateway.services.provider_kwargs import apply_endpoint_defaults
+from gateway.services.provider_kwargs import ProviderAccounts, apply_endpoint_defaults
 from gateway.services.providers import aresponses
 from gateway.services.tool_format import inject_purpose_hints_responses, openai_to_responses_tools
 from gateway.services.tools import (
@@ -480,8 +488,14 @@ async def create_response(
     # Uploads the normalizer found for the code-execution sandbox, handed to the
     # sandbox session once the billed user and workspace are resolved.
     sandbox_inputs: list[StagedFile] = []
+    interpreter_inputs: list[StagedFile] = []
 
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
+        interpreter_inputs.extend(
+            await resolve_interpreter_files(
+                interpreter_file_ids(request_body.tools), files=files, target=target, config=config
+            )
+        )
         # Resolve uploaded file/image blocks into the Responses input payload
         # before the cost estimate. A no-op when the request has no attachments.
         request_body.input, stats = await normalize_request_messages(
@@ -642,6 +656,15 @@ async def create_response(
         return base_request_fields
 
     base_request_fields = tool_ctx.build_request_fields(_request_fields)
+    prepare_kwargs = None
+    if interpreter_inputs:
+        assert files is not None and config.provider_account_pepper is not None
+        prepare_kwargs = interpreter_copies_step(
+            files=files,
+            inputs=interpreter_inputs,
+            accounts=ProviderAccounts(pepper=config.provider_account_pepper, workspace_id=ctx.workspace_id),
+            render=partial(domain_error, _ADAPTER),
+        )
     stream = bool(request_body.stream)
 
     # ------------------------------------------------------------------
@@ -660,6 +683,7 @@ async def create_response(
             model=model,
             display_model=resolved.alias,
             base_request_fields=base_request_fields,
+            prepare_kwargs=prepare_kwargs,
             response=response,
         )
 
@@ -679,6 +703,7 @@ async def create_response(
         model=model,
         display_model=resolved.alias,
         base_request_fields=base_request_fields,
+        prepare_kwargs=prepare_kwargs,
     )
 
     body = response_body(result)

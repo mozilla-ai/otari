@@ -11,7 +11,7 @@ def test_the_defaults_bound_a_private_request() -> None:
 
     assert config.tinfoil_max_output_tokens == 16_384
     assert config.tinfoil_max_request_bytes == 8 * 1024 * 1024
-    assert config.tinfoil_connect_timeout_seconds == 10.0
+    assert config.tinfoil_connect_timeout_seconds == 30.0
     assert config.tinfoil_read_timeout_seconds == 600.0
     assert config.tinfoil_usage_grace_seconds == 2.0
 

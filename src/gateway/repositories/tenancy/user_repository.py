@@ -359,6 +359,11 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         result = await self.db.execute(select(User).where(col(User.id).in_(list(user_ids))))
         return list(result.scalars().all())
 
+    async def email_of(self, user_id: uuid.UUID) -> str | None:
+        """Return the address of the identity with this ID, or None when it has none or does not exist."""
+        result = await self.db.execute(select(col(User.email)).where(col(User.id) == user_id))
+        return result.scalar_one_or_none()
+
     async def get_active_ids(self, user_ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
         """Return which of these identities exist and are active, in one query."""
         if not user_ids:

@@ -30,7 +30,7 @@ from gateway.services.sovereignty.access import (
     parse_residency_bar,
     residency_refusal_detail,
 )
-from gateway.services.tenancy import OrgProviderKeyService
+from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
 
 
 def _record(level: int) -> SovereigntyRecord:
@@ -344,6 +344,7 @@ class TestCatalogOfferingSovereignty:
             session_identity=None,
             hosted_providers=hosted,
             org_provider_keys=org_keys,
+            organizations=cast(OrganizationService, object()),
         )
 
         assert len(calls) == 1

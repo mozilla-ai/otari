@@ -49,8 +49,9 @@ export interface paths {
          *
          *     A blocked address cannot sign up, be added to or invited into an organization, or sign in by password,
          *     passkey or provider, and nothing is mailed to it for signup, verification or a password reset. Every
-         *     existing account the entry matches has its dashboard sessions ended now; the account itself is kept, so
-         *     removing the entry lets it sign in again. API keys are not affected.
+         *     existing account the entry matches has its dashboard sessions ended now, and its API keys are refused with 401
+         *     while the entry stands. The account and its keys are kept, so removing the entry lets it sign in and its keys
+         *     work again, unless another entry, such as its domain, still matches it.
          *
          *     Refused with 400 for a value that is neither an address nor a domain, or one that would block your own
          *     address or the deployment's bootstrap operator's, and with 409 for one already blocked.
@@ -3466,6 +3467,12 @@ export interface paths {
          *     Aliases and routing policies are listed beside the models. An
          *     `instance:model` selector still pins a request to one provider, and
          *     GET /api/v1/catalog/models/{model_id} lists the offerings of a model.
+         *
+         *     A model a provider serves inside attested enclaves lists those offerings in
+         *     `private_inference`: a client calls one through its `relay`, with the request
+         *     encrypted for the enclave, and a plain request never reaches it. A model only
+         *     such offerings serve is marked `private_only`. They are listed where the
+         *     caller's organization allows private inference.
          */
         get: operations["models-list_models"];
         put?: never;
@@ -7359,8 +7366,9 @@ export interface paths {
          * Create Scoped Budget
          * @description Create a scoped budget.
          *
-         *     Answers 404 when the scope names nothing, rather than creating a ceiling
-         *     that can never bind.
+         *     Answers 404 when the scope names nothing, and when the scope or the budget
+         *     sits in another organization than the one this request acts in, rather than
+         *     creating a ceiling that can never bind or that another tenant can move.
          */
         post: operations["scoped-budgets-create_scoped_budget"];
         delete?: never;
@@ -10590,7 +10598,7 @@ export interface components {
             agent_type: string;
             /**
              * Candidates
-             * @description The models the subagent may be sent to, as Otari model ids (`<provider>:<model>`), each with what it is for (or null when the name says enough). Required for `pi`, refused for `claude-code`.
+             * @description The models the subagent may be sent to, each named as a request names it (a catalog id, `<vendor>/<model>`, or a pinned `<provider>:<model>`), with what it is for (or null when the name says enough). A bare name with neither separator is refused, also where the catalog lists a model under one. Required for `pi`, refused for `claude-code`.
              */
             candidates?: {
                 [key: string]: string | null;
@@ -11585,7 +11593,7 @@ export interface components {
         BlockedEmailCreatedPublic: {
             /**
              * Blocked Account Count
-             * @description How many existing accounts the entry matches. Their dashboard sessions were ended.
+             * @description How many existing accounts the entry matches. Their dashboard sessions were ended, and their API keys are refused while the entry stands.
              */
             blocked_account_count: number;
             /**
@@ -12510,6 +12518,8 @@ export interface components {
              */
             price_source?: ("organization" | "deployment" | "defaults") | null;
             pricing?: components["schemas"]["ModelPricingInfo"] | null;
+            /** @description Set where the provider serves the model inside attested enclaves: the client calls the `relay` with the request encrypted for the enclave, Otari cannot read it, and a plain request never reaches it. Whether a workspace may use it is its organization's private inference setting. */
+            private_inference?: components["schemas"]["PrivateInference"] | null;
             /**
              * Provider
              * @description The provider instance the selector names.
@@ -16192,6 +16202,9 @@ export interface components {
          *     nobody declared it. ``regions`` lists the regions it serves from, in the
          *     order they are tried, and is empty for a provider that serves from its own
          *     connection alone. ``models`` counts its offered models, on the list only.
+         *     ``private_inference`` is true for a provider Otari serves only through its
+         *     relay, to a client that encrypts for an attested enclave; it follows from the
+         *     implementation and the name the relay serves, and nothing sets it.
          */
         HostedProviderPublic: {
             /** Api Base */
@@ -16225,6 +16238,8 @@ export interface components {
             name: string;
             /** Privacy Url */
             privacy_url?: string | null;
+            /** Private Inference */
+            readonly private_inference: boolean;
             /** Provider */
             provider: string;
             /** Regions */
@@ -18595,6 +18610,10 @@ export interface components {
              * @default none
              */
             pricing_source: string;
+            /** Private Inference */
+            private_inference?: components["schemas"]["PrivateOffering"][] | null;
+            /** Private Only */
+            private_only?: boolean | null;
             reasoning?: components["schemas"]["ModelReasoning"] | null;
             /** Release Date */
             release_date?: string | null;
@@ -21596,6 +21615,32 @@ export interface components {
             output_price_per_million?: number | null;
         };
         /**
+         * PrivateInference
+         * @description How a client uses this offering privately: it encrypts for the enclave, and Otari cannot read it.
+         */
+        PrivateInference: {
+            /**
+             * Model
+             * @description The model as the provider names it, which the relay request carries.
+             */
+            model: string;
+            /**
+             * Protocol
+             * @description How the client verifies the enclave and encrypts each request: `ehbp` for Tinfoil.
+             */
+            protocol: string;
+            /**
+             * Provider
+             * @description The private provider, such as `tinfoil`.
+             */
+            provider: string;
+            /**
+             * Relay
+             * @description Where the client sends the encrypted request, such as `/api/v1/tinfoil/`.
+             */
+            relay: string;
+        };
+        /**
          * PrivateInferenceUpdateRequest
          * @description Whether the organization's members may use private inference.
          *
@@ -21605,6 +21650,38 @@ export interface components {
         PrivateInferenceUpdateRequest: {
             /** Enabled */
             enabled: boolean | null;
+        };
+        /**
+         * PrivateOffering
+         * @description One private offering of a listed model.
+         */
+        PrivateOffering: {
+            /**
+             * Model
+             * @description The model as the provider names it, which the relay request carries.
+             */
+            model: string;
+            pricing?: components["schemas"]["ModelPricingInfo"] | null;
+            /**
+             * Protocol
+             * @description How the client verifies the enclave and encrypts each request: `ehbp` for Tinfoil.
+             */
+            protocol: string;
+            /**
+             * Provider
+             * @description The private provider, such as `tinfoil`.
+             */
+            provider: string;
+            /**
+             * Relay
+             * @description Where the client sends the encrypted request, such as `/api/v1/tinfoil/`.
+             */
+            relay: string;
+            /**
+             * Selector
+             * @description The offering's `instance:model` selector.
+             */
+            selector: string;
         };
         /**
          * ProviderCapabilitiesSchema
@@ -24533,6 +24610,12 @@ export interface components {
             /** Output Tokens */
             output_tokens: number;
             /**
+             * Private
+             * @description Whether any of its model requests was served inside an attested enclave, encrypted by the client.
+             * @default false
+             */
+            private: boolean;
+            /**
              * Session Source
              * @description What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).
              * @enum {string}
@@ -25170,6 +25253,8 @@ export interface components {
              * @default false
              */
             deployment_paid: boolean;
+            /** Dispatch Ms */
+            dispatch_ms?: number | null;
             enclave_attestation?: components["schemas"]["EnclaveAttestationRecord"] | null;
             /** Endpoint */
             endpoint: string;

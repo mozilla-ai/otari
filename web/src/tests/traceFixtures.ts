@@ -24,6 +24,7 @@ export function traceSummary(
     input_tokens: 20,
     output_tokens: 4,
     cost: 0.02,
+    private: false,
     ...overrides,
   }
 }

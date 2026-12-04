@@ -20,7 +20,7 @@ _SETTINGS_PREFIX = f"{API_ROOT}/organizations/me/sso"
 
 def _config(*, organization_oidc_enabled: bool) -> GatewayConfig:
     """A config that takes no routing decision from the machine the test runs on."""
-    return GatewayConfig(bootstrap=None, web_search_provider=None, organization_oidc_enabled=organization_oidc_enabled)
+    return GatewayConfig(bootstrap=None, organization_oidc_enabled=organization_oidc_enabled)
 
 
 def _enabled_features(config: GatewayConfig) -> tuple[CoreFeature, ...]:
@@ -46,7 +46,7 @@ def _sso_paths(config: GatewayConfig) -> set[str]:
 
 def test_sso_is_served_by_default() -> None:
     """A deployment that configures nothing serves SSO, so the switch cannot turn it off by omission."""
-    assert GatewayConfig(bootstrap=None, web_search_provider=None).organization_oidc_enabled is True
+    assert GatewayConfig(bootstrap=None).organization_oidc_enabled is True
 
 
 def test_switching_sso_on_serves_both_halves() -> None:

@@ -272,6 +272,13 @@ class UsageLog(Base):
     # attributes failover time to the model that actually served.
     ttft_ms: Mapped[int | None] = mapped_column()
 
+    # Milliseconds from request start to the request's first provider attempt: the
+    # gateway's own share of latency_ms and ttft_ms, the ``otari`` metric of
+    # ``Server-Timing``. Every row of a request that reached a provider carries the
+    # same value. Nullable: historical rows predate the column, and neither a
+    # request refused before any provider call nor a skipped candidate dispatched.
+    dispatch_ms: Mapped[int | None] = mapped_column()
+
     api_key = relationship("APIKey", back_populates="usage_logs")
     user = relationship("User", back_populates="usage_logs")
 

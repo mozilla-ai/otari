@@ -19,6 +19,11 @@ import { hasNoLimit, limitLabel, shortPeriodLabel } from "./organizationBudget"
 export type LabelableBudget = BudgetShape & {
   budget_id: string
   name: string | null
+  // The organization that owns it, or null for one the deployment owns. Absent
+  // where the shape has no such column, which is only the organization's own
+  // surface, where every row is that organization's and the distinction does not
+  // arise.
+  organization_id?: string | null
 }
 
 /** What a label is derived from, where there is no name to use instead. */

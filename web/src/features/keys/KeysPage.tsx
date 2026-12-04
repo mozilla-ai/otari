@@ -80,7 +80,10 @@ import {
   formatUsd,
 } from "@/shared/helpers/format"
 import { useUrlState } from "@/shared/helpers/urlState"
-import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
+import {
+  useNarrowingWorkspace,
+  useSelectedWorkspace,
+} from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 
 /** A row of the table: a key, or one of the placeholders that hold its height while the list loads. */
@@ -309,14 +312,21 @@ export function KeysPage() {
   const navigate = useNavigate()
 
   const { isOperator, isSettled: isCallerKnown } = useDeploymentOperator()
-  const context = useOrganizationContext().data
+  const organization = useOrganizationContext()
+  const context = organization.data
   const me = useCurrentOwnerId()
   const deployment = useDeployment()
-  const { selected: workspace, select } = useSelectedWorkspace()
+  const {
+    selected: workspace,
+    select,
+    isUnknown: isWorkspaceUnknown,
+  } = useSelectedWorkspace()
   const canCreate = useCanCreateKey()
   const isManager = useIsOrganizationManager()
   const openCreateKey = useOpenCreateKey()
-  const keys = useKeys()
+  const narrowingWorkspace = useNarrowingWorkspace()
+  const workspaceId = organization.isPending ? null : narrowingWorkspace
+  const keys = useKeys(workspaceId || undefined, workspaceId !== null)
   const filterRef = useRef<HTMLDivElement>(null)
   const {
     canCap,
@@ -392,12 +402,13 @@ export function KeysPage() {
   )
   const isViewer = context?.role === "viewer" || workspace?.role === "viewer"
 
-  const allKeys = keys.data ?? []
+  const allKeys = workspaceId === null ? [] : (keys.data ?? [])
   const usageRead = readOf(usage)
   // A key's spend sorts it, so the rows wait for the usage read's first
   // attempt rather than re-sort when it lands. A retry means the read is in
   // trouble, and the keys are drawn in the order they have.
   const isLoading =
+    workspaceId === null ||
     (keys.isPending && !keys.data) ||
     !isCallerKnown ||
     (usageRead === "pending" && usage.failureCount === 0)
@@ -617,6 +628,13 @@ export function KeysPage() {
           ) : null}
         </div>
 
+        {isWorkspaceUnknown ? (
+          <div className="flex flex-col items-start gap-3">
+            <ErrorBanner error={organization.error} />
+            <Button onPress={() => organization.refetch()}>Retry</Button>
+          </div>
+        ) : null}
+
         {/* Whenever a read failed, a refetch over cached rows included. */}
         <ErrorBanner
           error={
@@ -629,7 +647,7 @@ export function KeysPage() {
           {/* Which lanes there are (Owner, Budget) is the caller's answer, so the
               table waits for it: placeholder rows under guessed lanes would
               re-flow every column when the answer lands. */}
-          {isCallerKnown ? (
+          {isCallerKnown && !isWorkspaceUnknown ? (
             <DataTable
               ariaLabel="API keys"
               columns={columns}

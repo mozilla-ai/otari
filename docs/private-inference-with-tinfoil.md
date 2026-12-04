@@ -25,7 +25,8 @@ providers:
 
 Every private request uses this key. Without one, a
 [hosted provider](hosted-providers.md) for Tinfoil serves the request instead,
-charged to the organization's funds.
+charged to the organization's funds. Name it `tinfoil`: the relay serves only
+that name, and the provider's page then shows it as private inference.
 
 ## 2. Price each model
 
@@ -35,6 +36,11 @@ an unpriced Tinfoil model with `402 pricing_required`, even where
 `require_pricing` is off: it cannot read the request, so the budget hold is the
 only bound on what one spends. A budget-exempt key may still use an unpriced
 model on the deployment's own Tinfoil key, but never on a hosted provider.
+
+Each priced model is listed in `GET /api/v1/models` as a private way to call
+it, so a client that speaks the protocol, such as pi-otari, offers it without
+further setup; see
+[Listing private models](private-inference-reference.md#listing-private-models).
 
 ## 3. Send a request
 
@@ -90,6 +96,13 @@ body; see
 Streaming works as with any other provider. Where clients can reach only your
 deployment, set `attestation_bundle_url` to
 `https://otari.example.com/api/v1/tinfoil`, which serves the same bundle.
+
+Embeddings and the Responses API travel the same way, on
+`POST /api/v1/tinfoil/embeddings` and `POST /api/v1/tinfoil/responses`.
+any-llm reaches both. Tinfoil's Python SDK reaches embeddings as
+`client.embeddings` and the Responses API through its OpenAI client, as
+`client.client.responses`. Each takes the same headers, with `X-Tinfoil-Model`
+set to that request's own model.
 
 ## 4. Keep a record of the enclave
 

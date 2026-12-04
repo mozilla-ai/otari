@@ -23,6 +23,8 @@ answer that comes back unsealed is never relayed.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import functools
 import json
 import re
@@ -63,7 +65,7 @@ from gateway.api.routes._pipeline import (
     _session_trace_id,
     log_gateway_rejection,
 )
-from gateway.api.trace_capture import begin_request_trace
+from gateway.api.trace_capture import begin_request_trace, mark_answer_delivered
 from gateway.core.config import REQUEST_ID_HEADER, GatewayConfig
 from gateway.core.database import release_session
 from gateway.core.error_codes import (
@@ -256,6 +258,7 @@ async def tinfoil_relay(
     # The session a client names travels in plaintext headers, beside the model, so a sealed
     # request groups with the rest of its session as any other request does.
     session = resolve_session(raw_request.headers, session_label=None, tags=None)
+    source_label = _session_trace_id(session, workspace_id, user_id, api_key_id)
     rate_limit_info = await check_rate_limit(raw_request, user_id)
     country_gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
 
@@ -277,9 +280,18 @@ async def tinfoil_relay(
             status_code=status_code,
             started_at=started_at,
             request_id=request_id,
-            source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
+            source_label=source_label,
         )
         return HTTPException(status_code=status_code, detail=detail, headers=headers)
+
+    async def refuse_country(exc: CountryNotServedError) -> HTTPException:
+        refused = country_not_supported(exc.gate, selector)
+        return await refuse(
+            str(refused.detail),
+            refused.status_code,
+            provider=resolved.instance,
+            headers=dict(refused.headers) if refused.headers else None,
+        )
 
     try:
         resolved = resolve_provider_selector(config, selector, user_id, workspace_id=workspace_id, tinfoil_relay=True)
@@ -328,13 +340,7 @@ async def tinfoil_relay(
     try:
         ensure_provider_country(config, country_gate, resolved.instance)
     except CountryNotServedError as exc:
-        refused = country_not_supported(exc.gate, selector)
-        raise await refuse(
-            str(refused.detail),
-            refused.status_code,
-            provider=resolved.instance,
-            headers=dict(refused.headers) if refused.headers else None,
-        ) from exc
+        raise await refuse_country(exc) from exc
     # Where nothing declared serves Tinfoil, the deployment's own hosted provider may, paid for by the
     # organization's funds rather than a key it brought.
     try:
@@ -355,13 +361,7 @@ async def tinfoil_relay(
             headers=error_headers(MODEL_NOT_ALLOWED),
         ) from exc
     except CountryNotServedError as exc:
-        refused = country_not_supported(exc.gate, selector)
-        raise await refuse(
-            str(refused.detail),
-            refused.status_code,
-            provider=resolved.instance,
-            headers=dict(refused.headers) if refused.headers else None,
-        ) from exc
+        raise await refuse_country(exc) from exc
     except Exception as exc:
         logger.error("ModelProviderPort failed to resolve a credential for %s: %s", label, describe_port_error(exc))
         raise await refuse(
@@ -505,7 +505,7 @@ async def tinfoil_relay(
             counts_toward_budget=not budget_exempt,
             request_group_id=request_id,
             deployment_paid=deployment_paid,
-            source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
+            source_label=source_label,
             **outcome,
         )
 
@@ -661,13 +661,7 @@ async def tinfoil_relay(
             await settle()
         raise unsealed
 
-    async def relay_body() -> AsyncIterator[bytes]:
-        try:
-            async for chunk in upstream.body:
-                yield chunk
-        except TinfoilRelayError as exc:
-            logger.warning("Tinfoil relay for %s ended early: %s", label, exc)
-
+    pump = _UpstreamPump(upstream, label)
     finished = False
 
     async def finish() -> None:
@@ -675,13 +669,17 @@ async def tinfoil_relay(
         if finished:
             return
         finished = True
-        await _finish(upstream, deadline=deadline, grace=config.tinfoil_usage_grace_seconds, settle=settle, label=label)
+        delivered = await _finish(
+            upstream, pump, deadline=deadline, grace=config.tinfoil_usage_grace_seconds, settle=settle, label=label
+        )
+        if delivered:
+            mark_answer_delivered(raw_request)
 
     headers = {name: value for name, value in upstream.headers if name in _RETURNED_RESPONSE_HEADERS}
     headers.update(rate_limit_headers(rate_limit_info) if rate_limit_info else {})
     headers[REQUEST_ID_HEADER] = request_id
     return RelayedStreamingResponse(
-        relay_body(), finish=finish, deadline=deadline, status_code=upstream.status_code, headers=headers
+        pump.chunks(), finish=finish, deadline=deadline, status_code=upstream.status_code, headers=headers
     )
 
 
@@ -726,11 +724,8 @@ def _max_output_tokens(requested: str | None, cap: int) -> int:
         return cap
     try:
         asked = int(requested)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"{MAX_OUTPUT_TOKENS_HEADER} must be a positive integer",
-        ) from exc
+    except ValueError:
+        asked = 0
     if asked <= 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -766,32 +761,111 @@ async def _read_small(upstream: RelayedResponse, limit: int) -> bytes | None:
 
 
 async def _finish(
-    upstream: RelayedResponse, *, deadline: float, grace: float, settle: Callable[[], Awaitable[None]], label: str
-) -> None:
-    """End a relayed answer however its response ended: wait briefly for usage still on its way, close, settle."""
+    upstream: RelayedResponse,
+    pump: "_UpstreamPump",
+    *,
+    deadline: float,
+    grace: float,
+    settle: Callable[[], Awaitable[None]],
+    label: str,
+) -> bool:
+    """End a relayed answer however its response ended: wait briefly for usage still on its way, close, settle.
+
+    Returns whether the client received the whole answer: the enclave finished it, and every chunk of it
+    reached the client before the client hung up, if it did.
+    """
     if not upstream.complete:
-        await _await_usage(upstream, deadline, grace)
+        await pump.drain(min(grace, deadline - time.monotonic()))
+    delivered = upstream.complete and pump.delivered_everything
+    await pump.stop()
     try:
         await upstream.aclose()
     except Exception as exc:
         logger.warning("Could not close the Tinfoil connection for %s: %s", label, type(exc).__name__)
     await settle()
+    return delivered
 
 
-async def _await_usage(upstream: RelayedResponse, deadline: float, grace: float) -> None:
-    """Read on, briefly and boundedly, an answer whose client stopped reading, so its usage report can arrive."""
-    remaining = min(grace, deadline - time.monotonic())
-    if remaining <= 0:
-        return
-    read = 0
-    with anyio.move_on_after(remaining):
+class _UpstreamPump:
+    """Reads the enclave's answer in a task of its own, and hands it to the response through a short queue.
+
+    A client that hangs up has its response cancelled, and a cancellation that
+    lands in a read of the enclave closes the connection, taking with it the usage
+    report that follows the last chunk as a trailer. So the response only takes
+    from the queue, and the reading goes on in this task, which ``drain`` keeps
+    reading for a bounded grace so the report can still arrive.
+    """
+
+    _QUEUED_CHUNKS = 16
+
+    def __init__(self, upstream: RelayedResponse, label: str) -> None:
+        self._upstream = upstream
+        self._label = label
+        self._queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=self._QUEUED_CHUNKS)
+        self._task: asyncio.Task[None] | None = None
+        self._discard = False
+        self._discarded = 0
+        self._undelivered = 0
+        self._queued = 0
+
+    def _start(self) -> asyncio.Task[None]:
+        if self._task is None:
+            self._task = asyncio.ensure_future(self._read())
+        return self._task
+
+    async def _read(self) -> None:
         try:
-            async for chunk in upstream.body:
-                read += len(chunk)
-                if read > _TRAILER_GRACE_BYTES:
+            async for chunk in self._upstream.body:
+                if not self._discard:
+                    await self._queue.put(chunk)
+                    self._queued += 1
+                    continue
+                self._discarded += len(chunk)
+                if self._discarded > _TRAILER_GRACE_BYTES:
                     return
-        except Exception:
+        except Exception as exc:
+            logger.warning("Tinfoil relay for %s ended early: %s", self._label, exc)
+        # Queued behind the answer's last chunks, however full the queue is, so the response ends after them.
+        # Not once the response has stopped reading, which ``drain`` and ``stop`` say first, and not when
+        # this task is cancelled, which skips this line.
+        if not self._discard:
+            await self._queue.put(None)
+
+    async def chunks(self) -> AsyncIterator[bytes]:
+        """The answer's chunks, in order, until it ends."""
+        self._start()
+        while (chunk := await self._queue.get()) is not None:
+            yield chunk
+            # Counted delivered only once the response asks for the next one, so after it was sent.
+            self._queued -= 1
+
+    async def drain(self, timeout: float) -> None:
+        """Read on for at most ``timeout`` with nobody taking the chunks, so a usage trailer can arrive."""
+        if timeout <= 0:
             return
+        self._discard = True
+        task = self._start()
+        self._undelivered += self._queued
+        self._queued = 0
+        while not self._queue.empty():
+            self._queue.get_nowait()
+        # Whatever ends the reading, the answer settles on what it got.
+        with contextlib.suppress(TimeoutError, asyncio.CancelledError, Exception):
+            await asyncio.wait_for(asyncio.shield(task), timeout)
+
+    @property
+    def delivered_everything(self) -> bool:
+        """Whether every chunk read from the enclave was taken by the response, none left queued or discarded."""
+        return self._undelivered == 0 and self._discarded == 0 and self._queued == 0
+
+    async def stop(self) -> None:
+        """Stop reading, and wait until the reading task has let go of the connection."""
+        if self._task is None or self._task.done():
+            return
+        self._discard = True
+        self._task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await self._task
 
 
 def _unsealed_answer(upstream: RelayedResponse) -> HTTPException | None:

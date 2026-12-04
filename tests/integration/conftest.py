@@ -555,6 +555,18 @@ def client(test_config: GatewayConfig, clean_database: None) -> Generator[TestCl
     yield from build_test_client(test_config)
 
 
+def serve_search_tools(monkeypatch: pytest.MonkeyPatch, config: GatewayConfig, tools: dict[str, Any]) -> None:
+    """Make ``tools`` the deployment's search instances for one test, whether its app has booted or not.
+
+    They are set as the config's baseline too: the overlay rebuilds the map from
+    the baseline at each boot and each refresh, and a boot with no baseline
+    takes the map as one, so instances set in the map alone would be dropped by
+    a refresh, or kept for every later test on the worker's shared config.
+    """
+    monkeypatch.setattr(config, "search_tools", tools)
+    monkeypatch.setattr(config, "_search_tool_baseline", tools)
+
+
 @pytest.fixture
 def serve_search_on_fake(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     """Serve the in-loop search on the ``fake`` search instance ``FAKE_SEARCH``, named in ``web_search_default_tool``.
@@ -581,9 +593,7 @@ def serve_search_on_fake(client: TestClient, monkeypatch: pytest.MonkeyPatch) ->
             fetch_tools = {FAKE_FETCH: {"provider": "fake", "options": fetch}}
             monkeypatch.setattr(config, "fetch_tools", fetch_tools)
             monkeypatch.setattr(config, "_fetch_tool_baseline", fetch_tools)
-        monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
-        monkeypatch.setattr(config, "search_tools", {FAKE_SEARCH: search})
-        monkeypatch.setattr(config, "_search_tool_baseline", {FAKE_SEARCH: search})
+        serve_search_tools(monkeypatch, config, {FAKE_SEARCH: search})
         monkeypatch.setattr(config, "web_search_default_tool", FAKE_SEARCH)
         if not extract:
             monkeypatch.setattr(config, "web_search_extract", False)

@@ -61,6 +61,10 @@ class TraceSummaryPublic(BaseModel):
     input_tokens: int
     output_tokens: int
     cost: float = Field(description="USD, a snapshot of the usage rows' cost. Usage stays the billing record.")
+    private: bool = Field(
+        default=False,
+        description="Whether any of its model requests was served inside an attested enclave, encrypted by the client.",
+    )
 
 
 class TraceListPublic(BaseModel):
@@ -374,6 +378,7 @@ def summary_public(summary: TraceSummary) -> TraceSummaryPublic:
         input_tokens=summary.input_tokens,
         output_tokens=summary.output_tokens,
         cost=as_float(summary.cost_snapshot) or 0.0,
+        private=summary.private,
     )
 
 

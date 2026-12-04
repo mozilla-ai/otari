@@ -202,6 +202,12 @@ tracks the `lts/*` alias, so `@types/node` follows the image at 26. Keep shared
 React Aria dependencies on the version HeroUI resolves, and approve required
 install scripts in `pnpm-workspace.yaml`.
 
+`pnpm-lock.yaml` records the package manager that wrote it under
+`packageManagerDependencies`, and an entry for the standalone `@pnpm/exe`
+distribution is not what the pinned pnpm writes: the dashboard job's diff check
+then fails on a lockfile hunk nobody meant to commit. Commit the lockfile as the
+pinned pnpm writes it; the job names the entry when it differs.
+
 The React Compiler runs through the configured Babel pass. Avoid reflexive
 `useMemo`, `useCallback`, and `React.memo`; effects still need correct
 dependencies and cleanup.

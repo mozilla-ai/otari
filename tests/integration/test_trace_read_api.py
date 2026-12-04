@@ -79,7 +79,9 @@ def _identity(
     return token
 
 
-def _trace(session: Session, workspace_id: uuid.UUID, trace_id: str, *, failed: bool = False) -> None:
+def _trace(
+    session: Session, workspace_id: uuid.UUID, trace_id: str, *, failed: bool = False, private: bool = False
+) -> None:
     session.add(
         Trace(
             workspace_id=workspace_id,
@@ -132,6 +134,7 @@ def _trace(session: Session, workspace_id: uuid.UUID, trace_id: str, *, failed: 
                 cost_snapshot=Decimal("0.01"),
                 start_time=start,
                 end_time=start + timedelta(seconds=9),
+                attributes={"otari.private_inference": True} if private else {},
             )
         )
     # A client tool answered by the second step: its start is left for the read to fill.
@@ -166,7 +169,7 @@ def world(
         session.add_all([one, two, theirs])
         session.commit()
         _trace(session, one.id, "s-one")
-        _trace(session, two.id, "s-two", failed=True)
+        _trace(session, two.id, "s-two", failed=True, private=True)
         _trace(session, theirs.id, "s-theirs")
         return {
             "member": _identity(
@@ -283,6 +286,18 @@ def test_a_listed_session_names_its_clients_language_and_version(client: TestCli
         "javascript",
         "2.1.291",
     )
+
+
+def test_a_listed_session_says_whether_a_request_of_it_ran_in_a_tee(client: TestClient, world: dict[str, str]) -> None:
+    items = _operator_get(client, world, "/traces").json()["items"]
+    detail = _operator_get(client, world, "/traces/s-two").json()
+    found = _operator_get(client, world, "/traces/requests/s-two-req-2").json()
+
+    assert {item["trace_id"]: item["private"] for item in items} == {"s-one": False, "s-two": True}
+    # The session's detail and a request's lookup say the same as the list.
+    assert detail["summary"]["private"] is True
+    assert found["private"] is True
+    assert _operator_get(client, world, "/traces/s-one").json()["summary"]["private"] is False
 
 
 def test_the_header_master_key_reads_the_default_organization(

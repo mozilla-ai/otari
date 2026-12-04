@@ -1004,7 +1004,7 @@
                 "maxProperties": 255,
                 "minProperties": 2,
                 "patternProperties": {
-                  "^[^:\\s]+:\\S+$": {
+                  "^[^:/\\s]+[:/]\\S+$": {
                     "anyOf": [
                       {
                         "maxLength": 1024,
@@ -1025,7 +1025,7 @@
                 "type": "null"
               }
             ],
-            "description": "The models the subagent may be sent to, as Otari model ids (`<provider>:<model>`), each with what it is for (or null when the name says enough). Required for `pi`, refused for `claude-code`.",
+            "description": "The models the subagent may be sent to, each named as a request names it (a catalog id, `<vendor>/<model>`, or a pinned `<provider>:<model>`), with what it is for (or null when the name says enough). A bare name with neither separator is refused, also where the catalog lists a model under one. Required for `pi`, refused for `claude-code`.",
             "title": "Candidates"
           },
           "description": {
@@ -3018,7 +3018,7 @@
         "description": "A new entry, and how many existing accounts it now blocks.",
         "properties": {
           "blocked_account_count": {
-            "description": "How many existing accounts the entry matches. Their dashboard sessions were ended.",
+            "description": "How many existing accounts the entry matches. Their dashboard sessions were ended, and their API keys are refused while the entry stands.",
             "title": "Blocked Account Count",
             "type": "integer"
           },
@@ -5038,6 +5038,17 @@
                 "type": "null"
               }
             ]
+          },
+          "private_inference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateInference"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set where the provider serves the model inside attested enclaves: the client calls the `relay` with the request encrypted for the enclave, Otari cannot read it, and a plain request never reaches it. Whether a workspace may use it is its organization's private inference setting."
           },
           "provider": {
             "description": "The provider instance the selector names.",
@@ -12753,7 +12764,7 @@
         "type": "object"
       },
       "HostedProviderPublic": {
-        "description": "One hosted provider, known by its name, its implementation and the tail of its key.\n\nNo shape in this section carries key material: a stored credential is\nknown by its last four characters and nothing else, ``client_args`` goes\nout with credential-shaped values masked, and ``api_base`` with the\npassword in its userinfo and its query values masked.\n\n``name`` is what requests address and every route takes; ``provider`` is\nthe any-llm implementation. ``source`` says where the provider is defined.\nA ``config`` provider comes from the ``hosted_providers:`` block, has no\nrow and so no ``id`` or timestamps, and is changed by editing the\nconfiguration rather than through this API; its models are administered as\na stored provider's are. ``shadows_config`` marks a stored provider that\nwins over a configuration entry of the same name, which serves again once\nthe row is deleted. ``has_api_key`` is false for one stored without a key,\nand ``decryptable`` false for one whose key or extras no configured\n``OTARI_SECRET_KEY`` reads, which serves nothing until re-entered.\n``serves_unlisted_models`` is true for one that serves a model its roster\ndoes not list. ``supported_countries`` is null for one that serves every\ncountry. ``zero_data_retention`` is the operator's declaration that the\nupstream keeps no prompt or completion data. ``terms_url`` and\n``privacy_url`` are the upstream's policies, null where none is linked.\n``data_location`` is where the upstream keeps request data, null where\nnobody declared it. ``regions`` lists the regions it serves from, in the\norder they are tried, and is empty for a provider that serves from its own\nconnection alone. ``models`` counts its offered models, on the list only.",
+        "description": "One hosted provider, known by its name, its implementation and the tail of its key.\n\nNo shape in this section carries key material: a stored credential is\nknown by its last four characters and nothing else, ``client_args`` goes\nout with credential-shaped values masked, and ``api_base`` with the\npassword in its userinfo and its query values masked.\n\n``name`` is what requests address and every route takes; ``provider`` is\nthe any-llm implementation. ``source`` says where the provider is defined.\nA ``config`` provider comes from the ``hosted_providers:`` block, has no\nrow and so no ``id`` or timestamps, and is changed by editing the\nconfiguration rather than through this API; its models are administered as\na stored provider's are. ``shadows_config`` marks a stored provider that\nwins over a configuration entry of the same name, which serves again once\nthe row is deleted. ``has_api_key`` is false for one stored without a key,\nand ``decryptable`` false for one whose key or extras no configured\n``OTARI_SECRET_KEY`` reads, which serves nothing until re-entered.\n``serves_unlisted_models`` is true for one that serves a model its roster\ndoes not list. ``supported_countries`` is null for one that serves every\ncountry. ``zero_data_retention`` is the operator's declaration that the\nupstream keeps no prompt or completion data. ``terms_url`` and\n``privacy_url`` are the upstream's policies, null where none is linked.\n``data_location`` is where the upstream keeps request data, null where\nnobody declared it. ``regions`` lists the regions it serves from, in the\norder they are tried, and is empty for a provider that serves from its own\nconnection alone. ``models`` counts its offered models, on the list only.\n``private_inference`` is true for a provider Otari serves only through its\nrelay, to a client that encrypts for an attested enclave; it follows from the\nimplementation and the name the relay serves, and nothing sets it.",
         "properties": {
           "api_base": {
             "anyOf": [
@@ -12863,6 +12874,11 @@
             ],
             "title": "Privacy Url"
           },
+          "private_inference": {
+            "readOnly": true,
+            "title": "Private Inference",
+            "type": "boolean"
+          },
           "provider": {
             "title": "Provider",
             "type": "string"
@@ -12951,7 +12967,8 @@
         "required": [
           "name",
           "provider",
-          "enabled"
+          "enabled",
+          "private_inference"
         ],
         "title": "HostedProviderPublic",
         "type": "object"
@@ -17897,6 +17914,31 @@
             "default": "none",
             "title": "Pricing Source",
             "type": "string"
+          },
+          "private_inference": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PrivateOffering"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Private Inference"
+          },
+          "private_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Private Only"
           },
           "reasoning": {
             "anyOf": [
@@ -23983,6 +24025,39 @@
         "title": "PricingTier",
         "type": "object"
       },
+      "PrivateInference": {
+        "description": "How a client uses this offering privately: it encrypts for the enclave, and Otari cannot read it.",
+        "properties": {
+          "model": {
+            "description": "The model as the provider names it, which the relay request carries.",
+            "title": "Model",
+            "type": "string"
+          },
+          "protocol": {
+            "description": "How the client verifies the enclave and encrypts each request: `ehbp` for Tinfoil.",
+            "title": "Protocol",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The private provider, such as `tinfoil`.",
+            "title": "Provider",
+            "type": "string"
+          },
+          "relay": {
+            "description": "Where the client sends the encrypted request, such as `/api/v1/tinfoil/`.",
+            "title": "Relay",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "protocol",
+          "relay",
+          "model"
+        ],
+        "title": "PrivateInference",
+        "type": "object"
+      },
       "PrivateInferenceUpdateRequest": {
         "description": "Whether the organization's members may use private inference.\n\n``null`` returns to the default, which allows it unless the organization\nmandates guardrails: those cannot run on a request Otari cannot read.",
         "properties": {
@@ -24002,6 +24077,55 @@
           "enabled"
         ],
         "title": "PrivateInferenceUpdateRequest",
+        "type": "object"
+      },
+      "PrivateOffering": {
+        "description": "One private offering of a listed model.",
+        "properties": {
+          "model": {
+            "description": "The model as the provider names it, which the relay request carries.",
+            "title": "Model",
+            "type": "string"
+          },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelPricingInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "protocol": {
+            "description": "How the client verifies the enclave and encrypts each request: `ehbp` for Tinfoil.",
+            "title": "Protocol",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The private provider, such as `tinfoil`.",
+            "title": "Provider",
+            "type": "string"
+          },
+          "relay": {
+            "description": "Where the client sends the encrypted request, such as `/api/v1/tinfoil/`.",
+            "title": "Relay",
+            "type": "string"
+          },
+          "selector": {
+            "description": "The offering's `instance:model` selector.",
+            "title": "Selector",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "protocol",
+          "relay",
+          "model",
+          "selector"
+        ],
+        "title": "PrivateOffering",
         "type": "object"
       },
       "ProviderCapabilitiesSchema": {
@@ -29751,6 +29875,12 @@
             "title": "Output Tokens",
             "type": "integer"
           },
+          "private": {
+            "default": false,
+            "description": "Whether any of its model requests was served inside an attested enclave, encrypted by the client.",
+            "title": "Private",
+            "type": "boolean"
+          },
           "session_source": {
             "description": "What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).",
             "enum": [
@@ -31810,6 +31940,17 @@
             "default": false,
             "title": "Deployment Paid",
             "type": "boolean"
+          },
+          "dispatch_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dispatch Ms"
           },
           "enclave_attestation": {
             "anyOf": [
@@ -36788,7 +36929,7 @@
         ]
       },
       "post": {
-        "description": "Block an address, or a domain and its subdomains, from holding an account on this deployment.\n\nA blocked address cannot sign up, be added to or invited into an organization, or sign in by password,\npasskey or provider, and nothing is mailed to it for signup, verification or a password reset. Every\nexisting account the entry matches has its dashboard sessions ended now; the account itself is kept, so\nremoving the entry lets it sign in again. API keys are not affected.\n\nRefused with 400 for a value that is neither an address nor a domain, or one that would block your own\naddress or the deployment's bootstrap operator's, and with 409 for one already blocked.",
+        "description": "Block an address, or a domain and its subdomains, from holding an account on this deployment.\n\nA blocked address cannot sign up, be added to or invited into an organization, or sign in by password,\npasskey or provider, and nothing is mailed to it for signup, verification or a password reset. Every\nexisting account the entry matches has its dashboard sessions ended now, and its API keys are refused with 401\nwhile the entry stands. The account and its keys are kept, so removing the entry lets it sign in and its keys\nwork again, unless another entry, such as its domain, still matches it.\n\nRefused with 400 for a value that is neither an address nor a domain, or one that would block your own\naddress or the deployment's bootstrap operator's, and with 409 for one already blocked.",
         "operationId": "admin-block_email",
         "requestBody": {
           "content": {
@@ -47504,7 +47645,7 @@
     },
     "/api/v1/models": {
       "get": {
-        "description": "List all available models, one entry per model however many providers serve it.\n\nEach `id` is the model's catalog id (`deepseek/deepseek-v4.1-flash`), which a\nrequest sends as `model` to let the gateway choose the provider: it tries the\nmodel's offerings best first and falls back down the list. An entry's price,\ntoken limits and capabilities are those of the offering tried first, at the\ncaller's own rate; a token limit or capability that offering does not know\ncomes from the model's other offerings, the smallest limit or the parameters\nthe first of them reports, and an output limit filled that way is capped at\nthe entry's context window. A field no offering reports is read\nfrom models.dev's entry for the model, preferring the vendor's own, so a\nmodel reached on an organization's key to an OpenAI-compatible endpoint is\ndescribed too. A value nobody knows is omitted rather than sent as null.\n\nAliases and routing policies are listed beside the models. An\n`instance:model` selector still pins a request to one provider, and\nGET /api/v1/catalog/models/{model_id} lists the offerings of a model.",
+        "description": "List all available models, one entry per model however many providers serve it.\n\nEach `id` is the model's catalog id (`deepseek/deepseek-v4.1-flash`), which a\nrequest sends as `model` to let the gateway choose the provider: it tries the\nmodel's offerings best first and falls back down the list. An entry's price,\ntoken limits and capabilities are those of the offering tried first, at the\ncaller's own rate; a token limit or capability that offering does not know\ncomes from the model's other offerings, the smallest limit or the parameters\nthe first of them reports, and an output limit filled that way is capped at\nthe entry's context window. A field no offering reports is read\nfrom models.dev's entry for the model, preferring the vendor's own, so a\nmodel reached on an organization's key to an OpenAI-compatible endpoint is\ndescribed too. A value nobody knows is omitted rather than sent as null.\n\nAliases and routing policies are listed beside the models. An\n`instance:model` selector still pins a request to one provider, and\nGET /api/v1/catalog/models/{model_id} lists the offerings of a model.\n\nA model a provider serves inside attested enclaves lists those offerings in\n`private_inference`: a client calls one through its `relay`, with the request\nencrypted for the enclave, and a plain request never reaches it. A model only\nsuch offerings serve is marked `private_only`. They are listed where the\ncaller's organization allows private inference.",
         "operationId": "models-list_models",
         "parameters": [
           {
@@ -61346,7 +61487,7 @@
         ]
       },
       "post": {
-        "description": "Create a scoped budget.\n\nAnswers 404 when the scope names nothing, rather than creating a ceiling\nthat can never bind.",
+        "description": "Create a scoped budget.\n\nAnswers 404 when the scope names nothing, and when the scope or the budget\nsits in another organization than the one this request acts in, rather than\ncreating a ceiling that can never bind or that another tenant can move.",
         "operationId": "scoped-budgets-create_scoped_budget",
         "requestBody": {
           "content": {

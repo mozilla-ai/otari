@@ -22,6 +22,7 @@ from gateway.api.deps import (
     verify_catalog_reader,
 )
 from gateway.api.key_scopes import key_scope
+from gateway.api.routes._helpers import private_inference_allowed
 from gateway.core.config import GatewayConfig
 from gateway.core.surface import Surface
 from gateway.core.unit_of_work import UnitOfWork
@@ -210,7 +211,7 @@ async def list_models(
     model_provider: RequestSessionModelProviderPortDep,
     billing: RequestSessionBillingPortDep,
     org_provider_keys: OrgProviderKeyServiceDep,
-    organization_service: OrganizationServiceDep,
+    organizations: OrganizationServiceDep,
     provider: Annotated[
         str | None, Query(description="Only the models this provider instance serves, described as served there.")
     ] = None,
@@ -253,6 +254,12 @@ async def list_models(
     Aliases and routing policies are listed beside the models. An
     `instance:model` selector still pins a request to one provider, and
     GET /api/v1/catalog/models/{model_id} lists the offerings of a model.
+
+    A model a provider serves inside attested enclaves lists those offerings in
+    `private_inference`: a client calls one through its `relay`, with the request
+    encrypted for the enclave, and a plain request never reaches it. A model only
+    such offerings serve is marked `private_only`. They are listed where the
+    caller's organization allows private inference.
     """
     return ModelListResponse(
         data=await _listing(
@@ -263,7 +270,7 @@ async def list_models(
             session_identity,
             model_provider,
             org_provider_keys,
-            organization_service,
+            organizations=organizations,
             provider=provider,
             residency=residency,
             free_tier_from=billing if free_tier else None,
@@ -280,8 +287,8 @@ async def _listing(
     session_identity: TenancyUser | None,
     model_provider: ModelProviderPort,
     org_provider_keys: OrgProviderKeyService,
-    organization_service: OrganizationService,
     *,
+    organizations: OrganizationService,
     provider: str | None = None,
     residency: str | None = None,
     free_tier_from: BillingPort | None = None,
@@ -301,7 +308,7 @@ async def _listing(
     )
     models = list(catalog.models.values())
     organization_id = await viewer_organization(db, auth, session_identity)
-    org_floor = await organization_service.get_residency_floor(organization_id)
+    org_floor = await organizations.get_residency_floor(organization_id)
     try:
         required_level, _ = SovereigntyService.combine_bars(residency, org_floor)
     except ValueError as exc:
@@ -346,6 +353,9 @@ async def _listing(
         organization_id=organization_id,
         alias_targets=catalog.alias_targets,
         slug_providers=slug_providers,
+        private_inference_allowed=await private_inference_allowed(
+            db, organizations, auth, session_identity, workspace_id
+        ),
     )
 
 
@@ -461,7 +471,7 @@ async def get_model(
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
     model_provider: RequestSessionModelProviderPortDep,
     org_provider_keys: OrgProviderKeyServiceDep,
-    organization_service: OrganizationServiceDep,
+    organizations: OrganizationServiceDep,
 ) -> ModelObject:
     """Get details for a specific model, by catalog id, alias or `instance:model` selector.
 
@@ -470,7 +480,7 @@ async def get_model(
     scope, aliases = await _caller_scope(db, config, auth, session_identity, model_provider)
     if answered_by_listing(model_id, aliases):
         listed = await _listing(
-            db, uow, config, auth, session_identity, model_provider, org_provider_keys, organization_service
+            db, uow, config, auth, session_identity, model_provider, org_provider_keys, organizations=organizations
         )
         found = next((obj for obj in listed if obj.id == model_id), None)
         if found is not None:
