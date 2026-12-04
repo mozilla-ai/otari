@@ -162,8 +162,10 @@ resets.
 **Deleting an end user** erases its telemetry and agent traces and stops it
 being listed or counted, but keeps its spend counters and usage history. A
 request naming the same id later revives it with those counters, on its old
-budget, so deleting cannot reset a budget. If erasure fails, the call answers
-5xx, deletes nothing, and can be repeated.
+budget, so deleting cannot reset a budget. A request that is still running when
+its end user is deleted still charges it and gives its hold back, so the
+revived end user is charged for it too. If erasure fails, the call answers 5xx,
+deletes nothing, and can be repeated.
 
 ### Capping a key's end users
 
