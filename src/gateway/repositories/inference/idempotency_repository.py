@@ -69,6 +69,9 @@ class IdempotencyRepository(BaseRepository[IdempotencyRecord, Never, Never]):
         The claim is replaced only while it is still as seen: the same claim, in the same state,
         and for a running claim, with its lease still lapsed at ``now``.
         A claim that completed or renewed since it was read is left alone, and so is one another retry took.
+
+        The row the caller read is not evaluated in the session, which SQLite cannot do
+        for a stored naive lease against an aware ``now``.
         """
         unchanged = [
             IdempotencyRecord.scope == seen.scope,
@@ -80,7 +83,12 @@ class IdempotencyRepository(BaseRepository[IdempotencyRecord, Never, Never]):
             unchanged.append(IdempotencyRecord.locked_until <= now)
         result = cast(
             "CursorResult[Any]",
-            await self.db.execute(update(IdempotencyRecord).where(*unchanged).values(**values)),
+            await self.db.execute(
+                update(IdempotencyRecord)
+                .where(*unchanged)
+                .values(**values)
+                .execution_options(synchronize_session=False)
+            ),
         )
         await self.db.flush()
         return bool(result.rowcount)
