@@ -173,6 +173,17 @@ def test_a_slow_first_turn_binds_the_session(router: AutomaticRouter, now: list[
     assert _rank(router, mode="chat:stream").head.instance == "us"
 
 
+def test_a_failing_own_key_does_not_take_a_slow_session(router: AutomaticRouter, now: list[float]) -> None:
+    """A session that started slowly elsewhere stays put while the own key is still cooling from a failure."""
+    own = frozenset({"us:model"})
+    for _ in range(2):
+        failed = _rank(router, own=own, anchor="another conversation")
+        assert failed.automatic is not None
+        failed.automatic.start(next(a for a in failed.attempts if a.instance == "us")).finish(unhealthy=True)
+    assert _stream(router, now, 20, own=own).head.instance == "eu"
+    assert _rank(router, mode="chat:stream", own=own).head.instance == "eu"
+
+
 def test_a_failure_still_moves_a_session_that_started_slowly(router: AutomaticRouter, now: list[float]) -> None:
     """Only a slow start is tolerated: a failed call moves the session as before."""
     _stream(router, now, 20)
