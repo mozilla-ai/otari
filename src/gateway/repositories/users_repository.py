@@ -8,6 +8,7 @@ from typing import NamedTuple, Never
 from sqlalchemy import String, and_, cast, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import Select
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col
 
@@ -448,3 +449,12 @@ class UserAccessRepository(BaseRepository[User, Never, Never]):
             return {}
         rows = (await self.db.execute(select(User.user_id, User.alias).where(User.user_id.in_(sorted(user_ids))))).all()
         return {user_id: alias for user_id, alias in rows}
+
+
+def live_end_user_ids_of(owner_user_id: str) -> Select[str]:
+    """A select of the ids of ``owner_user_id``'s live end users, for a statement that filters on them."""
+    return select(User.user_id).where(
+        User.parent_user_id == owner_user_id,
+        User.external_id.is_not(None),
+        User.deleted_at.is_(None),
+    )

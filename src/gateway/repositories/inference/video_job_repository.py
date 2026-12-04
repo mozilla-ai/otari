@@ -5,16 +5,16 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Never, cast
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.engine import CursorResult
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.inference import VideoJobRecord
 from gateway.repositories.base_repository import BaseRepository
+from gateway.repositories.users_repository import live_end_user_ids_of
 
 if TYPE_CHECKING:
     import uuid
-    from collections.abc import Collection
     from decimal import Decimal
 
 
@@ -69,12 +69,24 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         return result.scalar_one_or_none()
 
     async def page(
-        self, *, user_ids: Collection[str] | None, workspace_id: uuid.UUID | None, limit: int
+        self,
+        *,
+        user_id: str | None,
+        end_user_of: str | None,
+        workspace_id: uuid.UUID | None,
+        limit: int,
     ) -> list[VideoJobRecord]:
-        """The newest ``limit`` jobs, those of ``user_ids`` and in ``workspace_id`` where either is given."""
+        """The newest ``limit`` jobs of ``user_id``, and of the live end users of ``end_user_of``, in ``workspace_id``.
+
+        The end user ids stay a subquery, so a statement's parameters never grow with how many there are.
+        """
         statement = select(VideoJobRecord)
-        if user_ids is not None:
-            statement = statement.where(VideoJobRecord.user_id.in_(user_ids))
+        if user_id is not None:
+            readers = VideoJobRecord.user_id == user_id
+            if end_user_of is not None:
+                end_users = live_end_user_ids_of(end_user_of)
+                readers = or_(readers, VideoJobRecord.user_id.in_(end_users))
+            statement = statement.where(readers)
         if workspace_id is not None:
             statement = statement.where(VideoJobRecord.workspace_id == workspace_id)
         statement = statement.order_by(VideoJobRecord.created_at.desc(), VideoJobRecord.id).limit(limit)

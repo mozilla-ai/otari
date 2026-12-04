@@ -1447,6 +1447,11 @@ async def run_decision(
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
 
+    # A service key's limit is its owner's, shared by every end user it names, so
+    # the bucket is charged before the end user is resolved, as ``run_passthrough`` does.
+    end_user_named = names_end_user(api_key, user)
+    if end_user_named and api_key is not None:
+        rate_limit_info = await check_rate_limit(raw_request, str(api_key.user_id))
     try:
         end_user_id, end_user_budget_id = await resolve_passthrough_end_user(
             raw_request, api_key, user, budgets=budgets
@@ -1477,7 +1482,8 @@ async def run_decision(
             )
         raise
 
-    rate_limit_info = await check_rate_limit(raw_request, user_id)
+    if not end_user_named:
+        rate_limit_info = await check_rate_limit(raw_request, user_id)
     if end_user_budget_id is not None:
         response.headers[END_USER_BUDGET_HEADER] = end_user_budget_id
 

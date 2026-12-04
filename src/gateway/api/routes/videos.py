@@ -456,7 +456,6 @@ async def retrieve_video_content(
 async def list_videos(
     auth_result: Annotated[tuple[APIKey | None, bool], Depends(verify_api_key_or_master_key)],
     jobs: VideoJobServiceDep,
-    budgets: BudgetServiceDep,
     limit: Annotated[int, Query(ge=1, le=100, description="How many of the newest jobs to list")] = 20,
 ) -> VideoJobList:
     """The caller's video jobs, newest first, from the gateway's own records.
@@ -470,12 +469,9 @@ async def list_videos(
     if not is_master_key and api_key is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     owner = None if is_master_key else api_key
-    user_ids: list[str] | None = None
-    if owner is not None:
-        end_user_ids = await budgets.end_user_ids(api_key=owner) if owner.is_service_key else []
-        user_ids = [*end_user_ids, str(owner.user_id)]
     records = await jobs.page(
-        user_ids=user_ids,
+        user_id=None if owner is None else str(owner.user_id),
+        end_user_of=str(owner.user_id) if owner is not None and owner.is_service_key else None,
         workspace_id=None if owner is None else owner.workspace_id,
         limit=limit,
     )

@@ -861,3 +861,25 @@ def test_a_service_key_reads_the_job_it_started_for_an_end_user_and_bills_that_e
     (row,) = _rows(db_session_factory, "/v1/videos/completed", expected=1)
     assert (row.user_id, row.cost) == (end_user_id, Decimal("0.3"))
     assert _spend(client, master_key_header) == (0.0, 0.0)
+
+
+def test_a_service_key_lists_the_jobs_of_a_large_end_user_population(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The owner's end users filter as a subquery, so their count never becomes statement parameters."""
+    _per_second(client, master_key_header)
+    _, headers = _service_key(client, master_key_header, budget=1.0)
+    assert _start(client, headers, user="customer-1").status_code == 200
+    assert _rows(db_session_factory, "/v1/videos", expected=1)
+    # More than PostgreSQL takes bind parameters in one statement.
+    with db_session_factory() as db:
+        db.add_all(
+            User(user_id=f"end-user-{index}", parent_user_id=_OWNER, external_id=f"customer-{index}")
+            for index in range(2, 40_002)
+        )
+        db.commit()
+
+    listed = client.get(f"{API_ROOT}/videos", headers=headers)
+
+    assert listed.status_code == 200, listed.text
+    assert [job["id"] for job in listed.json()["data"]] == ["video_abc"]

@@ -207,11 +207,18 @@ class VideoJobService:
             return await self._jobs.find(video_id)
 
     async def page(
-        self, *, user_ids: Collection[str] | None, workspace_id: uuid.UUID | None, limit: int
+        self,
+        *,
+        user_id: str | None,
+        end_user_of: str | None,
+        workspace_id: uuid.UUID | None,
+        limit: int,
     ) -> list[VideoJobRecord]:
-        """The newest ``limit`` jobs, those of ``user_ids`` and in ``workspace_id`` where either is given."""
+        """The newest ``limit`` jobs of ``user_id``, and of the end users of ``end_user_of``, in ``workspace_id``."""
         async with self._uow:
-            return await self._jobs.page(user_ids=user_ids, workspace_id=workspace_id, limit=limit)
+            return await self._jobs.page(
+                user_id=user_id, end_user_of=end_user_of, workspace_id=workspace_id, limit=limit
+            )
 
     async def remember_completed(self, record: VideoJobRecord, job: VideoJob) -> None:
         """Keep what a completed job reported, so a later read needs no provider that may have forgotten it.
