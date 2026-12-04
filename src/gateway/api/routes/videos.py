@@ -58,6 +58,7 @@ from gateway.schemas.inference import (
     VideoJobResponse,
     VideoJobSummary,
 )
+from gateway.services.budgets import BudgetService
 from gateway.services.inference import (
     ESTIMATED_VIDEO_SECONDS,
     VIDEO_BILLING,
@@ -278,6 +279,26 @@ async def _settle(
     )
 
 
+async def _readable_user_ids(api_key: APIKey | None, record: VideoJobRecord, *, budgets: BudgetService) -> list[str]:
+    """The users a key reads this job as: its own user, and the end user a service key started it for.
+
+    A job started by a service key naming an end user is stored under that end
+    user's id, so the key that started it reads it only when that end user is
+    one of its owner's. Another tenant's end user never is, so this widens
+    nothing across tenants.
+    """
+    if api_key is None or not api_key.user_id:
+        return []
+    user_ids = [str(api_key.user_id)]
+    if (
+        api_key.is_service_key
+        and record.user_id != api_key.user_id
+        and await budgets.has_end_user(api_key=api_key, user_id=record.user_id)
+    ):
+        user_ids.append(record.user_id)
+    return user_ids
+
+
 async def _retrieve(
     video_id: str,
     *,
@@ -286,6 +307,7 @@ async def _retrieve(
     db: PortSessionDep,
     config: GatewayConfig,
     jobs: VideoJobService,
+    budgets: BudgetService,
 ) -> tuple[VideoJobRecord, VideoJob, LLMProvider, dict[str, Any]]:
     """The job as its record remembers it, else as the provider reports it, for a caller allowed to see it.
 
@@ -293,10 +315,12 @@ async def _retrieve(
     credentials a further call on the job dispatches with.
     """
     api_key, is_master_key = auth_result
+    found = await jobs.find(video_id)
+    user_ids = [] if is_master_key or found is None else await _readable_user_ids(api_key, found, budgets=budgets)
     record = jobs.authorize(
-        await jobs.find(video_id),
+        found,
         video_id,
-        user_id=str(api_key.user_id) if api_key and api_key.user_id else None,
+        user_ids=user_ids,
         workspace_id=api_key.workspace_id if api_key else None,
         is_master_key=is_master_key,
     )
@@ -362,6 +386,7 @@ async def retrieve_video(
     db: PortSessionDep,
     config: ConfigDep,
     jobs: VideoJobServiceDep,
+    budgets: BudgetServiceDep,
 ) -> VideoJobResponse:
     """The job's status, from its record once it completed, else from the provider that runs it.
 
@@ -369,10 +394,11 @@ async def retrieve_video(
     model's per-second video price. A job whose length neither the provider
     nor the request states is billed what the provider charged for it, else
     the length its reservation assumed. A key reads only the jobs its user
-    started in its workspace; the master key reads any job.
+    started in its workspace, and a service key also those it started for its
+    owner's end users; the master key reads any job.
     """
     record, job, _, _ = await _retrieve(
-        video_id, raw_request=raw_request, auth_result=auth_result, db=db, config=config, jobs=jobs
+        video_id, raw_request=raw_request, auth_result=auth_result, db=db, config=config, jobs=jobs, budgets=budgets
     )
     return job_response(job, provider=record.provider)
 
@@ -394,6 +420,7 @@ async def retrieve_video_content(
     db: PortSessionDep,
     config: ConfigDep,
     jobs: VideoJobServiceDep,
+    budgets: BudgetServiceDep,
 ) -> Response:
     """The finished video's bytes, in the provider's media type.
 
@@ -402,7 +429,7 @@ async def retrieve_video_content(
     is a 409 naming its status.
     """
     record, job, provider, kwargs = await _retrieve(
-        video_id, raw_request=raw_request, auth_result=auth_result, db=db, config=config, jobs=jobs
+        video_id, raw_request=raw_request, auth_result=auth_result, db=db, config=config, jobs=jobs, budgets=budgets
     )
     if job.status != "completed":
         raise HTTPException(
@@ -429,20 +456,26 @@ async def retrieve_video_content(
 async def list_videos(
     auth_result: Annotated[tuple[APIKey | None, bool], Depends(verify_api_key_or_master_key)],
     jobs: VideoJobServiceDep,
+    budgets: BudgetServiceDep,
     limit: Annotated[int, Query(ge=1, le=100, description="How many of the newest jobs to list")] = 20,
 ) -> VideoJobList:
     """The caller's video jobs, newest first, from the gateway's own records.
 
-    A key sees the jobs its user started in its workspace; the master key sees
-    every job. The records say what the gateway knows without asking a
-    provider; a job's status is ``GET /api/v1/videos/{video_id}``'s.
+    A key sees the jobs its user started in its workspace, and a service key
+    also those it started for its owner's end users; the master key sees every
+    job. The records say what the gateway knows without asking a provider; a
+    job's status is ``GET /api/v1/videos/{video_id}``'s.
     """
     api_key, is_master_key = auth_result
     if not is_master_key and api_key is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     owner = None if is_master_key else api_key
+    user_ids: list[str] | None = None
+    if owner is not None:
+        end_user_ids = await budgets.end_user_ids(api_key=owner) if owner.is_service_key else []
+        user_ids = [*end_user_ids, str(owner.user_id)]
     records = await jobs.page(
-        user_id=None if owner is None else str(owner.user_id),
+        user_ids=user_ids,
         workspace_id=None if owner is None else owner.workspace_id,
         limit=limit,
     )

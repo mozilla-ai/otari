@@ -120,6 +120,29 @@ class EndUserRepository(BaseRepository[User, Never, Never]):
         )
         return int(getattr(result, "rowcount", 0) or 0)
 
+    async def owns(self, owner_user_id: str, user_id: str) -> bool:
+        """Whether ``user_id`` is a live end user of the owner.
+
+        Scoped by the owner's id, so one owner's end user is never reached
+        through another owner, whose end users may have the same id named.
+        """
+        result = await self.db.execute(
+            select(func.count())
+            .select_from(User)
+            .where(
+                User.user_id == user_id,
+                *_live_end_users(owner_user_id, external_id=None, budget_id=None, blocked=None),
+            )
+        )
+        return int(result.scalar_one()) > 0
+
+    async def ids(self, owner_user_id: str) -> list[str]:
+        """The ids of the owner's live end users."""
+        result = await self.db.execute(
+            select(User.user_id).where(*_live_end_users(owner_user_id, external_id=None, budget_id=None, blocked=None))
+        )
+        return list(result.scalars().all())
+
     async def add(self, user: User) -> bool:
         """Stage a new end user, returning False when a concurrent request created it first.
 

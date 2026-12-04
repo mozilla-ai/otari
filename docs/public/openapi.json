@@ -66419,7 +66419,7 @@
     },
     "/api/v1/videos": {
       "get": {
-        "description": "The caller's video jobs, newest first, from the gateway's own records.\n\nA key sees the jobs its user started in its workspace; the master key sees\nevery job. The records say what the gateway knows without asking a\nprovider; a job's status is ``GET /api/v1/videos/{video_id}``'s.",
+        "description": "The caller's video jobs, newest first, from the gateway's own records.\n\nA key sees the jobs its user started in its workspace, and a service key\nalso those it started for its owner's end users; the master key sees every\njob. The records say what the gateway knows without asking a provider; a\njob's status is ``GET /api/v1/videos/{video_id}``'s.",
         "operationId": "videos-list_videos",
         "parameters": [
           {
@@ -66529,7 +66529,7 @@
     },
     "/api/v1/videos/{video_id}": {
       "get": {
-        "description": "The job's status, from its record once it completed, else from the provider that runs it.\n\nThe first retrieval that finds the job completed bills its length at the\nmodel's per-second video price. A job whose length neither the provider\nnor the request states is billed what the provider charged for it, else\nthe length its reservation assumed. A key reads only the jobs its user\nstarted in its workspace; the master key reads any job.",
+        "description": "The job's status, from its record once it completed, else from the provider that runs it.\n\nThe first retrieval that finds the job completed bills its length at the\nmodel's per-second video price. A job whose length neither the provider\nnor the request states is billed what the provider charged for it, else\nthe length its reservation assumed. A key reads only the jobs its user\nstarted in its workspace, and a service key also those it started for its\nowner's end users; the master key reads any job.",
         "operationId": "videos-retrieve_video",
         "parameters": [
           {

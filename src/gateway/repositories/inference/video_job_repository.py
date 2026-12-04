@@ -14,6 +14,7 @@ from gateway.repositories.base_repository import BaseRepository
 
 if TYPE_CHECKING:
     import uuid
+    from collections.abc import Collection
     from decimal import Decimal
 
 
@@ -67,11 +68,13 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         )
         return result.scalar_one_or_none()
 
-    async def page(self, *, user_id: str | None, workspace_id: uuid.UUID | None, limit: int) -> list[VideoJobRecord]:
-        """The newest ``limit`` jobs, those of ``user_id`` and in ``workspace_id`` where either is given."""
+    async def page(
+        self, *, user_ids: Collection[str] | None, workspace_id: uuid.UUID | None, limit: int
+    ) -> list[VideoJobRecord]:
+        """The newest ``limit`` jobs, those of ``user_ids`` and in ``workspace_id`` where either is given."""
         statement = select(VideoJobRecord)
-        if user_id is not None:
-            statement = statement.where(VideoJobRecord.user_id == user_id)
+        if user_ids is not None:
+            statement = statement.where(VideoJobRecord.user_id.in_(user_ids))
         if workspace_id is not None:
             statement = statement.where(VideoJobRecord.workspace_id == workspace_id)
         statement = statement.order_by(VideoJobRecord.created_at.desc(), VideoJobRecord.id).limit(limit)

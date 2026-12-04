@@ -109,6 +109,15 @@ key that is not a service key, is refused with `400`
 (`end_user_budget_without_end_user`), since there is no end user for the budget
 to apply to.
 
+A video job a service key starts for an end user belongs to that end user: the
+same key polls it, downloads its content, and lists it with `GET /v1/videos`,
+and the job is billed to the end user when it completes. Any other key is
+answered `404`, as for a job started under another user.
+
+An end user shares its key owner's rate limit. Naming a new end user does not
+give the request a fresh limit: every request the key makes, whichever end user
+it names, counts against its owner's limit.
+
 ## 4. Manage end users
 
 To see a key's end users, open the key's menu in **API keys** and click **End

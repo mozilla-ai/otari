@@ -556,6 +556,16 @@ class BudgetService:
         async with self._uow:
             return await self._end_users.get(api_key, external_id)
 
+    async def has_end_user(self, *, api_key: APIKey, user_id: str) -> bool:
+        """Whether ``user_id`` is a live end user of the key's owner, found by the row's id."""
+        async with self._uow:
+            return await self._end_users.has(api_key, user_id)
+
+    async def end_user_ids(self, *, api_key: APIKey) -> list[str]:
+        """The row ids of the key's owner's live end users."""
+        async with self._uow:
+            return await self._end_users.ids(api_key)
+
     async def put_end_user(self, *, api_key: APIKey, external_id: str, budget_id: str) -> tuple[EndUserPublic, bool]:
         """Put an end user on a budget from the key's list, creating it first if needed; True when created."""
         async with self._uow:

@@ -817,3 +817,47 @@ def test_a_video_that_names_an_end_user_budget_without_an_end_user_is_refused(
 
     assert response.status_code == 400, response.text
     assert "Otari-End-User-Budget" in response.json()["detail"]
+
+
+def test_a_service_key_reads_the_job_it_started_for_an_end_user_and_bills_that_end_user(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    _per_second(client, master_key_header)
+    _, headers = _service_key(client, master_key_header, budget=1.0)
+    other_budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 1.0}, headers=master_key_header)
+    assert other_budget.status_code == 200, other_budget.text
+    other = client.post(
+        f"{API_ROOT}/keys",
+        json={
+            "key_name": "svc-other",
+            "user_id": _OTHER,
+            "is_service_key": True,
+            "end_user_budget_id": other_budget.json()["budget_id"],
+        },
+        headers=master_key_header,
+    )
+    assert other.status_code == 200, other.text
+    other_headers = {API_KEY_HEADER: f"Bearer {other.json()['key']}"}
+    assert _start(client, headers, seconds=3, user="customer-1").status_code == 200
+    (started,) = _rows(db_session_factory, "/v1/videos", expected=1)
+    end_user_id = started.user_id
+    assert end_user_id != _OWNER
+
+    running = _read(client, headers, _job(status="in_progress"))
+    listed = client.get(f"{API_ROOT}/videos", headers=headers)
+    foreign = _read(client, other_headers, _job(status="in_progress"))
+    output = VideoOutput(url="https://cdn.example/v.mp4", mime_type="video/mp4")
+    done = _job(status="completed", seconds=3, outputs=[output])
+    with (
+        patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)),
+        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock(return_value=b"mp4")),
+    ):
+        content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert running.status_code == 200, running.text
+    assert [job["id"] for job in listed.json()["data"]] == ["video_abc"]
+    assert foreign.status_code == 404, foreign.text
+    assert content.status_code == 200, content.text
+    (row,) = _rows(db_session_factory, "/v1/videos/completed", expected=1)
+    assert (row.user_id, row.cost) == (end_user_id, Decimal("0.3"))
+    assert _spend(client, master_key_header) == (0.0, 0.0)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -124,23 +124,24 @@ class VideoJobService:
         record: VideoJobRecord | None,
         video_id: str,
         *,
-        user_id: str | None,
+        user_ids: Collection[str | None],
         workspace_id: uuid.UUID | None,
         is_master_key: bool,
     ) -> VideoJobRecord:
-        """The job's record for its owner or the master key; an unknown or foreign id is not found.
+        """The job's record for one of its users or the master key; an unknown or foreign id is not found.
 
-        Both the owning user and the owning workspace have to match, as for a
-        batch: the workspace half keeps a key in one workspace from reaching a
-        job the same user started in another, and from dispatching that job's
-        calls on the other workspace's organization credential. A job whose
-        workspace was deleted since has none to match, so only the master key
-        reads it.
+        ``user_ids`` are the users the caller bills: a key's own user, and the
+        end users a service key started the job for. Both the owning user and
+        the owning workspace have to match, as for a batch: the workspace half
+        keeps a key in one workspace from reaching a job the same user started
+        in another, and from dispatching that job's calls on the other
+        workspace's organization credential. A job whose workspace was deleted
+        since has none to match, so only the master key reads it.
         """
         if record is not None:
             if is_master_key:
                 return record
-            if record.user_id == user_id and record.workspace_id is not None and record.workspace_id == workspace_id:
+            if record.user_id in user_ids and record.workspace_id is not None and record.workspace_id == workspace_id:
                 return record
         raise VideoJobNotFoundError(video_id)
 
@@ -205,10 +206,12 @@ class VideoJobService:
         async with self._uow:
             return await self._jobs.find(video_id)
 
-    async def page(self, *, user_id: str | None, workspace_id: uuid.UUID | None, limit: int) -> list[VideoJobRecord]:
-        """The newest ``limit`` jobs, those of ``user_id`` and in ``workspace_id`` where either is given."""
+    async def page(
+        self, *, user_ids: Collection[str] | None, workspace_id: uuid.UUID | None, limit: int
+    ) -> list[VideoJobRecord]:
+        """The newest ``limit`` jobs, those of ``user_ids`` and in ``workspace_id`` where either is given."""
         async with self._uow:
-            return await self._jobs.page(user_id=user_id, workspace_id=workspace_id, limit=limit)
+            return await self._jobs.page(user_ids=user_ids, workspace_id=workspace_id, limit=limit)
 
     async def remember_completed(self, record: VideoJobRecord, job: VideoJob) -> None:
         """Keep what a completed job reported, so a later read needs no provider that may have forgotten it.

@@ -144,9 +144,9 @@ async def test_the_page_holds_the_newest_jobs_of_one_user_in_one_workspace(async
     ):
         await _record(service, video_id, user_id=user_id, workspace_id=workspace_id if placed else None)
 
-    owned = await service.page(user_id=_OWNER, workspace_id=None, limit=10)
-    in_workspace = await service.page(user_id=_OWNER, workspace_id=workspace_id, limit=10)
-    everything = await service.page(user_id=None, workspace_id=None, limit=2)
+    owned = await service.page(user_ids=[_OWNER], workspace_id=None, limit=10)
+    in_workspace = await service.page(user_ids=[_OWNER], workspace_id=workspace_id, limit=10)
+    everything = await service.page(user_ids=None, workspace_id=None, limit=2)
 
     assert {record.id for record in owned} == {"video_a", "video_b", "video_d"}
     assert {record.id for record in in_workspace} == {"video_a", "video_d"}

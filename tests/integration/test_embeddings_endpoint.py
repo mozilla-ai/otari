@@ -15,12 +15,15 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from gateway.core.config import API_ROOT, REQUEST_ID_HEADER
+from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
+from gateway.core.config import API_KEY_HEADER, API_ROOT, REQUEST_ID_HEADER
 from gateway.core.error_codes import ERROR_CODE_HEADER, UPSTREAM_RATE_LIMITED
 from gateway.core.error_details import ProviderDetail
 from gateway.exceptions import TenancyValidationError
 from gateway.metrics import REGISTRY
 from gateway.models.usage import UsageLog
+from gateway.models.users import User
+from gateway.rate_limit import UserRateLimiter
 
 
 def _mock_embedding_response(prompt_tokens: int = 10) -> CreateEmbeddingResponse:
@@ -903,3 +906,44 @@ def test_an_end_user_budget_refuses_an_embedding_it_cannot_pay_for(
     assert resp.headers["Otari-Error-Code"] == "budget_exceeded"
     assert resp.headers["Otari-End-User-Budget"] == end_user_budget
     called.assert_not_awaited()
+
+
+def test_a_service_keys_embeddings_are_throttled_by_its_owners_limit(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    """An end user shares its key owner's limit, so it is never charged a bucket of its own."""
+    priced = client.post(
+        f"{API_ROOT}/pricing",
+        json={
+            "model_key": "openai:text-embedding-3-small",
+            "input_price_per_million": 0.02,
+            "output_price_per_million": 0.0,
+        },
+        headers=master_key_header,
+    )
+    assert priced.status_code == 200, priced.text
+    client.post(f"{API_ROOT}/users", json={"user_id": "svc-throttled"}, headers=master_key_header)
+    key = client.post(
+        f"{API_ROOT}/keys",
+        json={"key_name": "svc-throttled", "user_id": "svc-throttled", "is_service_key": True},
+        headers=master_key_header,
+    )
+    assert key.status_code == 200, key.text
+    headers = {API_KEY_HEADER: f"Bearer {key.json()['key']}"}
+    client.app.state.rate_limiter = UserRateLimiter(InMemoryRateLimitStore(), 2)  # type: ignore[attr-defined]
+
+    mock_resp = _mock_embedding_response()
+    with patch("gateway.api.routes.embeddings.aembedding", new_callable=AsyncMock, return_value=mock_resp):
+        statuses = [
+            client.post(
+                f"{API_ROOT}/embeddings",
+                json={"model": "openai:text-embedding-3-small", "input": "hello", "user": end_user},
+                headers=headers,
+            ).status_code
+            for end_user in ("customer-1", "customer-2", "customer-3")
+        ]
+
+    assert statuses == [200, 200, 429]
+    db_session.expire_all()
+    owner = db_session.query(User).filter(User.user_id == "svc-throttled").one()
+    assert owner.current_requests == 0
