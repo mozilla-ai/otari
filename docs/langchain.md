@@ -106,8 +106,10 @@ print()
 ## One session per run
 
 Send the same `Otari-Conversation-Id` header on every request of one run, and
-Otari groups them into one [session](sessions.md) and keeps them on one provider,
-whose prompt cache then stays warm. `ChatOtari` takes it like any `ChatOpenAI`
+Otari groups them into one [session](sessions.md). Automatic routing also keeps
+the session's requests on the provider that served them, which keeps its prompt
+cache warm, until that provider fails or a budget or rate limit refuses it
+([how](models.md#automatic-provider-selection)). `ChatOtari` takes it like any `ChatOpenAI`
 header: `ChatOtari(model="openai:gpt-4o", default_headers={"Otari-Conversation-Id": "run-42"})`.
 Give each run its own id; without one, each request is a session of its own.
 
