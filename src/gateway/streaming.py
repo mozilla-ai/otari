@@ -281,7 +281,6 @@ async def streaming_generator(
     seen_first_chunk = False
     terminal_buffer: list[Any] = []
     cost_carrier: Any | None = None
-    overflow_logged = False
     settlement_task: asyncio.Task[S | None] | None = None
     chunks_received = 0
     completed = completes_stream is None
@@ -335,13 +334,6 @@ async def streaming_generator(
 
                 if len(terminal_buffer) >= _MAX_TERMINAL_BUFFER_CHUNKS:
                     # Release the old suffix. The current chunk may still start a new one.
-                    if not overflow_logged:
-                        logger.debug(
-                            "Terminal usage carrier was not terminal for %s; streaming without holding it",
-                            # codeql[py/clear-text-logging-sensitive-data]
-                            label,
-                        )
-                        overflow_logged = True
                     for buffered_chunk in terminal_buffer:
                         yield _format_and_mark_first(buffered_chunk)
                     terminal_buffer.clear()
