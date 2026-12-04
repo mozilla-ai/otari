@@ -1,7 +1,6 @@
 """Unit tests for when a stream forwards an event that names a provider's file.
 
-The pipeline copies the files an event cites before it forwards the event, so
-a caller never sees a file ID before Otari holds the file's bytes.
+The pipeline attempts to copy the files an event cites before it forwards the event.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from typing import Any, cast
 import pytest
 
 from gateway.api.routes._pipeline import _copying_produced_files
-from gateway.services.files._provider_files import produced_files_for
 from gateway.services.files._provider_files import store_inline_outputs as _store_inline_outputs
 from gateway.types.provider_file import ProviderFile
 
@@ -37,7 +35,7 @@ async def _order_of(dialect: str, *events: Any) -> list[str]:
     async def store_inline_outputs(reply_dialect: str, reply: Any) -> None:
         await _store_inline_outputs(reply_dialect, reply, store)
 
-    bridge = SimpleNamespace(store_inline_outputs=store_inline_outputs, produced_files=produced_files_for)
+    bridge = SimpleNamespace(store_inline_outputs=store_inline_outputs)
     async for event in _copying_produced_files(upstream(), dialect, copy, cast(Any, bridge)):
         order.append(f"sent {event.type}")  # noqa: PERF401 - the test checks when each append happens
     return order
