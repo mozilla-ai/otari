@@ -63,6 +63,7 @@ from gateway.core.tokens import generate_token, hash_token, is_shared_token
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import (
     CurrentPasswordIncorrectError,
+    EmailAddressNotPermanentError,
     EmailAlreadyInUseError,
     EmailNotVerifiedError,
     InvalidCredentialsError,
@@ -78,6 +79,7 @@ from gateway.exceptions.identity_exceptions import (
 from gateway.models.identity import AddressAuthority
 from gateway.models.tenancy import CallerIdentityPublic, SignInMeans, User
 from gateway.ports.growth_signal_port import GrowthSignalPort
+from gateway.ports.signup_address_port import SignupAddressPort
 from gateway.ports.signup_invite_port import SignupInvitePort
 from gateway.repositories.identity import WebAuthnCredentialRepository
 from gateway.repositories.tenancy import UserRepository
@@ -439,6 +441,7 @@ async def create_user_for_signup(
     background_tasks: BackgroundTasks,
     blocked_addresses: BlockedAddresses,
     invites: SignupInvitePort,
+    signup_addresses: SignupAddressPort,
     organizations: OrganizationService,
     submission: SignupSubmission,
     uow: UnitOfWork,
@@ -462,8 +465,8 @@ async def create_user_for_signup(
     An address that is already verified is mailed a notice that it has an account and how it signs in.
     An unknown address is registered where ``open_signup`` is on, and refused otherwise.
     An identity ``unverified_identity_is_claimable`` refuses is refused too.
-    So is an address the deployment's email blocklist matches, before its identity is looked up.
-    An invitation that allows an account for the address answers ahead of both of those rules.
+    The sign-up address policy is checked before any identity or invitation lookup, including
+    for invited addresses. An address the deployment's email blocklist matches is refused too.
     A verified address is refused because a password set on it would sign in with no proof of the mailbox.
     A deactivated identity is refused so that no password or verification token waits on it for a reactivation.
     ``password`` is validated before the lookup, so a policy violation answers the same for every address.
@@ -502,6 +505,8 @@ async def create_user_for_signup(
     full_name = _normalized_full_name(submission.full_name)
 
     address = validated_email(submission.email)
+    if not await signup_addresses.allows_address(address):
+        raise EmailAddressNotPermanentError
     if await blocked_addresses.blocked_among([address]):
         await verify_absent_password_async(password)
         return None
