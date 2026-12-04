@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 from typing import Any, cast
@@ -15,6 +16,7 @@ from any_llm.types.completion import ChatCompletion, ChatCompletionChunk
 from any_llm.types.responses import Response
 
 from gateway.api.routes.responses import _ADAPTER
+from gateway.core.usage import cache_read_tokens_of
 from gateway.services.inference import (
     REASONING_ITEM_ID_PREFIX,
     aresponses_via_chat_completions,
@@ -24,7 +26,7 @@ from gateway.services.inference import (
     uses_chat_completions_bridge,
 )
 from gateway.services.mcp_loop_responses import responses_tool_loop, responses_tool_loop_stream
-from gateway.streaming import IncompleteStreamError
+from gateway.streaming import IncompleteStreamError, UsageHolder, hold_stream_usage
 
 _ACOMPLETION = "gateway.services.inference._responses_bridge.acompletion"
 _USAGE = {
@@ -466,6 +468,119 @@ async def test_chunks_that_stop_short_of_a_finish_reason_are_a_cut_stream() -> N
     assert "response.output_text.delta" in seen
     assert "response.completed" not in seen
     assert "response.incomplete" not in seen
+
+
+@pytest.mark.asyncio
+async def test_cut_stream_still_reports_the_usage_the_provider_already_sent() -> None:
+    """Usage on a chunk that did not finish is still owed, as the chat path bills that same chunk.
+
+    No event before the cut carries usage, so the cut has to carry what the translator
+    collected for the failure row to bill the tokens instead of estimating them. The
+    exception is not the event: the pipeline reads its usage off ``reported_chunk``.
+    """
+    stream = await _call({}, _aiter([_chunk({"content": "partial"}, usage=_USAGE)]), input_data="hi", stream=True)
+
+    seen: list[Any] = []
+    with pytest.raises(IncompleteStreamError) as cut:
+        async for event in stream:
+            seen.append(event)  # noqa: PERF401 - the cut interrupts the loop, so a comprehension would keep nothing
+
+    assert seen
+    usage = _ADAPTER.extract_stream_usage(cut.value.reported_chunk)
+    assert usage is not None
+    assert usage.prompt_tokens == 11
+    assert usage.completion_tokens == 7
+    assert cache_read_tokens_of(usage) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_provider_error_after_a_usage_chunk_leaves_that_usage_on_the_error() -> None:
+    """The provider's own failure escapes as itself, carrying what it had already reported.
+
+    A timeout or an error ends the stream before the event that would bring the usage, so the
+    failure row reads it from the exception, not from an estimate.
+    """
+
+    async def failing() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk({"content": "partial"}, usage=_USAGE)
+        raise httpx.ReadTimeout("upstream took too long")
+
+    stream = await _call({}, failing(), input_data="hi", stream=True)
+
+    with pytest.raises(httpx.ReadTimeout) as failed:
+        async for _event in stream:
+            pass
+
+    usage = _ADAPTER.extract_stream_usage(cast(Any, failed.value).reported_chunk)
+    assert usage is not None
+    assert usage.prompt_tokens == 11
+    assert usage.completion_tokens == 7
+    assert cache_read_tokens_of(usage) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_provider_error_before_any_usage_leaves_nothing_on_the_error() -> None:
+    """Nothing was reported, so there is nothing to bill and no hook for a test to read."""
+
+    async def failing() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk({"content": "partial"})
+        raise httpx.ReadTimeout("upstream took too long")
+
+    stream = await _call({}, failing(), input_data="hi", stream=True)
+
+    with pytest.raises(httpx.ReadTimeout) as failed:
+        async for _event in stream:
+            pass
+
+    assert getattr(failed.value, "reported_chunk", None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_after_a_usage_chunk_leaves_that_usage_where_the_stream_reads_it() -> None:
+    """A client that goes away mid-stream closes the bridge, which keeps the usage for the abandonment row.
+
+    Closing the stream is what the pipeline does on a disconnect, and the events yielded first carry no usage.
+    """
+
+    async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+        # The delta that carries the usage, then a silence a client goes away in.
+        yield _chunk({"content": "partial"}, usage=_USAGE)
+        await asyncio.Event().wait()  # pragma: no cover
+        yield _chunk(None, finish_reason="stop")  # pragma: no cover
+
+    holder = UsageHolder()
+
+    async def reading_then_going_away() -> Any:
+        # The pipeline reads the bridge inside the holder, and settles the abandonment as it closes.
+        async with hold_stream_usage(holder):
+            stream = await _call({}, chunks(), input_data="hi", stream=True)
+            await anext(stream)
+            await cast(Any, stream).aclose()
+            return holder.reported_chunk
+
+    left_unsent = await reading_then_going_away()
+
+    usage = _ADAPTER.extract_stream_usage(left_unsent)
+    assert usage is not None
+    assert (usage.prompt_tokens, usage.completion_tokens) == (11, 7)
+
+
+@pytest.mark.asyncio
+async def test_a_clean_cut_reports_the_usage_the_terminating_event_carries_once() -> None:
+    """The terminal event is the only report of a stream that finishes, so the sink is not a second one."""
+
+    async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk({"content": "done"}, finish_reason="stop")
+        yield _chunk(None, usage=_USAGE)
+
+    holder = UsageHolder()
+    async with hold_stream_usage(holder):
+        stream = await _call({}, chunks(), input_data="hi", stream=True)
+        events = [event async for event in stream]
+
+    assert events[-1].type == "response.completed"
+    # The stream finished, so no abandonment row is written and nothing is billed a second time.
+    assert events[-1].response.usage is not None
 
 
 @pytest.mark.asyncio

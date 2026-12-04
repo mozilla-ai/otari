@@ -325,7 +325,7 @@ class _ResponsesAdapter:
 
     def extract_stream_usage(self, chunk: ResponseStreamEvent) -> CompletionUsage | None:
         response_obj = getattr(chunk, "response", None)
-        if response_obj and getattr(response_obj, "usage", None):
+        if response_obj is not None and getattr(response_obj, "usage", None) is not None:
             return _response_usage(response_obj)
         return None
 

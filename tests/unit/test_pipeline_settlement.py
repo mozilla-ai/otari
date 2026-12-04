@@ -42,6 +42,8 @@ from any_llm.types.completion import (
     CompletionUsage,
 )
 from fastapi import HTTPException, Response
+from openai.types.responses import ResponseTextDeltaEvent
+from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
 from sqlalchemy import exc as sqlalchemy_exc
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -88,6 +90,7 @@ from gateway.services.budgets import (
     settle_cut_stream,
 )
 from gateway.services.inference import DeploymentCharge, UnavailableModel, UnavailableModelReporter
+from gateway.services.inference._responses_bridge import _ResponseEcho, _stream_events
 from gateway.services.mcp_loop import AnsweredRounds
 from gateway.services.pricing_service import ResolvedPricing
 from gateway.services.routing import CompiledPlan
@@ -993,6 +996,250 @@ async def test_a_provider_cut_after_the_final_usage_report_bills_what_the_provid
     assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (120, 500, 620)
     assert not logged.get("incomplete")
     assert logged["stream_cut_by"] == "provider"
+
+
+@pytest.mark.asyncio
+async def test_a_responses_cut_bills_the_usage_the_cut_carried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bridged Responses stream sends usage only on its terminal event, which a cut never sends.
+
+    The bridge leaves that usage on the exception instead, the way a Messages stream's
+    message_start announced it, so the row bills it rather than estimating the prompt.
+    """
+    echo = _ResponseEcho.from_request({"model": "mistral-small-latest"})
+    carried = SimpleNamespace(
+        type="response.in_progress",
+        response=echo.response(
+            response_id="resp_1",
+            created_at=0.0,
+            model="mistral-small-latest",
+            status="in_progress",
+            output=[],
+            usage=CompletionUsage(prompt_tokens=100_000, completion_tokens=5, total_tokens=100_005),
+        ),
+    )
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield ResponseTextDeltaEvent(
+            type="response.output_text.delta",
+            item_id="msg_1",
+            output_index=0,
+            content_index=0,
+            delta="partial",
+            sequence_number=2,
+            logprobs=[],
+        )
+        raise streaming.IncompleteStreamError(1, reported_chunk=carried)
+
+    response = build_streaming_response(
+        report_refusal=lambda _exc: None,
+        adapter=responses._ADAPTER,
+        stream=cast(Any, stream()),
+        provider=LLMProvider.MISTRAL,
+        model="mistral-small-latest",
+        config=GatewayConfig(stream_missing_usage_policy="estimate"),
+        db=cast(Any, object()),
+        log_writer=cast(Any, object()),
+        api_key_id="key-1",
+        user_id="user-1",
+        rate_limit_info=None,
+        reservation=_reservation(),
+        started_at=None,
+        prompt_chars=40,
+        request_id="r1",
+    )
+    assert await _drain(response)
+
+    (logged,) = settlement.logged
+    usage = logged["usage_override"]
+    assert usage.prompt_tokens == 100_000
+    assert usage.completion_tokens == 5
+    assert logged["stream_cut_by"] == "provider"
+
+
+def _responses_usage(
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    cached_tokens: int = 0,
+    cache_write_tokens: int = 0,
+) -> Any:
+    """A Responses usage, the shape the bridge's cut and a Responses terminal event carry."""
+    input_details: dict[str, Any] = {"cached_tokens": cached_tokens, "cache_write_tokens": cache_write_tokens}
+    return SimpleNamespace(
+        type="response.in_progress",
+        response=SimpleNamespace(
+            usage=SimpleNamespace(
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                total_tokens=input_tokens + output_tokens,
+                input_tokens_details=InputTokensDetails.model_validate(input_details),
+                output_tokens_details=OutputTokensDetails(reasoning_tokens=0),
+            )
+        ),
+    )
+
+
+def _bridge_chunk(delta: dict[str, Any] | None, finish_reason: str | None = None, usage: Any = None) -> Any:
+    """A chat completion chunk, the shape the Responses bridge translates."""
+    return ChatCompletionChunk.model_validate(
+        {
+            "id": "cmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "mistral-small-latest",
+            "choices": [] if delta is None else [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+            "usage": usage,
+        }
+    )
+
+
+def _a_responses_delta() -> ResponseTextDeltaEvent:
+    return ResponseTextDeltaEvent(
+        type="response.output_text.delta",
+        item_id="msg_1",
+        output_index=0,
+        content_index=0,
+        delta="partial",
+        sequence_number=2,
+        logprobs=[],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_cut_responses_tool_loop_bills_the_rounds_it_answered_plus_the_round_it_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rounds before the cut and the cut round are separate reports, and both were billed.
+
+    The cut's report replaces the earlier rounds' only where they describe the same round. Here they
+    do not: a last-non-zero merge would bill the earlier rounds alone and drop the cut round's tokens.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    cut = streaming.IncompleteStreamError(
+        2, reported_chunk=_responses_usage(20, 7, cached_tokens=4, cache_write_tokens=3)
+    )
+    AnsweredRounds(events=(_responses_usage(10, 5),)).attach(cut)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _a_responses_delta()
+        raise cut
+
+    response = build_streaming_response(
+        report_refusal=lambda _exc: None,
+        adapter=responses._ADAPTER,
+        stream=cast(Any, stream()),
+        provider=LLMProvider.MISTRAL,
+        model="mistral-small-latest",
+        config=GatewayConfig(stream_missing_usage_policy="estimate"),
+        db=cast(Any, object()),
+        log_writer=cast(Any, object()),
+        api_key_id="key-1",
+        user_id="user-1",
+        rate_limit_info=None,
+        reservation=_reservation(),
+        started_at=None,
+        prompt_chars=40,
+        request_id="r1",
+    )
+    assert await _drain(response)
+
+    (logged,) = settlement.logged
+    usage = logged["usage_override"]
+    assert (usage.prompt_tokens, usage.completion_tokens) == (30, 12)
+    assert cache_read_tokens_of(usage) == 4
+    assert logged["stream_cut_by"] == "provider"
+    assert settlement.settled_tokens == [42]
+
+
+@pytest.mark.asyncio
+async def test_a_cut_responses_tool_loop_with_no_reported_round_bills_only_the_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first round that is cut answered nothing, so the cut's report is all there is to bill."""
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _a_responses_delta()
+        raise streaming.IncompleteStreamError(1, reported_chunk=_responses_usage(20, 7))
+
+    response = build_streaming_response(
+        report_refusal=lambda _exc: None,
+        adapter=responses._ADAPTER,
+        stream=cast(Any, stream()),
+        provider=LLMProvider.MISTRAL,
+        model="mistral-small-latest",
+        config=GatewayConfig(stream_missing_usage_policy="estimate"),
+        db=cast(Any, object()),
+        log_writer=cast(Any, object()),
+        api_key_id="key-1",
+        user_id="user-1",
+        rate_limit_info=None,
+        reservation=_reservation(),
+        started_at=None,
+        prompt_chars=40,
+        request_id="r1",
+    )
+    assert await _drain(response)
+
+    (logged,) = settlement.logged
+    usage = logged["usage_override"]
+    assert (usage.prompt_tokens, usage.completion_tokens) == (20, 7)
+
+
+@pytest.mark.asyncio
+async def test_a_responses_client_disconnect_after_a_usage_chunk_bills_it_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bridged stream reports usage only in the event that ends it, and a disconnect never sees one.
+
+    The bridge leaves what it collected where the disconnect settlement reads it, so the prompt is
+    billed rather than released, and billed once.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    seen: list[str] = []
+    usage = CompletionUsage(prompt_tokens=11, completion_tokens=7, total_tokens=18)
+
+    async def chunks() -> AsyncIterator[Any]:
+        # A provider's chunks: the delta that carries the prompt, then a long silence.
+        seen.append("prompt")
+        yield _bridge_chunk({"content": "partial"}, usage=usage)
+        await asyncio.sleep(10)
+        seen.append("rest")
+        yield _bridge_chunk(None, finish_reason="stop", usage=usage)
+
+    echo = _ResponseEcho.from_request({"model": "mistral-small-latest"})
+    response = build_streaming_response(
+        report_refusal=lambda _exc: None,
+        adapter=responses._ADAPTER,
+        stream=cast(Any, _stream_events(chunks(), echo)),
+        provider=LLMProvider.MISTRAL,
+        model="mistral-small-latest",
+        config=GatewayConfig(stream_missing_usage_policy="allow_free"),
+        db=cast(Any, object()),
+        log_writer=cast(Any, object()),
+        api_key_id="key-1",
+        user_id="user-1",
+        rate_limit_info=None,
+        reservation=_reservation(),
+        started_at=None,
+        prompt_chars=40,
+        request_id="r1",
+    )
+    iterator = cast(Any, response.body_iterator)
+    await iterator.__anext__()
+    await iterator.aclose()
+
+    assert seen == ["prompt"]
+    assert settlement.refunded == 0
+    (logged,) = settlement.logged
+    assert logged["stream_cut_by"] == "client"
+    billed = logged["usage_override"]
+    assert (billed.prompt_tokens, billed.completion_tokens) == (11, 7)
 
 
 def test_usage_is_final_on_the_event_that_ends_it_and_not_on_the_one_that_starts_it() -> None:
