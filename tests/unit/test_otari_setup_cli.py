@@ -1,0 +1,430 @@
+"""`otari setup` and the commands that start a tool: what is written, what is run, and where the key is not."""
+
+import json
+import secrets
+import shutil
+import stat
+import sys
+import tomllib
+from pathlib import Path
+
+import httpx
+import pytest
+from click.testing import CliRunner
+
+from otari_agent import setup as otari_setup
+from otari_agent.cli import cli
+from otari_agent.setup import KeyStore, pick_models
+
+# Idempotent: harmless once cli.py registers it itself.
+cli.add_command(otari_setup.status)
+
+URL = "https://api.otari.example"
+KEY = "otk_v1_us_secret-value"
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("OTARI_SETUP_HOME", str(tmp_path))
+    monkeypatch.setenv("OTARI_SETUP_NO_KEYCHAIN", "1")
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("OTARI_URL", raising=False)
+    return tmp_path
+
+
+def test_the_default_model_is_a_coding_model_the_workspace_serves() -> None:
+    assert pick_models(["a/b", "z-ai/glm-5.2", "moonshotai/kimi-k3"], None)[0] == "moonshotai/kimi-k3"
+
+
+def test_a_requested_model_leads_only_when_it_is_served() -> None:
+    assert pick_models(["a/b", "c/d"], "c/d") == ["c/d", "a/b"]
+    assert pick_models(["a/b", "c/d"], "not/served") == ["a/b", "c/d"]
+
+
+def test_the_key_file_is_owner_only_and_round_trips(home: Path) -> None:
+    store = KeyStore(URL)
+    store.save(KEY)
+    path = home / ".config" / "otari" / "keys" / "api.otari.example.key"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert store.load() == KEY
+    store.forget()
+    assert store.load() is None
+
+
+def test_no_tool_file_holds_the_key(home: Path) -> None:
+    store = KeyStore(URL)
+    store.save(KEY)
+    written = [
+        configure(URL, store, ["vendor/model"])
+        for configure in otari_setup._CONFIGURE.values()  # noqa: SLF001
+    ]
+    for item in written:
+        for path in item.files:
+            assert KEY not in path.read_text(encoding="utf-8")
+            assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
+
+
+def test_claude_code_gets_a_settings_file_of_its_own_that_reads_the_key_by_command(home: Path) -> None:
+    store = KeyStore(URL)
+    otari_setup._configure_claude_code(URL, store, ["vendor/model", "other/model"])  # noqa: SLF001
+    settings = json.loads((home / ".claude" / "otari.json").read_text(encoding="utf-8"))
+    assert settings["apiKeyHelper"] == store.helper()
+    assert settings["env"]["ANTHROPIC_BASE_URL"] == f"{URL}/api"
+    assert settings["env"]["ANTHROPIC_MODEL"] == "vendor/model"
+    assert not (home / ".claude" / "settings.json").exists()
+
+
+def test_codex_gets_a_profile_file_whose_auth_is_a_command(home: Path) -> None:
+    store = KeyStore(URL)
+    otari_setup._configure_codex(URL, store, ["vendor/model"])  # noqa: SLF001
+    profile = tomllib.loads((home / ".codex" / "otari.config.toml").read_text(encoding="utf-8"))
+    provider = profile["model_providers"]["otari"]
+    assert profile["model"] == "vendor/model"
+    assert provider["base_url"] == f"{URL}/api/v1"
+    assert provider["wire_api"] == "responses"
+    assert [provider["auth"]["command"], *provider["auth"]["args"]] == store.helper_argv()
+    assert not (home / ".codex" / "config.toml").exists()
+
+
+def test_opencode_reads_the_key_from_the_environment(home: Path) -> None:
+    store = KeyStore(URL)
+    otari_setup._configure_opencode(URL, store, ["vendor/model"])  # noqa: SLF001
+    config = json.loads((home / ".config" / "otari" / "opencode.json").read_text(encoding="utf-8"))
+    assert config["provider"]["otari"]["options"] == {"baseURL": f"{URL}/api/v1", "apiKey": "{env:OTARI_API_KEY}"}
+
+
+@pytest.fixture
+def launched(home: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str], dict[str, str]]]:
+    """A machine `otari setup` has run on, with the hand-over to the tool recorded instead of made."""
+    store = KeyStore(URL)
+    store.save(KEY)
+    written = [configure(URL, store, ["vendor/model"]) for configure in otari_setup._CONFIGURE.values()]  # noqa: SLF001
+    otari_setup._write_manifest(URL, written, "vendor/model")  # noqa: SLF001
+    calls: list[tuple[str, list[str], dict[str, str]]] = []
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(otari_setup, "_exec", lambda binary, argv, env: calls.append((binary, argv, env)))
+    return calls
+
+
+def test_otari_claude_starts_claude_code_with_its_otari_settings(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]]
+) -> None:
+    result = CliRunner().invoke(cli, ["claude", "-p", "hello", "--help"])
+    assert result.exit_code == 0, result.output
+    binary, argv, env = launched[0]
+    assert binary == "claude"
+    assert argv == ["claude", "--settings", str(home / ".claude" / "otari.json"), "-p", "hello", "--help"]
+    assert "OTARI_API_KEY" not in env
+
+
+def test_otari_codex_starts_codex_on_the_otari_profile(launched: list[tuple[str, list[str], dict[str, str]]]) -> None:
+    assert CliRunner().invoke(cli, ["codex", "exec", "--full-auto"]).exit_code == 0
+    assert launched[0][:2] == ("codex", ["codex", "--profile", "otari", "exec", "--full-auto"])
+
+
+def test_otari_opencode_hands_opencode_the_key_and_its_config(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]]
+) -> None:
+    assert CliRunner().invoke(cli, ["opencode", "run", "hi"]).exit_code == 0
+    binary, argv, env = launched[0]
+    assert (binary, argv) == ("opencode", ["opencode", "run", "hi"])
+    assert env["OTARI_API_KEY"] == KEY
+    assert env["OPENCODE_CONFIG"] == str(home / ".config" / "otari" / "opencode.json")
+
+
+def test_the_start_hint_names_otari_only_when_it_outlives_this_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _: "/opt/homebrew/bin/otari")
+    assert otari_setup._invocation() == "otari"  # noqa: SLF001
+    monkeypatch.setattr(shutil, "which", lambda _: f"{sys.prefix}/bin/otari")
+    assert otari_setup._invocation() == "uvx --from otari-agent otari"  # noqa: SLF001
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    assert otari_setup._invocation() == "uvx --from otari-agent otari"  # noqa: SLF001
+
+
+def test_a_tool_is_not_started_before_setup_has_run(home: Path) -> None:
+    result = CliRunner().invoke(cli, ["claude"])
+    assert result.exit_code != 0
+    assert "otari setup" in result.output
+
+
+def test_setup_stops_before_the_browser_where_the_gateway_has_not_registered_the_cli() -> None:
+    class Client:
+        def get(self, url: str, params: dict[str, str]) -> httpx.Response:
+            assert params["client_id"] == "otari-cli"
+            return httpx.Response(404, json={"detail": "Not Found"})
+
+    with pytest.raises(otari_setup.SetupError, match="otari-cli"):
+        otari_setup._require_cli_app(Client(), URL)  # type: ignore[arg-type]  # noqa: SLF001
+
+
+def test_setup_defaults_to_the_hosted_otari(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OTARI_URL", raising=False)
+    assert otari_setup._resolve_url(None) == "https://api.otari.ai"  # noqa: SLF001
+
+
+def test_logout_removes_what_setup_wrote(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = KeyStore(URL)
+    store.save(KEY)
+    item = otari_setup._configure_codex(URL, store, ["vendor/model"])  # noqa: SLF001
+    otari_setup._write_manifest(URL, [item], "vendor/model")  # noqa: SLF001
+    revoked: list[str] = []
+
+    class Client:
+        def __init__(self, **_: object) -> None: ...
+        def __enter__(self) -> "Client":
+            return self
+
+        def __exit__(self, *_: object) -> None: ...
+        def post(self, url: str, data: dict[str, str]) -> None:
+            revoked.append(data["token"])
+
+    monkeypatch.setattr(httpx, "Client", Client)
+    result = CliRunner().invoke(cli, ["logout"])
+    assert result.exit_code == 0
+    assert revoked == [KEY]
+    assert store.load() is None
+    assert not item.files[0].exists()
+
+
+class _BudgetClient:
+    def __init__(self, remaining: float, limit: float) -> None:
+        self._limits = [{"scope": "api_token", "remaining_usd": remaining, "limit_usd": limit}]
+
+    def get(self, url: str, headers: dict[str, str]) -> httpx.Response:
+        return httpx.Response(200, json={"limits": self._limits})
+
+
+def test_the_amount_left_moves_after_one_small_request() -> None:
+    line = otari_setup._limit_line(_BudgetClient(9.999988, 10), URL, KEY)  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert line == "$9.999988 of $10.00 left on this key"
+
+
+def test_a_stored_key_with_another_limit_is_not_passed_off_as_the_one_asked_for() -> None:
+    client = _BudgetClient(10, 10)
+
+    assert "asked for $3.00" in (otari_setup._asks_for_other_key(client, URL, KEY, "3", False) or "")  # type: ignore[arg-type]  # noqa: SLF001
+    assert otari_setup._asks_for_other_key(client, URL, KEY, "10", False) is None  # type: ignore[arg-type]  # noqa: SLF001
+    assert otari_setup._asks_for_other_key(client, URL, KEY, "", False) is None  # type: ignore[arg-type]  # noqa: SLF001
+    assert otari_setup._asks_for_other_key(client, URL, KEY, "", True) is not None  # type: ignore[arg-type]  # noqa: SLF001
+
+
+class _Gateway:
+    """A stand-in for httpx.Client that answers the routes `otari setup` and `otari status` read."""
+
+    def __init__(self, *, key: str | None = KEY, limit: float | None = 10, spent: float = 0.5, **_: object) -> None:
+        self.key, self.limit, self.spent = key, limit, spent
+        self.calls: list[str] = []
+
+    def __enter__(self) -> "_Gateway":
+        return self
+
+    def __exit__(self, *_: object) -> None: ...
+
+    def get(self, url: str, headers: dict[str, str] | None = None, **_: object) -> httpx.Response:
+        path = url.removeprefix(URL)
+        self.calls.append(path)
+        if headers is not None and headers.get("Authorization") != f"Bearer {self.key}":
+            return httpx.Response(401, json={"detail": "bad key"})
+        if path.endswith("/key/budget"):
+            limits = []
+            if self.limit is not None:
+                limits = [
+                    {
+                        "scope": "api_token",
+                        "limit_usd": self.limit,
+                        "used_usd": self.spent,
+                        "remaining_usd": self.limit - self.spent,
+                    }
+                ]
+            return httpx.Response(200, json={"limits": limits})
+        if path.endswith("/key/usage/summary"):
+            return httpx.Response(200, json={"totals": {"cost": self.spent}})
+        if path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "z-ai/glm-5.3"}]})
+        return httpx.Response(404)
+
+    def post(self, *_: object, **__: object) -> httpx.Response:
+        return httpx.Response(200)
+
+
+def _use_gateway(monkeypatch: pytest.MonkeyPatch, **options: object) -> None:
+    monkeypatch.setattr(httpx, "Client", lambda **_: _Gateway(**options))  # type: ignore[arg-type]
+
+
+def test_no_limit_is_a_line_of_its_own() -> None:
+    line = otari_setup._limit_line(_Gateway(limit=None), URL, KEY)  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert line == "No spending limit on this key"
+
+
+def test_the_approval_asks_for_no_limit_unless_one_is_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(otari_setup, "APPROVAL_TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(otari_setup, "WAIT_TICK_SEC", 0.05)
+    said: list[str] = []
+    for limit in (None, "5"):
+        with pytest.raises(otari_setup.SetupError, match="timed out"):
+            otari_setup._approve(  # noqa: SLF001
+                _Gateway(),  # type: ignore[arg-type]
+                URL,
+                limit=limit,
+                expiration="30-days",
+                open_browser=False,
+                say=said.append,
+            )
+        links = [line for line in said if "/oauth/apps/authorize?" in line]
+        assert ("limit=5" in links[-1]) is (limit == "5")
+        assert "limit=" not in links[-1] or limit
+    assert any("left." in line for line in said)
+
+
+def test_a_denied_approval_is_not_reported_as_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    def deny(approval: otari_setup.Approval, onward: str) -> tuple[object, str]:
+        approval.params = {"error": "access_denied", "state": ""}
+        approval.done.set()
+
+        class Server:
+            def shutdown(self) -> None: ...
+            def server_close(self) -> None: ...
+
+        return Server(), "http://127.0.0.1:1/callback"
+
+    monkeypatch.setattr(otari_setup, "_serve_callback", deny)
+    monkeypatch.setattr(secrets, "token_urlsafe", lambda *_: "")
+    with pytest.raises(otari_setup.SetupError, match="denied"):
+        otari_setup._approve(  # noqa: SLF001
+            _Gateway(),  # type: ignore[arg-type]
+            URL,
+            limit=None,
+            expiration="30-days",
+            open_browser=False,
+            say=lambda *_: None,
+        )
+
+
+def test_status_without_a_stored_key_says_what_to_run(home: Path) -> None:
+    result = CliRunner().invoke(cli, ["status", "--url", URL])
+
+    assert result.exit_code == 1
+    assert "Run otari setup" in result.output
+
+
+def test_status_reads_the_key_without_a_paid_request(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    otari_setup._write_manifest(URL, [], None, expires_at="2099-01-01T00:00:00+00:00")  # noqa: SLF001
+    _use_gateway(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["status"])
+
+    assert result.exit_code == 0, result.output
+    assert "$9.50 of $10.00 left" in result.output
+    assert "Expires" in result.output
+    assert KEY not in result.output
+
+
+def test_status_json_is_one_object_and_never_holds_the_key(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    otari_setup._write_manifest(URL, [], None)  # noqa: SLF001
+    _use_gateway(monkeypatch, limit=None, spent=1.25)
+
+    result = CliRunner().invoke(cli, ["status", "--json"])
+
+    report = json.loads(result.output)
+    assert result.exit_code == 0
+    assert report["connected"] is True
+    assert report["limit_usd"] is None
+    assert report["spent_usd"] == 1.25
+    assert KEY not in result.output
+
+
+def test_status_exits_1_when_the_server_rejects_the_key(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    otari_setup._write_manifest(URL, [], None, expires_at="2020-01-01T00:00:00+00:00")  # noqa: SLF001
+    _use_gateway(monkeypatch, key="other")
+
+    result = CliRunner().invoke(cli, ["status"])
+
+    assert result.exit_code == 1
+    assert "expired on 2020-01-01" in result.output
+    assert "Run otari setup" in result.output
+
+
+def _fresh_setup_args() -> list[str]:
+    return ["setup", "--url", URL, "--tool", "claude-code", "--no-test", "--no-browser"]
+
+
+def test_setup_again_with_a_working_key_mints_nothing(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    minted: list[object] = []
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: minted.append(1))
+
+    result = CliRunner().invoke(cli, _fresh_setup_args())
+
+    assert result.exit_code == 0, result.output
+    assert "Already connected" in result.output
+    assert minted == []
+    assert _settings_path(home).exists()
+    assert str(_settings_path(home)) in result.output
+    assert "Files written" in result.output
+
+
+def _settings_path(home: Path) -> Path:
+    return home / ".claude" / "otari.json"
+
+
+def test_setup_with_another_limit_asks_for_a_new_key(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    asked: list[object] = []
+
+    def approve(*_: object, **kwargs: object) -> tuple[str, list[str], str]:
+        asked.append(kwargs["limit"])
+        return "otk_v1_us_new-key", [], ""
+
+    monkeypatch.setattr(otari_setup, "_approve", approve)
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+
+    result = CliRunner().invoke(cli, [*_fresh_setup_args(), "--limit", "3"])
+
+    assert result.exit_code == 0, result.output
+    assert asked == ["3"]
+
+
+def test_setup_key_adopts_a_piped_key_and_never_echoes_it(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_gateway(monkeypatch)
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: pytest.fail("no approval for an adopted key"))
+
+    result = CliRunner().invoke(cli, [*_fresh_setup_args(), "--key"], input=KEY + "\n")
+
+    assert result.exit_code == 0, result.output
+    assert KeyStore(URL).load() == KEY
+    assert KEY not in result.output
+    assert "Already connected" not in result.output
+
+
+def test_setup_key_refuses_a_key_the_server_rejects(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_gateway(monkeypatch, key="someone-elses")
+
+    result = CliRunner().invoke(cli, [*_fresh_setup_args(), "--key"], input="otk_v1_us_wrong\n")
+
+    assert result.exit_code != 0
+    assert "did not accept that key" in result.output
+    assert "otk_v1_us_wrong" not in result.output
+    assert KeyStore(URL).load() is None
+
+
+def test_logout_lists_each_file_it_removes(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = KeyStore(URL)
+    store.save(KEY)
+    item = otari_setup._configure_codex(URL, store, ["vendor/model"])  # noqa: SLF001
+    otari_setup._write_manifest(URL, [item], "vendor/model")  # noqa: SLF001
+    _use_gateway(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert result.exit_code == 0
+    listed = [line.strip() for line in result.output.splitlines() if line.startswith("  /")]
+    assert str(item.files[0]) in listed
+    assert str(otari_setup._manifest_path()) in listed  # noqa: SLF001
+    assert any(line.endswith(".key") for line in listed)
