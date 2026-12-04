@@ -120,25 +120,43 @@ def _tool_container(tool: object) -> object:
     # OpenAI's shell tool resumes one through ``environment``, an object whose
     # ``container_id`` is the id and whose other types (``container_auto``,
     # ``local``) mint nothing or name no container at all.
-    environment = tool.get("environment")
+    return _environment_container(tool.get("environment"))
+
+
+def _environment_container(environment: object) -> object:
+    """The ``container_id`` an ``environment`` object names, or ``None`` where it names no container."""
     if isinstance(environment, Mapping) and environment.get("type") == "container_reference":
         return environment.get("container_id")
     return None
+
+
+def _shell_call_container(item: object) -> object:
+    """The container id a Responses ``shell_call`` input item asks for, which is carried in its ``environment``."""
+    if not isinstance(item, dict) or item.get("type") != "shell_call":
+        return None
+    return _environment_container(item.get("environment"))
 
 
 def names_provider_container(call_kwargs: Mapping[str, Any]) -> bool:
     """Whether a provider call asks the provider to resume a container by id.
 
     That is Anthropic's top-level ``container``, the ``container`` of an OpenAI
-    ``code_interpreter`` tool the provider runs, or the ``container_id`` in the
-    ``environment`` of its ``shell`` tool. A container id names an execution
-    environment and its files on the *provider account* that minted it, not on
-    an Otari tenant, so where that account is shared the id cannot be honored.
-    ``auto`` names no container, and an id this gateway minted addresses its own
-    sandbox rather than the provider's.
+    ``code_interpreter`` tool the provider runs, the ``container_id`` in the
+    ``environment`` of its ``shell`` tool, or a ``shell_call`` input item whose
+    ``environment`` is the same object, which is where the Codex dialect puts a
+    call. A container id names an execution environment and its files on the
+    *provider account* that minted it, not on an Otari tenant, so where that
+    account is shared the id cannot be honored. ``auto`` names no container, and
+    an id this gateway minted addresses its own sandbox rather than the
+    provider's.
     """
     values = [call_kwargs.get("container")]
     values.extend(_tool_container(tool) for tool in call_kwargs.get("tools") or ())
+    extra_body = call_kwargs.get("extra_body")
+    inputs = [call_kwargs.get("input_data"), extra_body.get("input") if isinstance(extra_body, Mapping) else None]
+    for input_data in inputs:
+        if isinstance(input_data, list):
+            values.extend(_shell_call_container(item) for item in input_data)
     for value in values:
         asked = requested_container(value)
         if asked is not None and asked != CONTAINER_AUTO and not asked.startswith(CONTAINER_ID_PREFIX):
