@@ -180,9 +180,8 @@ class OAuthSessionResponse(BaseModel):
     password_removed: bool = Field(
         default=False,
         description=(
-            "Whether this sign-in removed a password the account held: the first provider sign-in on an "
-            "address nobody had proven removes the password set before then. The person can set a new one "
-            "from Account settings."
+            "Whether this sign-in removed a password the account held: a sign-in through a link the account "
+            "already holds retires the credentials set before it where its address carried no proof."
         ),
     )
     new_account: bool = Field(
