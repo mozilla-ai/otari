@@ -291,6 +291,11 @@ def _scoped_attempts(provider: str | None, model: str, implementation: str | Non
     return attempts
 
 
+def _bedrock_scoped(provider: str | None, implementation: str | None) -> bool:
+    """Whether the request is scoped to Bedrock, by its provider's name or the implementation behind it."""
+    return any(models_dev_provider_id(name) == _BEDROCK_PROVIDER_ID for name in (provider, implementation) if name)
+
+
 class ModelsDevPriceIndex:
     """Immutable lookup over one models.dev catalog."""
 
@@ -372,7 +377,8 @@ class ModelsDevPriceIndex:
         search: the question is what this provider charges, and another
         provider's listing of the same id does not answer it. This is how a
         geo-less Bedrock id whose regions disagree stays unpriced rather than
-        billing the vendor's own rate.
+        billing the vendor's own rate, whichever name a hosted provider gives
+        the Bedrock implementation.
         """
         attempts = _scoped_attempts(provider, model, implementation)
         for folded in (False, True):
@@ -388,7 +394,7 @@ class ModelsDevPriceIndex:
             provider_id = models_dev_provider_id(head)
             if provider_id in self._by_provider:
                 # A head naming a provider other than the one serving the model.
-                if models_dev_provider_id(provider or "") == _BEDROCK_PROVIDER_ID:
+                if _bedrock_scoped(provider, implementation):
                     return None
                 found = self._scoped(provider_id, rest) or self._scoped(provider_id, rest, folded=True)
                 return (
@@ -417,8 +423,9 @@ class ModelsDevPriceIndex:
 
         Tried in order: the given geo with each default-suffix spelling; the
         geo-less spelling; then, for a geo-less request only, the geo-prefixed
-        listings, which must all agree on price. Geo-prefixed listings that
-        disagree answer ``_NOT_PRICEABLE``.
+        listings, which must all agree on price. A geo-less request any region
+        lists, but whose listings share no single price, answers
+        ``_NOT_PRICEABLE``; one no region lists is a miss.
         """
         geo, name = _split_geo(model)
         variants = _name_variants(name)
@@ -437,7 +444,7 @@ class ModelsDevPriceIndex:
             if (found := self.get(_BEDROCK_PROVIDER_ID, f"{prefix}.{variant}")) is not None
         }
         agreed = self._agreed(list(listings.values()))
-        if agreed is None and sum(listing.priced for listing in listings.values()) > 1:
+        if agreed is None and listings:
             return _NOT_PRICEABLE
         return agreed
 
