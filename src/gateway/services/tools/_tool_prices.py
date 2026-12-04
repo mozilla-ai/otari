@@ -256,7 +256,12 @@ def unpriced_tool_detail(name: str, rate_key: RateKey | None = None, *, enrichme
         f"{unpriced}, and this gateway runs with "
         "require_pricing enabled, so it will not run work it cannot bill. Set a "
         f"per-request price for {row} ({where}), or set require_pricing to false to serve it unpriced."
-        + (" With web_search_extract set to false, a search reads no page." if enrichment else "")
+        + (
+            " A search reads no page with web_search_extract set to false, or with fetch_tool set to none on "
+            "its search tool or organization search key."
+            if enrichment
+            else ""
+        )
     )
 
 

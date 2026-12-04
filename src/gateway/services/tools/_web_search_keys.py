@@ -25,9 +25,11 @@ from fastapi import BackgroundTasks
 import any_fetch
 import any_search
 from gateway.core.settings.tools import (
+    NO_FETCH_TOOL,
     ToolKind,
     ToolSettings,
     is_test_tier,
+    normalized_fetch_tool,
     option_problems,
     supported_fetch_providers,
 )
@@ -111,13 +113,21 @@ def key_credential(key: OrgWebSearchKey) -> WebToolCredential | None:
     except (SecretBoxUnavailableError, SecretDecryptionError):
         logger.warning("Web search key %s cannot be decrypted on this deployment", key.id)
         return None
-    credential = WebFetchCredential if key.kind == "fetch" else WebSearchCredential
-    return credential(
+    if key.kind == "fetch":
+        return WebFetchCredential(
+            provider=key.provider,
+            source=WebToolCredentialSource.ORG,
+            api_key=api_key,
+            api_base=key.api_base,
+            options=MappingProxyType(options),
+        )
+    return WebSearchCredential(
         provider=key.provider,
         source=WebToolCredentialSource.ORG,
         api_key=api_key,
         api_base=key.api_base,
         options=MappingProxyType(options),
+        reads_pages=key.fetch_tool != NO_FETCH_TOOL,
     )
 
 
@@ -281,6 +291,7 @@ class WebSearchKeyService:
         encrypted, last4 = _encrypted(request.api_key) if request.api_key is not None else (None, None)
         api_base = _blank_to_none(request.api_base)
         options = request.options or None
+        fetch_tool = _validated_fetch_tool(kind, request.fetch_tool)
         await _check_settings(kind, provider, has_key=encrypted is not None, api_base=api_base, options=options)
         try:
             async with self.uow:
@@ -293,6 +304,7 @@ class WebSearchKeyService:
                     last4=last4,
                     api_base=api_base,
                     encrypted_options=_encrypted_options(options),
+                    fetch_tool=fetch_tool,
                 )
         except WebSearchKeyConflict:
             raise WebSearchKeyAlreadyExistsError(provider, name, kind=kind) from None
@@ -348,6 +360,8 @@ class WebSearchKeyService:
                     )
                 if sets_api_base:
                     values["api_base"] = api_base
+                if "fetch_tool" in request.model_fields_set:
+                    values["fetch_tool"] = _validated_fetch_tool(kind, request.fetch_tool)
                 if "options" in request.model_fields_set:
                     stored_options = readable_mapping(key.encrypted_options)
                     if restore_is_unsafe(stored_options, request.options, sealed=key.encrypted_options is not None):
@@ -643,6 +657,19 @@ async def _gate_api_base(api_base: str) -> None:
 def _blank_to_none(value: str | None) -> str | None:
     stripped = (value or "").strip()
     return stripped or None
+
+
+def _validated_fetch_tool(kind: ToolKind, fetch_tool: str | None) -> str | None:
+    """A key's ``fetch_tool``: ``none``, in any case, on a search key, or nothing."""
+    if fetch_tool is None:
+        return None
+    if kind == "fetch":
+        raise WebSearchKeySettingRefusedError("fetch_tool", "only a search key has one")
+    if normalized_fetch_tool(fetch_tool) != NO_FETCH_TOOL:
+        raise WebSearchKeySettingRefusedError(
+            "fetch_tool", f"a search key takes only {NO_FETCH_TOOL}, which reads no page of its results"
+        )
+    return NO_FETCH_TOOL
 
 
 def _validated_name(name: str) -> str:

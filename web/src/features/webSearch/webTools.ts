@@ -22,6 +22,16 @@ export const WEB_TOOL_KINDS: readonly WebToolKind[] = ["search", "fetch"]
 /** The one fetch tool that always exists: the built-in fetcher. */
 export const BUILTIN_FETCH = "builtin_fetch"
 
+/** The `fetch_tool` of a search tool or search key that reads no page of its results. */
+export const NO_PAGES = "none"
+
+/** How a choice of {@link NO_PAGES} reads. */
+export const NO_PAGES_LABEL = "None: read no pages"
+
+/** What a choice of {@link NO_PAGES} does. */
+export const NO_PAGES_DESCRIPTION =
+  "Reads no page: a result without page text keeps the provider's snippet, and no page is fetched or billed."
+
 /** Names no tool may take, matched in any case except `*`. */
 const RESERVED_NAMES = ["builtin_fetch", "none"]
 const ALL_TOOLS = "*"
@@ -42,7 +52,7 @@ export interface WebToolRow {
   isKeyReadable: boolean
   /** A stored tool that replaces the config.yml entry of the same name. */
   overridesConfig: boolean
-  /** A search tool's enrichment fetch tool, `""` for the fetch default. */
+  /** A search tool's enrichment fetch tool, {@link NO_PAGES} for none, `""` for the fetch default. */
   fetchTool: string
   /** Seconds, `undefined` for the gateway's own. */
   timeout: number | undefined

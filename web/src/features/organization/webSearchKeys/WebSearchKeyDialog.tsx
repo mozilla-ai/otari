@@ -17,6 +17,9 @@ import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import { ProviderOptionFields } from "@/features/webSearch/ProviderOptionFields"
 import {
   buildOptions,
+  NO_PAGES,
+  NO_PAGES_DESCRIPTION,
+  NO_PAGES_LABEL,
   sameOptions,
   splitOptions,
   type WebToolKind,
@@ -26,6 +29,10 @@ import {
   useUpdateOrgWebSearchKey,
 } from "@/shared/api/webSearchKeys"
 import { KIND_COPY, needsApiKey } from "./webSearchKeys"
+
+/** How a search key that reads its results' pages, the default, reads in "Enrich with". */
+const READ_PAGES_LABEL =
+  "The organization's fetch key, else this deployment's fetch tool"
 
 // Adds one of the organization's search or fetch keys, or edits one. The
 // provider comes first and decides the rest: what it requires, then its
@@ -38,6 +45,8 @@ interface Draft {
   apiBase: string
   options: Record<string, string>
   extraJson: string
+  /** A search key's `fetch_tool`: {@link NO_PAGES}, or `""` to read pages as the workspace's fetch does. */
+  fetchTool: string
 }
 
 function initialDraft(
@@ -53,6 +62,7 @@ function initialDraft(
     apiBase: editing?.api_base ?? "",
     options: split.typed,
     extraJson: split.extraJson,
+    fetchTool: editing?.fetch_tool ?? "",
   }
 }
 
@@ -121,6 +131,9 @@ export function WebSearchKeyDialog({
         api_key: draft.apiKey === "" ? null : draft.apiKey,
         api_base: apiBase === "" ? null : apiBase,
         options: Object.keys(options).length > 0 ? options : null,
+        ...(kind === "search" && draft.fetchTool !== ""
+          ? { fetch_tool: draft.fetchTool }
+          : {}),
       }
       create.mutate(body, { onSuccess: onClose })
       return
@@ -136,6 +149,9 @@ export function WebSearchKeyDialog({
       }
       if (!sameOptions(options, editing.options ?? {})) {
         body.options = Object.keys(options).length > 0 ? options : null
+      }
+      if (kind === "search" && draft.fetchTool !== (editing.fetch_tool ?? "")) {
+        body.fetch_tool = draft.fetchTool === "" ? null : draft.fetchTool
       }
     }
     update.mutate({ keyId: editing.id, body }, { onSuccess: onClose })
@@ -275,6 +291,23 @@ export function WebSearchKeyDialog({
               {isMoreOpen ? (
                 <div className="flex flex-col gap-4">
                   {baseRequired ? null : endpoint}
+                  {kind === "search" ? (
+                    <Select
+                      label="Enrich with"
+                      value={draft.fetchTool}
+                      onChange={(fetchTool) => set({ fetchTool })}
+                      placeholder={READ_PAGES_LABEL}
+                      options={[
+                        { value: "", label: READ_PAGES_LABEL },
+                        { value: NO_PAGES, label: NO_PAGES_LABEL },
+                      ]}
+                      description={
+                        draft.fetchTool === NO_PAGES
+                          ? NO_PAGES_DESCRIPTION
+                          : "With enrichment on, reads the page for a result that has no text and bills it as a fetch."
+                      }
+                    />
+                  ) : null}
                   <ProviderOptionFields
                     provider={provider}
                     values={draft.options}
