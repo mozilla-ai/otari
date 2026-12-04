@@ -314,9 +314,10 @@ def test_a_replayed_shell_call_in_the_raw_body_is_still_stripped(client: TestCli
     ]
 
 
-def test_a_replayed_interpreter_call_is_served_on_the_deployments_credential_without_its_container(
+def test_a_replayed_interpreter_call_is_served_on_the_deployments_credential_with_the_container_it_names(
     client: TestClient,
 ) -> None:
+    """The item's ``container_id`` is required by the provider's schema, so it is forwarded as sent."""
     call = {
         "type": "code_interpreter_call",
         "id": "ci_abc",
@@ -328,7 +329,7 @@ def test_a_replayed_interpreter_call_is_served_on_the_deployments_credential_wit
     response, provider = _responses(client, input=[call])
 
     assert response.status_code == status.HTTP_200_OK, response.text
-    assert _forwarded_input(provider) == [{key: value for key, value in call.items() if key != "container_id"}]
+    assert _forwarded_input(provider) == [call]
 
 
 def test_a_shell_tool_container_reference_is_refused_on_the_deployments_credential(client: TestClient) -> None:
@@ -354,12 +355,33 @@ def test_a_shell_tool_mounting_raw_file_ids_is_refused_on_the_deployments_creden
     response, provider = _responses(client, tools=[shell])
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
-    assert "file_ids cannot be used on this route" in response.text
+    assert REFUSED in response.text
     provider.assert_not_called()
 
 
 def test_a_shell_tool_mounting_an_empty_file_list_is_served_on_the_deployments_credential(client: TestClient) -> None:
     shell = {"type": "shell", "environment": {"type": "container_auto", "file_ids": []}}
+    response, provider = _responses(client, tools=[shell])
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert provider.call_args.kwargs["api_key"] == "fleet-key"
+
+
+def test_a_shell_tool_mounting_a_skill_reference_is_refused_on_the_deployments_credential(
+    client: TestClient,
+) -> None:
+    """A ``skill_reference`` names a skill stored on the account, so it reads another workspace's there."""
+    environment = {"type": "container_auto", "skills": [{"type": "skill_reference", "skill_id": "skill-abc"}]}
+    response, provider = _responses(client, tools=[{"type": "shell", "environment": environment}])
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
+    assert REFUSED in response.text
+    provider.assert_not_called()
+
+
+def test_a_shell_tool_mounting_an_inline_skill_is_served_on_the_deployments_credential(client: TestClient) -> None:
+    skill = {"type": "inline", "name": "review", "description": "Read a diff"}
+    shell = {"type": "shell", "environment": {"type": "container_auto", "skills": [skill]}}
     response, provider = _responses(client, tools=[shell])
 
     assert response.status_code == status.HTTP_200_OK, response.text

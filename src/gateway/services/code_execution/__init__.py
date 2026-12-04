@@ -16,10 +16,8 @@ from gateway.services.code_execution.containers import (
     SandboxContainers,
     gateway_container_value,
     names_provider_container,
-    names_provider_file,
     new_container_id,
     requested_container,
-    without_replayed_container_environment,
 )
 
 __all__ = [
@@ -33,8 +31,6 @@ __all__ = [
     "SandboxContainers",
     "gateway_container_value",
     "names_provider_container",
-    "names_provider_file",
     "new_container_id",
     "requested_container",
-    "without_replayed_container_environment",
 ]

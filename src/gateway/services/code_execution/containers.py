@@ -130,81 +130,56 @@ def _environment_container(environment: object) -> object:
     return None
 
 
-def _tool_file_ids(tool: object) -> list[object]:
-    """The raw file ids a tool's ``container_auto`` environment mounts, which name files on the provider's account."""
+def _tool_mounted_ids(tool: object) -> list[object]:
+    """The raw ids a tool's ``container_auto`` environment mounts, which name state on the provider's account.
+
+    That is a ``file_ids`` entry, or a ``skill_reference`` skill's ``skill_id``. An
+    inline skill carries its own instructions in the request and names nothing there.
+    """
     if not isinstance(tool, dict) or tool.get("type") != "shell":
         return []
     environment = tool.get("environment")
     if not isinstance(environment, Mapping) or environment.get("type") != "container_auto":
         return []
     file_ids = environment.get("file_ids")
-    if isinstance(file_ids, str) or not isinstance(file_ids, Sequence):
-        return []
-    return [file_id for file_id in file_ids if file_id]
-
-
-def names_provider_file(call_kwargs: Mapping[str, Any]) -> bool:
-    """Whether a provider call mounts a file by a raw id on the provider's account.
-
-    That is a ``file_ids`` entry of an OpenAI ``shell`` tool's ``container_auto``
-    environment. A file id names a file on the account that uploaded it, so where
-    the account is shared, forwarding an id the caller picked reads another
-    workspace's file. ``code_interpreter`` mounts files by id too, but its ids are
-    copies this gateway makes in the caller's own account.
-    """
-    return any(_tool_file_ids(tool) for tool in call_kwargs.get("tools") or ())
+    mounted = [] if isinstance(file_ids, str) or not isinstance(file_ids, Sequence) else [i for i in file_ids if i]
+    skills = environment.get("skills")
+    if isinstance(skills, str) or not isinstance(skills, Sequence):
+        return mounted
+    return mounted + [
+        skill.get("skill_id")
+        for skill in skills
+        if isinstance(skill, Mapping) and skill.get("type") == "skill_reference" and skill.get("skill_id")
+    ]
 
 
 def names_provider_container(call_kwargs: Mapping[str, Any]) -> bool:
-    """Whether a provider call asks the provider to resume a container by id.
+    """Whether a provider call names provider-side state on the provider's account.
 
-    That is Anthropic's top-level ``container``, the ``container`` of an OpenAI
-    ``code_interpreter`` tool the provider runs, or the ``container_id`` in the
-    ``environment`` of its ``shell`` tool. A container id names an execution
-    environment and its files on the *provider account* that minted it, not on an
-    Otari tenant, so where that account is shared the id cannot be honored.
-    ``auto`` names no container, and an id this gateway minted addresses its own
-    sandbox rather than the provider's.
+    A container id is Anthropic's top-level ``container``, the ``container`` of an
+    OpenAI ``code_interpreter`` tool the provider runs, or the ``container_id`` in
+    the ``environment`` of its ``shell`` tool. A mounted file or skill id is a
+    ``file_ids`` entry, or a ``skill_reference`` skill's ``skill_id``, in a ``shell``
+    tool's ``container_auto`` environment; an inline skill carries its own
+    instructions in the request. Each names state on the *provider account* that
+    minted it, not on an Otari tenant, so where that account is shared the id
+    cannot be honored. ``auto`` and ``local`` name no container, an id this gateway
+    minted addresses its own sandbox rather than the provider's, and a
+    ``code_interpreter`` tool's file ids are copies this gateway makes in the
+    caller's own account.
 
     A replayed input item is not read here: one carries the environment the
-    provider answered with, which names no container of the caller's, so
-    :func:`without_replayed_container_environment` drops it rather than refusing
-    the turn.
+    provider answered with, which names no container of the caller's, so the
+    caller's replay is rewritten rather than refused.
     """
     values = [call_kwargs.get("container")]
-    values.extend(_tool_container(tool) for tool in call_kwargs.get("tools") or ())
+    tools = call_kwargs.get("tools") or ()
+    values.extend(_tool_container(tool) for tool in tools)
     for value in values:
         asked = requested_container(value)
         if asked is not None and asked != CONTAINER_AUTO and not asked.startswith(CONTAINER_ID_PREFIX):
             return True
-    return False
-
-
-def without_replayed_container_environment(input_data: Any) -> Any:
-    """An inbound Responses ``input`` with the container each replayed item names taken off it.
-
-    Continuing a turn means echoing the previous ``response.output`` back, and a
-    ``shell_call`` (where the Codex dialect puts a call) or a
-    ``code_interpreter_call`` names the container it ran in. That id is the
-    provider's, so sending it back asks the provider's account, which a shared one
-    cannot honor on the caller's behalf; the item says where the earlier call ran,
-    not where this one should. Only touches a list, and copies the items it
-    rewrites, so what the caller sent is left as it was.
-    """
-    if not isinstance(input_data, list):
-        return input_data
-    if not any(isinstance(item, dict) and ("environment" in item or "container_id" in item) for item in input_data):
-        return input_data
-    # Rebuilt rather than copied on write: a request model's dump may be shared with another model.
-    stripped: list[Any] = []
-    for item in input_data:
-        if isinstance(item, dict) and item.get("type") == "shell_call" and "environment" in item:
-            stripped.append({key: value for key, value in item.items() if key != "environment"})
-        elif isinstance(item, dict) and item.get("type") == "code_interpreter_call" and "container_id" in item:
-            stripped.append({key: value for key, value in item.items() if key != "container_id"})
-        else:
-            stripped.append(item)
-    return stripped
+    return any(_tool_mounted_ids(tool) for tool in tools)
 
 
 class ContainerNotFoundError(LookupError):

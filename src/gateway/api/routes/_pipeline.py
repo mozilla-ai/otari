@@ -178,7 +178,6 @@ from gateway.exceptions.tools_exceptions import (
     CodeExecutionDeclarationError,
     CodeExecutionRefusedError,
     ContainerOnManagedCredentialError,
-    FileOnManagedCredentialError,
     GatewayToolPricingRequiredError,
     McpConnectionUnavailableError,
     McpServerConfigurationError,
@@ -256,8 +255,6 @@ from gateway.services.code_execution import (
     ContainerLease,
     SandboxContainerRegistry,
     names_provider_container,
-    names_provider_file,
-    without_replayed_container_environment,
 )
 from gateway.services.files import SandboxFileBridge
 from gateway.services.guardrail_catalog import (
@@ -6754,46 +6751,72 @@ def names_stored_provider_state(call_kwargs: Mapping[str, Any]) -> str | None:
 
 def refuse_provider_state_on_deployment_credential(
     adapter: FormatAdapter[Any, Any], call_kwargs: dict[str, Any], *, deployment_paid: bool
-) -> None:
+) -> dict[str, Any]:
     """Refuse to send a caller-chosen id for provider-side state on a credential the deployment owns.
 
-    A provider ``container``, a raw file id, a stored response or conversation, or
-    a referenced input item is addressed on the provider account that minted it,
-    not on an Otari workspace. The deployment's own account is shared by every
-    organization it serves, so forwarding an id the caller picked would let one
-    workspace reach another's state. The id cannot be namespaced, so the
-    candidate is refused. A replayed input item that names the container it ran in
-    is not one of these: :func:`without_replayed_provider_containers` takes the id
-    off the copy sent, because continuing a turn means echoing the item back.
+    A provider ``container``, a raw file or skill id, a stored response or
+    conversation, or a referenced input item is addressed on the provider account
+    that minted it, not on an Otari workspace. The deployment's own account is
+    shared by every organization it serves, so forwarding an id the caller picked
+    would let one workspace reach another's state. The id cannot be namespaced, so
+    the candidate is refused. A replayed ``shell_call`` input item that names the
+    container it ran in is not one of these: it is rewritten out of the returned
+    kwargs, because continuing a turn means echoing the item back.
+
+    Returns:
+        ``call_kwargs``, or a copy of it with each replayed item's container taken
+        off, which is what the candidate is sent. The input reaches a provider through
+        ``input_data`` and, for a Codex turn, through the raw body's ``input``, so both
+        are rewritten. The caller's dict is left as it was, because the request is
+        logged as sent.
 
     Raises:
         CandidateCannotServe: ``deployment_paid`` and ``call_kwargs`` names provider-side state.
     """
     if not deployment_paid:
-        return
+        return call_kwargs
     if names_provider_container(call_kwargs):
         raise CandidateCannotServe(domain_error(adapter, ContainerOnManagedCredentialError()))
-    if names_provider_file(call_kwargs):
-        raise CandidateCannotServe(domain_error(adapter, FileOnManagedCredentialError()))
     if (name := names_stored_provider_state(call_kwargs)) is not None:
         raise CandidateCannotServe(domain_error(adapter, StoredStateOnManagedCredentialError(name)))
-
-
-def without_replayed_provider_containers(call_kwargs: dict[str, Any]) -> dict[str, Any]:
-    """What a deployment-paid candidate is sent: ``call_kwargs`` with each replayed item's container taken off.
-
-    The input reaches a provider through ``input_data`` and, for a Codex turn,
-    through the raw body's ``input``, so both are rewritten. A copy is returned and
-    the caller's dict is left as it was, because the request is logged as sent.
-    """
     stripped = dict(call_kwargs)
     input_data = stripped.get("input_data")
     if isinstance(input_data, list):
-        stripped["input_data"] = without_replayed_container_environment(input_data)
+        stripped["input_data"] = without_replayed_shell_environments(input_data)
     extra_body = stripped.get("extra_body")
     if isinstance(extra_body, Mapping) and "input" in extra_body:
-        stripped["extra_body"] = {**extra_body, "input": without_replayed_container_environment(extra_body["input"])}
+        stripped["extra_body"] = {**extra_body, "input": without_replayed_shell_environments(extra_body["input"])}
     return stripped
+
+
+def without_replayed_shell_environments(input_data: Any) -> Any:
+    """An inbound Responses ``input`` with the environment each replayed ``shell_call`` carries taken off it.
+
+    Continuing a turn means echoing the previous ``response.output`` back, and a
+    ``shell_call`` (where the Codex dialect puts a call) names the container it ran
+    in. That id is the provider's, so sending it back asks the provider's account,
+    which a shared one cannot honor on the caller's behalf; the item says where the
+    earlier call ran, not where this one should. A ``code_interpreter_call`` item's
+    ``container_id`` is left as it is: the provider's schema requires it, so taking
+    it off would refuse the turn. Only touches a list, and copies the items it
+    rewrites, so what the caller sent is left as it was.
+    """
+    if not isinstance(input_data, list):
+        return input_data
+    if not any(isinstance(item, dict) and _replayed_shell_call(item) for item in input_data):
+        return input_data
+    # Rebuilt rather than copied on write: a request model's dump may be shared with another model.
+    return [
+        {key: value for key, value in item.items() if key != "environment"}
+        if isinstance(item, dict) and _replayed_shell_call(item)
+        else item
+        for item in input_data
+    ]
+
+
+def _replayed_shell_call(item: Mapping[Any, Any]) -> bool:
+    """Whether an input item is a ``shell_call`` carrying the environment it was answered with."""
+    return item.get("type") == "shell_call" and "environment" in item
 
 
 def _failover_kwargs(
@@ -6814,9 +6837,9 @@ def _failover_kwargs(
         fields = tool_ctx.request_fields_for(attempt.provider.value, attempt.model, base_request_fields)
         fields = with_request_fields(config, attempt.instance, fields, ctx.request_extras)
         call_kwargs = with_failover_retries(attempt.provider, adapter.local_attempt_kwargs(attempt, fields))
-        refuse_provider_state_on_deployment_credential(adapter, call_kwargs, deployment_paid=attempt.deployment_paid)
-        if attempt.deployment_paid:
-            call_kwargs = without_replayed_provider_containers(call_kwargs)
+        call_kwargs = refuse_provider_state_on_deployment_credential(
+            adapter, call_kwargs, deployment_paid=attempt.deployment_paid
+        )
         return _without_unused_reasoning(attempt, call_kwargs)
 
     return _build
@@ -6909,11 +6932,11 @@ async def _admitted_and_prepared(
         hold = await ctx.rate_limit_grant.admit_model(instance, model, name_model=ctx.plan is None)
     try:
         try:
-            refuse_provider_state_on_deployment_credential(adapter, call_kwargs, deployment_paid=ctx.deployment_paid)
+            call_kwargs = refuse_provider_state_on_deployment_credential(
+                adapter, call_kwargs, deployment_paid=ctx.deployment_paid
+            )
         except CandidateCannotServe as exc:
             raise exc.refusal from exc
-        if ctx.deployment_paid:
-            call_kwargs = without_replayed_provider_containers(call_kwargs)
         return await _prepared(adapter, prepare_kwargs, instance, call_kwargs)
     except BaseException:
         if hold is not None:
