@@ -729,8 +729,10 @@ flowchart LR
     G -->|Success| I[Remember provider + credential<br/>Refresh idle expiry<br/>1 hour by default]
 ```
 
-Send the same `Otari-Conversation-Id` on each turn. Without it, every request is
-ranked independently. Region remains a preference, so fallback can cross regions.
+A conversation keeps its binding while each turn names the same
+[session](sessions-reference.md): `Otari-Conversation-Id`, or the session header an
+agent harness such as opencode sends on its own. Without a session, every request
+is ranked independently. Region remains a preference, so fallback can cross regions.
 
 Selection uses these signals:
 
