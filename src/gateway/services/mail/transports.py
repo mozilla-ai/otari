@@ -8,7 +8,7 @@ from email.charset import Charset
 from email.errors import MessageError
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from email.utils import formataddr, parseaddr
+from email.utils import formataddr, formatdate, make_msgid, parseaddr
 from typing import Protocol
 
 from gateway.core.addresses import normalized_address
@@ -63,6 +63,11 @@ def build_mime(envelope: MailEnvelope) -> MIMEMultipart:
     message["To"] = sanitize_header_value(envelope.to)
     if envelope.reply_to:
         message["Reply-To"] = sanitize_header_value(envelope.reply_to)
+    # Relays score mail without these as spam. A malformed sender falls back to the host's domain.
+    message["Date"] = formatdate(usegmt=True)
+    sender_address = parseaddr(sanitize_header_value(envelope.sender_email))[1]
+    sender_domain = sender_address.rpartition("@")[2].strip()
+    message["Message-ID"] = make_msgid(domain=sender_domain or None)
     # Plain text first, then HTML: per RFC 2046 a client renders the last alternative it
     # understands.
     message.attach(MIMEText(envelope.message.text, "plain"))
