@@ -3,7 +3,7 @@
 from gateway.models.identity import ProviderIdentity
 from gateway.services.identity._account_deletion import AccountDeletionService, DeletedAccount
 from gateway.services.identity._account_security import AccountSecurityService
-from gateway.services.identity._blocklist import EmailBlocklist
+from gateway.services.identity._blocklist import EmailBlocklist, KeyOwnerBlocklist
 from gateway.services.identity._connection_service import OIDCConnectionService
 from gateway.services.identity._deactivation import SelfServiceKeyDeactivationListener
 from gateway.services.identity._deployment_user_service import (
@@ -27,6 +27,7 @@ __all__ = [
     "SelfServiceKeyDeactivationListener",
     "OAuthAppService",
     "IdentityService",
+    "KeyOwnerBlocklist",
     "OIDCConnectionService",
     "PasswordLink",
     "PersonalAccessTokenService",

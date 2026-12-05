@@ -23,7 +23,7 @@ from gateway.types.provider_file import ProviderFile
 # The shortest life a provider will give a file it stores. Anthropic's Files
 # API takes an expiry between one hour and 90 days, so a copy cannot be asked
 # for less than an hour. A provider absent here sets no floor of its own.
-_MINIMUM_COPY_LIFETIMES = {LLMProvider.ANTHROPIC: timedelta(hours=1)}
+_MINIMUM_COPY_LIFETIMES = {LLMProvider.ANTHROPIC: timedelta(hours=1), LLMProvider.OPENAI: timedelta(hours=1)}
 
 
 def _anthropic_files_in(blocks: list[Any]) -> list[ProviderFile]:

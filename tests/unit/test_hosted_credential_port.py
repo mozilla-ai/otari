@@ -876,6 +876,9 @@ class RecordingBilling:
     ) -> bool:
         raise AssertionError("the completion path reads funds through its gate")
 
+    async def free_tier_offerings(self, offerings: frozenset[tuple[str, str]]) -> frozenset[tuple[str, str]]:
+        raise AssertionError("the completion path never lists free-tier offerings")
+
     async def concurrency_limit(
         self, *, organization_id: uuid.UUID, billed: BilledModel, actor_user_id: uuid.UUID | None
     ) -> int | None:
@@ -938,7 +941,7 @@ async def test_a_hosted_credential_is_gated_on_funds_and_armed_for_a_charge() ->
     assert ctx.deployment_charge.organization_id == ORGANIZATION_ID
     assert ctx.deployment_charge.billing is billing
     # The gate and the charge both learn the model the request is served on.
-    served = BilledModel(provider="openai", model="gpt-4o", open_weights=False)
+    served = BilledModel(provider="openai", model="gpt-4o", open_weights=False, instance="openai")
     assert billing.billed == [served]
     assert ctx.deployment_charge.billed == served
 

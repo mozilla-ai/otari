@@ -46,7 +46,7 @@ def test_validate_url_rejects_non_web_or_hostless(url: str) -> None:
 
 
 def test_validate_value_url_field_structural() -> None:
-    assert validate_value("web_search_url", "http://searxng:8080") == "http://searxng:8080"
+    assert validate_value("sandbox_url", "http://sandbox:8000") == "http://sandbox:8000"
     with pytest.raises(ValueError):
         validate_value("sandbox_url", "file:///etc/passwd")
 
@@ -145,10 +145,10 @@ def test_effective_value_false_bool_not_lost() -> None:
 
 def test_apply_override_mutates_config() -> None:
     config = GatewayConfig()
-    apply_override(config, "web_search_url", "http://new:8080")
-    assert config.web_search_url == "http://new:8080"
-    apply_override(config, "web_search_url", None)
-    assert config.web_search_url is None
+    apply_override(config, "sandbox_url", "http://new:8080")
+    assert config.sandbox_url == "http://new:8080"
+    apply_override(config, "sandbox_url", None)
+    assert config.sandbox_url is None
 
 
 class _StoredSettings:

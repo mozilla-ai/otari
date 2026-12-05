@@ -47,7 +47,6 @@ _SOURCES = [
 def instance(monkeypatch: pytest.MonkeyPatch, test_config: GatewayConfig) -> Iterator[dict[str, Any]]:
     """The deployment searches on a ``fake`` instance only; a case sets its options in the dict yielded."""
     options: dict[str, Any] = {"hits": _HITS}
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
     monkeypatch.setattr(test_config, "search_tools", {_INSTANCE: {"provider": "fake", "options": options}})
     monkeypatch.setattr(test_config, "web_search_default_tool", _INSTANCE)
     monkeypatch.setattr(test_config, "web_search_extract", False)

@@ -23,15 +23,18 @@ from gateway.core.config import (
 from gateway.core.database import DATA_ERRORS, DATABASE_ERRORS, describe_database_error
 from gateway.core.error_codes import COUNTRY_NOT_SUPPORTED, DEPLOYMENT_PAID_JOB_REFUSED, error_headers
 from gateway.log_config import logger
+from gateway.models.api_keys import APIKey
+from gateway.models.tenancy import User as TenancyUser
 from gateway.models.tenancy import Workspace
 from gateway.ports.account_country_port import AccountCountryUnavailableError
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
 from gateway.services.api_keys import USER_MISMATCH_DETAIL
 from gateway.services.inference import is_retry_futile, request_country_gate
 from gateway.services.routing import RoutingSignal
+from gateway.services.tenancy import OrganizationService
 from gateway.services.tools import DirectCaller
 from gateway.services.traces import TraceService, TraceWriter
-from gateway.services.workspace_scope import default_workspace_id
+from gateway.services.workspace_scope import default_workspace_id, organization_for_workspace_id, resolve_workspace_id
 
 if TYPE_CHECKING:
     from gateway.core.config import GatewayConfig
@@ -393,3 +396,35 @@ def caller_ip(request: Request) -> str | None:
     itself, which any caller can set.
     """
     return request.client.host if request.client is not None else None
+
+
+async def private_inference_allowed(
+    db: AsyncSession,
+    organizations: OrganizationService,
+    auth: tuple[APIKey | None, bool] | None,
+    session_identity: TenancyUser | None,
+    workspace_id: uuid.UUID | None,
+) -> bool:
+    """Whether the caller's workspace may use private inference; false where unknown, and for a visitor.
+
+    The workspace is the one the listing was scoped to: the key's own, whatever the query names, the default one
+    for the master key, or the one a session narrowed the listing to, which the scope has already checked it may
+    see. Its organization is the one the relay asks.
+    """
+    if auth is None and session_identity is None:
+        return False
+    api_key = auth[0] if auth else None
+    if api_key is not None:
+        workspace_id = api_key.workspace_id
+    elif session_identity is None:
+        workspace_id = await resolve_workspace_id(db, None)
+    if workspace_id is None:
+        return False
+    organization_id = await organization_for_workspace_id(db, workspace_id)
+    if organization_id is None:
+        return False
+    return (
+        await organizations.private_inference_refusal(organization_id=organization_id, workspace_id=workspace_id)
+        is None
+    )
+

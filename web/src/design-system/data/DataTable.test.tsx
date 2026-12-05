@@ -78,6 +78,50 @@ describe("DataTable", () => {
     expect(screen.getByText("Loading…")).toBeInTheDocument()
   })
 
+  it("holds loading rows in the table's shape where it is asked for them", async () => {
+    const user = userEvent.setup()
+    const onRowAction = vi.fn()
+    render(
+      <DataTable
+        {...base({
+          rows: [],
+          isLoading: true,
+          loadingRows: 2,
+          onRowAction,
+          columns: [
+            ...COLUMNS,
+            {
+              id: "note",
+              header: "Note",
+              cell: () => null,
+              placeholder: <span data-testid="note-placeholder" />,
+            },
+          ],
+        })}
+      />,
+    )
+    expect(screen.getByRole("status")).toHaveTextContent("Loading…")
+    // A header row and two loading rows, each with a cell per column.
+    const rows = screen.getAllByRole("row")
+    expect(rows).toHaveLength(3)
+    expect(rows[1].children).toHaveLength(3)
+    expect(screen.getAllByTestId("note-placeholder")).toHaveLength(2)
+    // A loading row opens nothing and does not look as though it would.
+    expect(rows[1]).not.toHaveClass("cursor-pointer")
+    await user.click(rows[1])
+    expect(onRowAction).not.toHaveBeenCalled()
+  })
+
+  it("draws the arrived rows in place of the loading ones", () => {
+    const { rerender } = render(
+      <DataTable {...base({ rows: [], isLoading: true, loadingRows: 3 })} />,
+    )
+    rerender(<DataTable {...base({ loadingRows: 3 })} />)
+    expect(screen.queryByRole("status")).not.toBeInTheDocument()
+    expect(screen.getByRole("row", { name: /Alpha/ })).toBeInTheDocument()
+    expect(screen.getAllByRole("row")).toHaveLength(ROWS.length + 1)
+  })
+
   it("shows the empty state when there are no rows and not loading", () => {
     render(<DataTable {...base({ rows: [], emptyContent: "Nothing here" })} />)
     expect(screen.getByText("Nothing here")).toBeInTheDocument()
@@ -906,6 +950,46 @@ describe('DataTable on a phone with mobileLayout="cards"', () => {
       />,
     )
     expect(screen.getByText(/Loading/)).toBeInTheDocument()
+  })
+
+  it("holds a loading card per loading row, each with its fields", () => {
+    stubPhone(true)
+    render(
+      <DataTable
+        {...base({
+          columns,
+          rows: [],
+          isLoading: true,
+          loadingRows: 2,
+          mobileLayout: "cards",
+        })}
+      />,
+    )
+    expect(screen.getByRole("status")).toHaveTextContent("Loading…")
+    const cards = screen.getAllByRole("listitem")
+    expect(cards).toHaveLength(2)
+    expect(within(cards[0]).getByText("Cost")).toBeInTheDocument()
+  })
+
+  it("holds the selection bar and checkbox slots on loading cards", () => {
+    stubPhone(true)
+    const { container } = render(
+      <DataTable
+        {...base({
+          columns,
+          rows: [],
+          isLoading: true,
+          loadingRows: 2,
+          selectionMode: "multiple",
+          mobileLayout: "cards",
+        })}
+      />,
+    )
+    // One for the select-all bar and one per card, none of them usable.
+    const boxes = container.querySelectorAll('input[type="checkbox"]')
+    expect(boxes).toHaveLength(3)
+    for (const box of boxes) expect(box).toBeDisabled()
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
   })
 
   it("pins the grid's empty message to the visible width", () => {

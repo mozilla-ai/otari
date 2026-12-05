@@ -632,7 +632,7 @@ def test_admission_resolves_no_fetch_where_none_was_declared() -> None:
     )
 
     # A search admission refuses where nothing can search, so the deployment has one.
-    config = GatewayConfig(web_search_url="http://searxng:8080")
+    config = GatewayConfig(search_tools={"searxng": {"provider": "searxng", "api_base": "http://searxng:8080"}})
 
     assert admit_web_access(search_only, policy=None, config=config).fetch is None
 

@@ -53,7 +53,8 @@ class PriceFacts:
     ``at`` when the request started; the clock keys (``date``, ``utc_days``,
     ``utc_hours``) are read from it, in UTC, and from now when it is ``None``.
     ``input_video`` is whether a video request takes a reference video, and
-    ``websocket`` is false, since Otari sends nothing over one. Both are
+    ``websocket`` is false, since Otari sends nothing over one. ``batch`` is
+    whether the request ran in the provider's batch API. All three are
     ``None`` where Otari cannot tell, as for an imported event, and so is
     ``generate_audio`` where a video request leaves its sound track to the
     provider's default, and ``region`` where the provider does not report the
@@ -70,6 +71,7 @@ class PriceFacts:
     at: datetime | None = None
     input_video: bool | None = False
     websocket: bool | None = False
+    batch: bool | None = False
     generate_audio: bool | None = None
     region: str | None = None
 
@@ -92,6 +94,7 @@ class PriceFacts:
         unknown_when_none = {
             "input_video": self.input_video,
             "websocket": self.websocket,
+            "batch": self.batch,
             "generate_audio": self.generate_audio,
             "region": self.region,
         }

@@ -1053,7 +1053,9 @@ class GatewayConfig(
             "instances of one implementation (e.g. real OpenAI plus a self-hosted "
             "OpenAI-compatible backend), give each a distinct instance name and set "
             "'provider_type' to the underlying implementation. An optional 'models' "
-            "list declares model ids for instances whose backend has no /api/v1/models."
+            "list declares model ids for instances whose backend has no /api/v1/models. "
+            "Set 'deployment_paid' to true to opt this instance into deployment funding gates "
+            "and charging; it defaults to false."
         ),
     )
     aliases: Annotated[dict[str, str], OMITTED] = Field(

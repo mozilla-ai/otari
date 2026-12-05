@@ -45,6 +45,8 @@ from gateway.ports.billing_port import NO_TOOLS, BilledModel, BillingPort, Insuf
 from gateway.repositories.api_keys.api_key_repository import ApiKeyRepository
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.tenancy import OrganizationService
+from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService
+from gateway.types.key_scope import KeyScopeSet
 from northrouter_billing.adapter import NorthRouterBillingAdapter, post_ledger
 from northrouter_billing.migration_filter import include_object
 from northrouter_billing.models import (
@@ -347,6 +349,7 @@ async def test_member_minted_keys_never_carry_the_app_marker(db: AsyncSession) -
             key_format=DefaultApiKeyFormatAdapter(db),
             organizations=organizations,
             budgets=build_budget_service(db),
+            org_provider_keys=OrgProviderKeyService(db, GatewayConfig()),
         )
         row = await db.get(APIKey, created.id)
         assert row is not None and row.oauth_client_id is None
@@ -363,6 +366,7 @@ async def test_member_minted_keys_never_carry_the_app_marker(db: AsyncSession) -
         user_id=str(caller.id),
         workspace_id=workspace.id,
         client_id=OAUTH_CLIENT_ID,
+        scopes=KeyScopeSet.read([]),
     )
     issued = await db.get(APIKey, issued_id)
     assert issued is not None and issued.oauth_client_id == OAUTH_CLIENT_ID

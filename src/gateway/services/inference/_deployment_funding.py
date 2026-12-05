@@ -66,15 +66,18 @@ def is_closed_model(provider: str, model: str) -> bool:
     return _closed.is_closed(provider, model)
 
 
-def billed_model(provider: "str | LLMProvider", model: str) -> BilledModel:
+def billed_model(provider: "str | LLMProvider", model: str, *, instance: str | None = None) -> BilledModel:
     """The model a deployment-paid call on ``provider`` is billed as, open-weight unless it is a closed one.
 
     Decided from a short list of closed providers and model families
     (:func:`is_closed_model`), so a new open model is covered without waiting
-    on any catalog to list it.
+    on any catalog to list it. ``instance`` is the provider instance the call
+    settles under, where the caller knows it.
     """
     wire_name = provider_key(provider)
-    return BilledModel(provider=wire_name, model=model, open_weights=not is_closed_model(wire_name, model))
+    return BilledModel(
+        provider=wire_name, model=model, open_weights=not is_closed_model(wire_name, model), instance=instance
+    )
 
 
 @dataclass(frozen=True)

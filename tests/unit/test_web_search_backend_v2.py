@@ -232,6 +232,29 @@ def test_the_count_is_the_declarations_lowered_by_the_resolved_options(
     assert backend._max_results == expected
 
 
+@pytest.mark.parametrize("asked", [50, None], ids=["a-higher-count", "an-unset-count"])
+def test_a_declarations_provider_options_cannot_raise_the_instances_count(asked: int | None) -> None:
+    config = _config(search={"max_results": 3})
+    search = resolve_in_loop_search(config, None, request_options={"max_results": asked})
+    assert search is not None
+
+    (backend,) = build_web_search_backends(
+        config,
+        search,
+        search_tool_entry={"max_results": 50},
+        fetch=None,
+        fetch_policy=DomainPolicy(),
+        cap=WebToolCallCap(10),
+        purpose_hint=None,
+        web_provider_client=None,
+        tally=None,
+        trace=None,
+    )
+
+    assert isinstance(backend, WebSearchBackend)
+    assert backend._max_results == 3
+
+
 @pytest.mark.asyncio
 async def test_hits_off_the_searchs_domain_rules_are_dropped() -> None:
     backend = _backend(policy=_allowing("example.org", "example.net"), enrich=False)

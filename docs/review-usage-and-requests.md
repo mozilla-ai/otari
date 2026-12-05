@@ -43,7 +43,9 @@ before a provider was picked, share one **Unknown provider** row, so the rows
 still add up to the total.
 
 Anyone else sees only their own requests in the selected workspace: what they
-spent, the spend limit on them there, their tokens and their sessions.
+spent, their tokens and their sessions, and the spend limit on them there with
+how much of it is left. Where several limits are on them, it is the one closest
+to its cap.
 **Where it went** breaks their spend down by **API keys**, **Models** or
 **Providers**, and a row opens its sessions, or a provider's row its requests.
 Someone with no active key and no session yet is offered
@@ -71,10 +73,6 @@ them on the workspace Activity showed instead, or on all workspaces, and a
 **Workspace** control beside the title says which and changes it. Picking a
 workspace in the dashboard's switcher goes back to following it.
 
-The **Router savings** tab beside them has its own period control and none of
-these filters; it is covered under
-[Agent model recommendations](routing.md#agent-model-recommendations).
-
 ## Find one request
 
 To find one request, open `/requests?request=<id>` with the `Otari-Request-ID`
@@ -82,3 +80,10 @@ its response carried. Routed requests share a request group, so the log shows
 each model tried and the one that served the response. Imported usage is labeled
 by its source and does not use a budget (see
 [Import usage from outside Otari](external-usage.md)).
+
+## Ask your agent instead
+
+The same spend, requests and traces are readable from Claude Code, pi or any
+other MCP client, so you can ask "what did we spend on each model last week?"
+or "why did this request fail?" without leaving your editor. Connect it with an
+access token: see [Read Otari from your agent](read-otari-from-your-agent.md).

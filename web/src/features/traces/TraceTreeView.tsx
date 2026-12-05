@@ -9,6 +9,7 @@ import { FiChevronRight } from "react-icons/fi"
 
 import { IconButton } from "@/design-system/actions/IconButton"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
+import { TeeMarker } from "@/features/activity/TeeMarker"
 import { formatCost, formatNumber, formatSpend } from "@/shared/helpers/format"
 
 import { formatDuration } from "./format"
@@ -200,7 +201,7 @@ function TreeRow({
         data-trace-row
         tabIndex={isTabStop ? 0 : -1}
         aria-current={isSelected ? "true" : undefined}
-        aria-label={`${OBSERVATION_TYPES[obs.type].label}, ${obs.name}, ${formatDuration(obs.endMs - obs.startMs)}`}
+        aria-label={`${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${obs.isPrivate ? ", TEE" : ""}, ${formatDuration(obs.endMs - obs.startMs)}`}
         onClick={() => onSelect(obs.id)}
         onKeyDown={onKeyDown}
         className={`${ROW} pl-5`}
@@ -225,6 +226,7 @@ function TreeRow({
         <span className={TEXT}>
           <span className="flex min-w-0 items-center gap-2">
             <span className="truncate text-body">{obs.name}</span>
+            {obs.isPrivate ? <TeeMarker /> : null}
             <LevelChip level={obs.level} returnedError={obs.returnedError} />
           </span>
           <Metrics
@@ -277,7 +279,7 @@ function SearchRow({
         data-trace-row
         tabIndex={isTabStop ? 0 : -1}
         aria-current={isSelected ? "true" : undefined}
-        aria-label={`${OBSERVATION_TYPES[obs.type].label}, ${obs.name}, ${formatDuration(obs.endMs - obs.startMs)}`}
+        aria-label={`${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${obs.isPrivate ? ", TEE" : ""}, ${formatDuration(obs.endMs - obs.startMs)}`}
         onClick={() => onSelect(obs.id)}
         onKeyDown={moveRowFocus}
         className={`otari-trace-ring flex min-h-11 w-full items-center gap-1 px-3 text-left ${isSelected ? "bg-primary-subtle" : "hover:bg-surface-alt"}`}
@@ -288,6 +290,7 @@ function SearchRow({
         <span className="flex min-w-0 flex-1 flex-col py-0.5 pl-2">
           <span className="flex min-w-0 items-center gap-2">
             <span className="truncate text-body">{obs.name}</span>
+            {obs.isPrivate ? <TeeMarker /> : null}
             <LevelChip level={obs.level} returnedError={obs.returnedError} />
           </span>
           <Metrics

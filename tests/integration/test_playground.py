@@ -56,7 +56,7 @@ from gateway.services.file_extractors import ExtractionResult
 from gateway.services.inference import upstream_user_identifier
 from gateway.services.secret_box import encrypt_secret, generate_secret_key
 
-from .conftest import MODEL_NAME, build_test_client
+from .conftest import MODEL_NAME, build_test_client, serve_search_tools
 from .test_web_fetch_instances import scripted_model, serve_fetch_on_tabstack
 
 _PREFIX = f"{API_ROOT}/playground"
@@ -748,7 +748,9 @@ def test_a_workspace_with_no_row_is_off_where_the_deployment_makes_tools_opt_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The menu reads a missing row the way the request path does, so it offers nothing a request would be refused."""
-    monkeypatch.setenv("OTARI_WEB_SEARCH_URL", "http://127.0.0.1:9998/search")
+    serve_search_tools(
+        monkeypatch, test_config, {"searxng": {"provider": "searxng", "api_base": "http://127.0.0.1:9998/search"}}
+    )
     monkeypatch.setenv("OTARI_SANDBOX_URL", "http://127.0.0.1:9999/sandbox")
     monkeypatch.setattr(test_config, "web_fetch_enabled", True)
     monkeypatch.setattr(test_config, "web_search_workspace_default", False)

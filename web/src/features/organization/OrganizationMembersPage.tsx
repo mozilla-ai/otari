@@ -27,8 +27,12 @@ import type {
   WorkspaceMemberRole,
 } from "@/client"
 import { CopyableValue } from "@/design-system/actions/CopyField"
-import { RowMenu } from "@/design-system/actions/RowMenu"
-import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
+import { RowMenu, RowMenuPlaceholder } from "@/design-system/actions/RowMenu"
+import {
+  CellPlaceholder,
+  DataTable,
+  type DataTableColumn,
+} from "@/design-system/data/DataTable"
 import { TablePagination } from "@/design-system/data/TablePagination"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -91,7 +95,10 @@ import { formatDateTime, formatUsd } from "@/shared/helpers/format"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useHeldDialogTarget } from "@/shared/hooks/useHeldDialogTarget"
-import { MemberIdentityCell } from "./MemberIdentityCell"
+import {
+  MemberIdentityCell,
+  MemberIdentityPlaceholder,
+} from "./MemberIdentityCell"
 import {
   asMembershipRole,
   canManage,
@@ -615,6 +622,13 @@ function MemberEditor({
   // so an admin can tell the inherited one from the rest without leaving the
   // form to look it up.
   const nameBudget = budgetLabeler(budgets)
+  // The operator's list carries the deployment's budgets beside the active
+  // organization's, and which one a ceiling names decides who can move it: the
+  // deployment's is nobody's to edit from a tenant. Marked only when the list
+  // holds both, so a single-tenant deployment's picker gains no noise.
+  const markDeployment = budgets.some(
+    (budget) => typeof budget.organization_id === "string",
+  )
   const budgetOptions = (
     fallback: WorkspaceBudgetDefault | undefined,
     current: string,
@@ -629,7 +643,11 @@ function MemberEditor({
       ? [{ value: current, label: "Set by the deployment" }]
       : []),
     ...budgets.map((budget) => {
-      const label = nameBudget(budget)
+      const named = nameBudget(budget)
+      const label =
+        markDeployment && budget.organization_id == null
+          ? `${named} (deployment)`
+          : named
       return {
         value: budget.budget_id,
         label:
@@ -1004,6 +1022,7 @@ export function OrganizationMembersPage() {
         id: "member",
         header: "Member",
         isRowHeader: true,
+        placeholder: <MemberIdentityPlaceholder />,
         // Model access reads under the member's name rather than in a lane of
         // its own, so it is read once with the person it belongs to.
         cell: (member) => {
@@ -1025,6 +1044,12 @@ export function OrganizationMembersPage() {
       {
         id: "role",
         header: "Role",
+        placeholder: (
+          <CellPlaceholder
+            boxClassName="h-(--field-height)"
+            barClassName="w-24"
+          />
+        ),
         cell: (member) => {
           const blocked = membershipChangeBlockedReason({
             member,
@@ -1089,6 +1114,7 @@ export function OrganizationMembersPage() {
       {
         id: "workspaces",
         header: "Workspaces",
+        placeholder: <CellPlaceholder boxClassName="text-xs" />,
         // A toggle rather than chips: the budget someone holds in a workspace is
         // the other half of the answer, and neither fits in a cell beside the
         // other. The detail panel below carries both.
@@ -1156,6 +1182,7 @@ export function OrganizationMembersPage() {
         // The menu names its row, so the header is for screen readers.
         header: <span className="sr-only">Actions</span>,
         align: "end",
+        placeholder: <RowMenuPlaceholder />,
         cell: (member) => {
           const blocked = membershipChangeBlockedReason({
             member,
@@ -1433,6 +1460,8 @@ export function OrganizationMembersPage() {
           rows={rows}
           getRowKey={memberRowKey}
           isLoading={members.isLoading}
+          // The caller is a member, so the roster has a row at least.
+          loadingRows={1}
           emptyContent="No members yet."
         />
       </TableScrollFrame>

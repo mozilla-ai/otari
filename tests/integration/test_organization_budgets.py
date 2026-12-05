@@ -17,7 +17,8 @@ tenant's.
 """
 
 import uuid
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -26,6 +27,7 @@ from fastapi import status
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from gateway.api.deps import get_api_key_service, get_user_access
@@ -43,7 +45,14 @@ from gateway.exceptions.budget_exceptions import (
 from gateway.exceptions.organizations_exceptions import NotAuthorizedError
 from gateway.models.api_keys import APIKey
 from gateway.models.budgets import Budget, BudgetResetLog, ScopedBudget, WorkspaceBudgetDefault
-from gateway.models.tenancy import Organization, OrganizationMember, User, Workspace, WorkspaceMember
+from gateway.models.tenancy import (
+    DashboardSession,
+    Organization,
+    OrganizationMember,
+    User,
+    Workspace,
+    WorkspaceMember,
+)
 from gateway.models.users import User as ApiUser
 from gateway.repositories.budgets import BudgetRepositories
 from gateway.repositories.tenancy import (
@@ -60,6 +69,7 @@ from gateway.schemas.budgets import (
     OrganizationScopedBudgetUpdate,
 )
 from gateway.services.budgets import BudgetService
+from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.tenancy.authorization import WorkspaceAccess
 from gateway.services.tenancy.organization_service import OrganizationService
 
@@ -1205,3 +1215,177 @@ async def test_an_unknown_scope_type_reaching_the_service_is_a_validation_error(
             scope_type="galaxy",
             scope_id=str(organization.id),
         )
+
+
+# =============================================================================
+# The ceilings on the caller themselves
+# =============================================================================
+
+
+async def _join_workspace(db: AsyncSession, workspace: Workspace, user: User) -> uuid.UUID:
+    membership = await WorkspaceMemberRepository(db).create(workspace_id=workspace.id, user_id=user.id, role="member")
+    await db.commit()
+    return membership.id
+
+
+async def _organization_member_id(db: AsyncSession, organization: Organization, user: User) -> uuid.UUID:
+    membership = await OrganizationMemberRepository(db).get_by_organization_and_user(organization.id, user.id)
+    assert membership is not None
+    return membership.id
+
+
+async def _cap(service: BudgetService, owner: User, scope_type: str, scope_id: object) -> str:
+    budget = await service.create_organization_budget(user=owner, request=_create(name=f"On {scope_type}"))
+    ceiling = await service.create_organization_ceiling(
+        user=owner,
+        request=OrganizationScopedBudgetCreate(
+            scope_type=scope_type,  # type: ignore[arg-type]
+            scope_id=str(scope_id),
+            budget_id=budget.budget_id,
+        ),
+    )
+    return ceiling.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["member", "viewer"])
+async def test_a_caller_reads_the_ceilings_on_themselves_and_nobody_elses(async_db: AsyncSession, role: str) -> None:
+    """Their two person scopes, and none of the ceilings whose counters are someone else's spend too."""
+    organization = await _organization(async_db, slug=f"acme-own-{role}")
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    reader = await _member(async_db, organization, role=role, full_name="Reader")
+    teammate = await _member(async_db, organization, role="member", full_name="Teammate")
+    workspace = await _workspace(async_db, organization, name="Engineering", owner=owner)
+    reader_in_workspace = await _join_workspace(async_db, workspace, reader)
+    teammate_in_workspace = await _join_workspace(async_db, workspace, teammate)
+    key = APIKey(id=f"sk-own-{role}", key_hash=f"hash-own-{role}", workspace_id=workspace.id)
+    async_db.add(key)
+    await async_db.commit()
+    service = _service(async_db)
+
+    mine = {
+        await _cap(service, owner, "org_member", await _organization_member_id(async_db, organization, reader)),
+        await _cap(service, owner, "workspace_member", reader_in_workspace),
+    }
+    await _cap(service, owner, "org_member", await _organization_member_id(async_db, organization, teammate))
+    await _cap(service, owner, "workspace_member", teammate_in_workspace)
+    await _cap(service, owner, "workspace", workspace.id)
+    await _cap(service, owner, "organization", organization.id)
+    await _cap(service, owner, "api_token", key.id)
+
+    own = await service.list_own_ceilings(user=reader)
+
+    assert {row.id for row in own.data} == mine
+    assert own.count == len(mine)
+    assert all(row.max_budget == 100.0 for row in own.data)
+    # The ceiling's label and whether it is manageable are for whoever manages it.
+    assert "name" not in own.data[0].model_dump()
+    assert "manageable" not in own.data[0].model_dump()
+
+
+@pytest.mark.asyncio
+async def test_a_caller_with_no_limit_on_them_reads_none(async_db: AsyncSession) -> None:
+    organization = await _organization(async_db, slug="acme-own-none")
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    reader = await _member(async_db, organization, role="member", full_name="Reader")
+    workspace = await _workspace(async_db, organization, name="Engineering", owner=owner)
+    await _join_workspace(async_db, workspace, reader)
+    service = _service(async_db)
+    await _cap(service, owner, "workspace", workspace.id)
+
+    own = await service.list_own_ceilings(user=reader)
+
+    assert own.count == 0
+    assert own.data == []
+
+
+@pytest.mark.asyncio
+async def test_a_caller_in_two_organizations_reads_only_the_active_ones(async_db: AsyncSession) -> None:
+    """The organization comes from the caller's identity, so the other one's ceiling on them is not listed."""
+    active = await _organization(async_db, slug="acme-own-active")
+    other = await _organization(async_db, slug="globex-own-other")
+    active_owner = await _member(async_db, active, role="owner", full_name="Active owner")
+    other_owner = await _member(async_db, other, role="owner", full_name="Other owner")
+    reader = await _member(async_db, active, role="member", full_name="Reader")
+    await OrganizationMemberRepository(async_db).create_membership(
+        organization_id=other.id, user_id=reader.id, role="member"
+    )
+    await async_db.commit()
+    other_workspace = await _workspace(async_db, other, name="Theirs", owner=other_owner)
+    reader_in_other = await _join_workspace(async_db, other_workspace, reader)
+    service = _service(async_db)
+
+    in_active = await _cap(service, active_owner, "org_member", await _organization_member_id(async_db, active, reader))
+    await _cap(service, other_owner, "org_member", await _organization_member_id(async_db, other, reader))
+    await _cap(service, other_owner, "workspace_member", reader_in_other)
+
+    own = await service.list_own_ceilings(user=reader)
+
+    assert [row.id for row in own.data] == [in_active]
+
+
+@pytest.mark.asyncio
+async def test_a_suspended_caller_reads_nothing(async_db: AsyncSession) -> None:
+    organization = await _organization(async_db, slug="acme-own-suspended")
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    reader = await _member(async_db, organization, role="member", full_name="Reader")
+    service = _service(async_db)
+    await _cap(service, owner, "org_member", await _organization_member_id(async_db, organization, reader))
+    membership = await OrganizationMemberRepository(async_db).get_by_organization_and_user(organization.id, reader.id)
+    assert membership is not None
+    membership.status = "suspended"
+    await async_db.commit()
+
+    with pytest.raises(NotAuthorizedError):
+        await service.list_own_ceilings(user=reader)
+
+
+def test_a_member_reads_their_own_ceilings_over_http(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
+    """The route answers a member's session, while the organization's whole list still refuses it."""
+    session = db_session_factory()
+    try:
+        organization_id = session.query(Organization).filter(col(Organization.slug) == "default").one().id
+        user = User(email="own-limit@example.com", full_name="Ada", active_organization_id=organization_id)
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        membership = OrganizationMember(
+            organization_id=organization_id, user_id=user.id, role="member", status="active"
+        )
+        session.add(membership)
+        token = "otari-sess-own-limit"
+        session.add(
+            DashboardSession(
+                token_hash=hash_session_token(token),
+                user_id=user.id,
+                created_at=datetime.now(UTC),
+                expires_at=datetime.now(UTC) + timedelta(hours=12),
+            )
+        )
+        session.commit()
+        membership_id = str(membership.id)
+    finally:
+        session.close()
+    budget = client.post(_BUDGETS, json=_budget_body(), headers=master_key_header).json()
+    created = client.post(
+        _CEILINGS,
+        json={"scope_type": "org_member", "scope_id": membership_id, "budget_id": budget["budget_id"]},
+        headers=master_key_header,
+    )
+    assert created.status_code == status.HTTP_201_CREATED, created.text
+
+    client.cookies.set(SESSION_COOKIE_NAME, token)
+    try:
+        own = client.get(f"{_CEILINGS}/mine")
+        everyone = client.get(_CEILINGS)
+    finally:
+        client.cookies.clear()
+
+    assert own.status_code == status.HTTP_200_OK, own.text
+    assert [row["id"] for row in own.json()["data"]] == [created.json()["id"]]
+    assert everyone.status_code == status.HTTP_403_FORBIDDEN
+    assert client.get(f"{_CEILINGS}/mine").status_code == status.HTTP_401_UNAUTHORIZED

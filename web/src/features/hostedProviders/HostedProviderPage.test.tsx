@@ -89,6 +89,29 @@ describe("HostedProviderPage", () => {
     })
   })
 
+  it("marks a private provider TEE and leaves an ordinary one unmarked", async () => {
+    mockApi({
+      providers: [
+        hostedProvider({ provider: "tinfoil", private_inference: true }),
+        hostedProvider(),
+      ],
+    })
+    await renderProviderPage("tinfoil")
+
+    expect(
+      await screen.findByText("TEE, through the relay"),
+    ).toBeInTheDocument()
+    expect(screen.getByText("Private inference")).toBeInTheDocument()
+  })
+
+  it("shows no private inference setting for an ordinary provider", async () => {
+    mockApi({ providers: [hostedProvider()] })
+    await renderProviderPage("openai")
+
+    expect(await screen.findByText("Zero data retention")).toBeInTheDocument()
+    expect(screen.queryByText("Private inference")).not.toBeInTheDocument()
+  })
+
   it("marks a provider declared zero data retention and lets an edit lift it", async () => {
     const requests = mockApi({
       providers: [hostedProvider({ zero_data_retention: true })],

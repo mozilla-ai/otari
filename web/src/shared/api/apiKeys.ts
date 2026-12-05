@@ -225,6 +225,33 @@ export function useDeleteFederationRule(keyId: string) {
   })
 }
 
+const OWN_KEYS_PATH = "/organizations/me/keys"
+// The route's own maximum; one page, newest first, is plenty to find a live key.
+const OWN_KEYS_PAGE = 1000
+
+/**
+ * The caller's own keys in one workspace, from the member surface for everyone,
+ * the deployment's operator included: only a caller's own keys are theirs to
+ * have exported, and an owner or admin is also listed the organization's
+ * service keys there. For a caller that wants a key that already works, not a
+ * page of keys.
+ */
+export function useOwnKeys(workspaceId: string | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: [KEYS, OWN_KEYS_PATH, workspaceId, "working"],
+    meta: workspaceMeta(workspaceId),
+    queryFn: () =>
+      apiFetch<ApiKey[]>(
+        `${OWN_KEYS_PATH}?${new URLSearchParams({
+          workspace_id: workspaceId as string,
+          limit: String(OWN_KEYS_PAGE),
+        })}`,
+      ),
+    enabled: enabled && workspaceId !== undefined,
+    retry: false,
+  })
+}
+
 // The budgets endpoint caps `limit` at 1000 server-side; page through it (capped
 // like keys/pricing) so a gateway with many budgets can't have rows silently
 // vanish, and a backend that ignores `skip` can't spin an unbounded loop.

@@ -1,7 +1,7 @@
 """Web search on the libraries: the in-loop default, the resolver, the in-loop backend, and the direct endpoints."""
 
 from gateway.services.tools._web_search._backend import WebSearchBackend
-from gateway.services.tools._web_search._cost_tier import refused_cost_tier
+from gateway.services.tools._web_search._cost_tier import refused_cost_tier, refused_count
 from gateway.services.tools._web_search._default import (
     in_loop_default,
     search_default_to_pin,
@@ -77,6 +77,7 @@ __all__ = [
     "page_budget_chars",
     "pick_direct_fetch_instance",
     "refused_cost_tier",
+    "refused_count",
     "organization_key_search_instance",
     "direct_search_rate_key",
     "legacy_search_instance",

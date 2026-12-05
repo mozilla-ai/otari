@@ -36,6 +36,7 @@ from gateway.services.providers._hosted_provider_service import (
 from gateway.services.providers._hosted_runtime import (
     HostedServing,
     HostedServingBuilder,
+    TinfoilOutsideRelayError,
     UnknownHostedUpstreamError,
     dispatch_on_hosted_credential,
     hosted_credential_for,
@@ -81,6 +82,17 @@ from gateway.services.providers._provider_endpoint_cache import (
     run_provider_endpoint_refresher,
 )
 from gateway.services.providers._provider_endpoint_service import ProviderEndpointService
+from gateway.services.providers._tinfoil_enclave import EnclaveEvidence, TinfoilEnclaveVerifier
+from gateway.services.providers._tinfoil_relay import (
+    EnclaveOrigin,
+    RelayedResponse,
+    TinfoilAnswerLostError,
+    TinfoilAttestationQuestionError,
+    TinfoilEnclaveUnverifiedError,
+    TinfoilRelay,
+    TinfoilRelayError,
+    TinfoilUsage,
+)
 from gateway.services.providers._workspace_hosted_access import (
     WorkspaceHostedAccessDeniedError,
     WorkspaceHostedAccessService,
@@ -97,6 +109,8 @@ from gateway.types.country_gate import CountryGate
 __all__ = [
     "CountryGate",
     "CountryNotServedError",
+    "EnclaveEvidence",
+    "EnclaveOrigin",
     "HostedCatalogUpdate",
     "HostedDataLocations",
     "HostedProviderService",
@@ -116,8 +130,17 @@ __all__ = [
     "PlatformConnectService",
     "PriceUpdates",
     "ProviderEndpointService",
+    "RelayedResponse",
     "ResolvedHostedProvider",
     "ScheduledRun",
+    "TinfoilAnswerLostError",
+    "TinfoilAttestationQuestionError",
+    "TinfoilEnclaveUnverifiedError",
+    "TinfoilEnclaveVerifier",
+    "TinfoilRelay",
+    "TinfoilRelayError",
+    "TinfoilUsage",
+    "TinfoilOutsideRelayError",
     "UnknownHostedUpstreamError",
     "WorkspaceHostedAccessDeniedError",
     "WorkspaceHostedAccessService",

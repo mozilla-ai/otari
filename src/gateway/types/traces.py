@@ -133,6 +133,8 @@ SPAN_ATTRIBUTES: Mapping[str, type] = {
     "otari.tool_loop.round": int,
     "otari.harness.version": str,
     "otari.llm.ttft_ms": int,
+    # A model request served inside an attested enclave, encrypted for it by the client.
+    "otari.private_inference": bool,
     # USD per million tokens a priced model request paid on each meter, as a decimal.
     "otari.llm.rate.input": str,
     "otari.llm.rate.output": str,
@@ -541,6 +543,8 @@ class TraceSummary:
     input_tokens: int
     output_tokens: int
     cost_snapshot: Decimal
+    # Whether any of its model requests was served inside an attested enclave.
+    private: bool = False
 
 
 # The grain a series is bucketed by. Bucket starts cross the seam as canonical UTC

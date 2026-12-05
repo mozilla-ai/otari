@@ -75,13 +75,6 @@ def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
 
 
-@pytest.fixture(autouse=True)
-def _no_legacy_search_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The legacy in-loop settings decide the in-loop default before a single
-    # instance does, so one left in the shell would stop every pin below.
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
-
-
 def _create(client: TestClient, headers: dict[str, str], **body: Any) -> Any:
     payload = {"name": "local", "provider": "searxng", "api_base": "http://searxng:8080", **body}
     return client.post(f"{API_ROOT}/search-tools", json=payload, headers=headers)
@@ -1052,6 +1045,33 @@ def test_a_tool_whose_cost_tier_the_provider_refuses_is_refused_a_test(
         "Search tool 'from-file' does not run: fake does not take the value of its option 'depth', "
         "which sets the price of each call."
     )
+
+
+@pytest.fixture
+def refused_count_client(test_config: GatewayConfig, clean_database: None) -> Iterator[TestClient]:
+    """A client whose config-file search tool sets its own count as text."""
+    file_tool = {"provider": "fake", "options": {"max_results": "10"}}
+    yield from build_test_client(test_config.model_copy(update={"search_tools": {"from-file": file_tool}}))
+
+
+def test_a_tool_whose_own_count_is_refused_runs_no_search_and_is_refused_a_test(
+    refused_count_client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    client = refused_count_client
+    tested = client.post(f"{API_ROOT}/search-tools/from-file/test", json={"query": "q"}, headers=master_key_header)
+    assert tested.status_code == 422
+    assert tested.json()["detail"] == (
+        "Search tool 'from-file' does not run: its option 'max_results', the most results a search on it "
+        "returns, is not a whole number of at least 1."
+    )
+    assert client.post(f"{API_ROOT}/users", json={"user_id": "capped"}, headers=master_key_header).status_code == 200
+    searched = client.post(
+        f"{API_ROOT}/search/from-file",
+        json={"query": "q", "user": "capped", "max_results": 50},
+        headers=master_key_header,
+    )
+    assert searched.status_code == 400
+    assert searched.json()["detail"] == "Search tool 'from-file' is not configured correctly."
 
 
 @pytest.mark.parametrize("trusted", [False, True])

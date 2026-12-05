@@ -31,6 +31,7 @@ import { toolCostBreakdown } from "./toolCostBreakdown"
 import {
   buildTraceTree,
   type SpanNode,
+  sessionDurationMs,
   sessionName,
   spanLabel,
 } from "./traceModel"
@@ -446,6 +447,8 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
         reasoningTokens: span.reasoning_tokens ?? undefined,
         contextWindow: span.context_window ?? undefined,
         context: contextWeightsOf(span.attributes),
+        isPrivate:
+          span.attributes["otari.private_inference"] === true || undefined,
         cost: span.cost ?? undefined,
         requestGroupId:
           span.kind === "llm" && span.origin === "gateway"
@@ -519,6 +522,14 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
     clientVersion: summary.client_version,
     timestamp: summary.started_at,
     observations,
+    listed: detail
+      ? undefined
+      : {
+          latencyMs: sessionDurationMs(summary),
+          cost: summary.cost,
+          promptTokens: summary.input_tokens,
+          completionTokens: summary.output_tokens,
+        },
     gateway: detail
       ? {
           events: gatewayEvents(detail),

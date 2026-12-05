@@ -1004,7 +1004,7 @@
                 "maxProperties": 255,
                 "minProperties": 2,
                 "patternProperties": {
-                  "^[^:\\s]+:\\S+$": {
+                  "^[^:/\\s]+[:/]\\S+$": {
                     "anyOf": [
                       {
                         "maxLength": 1024,
@@ -1025,7 +1025,7 @@
                 "type": "null"
               }
             ],
-            "description": "The models the subagent may be sent to, as Otari model ids (`<provider>:<model>`), each with what it is for (or null when the name says enough). Required for `pi`, refused for `claude-code`.",
+            "description": "The models the subagent may be sent to, each named as a request names it (a catalog id, `<vendor>/<model>`, or a pinned `<provider>:<model>`), with what it is for (or null when the name says enough). A bare name with neither separator is refused, also where the catalog lists a model under one. Required for `pi`, refused for `claude-code`.",
             "title": "Candidates"
           },
           "description": {
@@ -3018,7 +3018,7 @@
         "description": "A new entry, and how many existing accounts it now blocks.",
         "properties": {
           "blocked_account_count": {
-            "description": "How many existing accounts the entry matches. Their dashboard sessions were ended.",
+            "description": "How many existing accounts the entry matches. Their dashboard sessions were ended, and their API keys are refused while the entry stands.",
             "title": "Blocked Account Count",
             "type": "integer"
           },
@@ -5038,6 +5038,17 @@
                 "type": "null"
               }
             ]
+          },
+          "private_inference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateInference"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set where the provider serves the model inside attested enclaves: the client calls the `relay` with the request encrypted for the enclave, Otari cannot read it, and a plain request never reaches it. Whether a workspace may use it is its organization's private inference setting."
           },
           "provider": {
             "description": "The provider instance the selector names.",
@@ -9207,6 +9218,80 @@
         "title": "EmbeddingUsage",
         "type": "object"
       },
+      "EnclaveAttestationRecord": {
+        "description": "The attestation of the Tinfoil enclave a private request was relayed to, as its row recorded it.\n\nOtari verified it with Tinfoil's SDK, and checked that the TLS key the\nenclave presented is the one it names, before sending the request.",
+        "properties": {
+          "config_repo": {
+            "description": "The repository whose code the measurement was checked against.",
+            "title": "Config Repo",
+            "type": "string"
+          },
+          "host": {
+            "description": "The enclave's host.",
+            "title": "Host",
+            "type": "string"
+          },
+          "hpke_public_key": {
+            "description": "The key the enclave holds for clients to encrypt requests to.",
+            "title": "Hpke Public Key",
+            "type": "string"
+          },
+          "measurement": {
+            "description": "The enclave's measurement, which matched the code's.",
+            "title": "Measurement",
+            "type": "string"
+          },
+          "measurement_type": {
+            "description": "Tinfoil's predicate type for the hardware report, naming the platform (AMD SEV-SNP or Intel TDX).",
+            "title": "Measurement Type",
+            "type": "string"
+          },
+          "release_digest": {
+            "description": "The digest of the release Sigstore attests the code repository built, searchable on Sigstore.",
+            "title": "Release Digest",
+            "type": "string"
+          },
+          "release_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Tag"
+          },
+          "tls_public_key": {
+            "description": "SHA-256 of the enclave's TLS public key, which the attestation binds and the connection presented.",
+            "title": "Tls Public Key",
+            "type": "string"
+          },
+          "verified_at": {
+            "description": "When Otari verified the attestation (ISO 8601, UTC).",
+            "title": "Verified At",
+            "type": "string"
+          },
+          "verifier": {
+            "description": "The software that verified it, and its version.",
+            "title": "Verifier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "tls_public_key",
+          "hpke_public_key",
+          "measurement_type",
+          "measurement",
+          "release_digest",
+          "config_repo",
+          "verified_at",
+          "verifier"
+        ],
+        "title": "EnclaveAttestationRecord",
+        "type": "object"
+      },
       "EndUserBudgetPublic": {
         "description": "A budget a service key may put its end users on, and how many of them are on it.",
         "properties": {
@@ -12679,7 +12764,7 @@
         "type": "object"
       },
       "HostedProviderPublic": {
-        "description": "One hosted provider, known by its name, its implementation and the tail of its key.\n\nNo shape in this section carries key material: a stored credential is\nknown by its last four characters and nothing else, ``client_args`` goes\nout with credential-shaped values masked, and ``api_base`` with the\npassword in its userinfo and its query values masked.\n\n``name`` is what requests address and every route takes; ``provider`` is\nthe any-llm implementation. ``source`` says where the provider is defined.\nA ``config`` provider comes from the ``hosted_providers:`` block, has no\nrow and so no ``id`` or timestamps, and is changed by editing the\nconfiguration rather than through this API; its models are administered as\na stored provider's are. ``shadows_config`` marks a stored provider that\nwins over a configuration entry of the same name, which serves again once\nthe row is deleted. ``has_api_key`` is false for one stored without a key,\nand ``decryptable`` false for one whose key or extras no configured\n``OTARI_SECRET_KEY`` reads, which serves nothing until re-entered.\n``serves_unlisted_models`` is true for one that serves a model its roster\ndoes not list. ``supported_countries`` is null for one that serves every\ncountry. ``zero_data_retention`` is the operator's declaration that the\nupstream keeps no prompt or completion data. ``terms_url`` and\n``privacy_url`` are the upstream's policies, null where none is linked.\n``data_location`` is where the upstream keeps request data, null where\nnobody declared it. ``regions`` lists the regions it serves from, in the\norder they are tried, and is empty for a provider that serves from its own\nconnection alone. ``models`` counts its offered models, on the list only.",
+        "description": "One hosted provider, known by its name, its implementation and the tail of its key.\n\nNo shape in this section carries key material: a stored credential is\nknown by its last four characters and nothing else, ``client_args`` goes\nout with credential-shaped values masked, and ``api_base`` with the\npassword in its userinfo and its query values masked.\n\n``name`` is what requests address and every route takes; ``provider`` is\nthe any-llm implementation. ``source`` says where the provider is defined.\nA ``config`` provider comes from the ``hosted_providers:`` block, has no\nrow and so no ``id`` or timestamps, and is changed by editing the\nconfiguration rather than through this API; its models are administered as\na stored provider's are. ``shadows_config`` marks a stored provider that\nwins over a configuration entry of the same name, which serves again once\nthe row is deleted. ``has_api_key`` is false for one stored without a key,\nand ``decryptable`` false for one whose key or extras no configured\n``OTARI_SECRET_KEY`` reads, which serves nothing until re-entered.\n``serves_unlisted_models`` is true for one that serves a model its roster\ndoes not list. ``supported_countries`` is null for one that serves every\ncountry. ``zero_data_retention`` is the operator's declaration that the\nupstream keeps no prompt or completion data. ``terms_url`` and\n``privacy_url`` are the upstream's policies, null where none is linked.\n``data_location`` is where the upstream keeps request data, null where\nnobody declared it. ``regions`` lists the regions it serves from, in the\norder they are tried, and is empty for a provider that serves from its own\nconnection alone. ``models`` counts its offered models, on the list only.\n``private_inference`` is true for a provider Otari serves only through its\nrelay, to a client that encrypts for an attested enclave; it follows from the\nimplementation and the name the relay serves, and nothing sets it.",
         "properties": {
           "api_base": {
             "anyOf": [
@@ -12789,6 +12874,11 @@
             ],
             "title": "Privacy Url"
           },
+          "private_inference": {
+            "readOnly": true,
+            "title": "Private Inference",
+            "type": "boolean"
+          },
           "provider": {
             "title": "Provider",
             "type": "string"
@@ -12877,7 +12967,8 @@
         "required": [
           "name",
           "provider",
-          "enabled"
+          "enabled",
+          "private_inference"
         ],
         "title": "HostedProviderPublic",
         "type": "object"
@@ -17096,6 +17187,21 @@
             "description": "Optional residency policy for this request. 'domestic' routes only to providers hosted in the caller's jurisdiction (today: Canada); 'sovereign' requires locally owned and operated hosting outside foreign legal reach. Requests with no bar are unconstrained. A request whose candidate providers cannot clear the bar is refused with 403 rather than served from a non-compliant provider. The honored level is recorded on the usage row for audit.",
             "title": "Residency"
           },
+          "safeguards": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Safeguards"
+          },
           "service_tier": {
             "anyOf": [
               {
@@ -17808,6 +17914,31 @@
             "default": "none",
             "title": "Pricing Source",
             "type": "string"
+          },
+          "private_inference": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PrivateOffering"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Private Inference"
+          },
+          "private_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Private Only"
           },
           "reasoning": {
             "anyOf": [
@@ -21593,6 +21724,17 @@
             "title": "Name",
             "type": "string"
           },
+          "private_inference_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Private Inference Enabled"
+          },
           "residency_floor": {
             "anyOf": [
               {
@@ -22194,6 +22336,182 @@
           "ceilings"
         ],
         "title": "OverviewSummaryResponse",
+        "type": "object"
+      },
+      "OwnSpendCeilingPublic": {
+        "description": "A ceiling on the caller themselves, as they may read it whatever their role.\n\nThe figures an owner's list carries, less the ceiling's label, which is written for the\npeople who manage limits, and less ``manageable``, which answers a question only they ask.\n``budget_id`` stays so a member can tell their own ceiling from their workspace's default,\nas the roster already lets them.",
+        "properties": {
+          "budget_duration_sec": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Duration Sec"
+          },
+          "budget_id": {
+            "title": "Budget Id",
+            "type": "string"
+          },
+          "current_requests": {
+            "title": "Current Requests",
+            "type": "integer"
+          },
+          "current_spend": {
+            "title": "Current Spend",
+            "type": "number"
+          },
+          "current_tokens": {
+            "title": "Current Tokens",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "max_budget": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Budget"
+          },
+          "period_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period End"
+          },
+          "period_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Start"
+          },
+          "provider_key_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Key Id"
+          },
+          "request_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Limit"
+          },
+          "reserved_requests": {
+            "title": "Reserved Requests",
+            "type": "integer"
+          },
+          "reserved_spend": {
+            "title": "Reserved Spend",
+            "type": "number"
+          },
+          "reserved_tokens": {
+            "title": "Reserved Tokens",
+            "type": "integer"
+          },
+          "reset_alignment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset Alignment"
+          },
+          "scope_id": {
+            "title": "Scope Id",
+            "type": "string"
+          },
+          "scope_type": {
+            "title": "Scope Type",
+            "type": "string"
+          },
+          "token_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Limit"
+          }
+        },
+        "required": [
+          "id",
+          "scope_type",
+          "scope_id",
+          "provider_key_id",
+          "budget_id",
+          "max_budget",
+          "current_spend",
+          "reserved_spend",
+          "token_limit",
+          "current_tokens",
+          "reserved_tokens",
+          "request_limit",
+          "current_requests",
+          "reserved_requests",
+          "budget_duration_sec",
+          "reset_alignment",
+          "period_start",
+          "period_end"
+        ],
+        "title": "OwnSpendCeilingPublic",
+        "type": "object"
+      },
+      "OwnSpendCeilingsPublic": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/OwnSpendCeilingPublic"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "OwnSpendCeilingsPublic",
         "type": "object"
       },
       "PasskeySessionResponse": {
@@ -23705,6 +24023,109 @@
           "min_input_tokens"
         ],
         "title": "PricingTier",
+        "type": "object"
+      },
+      "PrivateInference": {
+        "description": "How a client uses this offering privately: it encrypts for the enclave, and Otari cannot read it.",
+        "properties": {
+          "model": {
+            "description": "The model as the provider names it, which the relay request carries.",
+            "title": "Model",
+            "type": "string"
+          },
+          "protocol": {
+            "description": "How the client verifies the enclave and encrypts each request: `ehbp` for Tinfoil.",
+            "title": "Protocol",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The private provider, such as `tinfoil`.",
+            "title": "Provider",
+            "type": "string"
+          },
+          "relay": {
+            "description": "Where the client sends the encrypted request, such as `/api/v1/tinfoil/`.",
+            "title": "Relay",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "protocol",
+          "relay",
+          "model"
+        ],
+        "title": "PrivateInference",
+        "type": "object"
+      },
+      "PrivateInferenceUpdateRequest": {
+        "description": "Whether the organization's members may use private inference.\n\n``null`` returns to the default, which allows it unless the organization\nmandates guardrails: those cannot run on a request Otari cannot read.",
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "PrivateInferenceUpdateRequest",
+        "type": "object"
+      },
+      "PrivateOffering": {
+        "description": "One private offering of a listed model.",
+        "properties": {
+          "model": {
+            "description": "The model as the provider names it, which the relay request carries.",
+            "title": "Model",
+            "type": "string"
+          },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelPricingInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "protocol": {
+            "description": "How the client verifies the enclave and encrypts each request: `ehbp` for Tinfoil.",
+            "title": "Protocol",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The private provider, such as `tinfoil`.",
+            "title": "Provider",
+            "type": "string"
+          },
+          "relay": {
+            "description": "Where the client sends the encrypted request, such as `/api/v1/tinfoil/`.",
+            "title": "Relay",
+            "type": "string"
+          },
+          "selector": {
+            "description": "The offering's `instance:model` selector.",
+            "title": "Selector",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "protocol",
+          "relay",
+          "model",
+          "selector"
+        ],
+        "title": "PrivateOffering",
         "type": "object"
       },
       "ProviderCapabilitiesSchema": {
@@ -26880,7 +27301,7 @@
                 "type": "null"
               }
             ],
-            "description": "Maximum number of results to return; 10 when unset. Lowered to the workspace's ceiling when it sets one, and to the provider's own maximum.",
+            "description": "Maximum number of results to return; when unset, the max_results of the tool or of the organization key serving the call, else an Exa tool's numResults, else 10. Lowered to that max_results and to the workspace's ceiling when either is set, and to the provider's own maximum.",
             "title": "Max Results"
           },
           "max_tokens_per_page": {
@@ -29454,6 +29875,12 @@
             "title": "Output Tokens",
             "type": "integer"
           },
+          "private": {
+            "default": false,
+            "description": "Whether any of its model requests was served inside an attested enclave, encrypted by the client.",
+            "title": "Private",
+            "type": "boolean"
+          },
           "session_source": {
             "description": "What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).",
             "enum": [
@@ -31513,6 +31940,27 @@
             "default": false,
             "title": "Deployment Paid",
             "type": "boolean"
+          },
+          "dispatch_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dispatch Ms"
+          },
+          "enclave_attestation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnclaveAttestationRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "endpoint": {
             "title": "Endpoint",
@@ -36046,7 +36494,7 @@
                 "type": "null"
               }
             ],
-            "description": "Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the provider's own maximum is the only limit.",
+            "description": "Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the max_results of the tool or the organization key is the limit, or else the provider's own maximum.",
             "title": "Max Results"
           },
           "provider_options": {
@@ -36481,7 +36929,7 @@
         ]
       },
       "post": {
-        "description": "Block an address, or a domain and its subdomains, from holding an account on this deployment.\n\nA blocked address cannot sign up, be added to or invited into an organization, or sign in by password,\npasskey or provider, and nothing is mailed to it for signup, verification or a password reset. Every\nexisting account the entry matches has its dashboard sessions ended now; the account itself is kept, so\nremoving the entry lets it sign in again. API keys are not affected.\n\nRefused with 400 for a value that is neither an address nor a domain, or one that would block your own\naddress or the deployment's bootstrap operator's, and with 409 for one already blocked.",
+        "description": "Block an address, or a domain and its subdomains, from holding an account on this deployment.\n\nA blocked address cannot sign up, be added to or invited into an organization, or sign in by password,\npasskey or provider, and nothing is mailed to it for signup, verification or a password reset. Every\nexisting account the entry matches has its dashboard sessions ended now, and its API keys are refused with 401\nwhile the entry stands. The account and its keys are kept, so removing the entry lets it sign in and its keys\nwork again, unless another entry, such as its domain, still matches it.\n\nRefused with 400 for a value that is neither an address nor a domain, or one that would block your own\naddress or the deployment's bootstrap operator's, and with 409 for one already blocked.",
         "operationId": "admin-block_email",
         "requestBody": {
           "content": {
@@ -47197,7 +47645,7 @@
     },
     "/api/v1/models": {
       "get": {
-        "description": "List all available models, one entry per model however many providers serve it.\n\nEach `id` is the model's catalog id (`deepseek/deepseek-v4.1-flash`), which a\nrequest sends as `model` to let the gateway choose the provider: it tries the\nmodel's offerings best first and falls back down the list. An entry's price,\ntoken limits and capabilities are those of the offering tried first, at the\ncaller's own rate; a token limit or capability that offering does not know\ncomes from the model's other offerings, the smallest limit or the parameters\nthe first of them reports, and an output limit filled that way is capped at\nthe entry's context window. A field no offering reports is read\nfrom models.dev's entry for the model, preferring the vendor's own, so a\nmodel reached on an organization's key to an OpenAI-compatible endpoint is\ndescribed too. A value nobody knows is omitted rather than sent as null.\n\nAliases and routing policies are listed beside the models. An\n`instance:model` selector still pins a request to one provider, and\nGET /api/v1/catalog/models/{model_id} lists the offerings of a model.",
+        "description": "List all available models, one entry per model however many providers serve it.\n\nEach `id` is the model's catalog id (`deepseek/deepseek-v4.1-flash`), which a\nrequest sends as `model` to let the gateway choose the provider: it tries the\nmodel's offerings best first and falls back down the list. An entry's price,\ntoken limits and capabilities are those of the offering tried first, at the\ncaller's own rate; a token limit or capability that offering does not know\ncomes from the model's other offerings, the smallest limit or the parameters\nthe first of them reports, and an output limit filled that way is capped at\nthe entry's context window. A field no offering reports is read\nfrom models.dev's entry for the model, preferring the vendor's own, so a\nmodel reached on an organization's key to an OpenAI-compatible endpoint is\ndescribed too. A value nobody knows is omitted rather than sent as null.\n\nAliases and routing policies are listed beside the models. An\n`instance:model` selector still pins a request to one provider, and\nGET /api/v1/catalog/models/{model_id} lists the offerings of a model.\n\nA model a provider serves inside attested enclaves lists those offerings in\n`private_inference`: a client calls one through its `relay`, with the request\nencrypted for the enclave, and a plain request never reaches it. A model only\nsuch offerings serve is marked `private_only`. They are listed where the\ncaller's organization allows private inference.",
         "operationId": "models-list_models",
         "parameters": [
           {
@@ -47234,6 +47682,18 @@
               ],
               "description": "Filter models by residency: domestic (level 2+), sovereign (level 3+), or sovereign_model (level 4).",
               "title": "Residency"
+            }
+          },
+          {
+            "description": "Only the models free credit can pay for on at least one provider serving them. A deployment that grants no free credit lists none.",
+            "in": "query",
+            "name": "free_tier",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Only the models free credit can pay for on at least one provider serving them. A deployment that grants no free credit lists none.",
+              "title": "Free Tier",
+              "type": "boolean"
             }
           },
           {
@@ -52315,6 +52775,56 @@
         ]
       }
     },
+    "/api/v1/organizations/me/private-inference": {
+      "put": {
+        "description": "Choose whether the caller's organization lets its members use private inference.\n\nOwners and admins only. Private inference relays requests Otari cannot read,\nso the organization's mandated guardrails cannot run on them: it is allowed\nby default unless the organization mandates guardrails, and ``enabled``\noverrides that either way. ``null`` returns to the default.",
+        "operationId": "organizations-set_private_inference",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivateInferenceUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationMembershipContextPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Private Inference",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
     "/api/v1/organizations/me/provider-keys": {
       "get": {
         "description": "List the caller's organization's provider keys. Organization owners and admins only.",
@@ -53663,6 +54173,36 @@
           }
         ],
         "summary": "Create Organization Spend Ceiling",
+        "tags": [
+          "organization-budgets"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/spend-ceilings/mine": {
+      "get": {
+        "description": "List the ceilings on the caller themselves in this organization. Any role.\n\nTheir membership of the organization and of each of its workspaces they are in, which are the\nperson limits a request of theirs must pass. A workspace's, the organization's or a key's ceiling\nis not listed, because its spend is not the caller's alone.",
+        "operationId": "organization-budgets-list_own_spend_ceilings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnSpendCeilingsPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Own Spend Ceilings",
         "tags": [
           "organization-budgets"
         ]
@@ -60947,7 +61487,7 @@
         ]
       },
       "post": {
-        "description": "Create a scoped budget.\n\nAnswers 404 when the scope names nothing, rather than creating a ceiling\nthat can never bind.",
+        "description": "Create a scoped budget.\n\nAnswers 404 when the scope names nothing, and when the scope or the budget\nsits in another organization than the one this request acts in, rather than\ncreating a ceiling that can never bind or that another tenant can move.",
         "operationId": "scoped-budgets-create_scoped_budget",
         "requestBody": {
           "content": {
@@ -61807,7 +62347,7 @@
         ]
       },
       "patch": {
-        "description": "Persist and apply runtime setting changes.\n\nEach provided field is stored as an override (winning over config/env) and\napplied to the running gateway immediately. Operator-gated: these change\nhow the gateway meters and lists models.",
+        "description": "Persist and apply runtime setting changes.\n\nEach provided field is stored as an override (winning over config/env) and\napplied to the running gateway immediately. Operator-gated: these change\nhow the gateway meters and lists models. Turning default pricing on also\nserves the hosted models that were held off for want of a rate it now gives.",
         "operationId": "settings-update_settings",
         "requestBody": {
           "content": {
@@ -62222,6 +62762,112 @@
         "summary": "Create Systemone Decision",
         "tags": [
           "decisions"
+        ],
+        "x-otari-key-scopes": [
+          "inference:run"
+        ]
+      }
+    },
+    "/api/v1/tinfoil/attestation": {
+      "get": {
+        "description": "Relay Tinfoil's attestation bundle to a client, which verifies it against AMD's root and Sigstore.\n\nUnauthenticated, as Tinfoil's SDKs fetch it without a credential, and it is\npublic: the only upstream it reaches is Tinfoil's bundle service.",
+        "operationId": "tinfoil-tinfoil_attestation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Tinfoil Attestation",
+        "tags": [
+          "tinfoil"
+        ]
+      },
+      "post": {
+        "description": "Relay the attestation bundle of the enclave or repository a client names, as the GET does for the default.",
+        "operationId": "tinfoil-tinfoil_enclave_attestation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Tinfoil Enclave Attestation",
+        "tags": [
+          "tinfoil"
+        ]
+      }
+    },
+    "/api/v1/tinfoil/{path}": {
+      "post": {
+        "description": "Relay one encrypted request to a Tinfoil enclave and stream its encrypted answer back.",
+        "operationId": "tinfoil-tinfoil_relay",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "title": "Path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Tinfoil Relay",
+        "tags": [
+          "tinfoil"
         ],
         "x-otari-key-scopes": [
           "inference:run"

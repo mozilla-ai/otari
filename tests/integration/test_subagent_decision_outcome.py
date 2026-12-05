@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from gateway.core.config import API_KEY_HEADER, API_ROOT
 from gateway.models.api_keys import APIKey
 from gateway.models.routing import SubagentDecision
+from gateway.services.catalog import OfferingRow, build_selector_index, reset_selector_index, set_selector_index
 from gateway.services.routing.recommend import RECOMMENDATION_QUESTION
 from gateway.services.secret_box import generate_secret_key
 
@@ -55,7 +56,7 @@ def _price(client: TestClient, headers: dict[str, str], model: str, *, input_pri
     response = client.post(
         f"{API_ROOT}/pricing",
         json={
-            "model_key": f"anthropic:{model}",
+            "model_key": model if ":" in model else f"anthropic:{model}",
             "input_price_per_million": input_price,
             "output_price_per_million": input_price * 5,
             "cache_read_price_per_million": input_price / 10,
@@ -72,7 +73,14 @@ def priced(client: TestClient, master_key_header: dict[str, str]) -> None:
     _price(client, master_key_header, HAIKU, input_price=1)
 
 
-def _decide(client: TestClient, master_key_header: dict[str, str], headers: dict[str, str], **spawn: Any) -> str:
+def _decide(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    headers: dict[str, str],
+    *,
+    answer: dict[str, Any] = ANSWER,
+    **spawn: Any,
+) -> str:
     """Store a router if none is, ask it once, and return the decision's id."""
     if not client.get(ROUTERS, headers=master_key_header).json()["data"]:
         stored = client.post(
@@ -90,7 +98,7 @@ def _decide(client: TestClient, master_key_header: dict[str, str], headers: dict
         "parent_model": OPUS,
     }
     body.update(spawn)
-    with patch("gateway.adapters.agent_model_recommender_adapter.request_decision", AsyncMock(return_value=ANSWER)):
+    with patch("gateway.adapters.agent_model_recommender_adapter.request_decision", AsyncMock(return_value=answer)):
         response = client.post(RECOMMEND, json=body, headers=headers)
     assert response.status_code == 200, response.text
     decision_id: str = response.json()["decision_id"]
@@ -129,6 +137,41 @@ def test_a_report_is_priced_at_the_models_it_names_and_at_the_baseline(
     assert (decision.input_tokens, decision.output_tokens) == (1000, 2000)
     assert (decision.cache_read_tokens, decision.cache_write_tokens) == (10_000, 4000)
     assert decision.usage == [LINE]
+
+
+def test_a_catalog_id_is_priced_at_the_offering_a_request_tries_first(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    test_db: Session,
+) -> None:
+    strong, cheap = "moonshotai/kimi-k3", "alibaba/qwen4-max"
+    offerings = {strong: ("deepinfra:moonshotai/Kimi-K3", "nebius:moonshotai/Kimi-K3"), cheap: ("nebius:qwen4-max",)}
+    # The cheaper offering of a model is the one a request tries first, whatever the names sort as.
+    prices = {"deepinfra:moonshotai/Kimi-K3": 20, "nebius:moonshotai/Kimi-K3": 10, "nebius:qwen4-max": 1}
+    for selector, input_price in prices.items():
+        _price(client, master_key_header, selector, input_price=input_price)
+    rows = [OfferingRow(selector, selector.split(":")[0], "openai", price) for selector, price in prices.items()]
+    set_selector_index(build_selector_index(rows, {model: (model, found) for model, found in offerings.items()}))
+    try:
+        decision_id = _decide(
+            client,
+            master_key_header,
+            api_key_header,
+            harness="pi",
+            candidates={strong: None, cheap: None},
+            parent_model=f"otari/{strong}",
+            answer={**ANSWER, "answers": {RECOMMENDATION_QUESTION: {"type": "choice", "choice": cheap}}},
+        )
+        line = {**LINE, "model": f"otari/{cheap}"}
+        response = client.put(_outcome(decision_id), json={"usage": [line]}, headers=api_key_header)
+    finally:
+        reset_selector_index()
+
+    assert response.status_code == 204, response.text
+    decision = _stored(test_db, decision_id)
+    assert (decision.baseline_model_key, decision.unpriced_reason) == (strong, None)
+    assert (decision.actual_cost, decision.baseline_cost) == (Decimal("0.017"), Decimal("0.17"))
 
 
 def test_a_report_replaces_the_one_before_it(

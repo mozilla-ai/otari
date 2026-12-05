@@ -58,6 +58,7 @@ import {
 } from "./signInAddress"
 import { forgetSignInNotice, readSignInNotice } from "./signInNotice"
 import { forgetSignInReason } from "./signInReason"
+import { TermsNotice } from "./TermsNotice"
 
 /** Whether the primary pointer is a mouse or a trackpad rather than a finger. */
 function hasFinePointer(): boolean {
@@ -264,6 +265,7 @@ export function Login() {
     oauth_providers,
     open_signup,
     organization_oidc_enabled,
+    terms_url,
   } = useDeployment()
   const canSendMail = mailDelivers(mail)
   const offersPasswordForm = sign_in_methods.includes("password")
@@ -634,7 +636,10 @@ export function Login() {
       }
       // The sign-in screen renders in place of whatever page was asked for,
       // so this route is the link the person followed.
-      rememberOAuthState(started.state, { returnRoute: currentRoute() })
+      rememberOAuthState(started.state, {
+        returnRoute: currentRoute(),
+        termsAccepted: terms_url !== null,
+      })
       window.location.assign(started.authorizationUrl)
     } catch (caught) {
       recordEvent(TELEMETRY_EVENTS.LOGIN_FAILED, {
@@ -1008,6 +1013,7 @@ export function Login() {
           {organization_oidc_enabled && (
             <div className="pt-3">
               <SsoEntry
+                termsAccepted={terms_url !== null}
                 isDisabled={
                   isSubmitting ||
                   isSigningOut ||
@@ -1017,6 +1023,12 @@ export function Login() {
               />
             </div>
           )}
+          {terms_url !== null &&
+          (oauthProviders.length > 0 || organization_oidc_enabled) ? (
+            <div className="pt-4">
+              <TermsNotice termsUrl={terms_url} action="continuing" />
+            </div>
+          ) : null}
         </div>
         <div className="otari-auth-actions flex flex-wrap items-center justify-between gap-x-4 border-t border-border pt-2">
           {offersSignup ? (

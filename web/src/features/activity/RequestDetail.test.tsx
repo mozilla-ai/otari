@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { API_ROOT } from "@/shared/api/client"
 import { entry, mockApi, renderPage } from "@/tests/activity"
 import { flushRouter } from "@/tests/router"
+import { enclavePlatform } from "./EnclaveAttestation"
 import { RequestDetail } from "./RequestDetail"
 
 afterEach(() => {
@@ -44,6 +45,56 @@ describe("RequestDetail", () => {
     renderPage(<RequestDetail entry={entry({ data_location: null })} />)
     await flushRouter()
     expect(screen.queryByText("Data location")).toBeNull()
+  })
+
+  it("shows the attested enclave of a private request, with links to check it independently", async () => {
+    mockApi()
+    const digest = "65".repeat(32)
+    const { unmount } = renderPage(
+      <RequestDetail
+        entry={entry({
+          provider: "tinfoil",
+          enclave_attestation: {
+            host: "router-0.tinfoil.sh",
+            tls_public_key: "b7".repeat(32),
+            hpke_public_key: "3d".repeat(32),
+            measurement_type: "https://tinfoil.sh/predicate/sev-snp-guest/v2",
+            measurement: "2a".repeat(48),
+            release_digest: digest,
+            release_tag: "v0.9.1",
+            config_repo: "tinfoilsh/confidential-model-router",
+            verified_at: "2026-12-01T09:00:00Z",
+            verifier: "tinfoil 0.15.0",
+          },
+        })}
+      />,
+    )
+    await flushRouter()
+
+    expect(screen.getByText("TEE · attested enclave")).toBeInTheDocument()
+    expect(screen.getByText("router-0.tinfoil.sh")).toBeInTheDocument()
+    expect(screen.getByText("AMD SEV-SNP")).toBeInTheDocument()
+    expect(
+      screen.getByText("tinfoilsh/confidential-model-router v0.9.1"),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("link", {
+        name: "Release on Sigstore (opens in a new tab)",
+      }),
+    ).toHaveAttribute("href", `https://search.sigstore.dev/?hash=${digest}`)
+    expect(
+      screen.getByRole("link", {
+        name: "Source on GitHub (opens in a new tab)",
+      }),
+    ).toHaveAttribute(
+      "href",
+      "https://github.com/tinfoilsh/confidential-model-router",
+    )
+    unmount()
+
+    renderPage(<RequestDetail entry={entry({ enclave_attestation: null })} />)
+    await flushRouter()
+    expect(screen.queryByText("TEE · attested enclave")).toBeNull()
   })
 
   it("shows the Otari-Request-ID the request was answered under, not the row's own id", async () => {
@@ -460,5 +511,32 @@ describe("RequestDetail", () => {
         ?.textContent
     expect(field("Time to first token")).toContain("420 ms")
     expect(field("Throughput")).toContain("87 tok/s")
+  })
+
+  it("shows how long Otari took before it called the provider", async () => {
+    mockApi()
+    renderPage(
+      <RequestDetail entry={entry({ ttft_ms: 90272, dispatch_ms: 38 })} />,
+    )
+    await flushRouter()
+
+    const label = screen.getByText("Time to dispatch", {
+      selector: "span.text-overline",
+    })
+    expect(label.parentElement?.textContent).toContain("38 ms")
+  })
+})
+
+describe("enclavePlatform", () => {
+  it("names the hardware platform behind Tinfoil's report types", () => {
+    expect(
+      enclavePlatform("https://tinfoil.sh/predicate/sev-snp-guest/v2"),
+    ).toBe("AMD SEV-SNP")
+    expect(enclavePlatform("https://tinfoil.sh/predicate/tdx-guest/v2")).toBe(
+      "Intel TDX",
+    )
+    expect(enclavePlatform("https://example.com/other")).toBe(
+      "https://example.com/other",
+    )
   })
 })

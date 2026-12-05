@@ -41,6 +41,15 @@ and it serves every workspace that has not turned it off.
 The models a key serves and its serving switches are in
 [Who is shown which models](models.md#who-is-shown-which-models).
 
+### Private inference
+
+A hosted provider named `tinfoil` of the Tinfoil implementation serves its
+models privately: a client encrypts each request for Tinfoil's attested enclave
+and sends it through Otari's relay, and a plain request never reaches it. The
+provider's page shows **Private inference**, and its models are listed as
+private offerings. This follows from the provider, not from a setting; see
+[Private inference with Tinfoil](private-inference-with-tinfoil.md).
+
 ### Zero data retention
 
 A hosted provider or an organization's provider key can be declared zero data
@@ -202,21 +211,39 @@ for otari.ai. A gateway connects to it as a hosted provider named `otari-ai`, of
 the `otari` implementation.
 
 The first time a deployment operator opens the dashboard in a browser, on a
-gateway with no provider yet, a **Welcome to Otari** dialog offers otari.ai or a
-provider of your own. It is remembered per browser, not per account: skip it or
-close it and that browser does not show it again, while a new browser sees it
-once until a provider exists. It is not shown where `platform_url` is empty or
-the gateway cannot encrypt a provider key.
+gateway with no provider yet, a full-page first run opens in place of the
+dashboard. It asks for the workspace's name, then offers otari.ai or a provider
+key of your own, and goes on to the first request: a command to paste (or a
+coding agent to point at the gateway), and a receipt once the request lands.
+Someone an admin adds to a workspace gets the same last steps, after a screen
+saying whose workspace it is, while their workspaces have served no request. A
+window narrower than 768 pixels is asked to continue on a computer instead,
+since a terminal command has nowhere to run there.
+
+For the operator the first run is remembered per browser, not per account:
+finish it or leave it and that browser does not open it again on a gateway with
+no provider. A gateway that has a provider and no first request opens it at the
+first request in any browser, until it is finished or skipped, which is per
+workspace, and never once the organization has served a request. Choosing **I'll do this later** on the provider key screen leaves
+the gateway with no provider, and Activity shows how to add one; adding one there
+opens the first request, in the same visit. Adding a provider from the first-run
+page turns `default_pricing` on when pricing is required and nothing sets it,
+says so on the next screen, and puts the setting back if the provider is
+refused. The welcome and the provider screens are not shown
+where the gateway cannot encrypt a provider key, and where `platform_url` is
+empty the offer to connect otari.ai is left out. Owners and admins who are not
+the operator, and members, get the first request alone; see
+[the first-request page](run-the-dashboard.md#the-first-request-page).
 
 On the Hosted providers page, **Connect otari.ai** is offered beside adding a
-provider of your own; after **Skip, I'll use my own keys** it stays in the
-page's header only:
+provider of your own; after **No, I'll bring my own keys** in the first run it
+stays in the page's header only:
 
 1. The gateway asks otari.ai for a code and opens its approval page in a new
    tab. The page here shows the code and the link while it waits.
 2. Sign in to otari.ai (or create an account) and approve the code.
 3. The gateway stores the key otari.ai issues, lists its models and prices
-   them. With no other provider yet, the dashboard moves on to the setup guide.
+   them. With no other provider yet, the first run moves on to the first request.
 
 What a connection stores:
 
@@ -226,7 +253,7 @@ What a connection stores:
 - Its models, under the names otari.ai gives them: `<vendor>/<model>`, such as
   `openai/gpt-4o-mini`. A request names one as
   `otari-ai:<vendor>/<model>` (`otari-ai:openai/gpt-4o-mini`), which always
-  reaches otari.ai. The catalog (`GET /api/v1/models`) and the setup guide list
+  reaches otari.ai. The catalog (`GET /api/v1/models`) and the first-request page list
   the same model as `openai/gpt-4o-mini`, which a request may send too.
 - A rate for each model, so it arrives switched on and a request can be sent
   at once:
@@ -268,6 +295,11 @@ every mention of it and its routes (`/api/v1/platform/connect`) are gone. The
 exchange itself is specified in the
 [Platform connect protocol](platform-connect-protocol.md).
 
+A gateway that reaches the internet through a proxy sends this exchange
+through the one `HTTPS_PROXY` names (or `HTTP_PROXY` for an `http` address,
+or `ALL_PROXY`, in either case), unless `NO_PROXY` lists the host. Only an
+HTTP proxy is used; a SOCKS one is ignored with a warning in the log.
+
 ## Roster and serving
 
 A hosted provider carries a roster: the models offered on it, each with a
@@ -299,8 +331,10 @@ Adding a provider offers every model its key lists:
   priced whatever `default_pricing` says, at the price its own listing names
   where it names one; see [Connecting otari.ai](#connecting-otariai).
 - Where `default_pricing` is off, or models.dev does not price the model, it is
-  offered switched off until it is priced, by the operator or by a later
-  refresh once models.dev prices it.
+  offered switched off until it is priced: by the operator, by a later refresh
+  once models.dev prices it, or by turning `default_pricing` on, which seeds
+  and switches on every model held this way that models.dev prices. A model
+  switched off for any other reason stays off.
 
 Refreshing a provider's models:
 

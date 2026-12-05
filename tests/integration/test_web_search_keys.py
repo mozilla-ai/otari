@@ -55,7 +55,7 @@ from gateway.services.tenancy import OrganizationService
 from gateway.services.tenancy.authorization import WorkspaceAccess
 from gateway.services.tools import WebSearchKeyService, _web_search_keys
 
-from .conftest import FAKE_SEARCH, MODEL_NAME, build_test_client
+from .conftest import FAKE_SEARCH, MODEL_NAME, build_test_client, serve_search_tools
 
 _SEARCH_URL = "http://127.0.0.1:9998/search"
 _KEYS = f"{API_ROOT}/organizations/me/web-search-keys"
@@ -70,7 +70,11 @@ _REQUEST = {
 @pytest.fixture(autouse=True)
 def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
-    monkeypatch.setenv("OTARI_WEB_SEARCH_URL", _SEARCH_URL)
+
+
+@pytest.fixture(autouse=True)
+def _deployment_search(monkeypatch: pytest.MonkeyPatch, test_config: GatewayConfig) -> None:
+    serve_search_tools(monkeypatch, test_config, {"searxng": {"provider": "searxng", "api_base": _SEARCH_URL}})
 
 
 def _workspace_id(client: TestClient, headers: dict[str, str]) -> str:
@@ -301,7 +305,7 @@ def test_removing_the_default_returns_unpinned_workspaces_to_the_deployments_sea
 
     assert (removed.status_code, removed.json()["is_org_default"]) == (200, False)
     assert (again.status_code, again.json()["is_org_default"]) == (200, False)
-    # The legacy URL is the deployment's search.
+    # The searxng tool is the deployment's search.
     listed = client.get(view, headers=master_key_header).json()
     assert listed["search_provider"] == "searxng"
     assert [row["is_org_default"] for row in listed["data"]] == [False]
@@ -700,19 +704,19 @@ def test_pinning_a_key_unpins_only_the_workspaces_other_key_of_its_kind(
 
 
 def test_the_workspace_listing_reports_what_its_calls_run_on(
-    client: TestClient, master_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    client: TestClient, master_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch, test_config: GatewayConfig
 ) -> None:
     workspace_id = _workspace_id(client, master_key_header)
     view = f"{API_ROOT}/workspaces/{workspace_id}/web-search-keys"
 
     on_the_deployment = client.get(view, headers=master_key_header).json()
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL")
+    serve_search_tools(monkeypatch, test_config, {})
     on_nothing = client.get(view, headers=master_key_header).json()
     key = _add_key(client, master_key_header, provider="exa", api_key="exa-1", default=True)
     turned_off = client.patch(f"{view}/{key['id']}", json={"disabled": True}, headers=master_key_header).json()
     on_its_key = client.delete(f"{view}/{key['id']}", headers=master_key_header).json()
 
-    # The legacy URL is the deployment's search; the built-in fetcher its fetch.
+    # The searxng tool is the deployment's search; the built-in fetcher its fetch.
     assert (on_the_deployment["search_provider"], on_the_deployment["fetch_provider"]) == ("searxng", "builtin")
     assert (on_the_deployment["deployment_search_tool"], on_the_deployment["deployment_fetch_tool"]) == (
         "searxng",
@@ -756,7 +760,7 @@ def test_the_workspace_listing_names_the_deployments_tools_while_a_key_serves(
 
 @pytest.fixture
 def no_search_of_its_own(monkeypatch: pytest.MonkeyPatch, test_config: GatewayConfig) -> None:
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL")
+    serve_search_tools(monkeypatch, test_config, {})
     monkeypatch.setattr(test_config, "web_search_extract", False)
     monkeypatch.setattr(test_config, "web_fetch_enabled", True)
 

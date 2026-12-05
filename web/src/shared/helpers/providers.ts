@@ -73,6 +73,7 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   sagemaker: "Amazon SageMaker",
   sambanova: "SambaNova",
   telnyx: "Telnyx",
+  tinfoil: "Tinfoil",
   tokenhub: "TokenHub",
   together: "Together AI",
   typesafe: "TypeSafe",

@@ -1,6 +1,6 @@
 ## distortion-waves (vendored)
 
-The engine behind the first-run sheet's landing wave (`../../setupTransition.ts`),
+The engine behind the first-request landing wave (`../../setupTransition.ts`),
 copied from [Jakubantalik/Libraries.dev](https://github.com/Jakubantalik/Libraries.dev/tree/371b324a253b8ee71b9ce1bc8a1ecc5a59e1a16a/packages/distortion-waves/src)
 at commit `371b324a253b8ee71b9ce1bc8a1ecc5a59e1a16a`, MIT (see `LICENSE`).
 

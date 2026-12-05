@@ -346,7 +346,7 @@ def test_strip_gateway_fields_leaves_tool_choice_alone_without_a_declared_name()
 
 def _capped_context(entry: dict[str, Any] | None) -> ToolContext:
     """A web-search tool context carrying ``entry``, with nothing else turned on."""
-    config = GatewayConfig(web_search_url="http://search.invalid")
+    config = GatewayConfig(search_tools={"searxng": {"provider": "searxng", "api_base": "http://search.invalid"}})
     search = resolve_in_loop_search(config, None)
     assert search is not None
     return ToolContext(

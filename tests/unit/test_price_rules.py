@@ -53,6 +53,8 @@ def _on(when: dict[str, Any], price: float = 9) -> dict[str, Any]:
         ({"date": {"gte": "2027-01-01"}}, {}, False),
         ({"input_video": {"equals": False}}, {}, True),
         ({"websocket": {"equals": True}}, {}, False),
+        ({"batch": {"equals": True}}, {}, False),
+        ({"batch": {"equals": True}}, {"batch": True}, True),
         ({"input_video": {"equals": True}}, {"input_video": True}, True),
         ({"generate_audio": {"equals": False}}, {"generate_audio": False}, True),
         ({"generate_audio": {"equals": False}}, {"generate_audio": True}, False),
@@ -78,10 +80,11 @@ def test_a_condition_holds_by_its_operator(when: dict[str, Any], facts: dict[str
         {"generate_audio": {"equals": False}},
         {"not": {"generate_audio": {"equals": True}}},
         {"not": {"region": {"equals": "global"}}},
+        {"not": {"batch": {"equals": True}}},
     ],
 )
 def test_a_rule_on_a_flag_otari_cannot_tell_is_skipped(when: dict[str, Any]) -> None:
-    assert _input_price(_on(when), input_video=None, websocket=None) == 1
+    assert _input_price(_on(when), input_video=None, websocket=None, batch=None) == 1
 
 
 def test_a_known_key_with_no_value_does_not_hold() -> None:

@@ -22,6 +22,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.base import Base
 from gateway.models.tenancy import Organization, OrganizationMember, Workspace
 from gateway.models.tenancy import User as TenancyUser
+from gateway.models.users import User as SpendUser
 from northrouter_billing.models import BillingBase
 from northrouter_billing.settings import configure, load_settings
 
@@ -96,6 +97,7 @@ def default_billing_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "NORTHROUTER_ORG_CONCURRENCY_LIMIT",
         "NORTHROUTER_MIN_AVAILABLE_USD",
         "NORTHROUTER_MAX_GRANT_USD",
+        "NORTHROUTER_FREE_CREDIT_DEFAULT_EXPIRY_DAYS",
         "OTARI_DEPLOYMENT_PAID_JOBS",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -176,6 +178,9 @@ async def seed_tenancy_org(
         active_organization_id=resolved_org_id,
     )
     db.add_all([workspace, user])
+    # ``api_keys.user_id`` has a foreign key to the spend ``users`` table, which
+    # PostgreSQL enforces and SQLite does not, so the key below needs this row.
+    db.add(SpendUser(user_id=str(user.id)))
     await db.flush()
 
     if member_status != "none":

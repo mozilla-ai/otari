@@ -34,6 +34,7 @@ providers:
   #   api_base: "https://models.example.com/v1"
   #   api_key: ${HOME_LAB_TOKEN}
   #   models: [qwen3-32b]
+  #   deployment_paid: true  # Opt this instance into deployment funding gates and charging.
 
   # Keyless local backends need an entry only for discovery.
   # ollama:

@@ -53,7 +53,7 @@ _ACCEPT_SLACK = timedelta(minutes=1)
 
 # The providers whose own code execution reads a file only under an ID from
 # their own files API, and which accept an expiry on that file.
-_COPY_PROVIDERS = frozenset({LLMProvider.ANTHROPIC})
+_COPY_PROVIDERS = frozenset({LLMProvider.ANTHROPIC, LLMProvider.OPENAI})
 
 _RESERVE_ERRORS: tuple[type[BaseException], ...] = (ProviderCopyNotRecordedError, *DATABASE_ERRORS)
 
@@ -215,6 +215,8 @@ class ProviderCopies:
                 or because it rounds away to nothing.
         """
         ttl = timedelta(hours=self._config.files_provider_upload_ttl_hours)
+        if account.provider is LLMProvider.OPENAI:
+            ttl = min(ttl, timedelta(days=30))
         if staged.expires_at is not None:
             ttl = min(ttl, _as_utc(staged.expires_at) - now - _ACCEPT_SLACK)
         if ttl < minimum_copy_lifetime(account.provider) or ttl <= _REUSE_MARGIN:

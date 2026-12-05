@@ -55,6 +55,7 @@ export function hostedProvider(
     shadows_config: false,
     has_api_key: true,
     decryptable: true,
+    private_inference: false,
     api_key_last4: "abcd",
     api_base: null,
     client_args: null,

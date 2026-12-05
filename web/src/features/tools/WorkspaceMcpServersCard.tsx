@@ -401,7 +401,7 @@ export function WorkspaceMcpServersCard() {
   return (
     <section className="flex flex-col gap-2">
       {addButton ? <div className="flex justify-end">{addButton}</div> : null}
-      {manages && workspace.data ? (
+      {manages && (workspace.data || workspace.isPending) ? (
         <WorkspaceRequestMcpServers workspace={workspace.data} />
       ) : null}
 

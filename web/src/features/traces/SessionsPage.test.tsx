@@ -1631,6 +1631,23 @@ describe("SessionsPage", () => {
     )
   })
 
+  it("marks a session with a request served in a TEE", async () => {
+    mockApi({
+      traces: [
+        traceSummary({ private: true }),
+        traceSummary({ trace_id: "s-fedcba9876543210", harness: "codex" }),
+      ],
+    })
+
+    renderPage(<SessionsPage />, "/traces")
+
+    const markers = await screen.findAllByRole("img", {
+      name: "TEE: attested enclave",
+    })
+    expect(markers).toHaveLength(1)
+    expect(markers[0].closest("tr")).toHaveTextContent("claude-code")
+  })
+
   it("moves between sessions with J and K and closes on Escape", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {

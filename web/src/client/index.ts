@@ -197,10 +197,6 @@ type SummaryQuery = NonNullable<
 >
 export type UsageBucket = NonNullable<SummaryQuery["bucket"]>
 export type SummaryDimension = NonNullable<SummaryQuery["dimensions"]>[number]
-type SeriesQuery = NonNullable<
-  operations["usage-usage_series"]["parameters"]["query"]
->
-export type UsageGroupBy = NonNullable<SeriesQuery["group_by"]>
 type TraceListQuery = NonNullable<
   operations["traces-list_traces"]["parameters"]["query"]
 >
@@ -229,7 +225,6 @@ export type UsageFilterKeysArePinned = Assert<
 export type User = Schemas["UserResponse"]
 export type UpdateUserRequest = Schemas["UpdateUserRequest"]
 export type ApiKey = Schemas["KeyInfo"]
-export type ApiKeyDisabledReason = Schemas["DisabledReason"]
 export type KeyScope = Schemas["KeyScope"]
 export type CreateKeyRequest = Schemas["CreateKeyRequest"]
 export type CreateKeyResponse = Schemas["CreateKeyResponse"]
@@ -263,12 +258,6 @@ export type ModelObject = Schemas["ModelObject"]
 export type ModelListResponse = Schemas["ModelListResponse"]
 export type DiscoverableModel = Schemas["DiscoverableModel"]
 export type DiscoverableModelsResponse = Schemas["DiscoverableModelsResponse"]
-// The overview's strips, judged server-side: the page renders three integers
-// and one worst-case row, and used to download four collections to get them.
-export type OverviewSummary = Schemas["OverviewSummaryResponse"]
-export type AllocationHealth = Schemas["AllocationHealthResponse"]
-export type WorstAllocation = Schemas["WorstAllocationResponse"]
-
 export type PricingResponse = Schemas["PricingResponse"]
 
 // The catalog folded by model (`/v1/catalog`): one summary per model in the
@@ -330,6 +319,9 @@ export type CreateOrganizationSpendCeiling =
 export type UpdateOrganizationSpendCeiling =
   Schemas["OrganizationScopedBudgetUpdate"]
 export type MyBudget = Schemas["MyBudgetPublic"]
+// The ceilings on the caller themselves, which anyone in the organization reads.
+export type OwnSpendCeiling = Schemas["OwnSpendCeilingPublic"]
+export type OwnSpendCeilings = Schemas["OwnSpendCeilingsPublic"]
 export type ProviderInfo = Schemas["ProviderInfoSchema"]
 export type ProvidersResponse = Schemas["ProvidersResponse"]
 export type ProviderHealth = Schemas["ProviderHealthSchema"]

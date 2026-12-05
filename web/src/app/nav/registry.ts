@@ -71,13 +71,21 @@ const BASE_NAV_SECTIONS = [
         to: "/traces",
         label: "Traces",
         icon: FiList,
-        views: ["/requests", "/router-savings"],
+        views: ["/requests"],
       },
       { to: "/people", label: "People", icon: FiUsers },
       { to: "/guardrails", label: "Guardrails", icon: FiShield },
       // Not tagged `capability: "routing"`: ARCHITECTURE.md marks the routing
       // split provisional. `/aliases` redirects onto `/routing`.
-      { to: "/routing", label: "Routing", surface: "routing", icon: FiRepeat },
+      {
+        to: "/routing",
+        label: "Routing",
+        surface: "routing",
+        icon: FiRepeat,
+        // Gated inside the page on `subagent_savings`, which every deployment
+        // that serves `routing` also publishes.
+        views: ["/router-savings"],
+      },
       // No `operatorOnly` on Models, per the rule the axis carries: a row
       // leaves the list by its page ceasing to refuse anyone (otari-ai#1942).
       // Models reads the catalog any session may read.

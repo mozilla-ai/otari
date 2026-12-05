@@ -80,6 +80,7 @@ _INSTANCE_META_KEYS = (
     "messages_api",
     "request_fields",
     "sovereignty",
+    "deployment_paid",
     ENDPOINT_AUTH_HEADERS_KEY,
 )
 
@@ -116,6 +117,11 @@ def with_bedrock_read_timeout(client_args: Mapping[str, Any] | None) -> dict[str
         msg = f"Bedrock client_args.config must be a botocore Config or a mapping, not {type(config).__name__}."
         raise ValueError(msg)
     return args
+
+
+def config_provider_deployment_paid(config: GatewayConfig, instance: str) -> bool:
+    """Whether a config provider explicitly opts into deployment-paid funding."""
+    return config.providers.get(instance, {}).get("deployment_paid") is True
 
 
 # Providers whose any-llm client is built by an SDK that takes ``max_retries``
@@ -920,7 +926,38 @@ def _claimed_target(
     return resolve_static_policy_target(config, model_selector, user_id, workspace_id=workspace_id)
 
 
+def tinfoil_relay_only_detail(selector: str) -> str:
+    """Why ``selector`` is refused outside the Tinfoil relay."""
+    return f"'{selector}' is served only through the Tinfoil relay, to a client that encrypts its requests"
+
+
 def resolve_provider_selector(
+    config: GatewayConfig,
+    model_selector: str,
+    user_id: str | None = None,
+    *,
+    workspace_id: uuid.UUID | None = None,
+    owned_endpoints: bool = False,
+    tinfoil_relay: bool = False,
+) -> ResolvedProvider:
+    """Resolve a request model selector, refusing Tinfoil anywhere but its relay.
+
+    Tinfoil is served only to a client that attests the enclave and encrypts to
+    it, through the relay, which reads no content. Served anywhere else, the
+    gateway would attest and encrypt on the caller's behalf and so read the
+    plaintext, which is the guarantee Tinfoil exists to give. The relay passes
+    ``tinfoil_relay``; every other path gets the refusal as an unresolvable
+    selector. The rest is :func:`_resolve_selector`.
+    """
+    resolved = _resolve_selector(
+        config, model_selector, user_id, workspace_id=workspace_id, owned_endpoints=owned_endpoints
+    )
+    if resolved.provider == LLMProvider.TINFOIL and not tinfoil_relay:
+        raise ValueError(tinfoil_relay_only_detail(model_selector))
+    return resolved
+
+
+def _resolve_selector(
     config: GatewayConfig,
     model_selector: str,
     user_id: str | None = None,
@@ -1005,6 +1042,7 @@ def resolve_provider_selector(
             model=model,
             kwargs=get_provider_kwargs(config, provider, instance=instance),
             alias=model_selector if alias is not None else None,
+            deployment_paid=config_provider_deployment_paid(config, instance),
         )
 
     if split is not None and (slug_provider := org_key_slug_provider(split[0], workspace_id)) is not None:

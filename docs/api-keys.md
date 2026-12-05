@@ -83,11 +83,13 @@ Through the API, this is the key's `reject_user_mismatch` field (`null`,
 
 ## Regenerate, disable or delete a key
 
-The **API keys** page lists every key you can manage, in every workspace, with
-its state, when it was last used, when it expires, and what it spent this
-month. It opens on active keys; the **State** filter above the list shows
+The **API keys** page lists the keys you can manage in the selected workspace,
+with each key’s state, when it was last used, when it expires, and what it spent
+this month. Switch workspaces in the top-left corner to see another workspace’s
+keys. The page opens on active keys; the **State** filter above the list shows
 disabled or expired keys, or every key. A deployment operator sees every key
-on the deployment, with an **Owner** column.
+in the selected workspace, with an **Owner** column. If no workspace is selected,
+the page lists all keys available to you.
 
 Each key's row has an actions menu, the three dots at its end. The menu first
 names the key: its whole fingerprint, where it was made, and the models it may
@@ -161,6 +163,8 @@ Membership changes switch keys off:
   switch their own keys back on.
 - Keys made before Otari recorded who made them are left alone on a demotion.
   When you demote someone to viewer, check the keys billed to them.
+
+Overlapping role updates apply these rules to the member's latest committed role.
 
 The key routes are in the [OpenAPI specification](public/openapi.json).
 

@@ -67,6 +67,7 @@ from gateway.models.tenancy import (
     OrganizationMembershipContextPublic,
     OrganizationPublic,
     PendingOrganizationInvitationsPublic,
+    PrivateInferenceUpdateRequest,
     ResidencyFloorUpdateRequest,
     SwitchActiveOrganizationRequest,
 )
@@ -195,6 +196,22 @@ async def set_active_organization_residency_floor(
         user=current_identity,
         residency_floor=body.residency_floor,
     )
+
+
+@router.put("/me/private-inference")
+async def set_private_inference(
+    service: MembershipOrganizationServiceDep,
+    current_identity: CurrentIdentity,
+    body: PrivateInferenceUpdateRequest,
+) -> OrganizationMembershipContextPublic:
+    """Choose whether the caller's organization lets its members use private inference.
+
+    Owners and admins only. Private inference relays requests Otari cannot read,
+    so the organization's mandated guardrails cannot run on them: it is allowed
+    by default unless the organization mandates guardrails, and ``enabled``
+    overrides that either way. ``null`` returns to the default.
+    """
+    return await service.set_private_inference_for_user(user=current_identity, enabled=body.enabled)
 
 
 @router.delete(

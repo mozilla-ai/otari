@@ -160,6 +160,34 @@ class ScopedBudgetRepository(BaseRepository[ScopedBudget, Never, Never]):
         await self.db.refresh(ceiling)
         return ceiling
 
+    async def add_for_scope(
+        self,
+        *,
+        scope_type: ScopeType,
+        scope_id: str,
+        provider_key_id: str | None,
+        budget_id: str,
+        name: str | None,
+        period_start: datetime | None,
+        period_end: datetime | None,
+    ) -> ScopedBudget:
+        """Stage a ceiling on one scope, as an operator's create states it.
+
+        Raises:
+            SpendCeilingAlreadyExistsError: a ceiling already caps the same scope for the same provider.
+        """
+        return await self.add(
+            ScopedBudget(
+                scope_type=scope_type,
+                scope_id=scope_id,
+                provider_key_id=provider_key_id,
+                budget_id=budget_id,
+                name=name,
+                period_start=period_start,
+                period_end=period_end,
+            )
+        )
+
     async def count_for_budget(self, budget_id: str) -> int:
         """Count the ceilings that name this budget."""
         result = await self.db.execute(

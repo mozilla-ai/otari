@@ -335,6 +335,7 @@ export function useHostedModels(
   served?: boolean,
   /** Only models the provider no longer lists. */
   isDelistedOnly = false,
+  enabled = true,
 ) {
   return useQuery({
     queryKey: [
@@ -351,6 +352,7 @@ export function useHostedModels(
         `${providerPath(provider)}/models?limit=${MODEL_LIST_LIMIT}${type ? `&type=${encodeURIComponent(type)}` : ""}${search ? `&search=${encodeURIComponent(search)}` : ""}${served === undefined ? "" : `&enabled=${served}`}${isDelistedOnly ? "&delisted=true" : ""}`,
       ),
     staleTime: 30_000,
+    enabled,
     placeholderData: (previous, previousQuery) =>
       previousQuery?.queryKey[2] === provider ? previous : undefined,
   })

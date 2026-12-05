@@ -35,10 +35,9 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment, useSurfaces } from "@/shared/hooks/useDeployment"
 
 /**
- * The pathless `_overview` layout over `/`, `/traces`, `/requests` and
- * `/router-savings`.
+ * The pathless `_overview` layout over `/`, `/traces` and `/requests`.
  *
- * `/` is Home (`features/home/Home.tsx`, its index route), and the other three
+ * `/` is Home (`features/home/Home.tsx`, its index route), and the other two
  * are the views of Sessions under one title and tab row. A
  * caller with no organization gets the page that sends them to their
  * invitations instead.
@@ -160,8 +159,6 @@ function FirstRequestGuide({ isOperator }: { isOperator: boolean }) {
   return <SetupGuide canServeRequests={canServeRequests} />
 }
 
-const SAVINGS_PATH = "/router-savings"
-
 /**
  * A view of Sessions. `view` is what the shared filter bar reads the tab as;
  * a tab without one has controls of its own and carries no filters across.
@@ -186,8 +183,6 @@ const TABS: SessionsTab[] = [
     surface: "usage",
     view: "requests",
   },
-  // What the subagent router saved, over a window of its own.
-  { path: SAVINGS_PATH, label: "Router savings", surface: "subagent_savings" },
 ]
 
 const hasValue = (value: DashboardSearch[string]) =>

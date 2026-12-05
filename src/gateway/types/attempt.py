@@ -60,8 +60,7 @@ class Attempt:
     ``router:<name>``, ``catalog``, or ``on_failure``."""
 
     deployment_paid: bool = False
-    """Served on a credential the deployment owns (``ModelProviderPort``), and
-    priced at the rate such a request settles at."""
+    """Whether the deployment pays for this attempt, via hosted credentials or an explicit config opt-in."""
 
     @property
     def dispatch_model(self) -> str:

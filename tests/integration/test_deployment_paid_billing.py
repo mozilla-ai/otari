@@ -194,6 +194,25 @@ def billed(
 
 
 @pytest.fixture
+def billed_config_provider_paid(
+    postgres_url: str, clean_database: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Generator[tuple[TestClient, ModuleType]]:
+    yield from _billed(
+        postgres_url,
+        tmp_path,
+        monkeypatch,
+        config_provider={"deployment_paid": True},
+    )
+
+
+@pytest.fixture
+def billed_config_provider_unpaid(
+    postgres_url: str, clean_database: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Generator[tuple[TestClient, ModuleType]]:
+    yield from _billed(postgres_url, tmp_path, monkeypatch, config_provider={})
+
+
+@pytest.fixture
 def billed_search(
     postgres_url: str, clean_database: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[tuple[TestClient, ModuleType]]:
@@ -232,7 +251,12 @@ def billed_sandbox(
 
 
 def _billed(
-    postgres_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **settings: Any
+    postgres_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    config_provider: dict[str, Any] | None = None,
+    **settings: Any,
 ) -> Generator[tuple[TestClient, ModuleType]]:
     name = next(_NAMES)
     (tmp_path / f"{name}.py").write_text(PROBE_BOOTSTRAP)
@@ -245,7 +269,14 @@ def _billed(
         require_pricing=False,
         model_discovery=False,
         # The gateway's own key for one provider, which the fleet must never displace.
-        providers={"anthropic": {"api_key": "sk-ant"}},
+        providers={
+            "anthropic": {"api_key": "sk-ant"},
+            **(
+                {"config_openai": {"provider_type": "openai", "api_key": "config-key", **config_provider}}
+                if config_provider is not None
+                else {}
+            ),
+        },
         routing=RoutingConfig.model_validate(
             {
                 "policies": {
@@ -389,12 +420,48 @@ def test_a_deployment_paid_completion_is_gated_then_charged_its_settled_cost(
     assert [gate for gate, _ in probe.GATES] == ["apply_due_credit", "require_funds_on_deposit"]
     # Landed with the settlement's commit, once, on the organization that was gated.
     assert probe.LEDGER == [("charge", organization, COST, "openai:gpt-4o", key["id"])]
-    served = BilledModel(provider="openai", model="gpt-4o", open_weights=False)
+    served = BilledModel(provider="openai", model="gpt-4o", open_weights=False, instance="openai")
     assert probe.BILLED == [("gate", served), ("charge", served)]
     user = _user(client)
     assert user["spend"] == pytest.approx(float(COST))
     assert user["reserved"] == pytest.approx(0.0)
     assert _deployment_paid_flags(db_session_factory) == [True]
+
+
+def test_a_config_provider_opted_into_deployment_paid_is_gated_and_charged(
+    billed_config_provider_paid: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = billed_config_provider_paid
+    _price(client, "config_openai:gpt-4o")
+    key = _key(client)
+
+    response, provider = _chat(client, key, "config_openai:gpt-4o")
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert provider.call_args.kwargs["api_key"] == "config-key"
+    (organization,) = {org for _, org in probe.GATES}
+    assert [gate for gate, _ in probe.GATES] == ["apply_due_credit", "require_funds_on_deposit"]
+    served = BilledModel(provider="openai", model="gpt-4o", open_weights=False, instance="config_openai")
+    assert probe.BILLED == [("gate", served), ("charge", served)]
+    assert probe.LEDGER == [("charge", organization, COST, "config_openai:gpt-4o", key["id"])]
+    assert _deployment_paid_flags(db_session_factory) == [True]
+
+
+def test_a_config_provider_without_the_opt_in_does_not_consult_billing(
+    billed_config_provider_unpaid: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = billed_config_provider_unpaid
+    _price(client, "config_openai:gpt-4o")
+    key = _key(client)
+
+    response, provider = _chat(client, key, "config_openai:gpt-4o")
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert provider.call_args.kwargs["api_key"] == "config-key"
+    assert probe.GATES == []
+    assert probe.BILLED == []
+    assert probe.LEDGER == []
+    assert _deployment_paid_flags(db_session_factory) == [False]
 
 
 def test_a_completion_over_its_organizations_concurrency_limit_waits_then_is_refused(
@@ -909,6 +976,34 @@ def test_embeddings_are_served_when_jobs_are_off(billed_without_jobs: tuple[Test
     assert response.status_code == status.HTTP_200_OK, response.text
     call.assert_awaited_once()
     assert len(probe.LEDGER) == 1
+
+
+def test_a_video_gate_is_judged_without_an_instance_because_the_job_settles_later(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    """A deferred job's gate sees no instance, because its charge lands through ``deferred_charge``, which records none.
+
+    A free-tier rule that covers the instance a video would settle under must
+    not make the deferred job free: the gate is judged as paid, exactly as the
+    charge will be. This pins the ``instance=None`` the pass-through hands the
+    gate for ``deferred_job=True`` — without it, the gate and the eventual
+    charge could drift apart silently.
+    """
+    client, probe = billed
+    key = _key(client)
+    probe.FUNDS["available"] = Decimal(0)  # Refuse at the gate; what matters is what the gate was told.
+
+    with patch("gateway.api.routes.videos.avideo_generation", new=AsyncMock()) as generate:
+        response = client.post(
+            f"{API_ROOT}/videos", json={"model": "openai:sora-2", "prompt": "a lighthouse"}, headers=_auth(key)
+        )
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    generate.assert_not_called()
+    gates = [billed_model for kind, billed_model in probe.BILLED if kind == "gate"]
+    assert gates, "the deployment-paid gate never ran"
+    assert gates[0].instance is None
+    assert gates[0].model == "sora-2"
 
 
 # A gateway-run tool is charged by whose account ran it, whoever paid for the model call.
