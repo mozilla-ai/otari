@@ -572,6 +572,11 @@ export interface paths {
          *     the deployment publishes terms, that sign-in is refused with
          *     ``terms_not_accepted`` unless the body carries ``terms_accepted``, and
          *     nothing it would have created is kept.
+         *
+         *     A first sign-in that links the provider account to an account that already
+         *     had a way in mails its owner a notice of the link, with its time, the IP
+         *     address it came from and what it removed, where this deployment can deliver
+         *     mail.
          */
         post: operations["auth-callback"];
         delete?: never;
@@ -609,7 +614,10 @@ export interface paths {
          *     ``POST /api/v1/admin/users/{user_id}/password-link``.
          *
          *     Every other session this identity holds ends, the caller's own excepted, so
-         *     a cookie stolen before the change does not outlive it.
+         *     a cookie stolen before the change does not outlive it. The account's owner
+         *     is mailed a notice of the change, with its time and the IP address it came
+         *     from, where this deployment can deliver mail; claiming the deployment is
+         *     setup rather than a change, and sends none.
          *
          *     Checking ``current_password`` is throttled per client IP and per account
          *     (429), sharing the account's budget with ``POST /reauthenticate``.
@@ -635,6 +643,9 @@ export interface paths {
          *     so does every personal access token, as a password change ends them. A
          *     password can be set again with ``PUT``, or through an emailed reset link,
          *     which is how an account that has lost its passkeys gets back in.
+         *
+         *     The account's owner is mailed a notice of the change, with its time and the
+         *     IP address it came from, where this deployment can deliver mail.
          */
         delete: operations["auth-remove_dashboard_password"];
         options?: never;
@@ -703,6 +714,12 @@ export interface paths {
          *
          *     Not throttled with the address-bearing routes, for the reason the
          *     verification route gives: the token is the proof.
+         *
+         *     A reset of an account that could already sign in mails its owner a notice of
+         *     the change, with its time and the IP address it came from, and says so when
+         *     the reset also removed passkeys added before the address was confirmed.
+         *     Choosing a first password sends none, and neither does a reset of a password
+         *     account whose address was never verified, which could not sign in with it.
          */
         post: operations["auth-confirm_reset"];
         delete?: never;
@@ -1131,6 +1148,9 @@ export interface paths {
          *     password, no other passkey this deployment can verify, and no provider it can
          *     still sign in through. A passkey registered under a relying party this
          *     deployment no longer serves signs nobody in, so it can always be removed.
+         *
+         *     The account's owner is mailed a notice of the removal, with its time and the
+         *     IP address it came from, where this deployment can deliver mail.
          */
         delete: operations["auth-delete_passkey"];
         options?: never;
@@ -1208,6 +1228,9 @@ export interface paths {
         /**
          * Register Passkey
          * @description Verify a registration ceremony and store the passkey it produced.
+         *
+         *     The account's owner is mailed a notice of the new passkey, with its time and
+         *     the IP address it came from, where this deployment can deliver mail.
          */
         post: operations["auth-register_passkey"];
         delete?: never;

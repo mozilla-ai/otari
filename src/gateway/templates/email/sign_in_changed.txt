@@ -1,0 +1,11 @@
+{{HEADLINE}}
+
+{{SUMMARY}}
+
+When: {{WHEN}}
+IP address: {{IP_ADDRESS}}
+
+Review how you sign in:
+{{ACCOUNT_LINK}}
+
+{{ADVICE}}

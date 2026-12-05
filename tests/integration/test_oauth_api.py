@@ -1632,6 +1632,99 @@ def test_a_provider_sign_in_keeps_the_access_a_proven_password_opened(
     assert len(_passkeys(db_session, identity)) == 1
 
 
+LINKED = "A Google account was linked to your Otari account"
+
+
+def _verified_member(client: TestClient, master_key_header: dict[str, str], recorded_mail: RecordingTransport) -> None:
+    """A member who signed up with a password and proved the address through the link mailed to it."""
+    add_member(client, master_key_header, email="ada@example.com")
+    sign_up(client, email="ada@example.com", password=PASSWORD)
+    verified = client.post(
+        f"{API_ROOT}/auth/verify-email", json={"token": token_in(recorded_mail.last), "password": PASSWORD}
+    )
+    assert verified.status_code == 200, verified.text
+    client.cookies.clear()
+
+
+def test_linking_a_provider_to_an_account_that_has_a_way_in_mails_its_owner_once(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    signup_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_mail: RecordingTransport,
+) -> None:
+    """A link outlives a password change, so it is a change to how the account signs in like any other."""
+    _verified_member(client, master_key_header, recorded_mail)
+    stub_exchange(monkeypatch)
+
+    signed_in, notice = recorded_mail.sent_during(lambda: _sign_in(client))
+    assert signed_in.status_code == 200, signed_in.text
+    assert notice.to == "ada@example.com"
+    assert notice.message.subject == LINKED
+    for fragment in (
+        "IP address: testclient",
+        "/account",
+        "secure the Google account",
+        "contact your Otari administrator",
+    ):
+        assert fragment in notice.message.text, fragment
+    # A verified address keeps its password and passkeys, so the notice claims no removal.
+    assert "removed" not in notice.message.text
+
+    before = len(recorded_mail.sent)
+    assert _sign_in(client).status_code == 200
+    assert len(recorded_mail.sent) == before
+
+
+def test_a_link_that_removes_an_unproved_password_and_passkeys_says_so(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    signup_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+    recorded_mail: RecordingTransport,
+) -> None:
+    invited = client.post(
+        f"{API_ROOT}/organizations/me/member-invitations",
+        json={"email": "ada@example.com", "role": "member"},
+        headers=master_key_header,
+    )
+    assert invited.status_code == 201, invited.text
+    token = token_in(recorded_mail.last)
+    accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "password": UNPROVEN_PASSWORD})
+    assert accepted.status_code == 200, accepted.text
+    client.cookies.clear()
+    _give_a_passkey_and_a_reset_link(db_session, _identity(db_session, "ada@example.com"))
+    stub_exchange(monkeypatch)
+
+    signed_in, notice = recorded_mail.sent_during(lambda: _sign_in(client))
+    assert signed_in.status_code == 200, signed_in.text
+    assert notice.message.subject == LINKED
+    assert (
+        "Because your email address had not been confirmed before, your password and passkeys have been removed."
+        in notice.message.text
+    )
+
+
+def test_a_link_that_is_the_accounts_first_way_in_mails_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    signup_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_mail: RecordingTransport,
+) -> None:
+    """Claiming an account an operator added is setting it up, the way a first reset is."""
+    add_member(client, master_key_header, email="ada@example.com")
+    stub_exchange(monkeypatch)
+    before = len(recorded_mail.sent)
+
+    signed_in = _sign_in(client)
+
+    assert signed_in.status_code == 200, signed_in.text
+    assert signed_in.json()["new_account"] is True
+    assert len(recorded_mail.sent) == before
+
+
 @pytest.mark.parametrize(("provider", "label"), [("google", "Google"), ("github", "GitHub")])
 def test_a_refusal_names_the_provider_the_way_it_writes_its_name(
     client: TestClient, oauth_configured: None, monkeypatch: pytest.MonkeyPatch, provider: str, label: str

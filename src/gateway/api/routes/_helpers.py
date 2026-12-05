@@ -388,6 +388,16 @@ async def answer_direct_tool_call[T](
     return outcome.response
 
 
+def caller_ip(request: Request) -> str | None:
+    """The address a request came from, as this deployment sees it.
+
+    Read from ``request.client``, which uvicorn's proxy-headers middleware rewrites from
+    ``X-Forwarded-For`` only for a peer in ``forwarded_allow_ips``, never from the header
+    itself, which any caller can set.
+    """
+    return request.client.host if request.client is not None else None
+
+
 async def private_inference_allowed(
     db: AsyncSession,
     organizations: OrganizationService,
@@ -417,3 +427,4 @@ async def private_inference_allowed(
         await organizations.private_inference_refusal(organization_id=organization_id, workspace_id=workspace_id)
         is None
     )
+

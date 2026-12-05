@@ -3,7 +3,7 @@
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import Depends, Request
+from fastapi import BackgroundTasks, Depends, Request
 from opentelemetry import trace
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -63,6 +63,7 @@ from gateway.services.identity import (
     OAuthAppService,
     OIDCConnectionService,
     PersonalAccessTokenService,
+    SignInNotices,
 )
 from gateway.services.mail import Mailer
 from gateway.services.oauth_service import redirect_uri
@@ -223,8 +224,12 @@ CallerSessionHash = Annotated[str | None, Depends(get_caller_session_hash)]
 def get_account_security_service(
     uow: UnitOfWorkDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
+    background_tasks: BackgroundTasks,
 ) -> AccountSecurityService:
-    """Build the service that holds an account's sign-in methods, on the request's Unit of Work."""
+    """Build the service that holds an account's sign-in methods, on the request's Unit of Work.
+
+    The notices it mails go out as a background task of the request, after the response.
+    """
     relying_party = config.webauthn_relying_party
     return AccountSecurityService(
         uow,
@@ -234,6 +239,7 @@ def get_account_security_service(
         offered_providers=frozenset(
             provider for provider in OAUTH_PROVIDERS if config.oauth_client_credentials(provider) is not None
         ),
+        notices=SignInNotices(Mailer(config), send_later=background_tasks.add_task),
     )
 
 

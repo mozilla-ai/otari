@@ -336,15 +336,15 @@ async def unverified_identity_is_claimable(
     return await organizations.has_live_membership(identity.id)
 
 
-async def forget_unproven_access(db: AsyncSession, user_id: uuid.UUID) -> None:
-    """Stage the end of the sessions and passkeys set up before an address was proven.
+async def forget_unproven_access(db: AsyncSession, user_id: uuid.UUID) -> bool:
+    """Stage the end of the sessions and passkeys set up before an address was proven; whether it removed a passkey.
 
     For when a proof of the mailbox replaces an address that was unverified, or verified
     on an organization's word alone: whoever chose the password before then may not be the
     person who holds the mailbox. The caller clears the tokens it holds and commits.
     """
     await revoke_user_dashboard_sessions(db, user_id)
-    await WebAuthnCredentialRepository(db).delete_for_user(user_id)
+    return await WebAuthnCredentialRepository(db).delete_for_user(user_id) > 0
 
 
 async def report_new_account(
@@ -386,6 +386,22 @@ async def report_sign_in(growth: GrowthSignalPort, identity: User, *, background
         email=identity.email,
         signed_in_at=datetime.now(UTC),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class CompletedReset:
+    """The identity a password reset gave a password, and what the reset was to it.
+
+    ``first_claim`` is whether the identity carried no credentials before, which makes the reset a
+    signup. ``could_sign_in`` is whether its credentials could already open a session, which makes
+    the reset a change to how it signs in rather than setting it up: a password on an address
+    nobody has verified cannot. ``passkeys_removed`` is whether it lost passkeys.
+    """
+
+    account: User
+    first_claim: bool
+    could_sign_in: bool
+    passkeys_removed: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -799,12 +815,13 @@ async def reset_password(
     token: str,
     new_password: str,
     terms_accepted: bool = False,
-) -> User | None:
+) -> CompletedReset:
     """Complete a password reset. Single-use, the same way ``verify_email`` is.
 
-    Returns the identity when this reset is the first way in it has ever had
-    (no password, unverified), which the caller reports as a signup, and
-    ``None`` for an ordinary reset.
+    Returns the identity, and whether this reset is the first way in it has ever
+    had (no password, unverified), which the caller reports as a signup rather
+    than tells its owner about as a change, and whether it removed passkeys added
+    before the address was proven, which that notice then says.
 
     A reset on an unverified identity is a claim, so it is held to
     ``unverified_identity_is_claimable`` when it completes, not only when the
@@ -871,8 +888,10 @@ async def reset_password(
         identity.terms_accepted_at = now
 
     first_claim = identity.sign_in_means is SignInMeans.NONE
+    could_sign_in = identity.sign_in_means.completes_sign_in
+    passkeys_removed = False
     if identity.email_proven_at is None:
-        await forget_unproven_access(db, identity.id)
+        passkeys_removed = await forget_unproven_access(db, identity.id)
     else:
         await revoke_user_dashboard_sessions(db, identity.id)
     identity.hashed_password = await hash_password_async(new_password)
@@ -889,7 +908,9 @@ async def reset_password(
         identity.email_verification_token_expires_at = None
     db.add(identity)
     await db.commit()
-    return identity if first_claim else None
+    return CompletedReset(
+        account=identity, first_claim=first_claim, could_sign_in=could_sign_in, passkeys_removed=passkeys_removed
+    )
 
 
 def _schedule_account_exists_notice(
@@ -1022,6 +1043,7 @@ async def _claimable_email(db: AsyncSession, identity: User, email: str) -> str:
 
 
 __all__ = [
+    "CompletedReset",
     "SignupSubmission",
     "authenticate",
     "create_user_for_signup",

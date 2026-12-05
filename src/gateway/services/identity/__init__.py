@@ -13,6 +13,7 @@ from gateway.services.identity._deployment_user_service import (
 from gateway.services.identity._oauth_apps import OAuthAppService
 from gateway.services.identity._personal_access_tokens import PersonalAccessTokenService
 from gateway.services.identity._service import EmailBlock, IdentityService, PasswordLink, SignIn, SignInListener
+from gateway.services.identity._sign_in_notices import SignInChange, SignInChangeDetails, SignInNotices
 from gateway.services.identity._sso_exchange import exchange_sso_code
 
 __all__ = [
@@ -32,6 +33,9 @@ __all__ = [
     "PersonalAccessTokenService",
     "ProviderIdentity",
     "SignIn",
+    "SignInChange",
+    "SignInChangeDetails",
     "SignInListener",
+    "SignInNotices",
     "exchange_sso_code",
 ]
