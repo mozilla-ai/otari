@@ -565,10 +565,11 @@ never guesses a provider's location from its brand. `region` accepts `us` or
 weight, default 1, not a limit. Use rate-limit rules for enforced limits, including
 `max_concurrent`. A sticky session falls back when those limits refuse its provider.
 
-Send `Otari-Conversation-Id` to reuse the provider and credential that served the
-conversation. `session_ttl_seconds` sets the inactivity expiry (1–86400 seconds,
-default 3600), refreshed by successful responses. Requests without a conversation
-ID are ranked independently.
+A conversation in a [session](sessions-reference.md), named by
+`Otari-Conversation-Id` or an agent harness's own session header, or outside one
+sharing a `prompt_cache_key` or its opening messages, reuses the provider and
+credential that served it. `session_ttl_seconds` sets the inactivity expiry
+(1–86400 seconds, default 3600), refreshed by successful responses.
 
 Both `country_header` and `default_region` are unset by default. With a trusted
 country header, US visitors prefer US endpoints and visitors in EU member

@@ -77,6 +77,7 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   tokenhub: "TokenHub",
   together: "Together AI",
   typesafe: "TypeSafe",
+  verda: "Verda",
   vertexai: "Vertex AI",
   vertexaianthropic: "Vertex AI Anthropic",
   vllm: "vLLM",

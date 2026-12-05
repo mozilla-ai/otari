@@ -4,6 +4,36 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.65.0](https://github.com/mozilla-ai/otari/releases/tag/v0.65.0) - 2026-12-04
+
+
+
+### Bug Fixes
+
+- **web:** Filter API keys by selected workspace in [#3754](https://github.com/mozilla-ai/otari/pull/3754) by [@HareeshBahuleyan](https://github.com/HareeshBahuleyan) ([`1b44688`](https://github.com/mozilla-ai/otari/commit/1b446886de904598023979c05ae34bd40f11b6f2))
+- **traces:** Draw session model marks bare, like the provider icon by [@jigjigjig](https://github.com/jigjigjig) ([`ab4b78e`](https://github.com/mozilla-ai/otari/commit/ab4b78eb842d1d387e52f70113bb3d404ef7f120))
+- **traces:** Name the person beside the avatar on a phone's session card by [@jigjigjig](https://github.com/jigjigjig) ([`23705fc`](https://github.com/mozilla-ai/otari/commit/23705fca1fc609727c2024857071676ddfbb68c2))
+- **traces:** Give each model one maker, and none to someone's own model by [@jigjigjig](https://github.com/jigjigjig) ([`1fa4d33`](https://github.com/mozilla-ai/otari/commit/1fa4d330891bea7da305a94db4b28ef35cfee93f))
+- **traces:** Draw the avatar's hover ring as a shadow, and name each uncatalogued model once in [#3755](https://github.com/mozilla-ai/otari/pull/3755) by [@jigjigjig](https://github.com/jigjigjig) ([`9eee63c`](https://github.com/mozilla-ai/otari/commit/9eee63c303596de0ab5f6cb7476bb00e778b9eab))
+- **routing:** Keep a harness session on its provider in [#3768](https://github.com/mozilla-ai/otari/pull/3768) by [@daavoo](https://github.com/daavoo) ([`8b954f4`](https://github.com/mozilla-ai/otari/commit/8b954f415a7a59d8702340a44bb4e8376ef6c421))
+- **traces:** Read the session ids DeepSeek Harness and oh-my-pi send by [@daavoo](https://github.com/daavoo) ([`5e653a0`](https://github.com/mozilla-ai/otari/commit/5e653a08336e31bae42ea5a6d5e7c4fee10c3537))
+- **traces:** Drop the DeepSeek Harness mark its users cannot turn on in [#3770](https://github.com/mozilla-ai/otari/pull/3770) by [@daavoo](https://github.com/daavoo) ([`4355310`](https://github.com/mozilla-ai/otari/commit/4355310427ca383a5bc3ce83b0e8e39f9637c6b9))
+
+
+### Features
+
+- **traces:** Mark requests served in a TEE, and count an answer the client took whole as complete in [#3760](https://github.com/mozilla-ai/otari/pull/3760) by [@agpituk](https://github.com/agpituk) ([`6e82dff`](https://github.com/mozilla-ai/otari/commit/6e82dfff7d17189c17673f68611fb693b8834863))
+- **traces:** List each session's models with their names and makers by [@jigjigjig](https://github.com/jigjigjig) ([`3b2cfb2`](https://github.com/mozilla-ai/otari/commit/3b2cfb21de53a5dad94c04edad99761c6d598bc3))
+- **traces:** Show each session's models in the Sessions list by [@jigjigjig](https://github.com/jigjigjig) ([`3f32959`](https://github.com/mozilla-ai/otari/commit/3f32959c2d397a7413e3695912f9bf85f57728ec))
+- **traces:** List a session's models and name its person on hover by [@jigjigjig](https://github.com/jigjigjig) ([`cd93d85`](https://github.com/mozilla-ai/otari/commit/cd93d8558a8dbe7a76ed597431deeeed59ec0a98))
+- **files:** Report unavailable provider-generated attachments in [#3766](https://github.com/mozilla-ai/otari/pull/3766) by [@HareeshBahuleyan](https://github.com/HareeshBahuleyan) ([`788168e`](https://github.com/mozilla-ai/otari/commit/788168ec30addd3b75340c1c7658a46137c31ee3))
+- **web:** Add the router savings helpers by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`e23d205`](https://github.com/mozilla-ai/otari/commit/e23d20571b2fa8be4e95723e456a041a9a712f0a))
+- **web:** Lead the routing savings page with the saving rate by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`3ede446`](https://github.com/mozilla-ai/otari/commit/3ede446147d5f45acbe1137ed1ffaa4c8171b43f))
+- **web:** Say the saving rate in the home router savings line by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`66c4c94`](https://github.com/mozilla-ai/otari/commit/66c4c942fb0cd038ae9f5e803bcc63de3f9b0b95))
+- **providers:** Support Verda in [#3776](https://github.com/mozilla-ai/otari/pull/3776) by [@macaab26](https://github.com/macaab26) ([`1193299`](https://github.com/mozilla-ai/otari/commit/1193299aa93ee602c4efacc5ddc579e4f1b2b296))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.64.0...v0.65.0
 ## [0.64.0](https://github.com/mozilla-ai/otari/releases/tag/v0.64.0) - 2026-12-03
 
 

@@ -108,6 +108,7 @@ class BillingPort(Protocol):
         billed: BilledModel | None,
         tools: frozenset[str],
         actor_user_id: uuid.UUID | None,
+        api_key_id: str | None = None,
     ) -> None:
         """Refuse unless the organization has funds paid in that can pay for ``billed``.
 
@@ -124,6 +125,8 @@ class BillingPort(Protocol):
         for a model's call. ``actor_user_id`` is the
         user :meth:`charge` will attribute the call to, so funds that pay for
         one member alone are judged for the member they would pay for.
+        ``api_key_id`` is the key the call is made with, as :meth:`charge` takes
+        it, so funds whose terms differ by key are judged for that key.
 
         Raises:
             InsufficientFundsError: If the organization has no funds paid in.

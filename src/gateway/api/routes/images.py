@@ -13,6 +13,7 @@ from starlette.datastructures import FormData, UploadFile
 from starlette.requests import ClientDisconnect
 
 from gateway.api.deps import (
+    BudgetServiceDep,
     get_config,
     get_db,
     get_log_writer,
@@ -30,7 +31,7 @@ from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.schemas.inference import ImageEditForm
-from gateway.services.budgets import report_estimate
+from gateway.services.budgets import BudgetService, report_estimate
 from gateway.services.inference import InferenceService, image_billing, image_quantities
 from gateway.services.log_writer import LogWriter
 from gateway.services.pricing import PriceFacts
@@ -75,6 +76,7 @@ async def create_image(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     log_writer: Annotated[LogWriter, Depends(get_log_writer)],
+    budgets: BudgetServiceDep,
 ) -> dict[str, Any]:
     """OpenAI-compatible image generation endpoint.
 
@@ -129,6 +131,7 @@ async def create_image(
         log_writer=log_writer,
         model=request.model,
         user=request.user,
+        budgets=budgets,
         call_provider=call_provider,
         request_params=request.model_fields_set,
         estimate=estimate,
@@ -255,6 +258,7 @@ async def edit_image(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     log_writer: Annotated[LogWriter, Depends(get_log_writer)],
+    budgets: BudgetServiceDep,
 ) -> dict[str, Any]:
     """OpenAI-compatible image edit endpoint, taking ``multipart/form-data``.
 
@@ -275,7 +279,7 @@ async def edit_image(
         async with bounded_body(raw_request, _MAX_EDIT_BODY_BYTES, _EDIT_TOO_LARGE).form(
             max_files=_MAX_EDIT_IMAGES + 1, max_fields=len(ImageEditForm.model_fields) + 16
         ) as form:
-            return await _run_edit(raw_request, response, auth_result, db, config, log_writer, form)
+            return await _run_edit(raw_request, response, auth_result, db, config, log_writer, budgets, form)
     except ClientDisconnect:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The upload was interrupted.") from None
 
@@ -287,6 +291,7 @@ async def _run_edit(
     db: AsyncSession,
     config: GatewayConfig,
     log_writer: LogWriter,
+    budgets: BudgetService,
     form: FormData,
 ) -> dict[str, Any]:
     fields = _edit_fields(form)
@@ -336,6 +341,7 @@ async def _run_edit(
         log_writer=log_writer,
         model=fields.model,
         user=fields.user,
+        budgets=budgets,
         call_provider=call_provider,
         request_params=request_params,
         estimate=estimate,

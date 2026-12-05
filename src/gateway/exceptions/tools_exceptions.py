@@ -172,13 +172,14 @@ class McpServerRequestLimitError(TenancyError):
 
 
 class ContainerOnManagedCredentialError(TenancyValidationError):
-    """A request named a container on a provider account this gateway shares across workspaces."""
+    """A request named provider-side state on a provider account this gateway shares across workspaces."""
 
     def __init__(self) -> None:
         super().__init__(
             "container cannot be used on this route: it resolves to a provider account this gateway "
-            "manages on behalf of many workspaces, and a container id addresses state on that account "
-            "rather than on your workspace. Use a model served by your own provider key."
+            "manages on behalf of many workspaces, and a container, file or skill id addresses state "
+            "on that account rather than on your workspace. Attach the file as an input item, or use a "
+            "model served by your own provider key."
         )
 
 

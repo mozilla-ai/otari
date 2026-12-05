@@ -57,6 +57,7 @@ _FIELD_BY_PROVIDER: dict[LLMProvider, str | None] = {
     LLMProvider.LINER: None,
     LLMProvider.MISTRAL: None,
     LLMProvider.SARVAM: None,
+    LLMProvider.VERDA: None,
     # Vertex AI documents ``labels`` for billing and reporting, not abuse monitoring.
     LLMProvider.VERTEXAI: None,
     # The operator's own model server: nobody upstream enforces a policy.

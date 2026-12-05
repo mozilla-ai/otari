@@ -21,6 +21,7 @@ from gateway.core.config import API_KEY_HEADER, API_ROOT
 from gateway.core.error_codes import ERROR_CODE_HEADER, PRICING_REQUIRED
 from gateway.models.inference import VideoJobRecord
 from gateway.models.usage import UsageLog
+from gateway.models.users import User
 from gateway.services.inference import VideoJobService
 
 from .conftest import held_reservations
@@ -734,3 +735,151 @@ def test_a_key_lists_its_own_jobs_and_the_master_key_every_job(
     }
     assert {job["id"] for job in everything["data"]} == {"video_1", "video_2", "video_3"}
     assert [job["id"] for job in newest["data"]] == ["video_3"]
+
+
+# ---------------------------------------------------------------------------
+# A service key names its end users
+# ---------------------------------------------------------------------------
+
+
+def _service_key(client: TestClient, headers: dict[str, str], *, budget: float) -> tuple[str, dict[str, str]]:
+    """A service key for ``_OWNER``, billing the end users it names on a budget of their own."""
+    budget_row = client.post(f"{API_ROOT}/budgets", json={"max_budget": budget}, headers=headers)
+    assert budget_row.status_code == 200, budget_row.text
+    key = client.post(
+        f"{API_ROOT}/keys",
+        json={
+            "key_name": "svc-videos",
+            "user_id": _OWNER,
+            "is_service_key": True,
+            "end_user_budget_id": budget_row.json()["budget_id"],
+        },
+        headers=headers,
+    )
+    assert key.status_code == 200, key.text
+    return str(budget_row.json()["budget_id"]), {API_KEY_HEADER: f"Bearer {key.json()['key']}"}
+
+
+def test_a_service_keys_video_is_reserved_against_the_end_user_it_names(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    _per_second(client, master_key_header)
+    end_user_budget, headers = _service_key(client, master_key_header, budget=1.0)
+
+    with held_reservations() as held:
+        response = _start(client, headers, seconds=4, user="customer-1")
+
+    assert response.status_code == 200, response.text
+    assert response.headers["Otari-End-User-Budget"] == end_user_budget
+    assert held == [Decimal("0.4")]
+    (row,) = _rows(db_session_factory, "/v1/videos", expected=1)
+    assert row.user_id != _OWNER
+    with db_session_factory() as db:
+        end_user = db.query(User).filter(User.user_id == row.user_id).one()
+        assert (end_user.parent_user_id, end_user.budget_id) == (_OWNER, end_user_budget)
+
+
+def test_an_end_user_budget_refuses_a_video_it_cannot_pay_for(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    _per_second(client, master_key_header)
+    end_user_budget, headers = _service_key(client, master_key_header, budget=0.5)
+    job = _job()
+
+    with (
+        patch("gateway.api.routes.videos.avideo_generation", new=AsyncMock(return_value=job)) as started,
+        patch("gateway.api.routes.videos.AnyLLM.get_provider_class", return_value=_ServesVideo),
+    ):
+        response = client.post(
+            f"{API_ROOT}/videos",
+            json={"model": _MODEL, "prompt": "a cat", "user": "customer-1"},
+            headers=headers,
+        )
+
+    assert response.status_code == 403, response.text
+    assert response.headers["Otari-Error-Code"] == "budget_exceeded"
+    assert response.headers["Otari-End-User-Budget"] == end_user_budget
+    assert "budget" in response.json()["detail"].lower()
+    started.assert_not_awaited()
+
+
+def test_a_video_that_names_an_end_user_budget_without_an_end_user_is_refused(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    _per_second(client, master_key_header)
+    end_user_budget, headers = _service_key(client, master_key_header, budget=1.0)
+
+    response = client.post(
+        f"{API_ROOT}/videos",
+        json={"model": _MODEL, "prompt": "a cat"},
+        headers={**headers, "Otari-End-User-Budget": end_user_budget},
+    )
+
+    assert response.status_code == 400, response.text
+    assert "Otari-End-User-Budget" in response.json()["detail"]
+
+
+def test_a_service_key_reads_the_job_it_started_for_an_end_user_and_bills_that_end_user(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    _per_second(client, master_key_header)
+    _, headers = _service_key(client, master_key_header, budget=1.0)
+    other_budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 1.0}, headers=master_key_header)
+    assert other_budget.status_code == 200, other_budget.text
+    other = client.post(
+        f"{API_ROOT}/keys",
+        json={
+            "key_name": "svc-other",
+            "user_id": _OTHER,
+            "is_service_key": True,
+            "end_user_budget_id": other_budget.json()["budget_id"],
+        },
+        headers=master_key_header,
+    )
+    assert other.status_code == 200, other.text
+    other_headers = {API_KEY_HEADER: f"Bearer {other.json()['key']}"}
+    assert _start(client, headers, seconds=3, user="customer-1").status_code == 200
+    (started,) = _rows(db_session_factory, "/v1/videos", expected=1)
+    end_user_id = started.user_id
+    assert end_user_id != _OWNER
+
+    running = _read(client, headers, _job(status="in_progress"))
+    listed = client.get(f"{API_ROOT}/videos", headers=headers)
+    foreign = _read(client, other_headers, _job(status="in_progress"))
+    output = VideoOutput(url="https://cdn.example/v.mp4", mime_type="video/mp4")
+    done = _job(status="completed", seconds=3, outputs=[output])
+    with (
+        patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)),
+        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock(return_value=b"mp4")),
+    ):
+        content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert running.status_code == 200, running.text
+    assert [job["id"] for job in listed.json()["data"]] == ["video_abc"]
+    assert foreign.status_code == 404, foreign.text
+    assert content.status_code == 200, content.text
+    (row,) = _rows(db_session_factory, "/v1/videos/completed", expected=1)
+    assert (row.user_id, row.cost) == (end_user_id, Decimal("0.3"))
+    assert _spend(client, master_key_header) == (0.0, 0.0)
+
+
+def test_a_service_key_lists_the_jobs_of_a_large_end_user_population(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The owner's end users filter as a subquery, so their count never becomes statement parameters."""
+    _per_second(client, master_key_header)
+    _, headers = _service_key(client, master_key_header, budget=1.0)
+    assert _start(client, headers, user="customer-1").status_code == 200
+    assert _rows(db_session_factory, "/v1/videos", expected=1)
+    # More than PostgreSQL takes bind parameters in one statement.
+    with db_session_factory() as db:
+        db.add_all(
+            User(user_id=f"end-user-{index}", parent_user_id=_OWNER, external_id=f"customer-{index}")
+            for index in range(2, 40_002)
+        )
+        db.commit()
+
+    listed = client.get(f"{API_ROOT}/videos", headers=headers)
+
+    assert listed.status_code == 200, listed.text
+    assert [job["id"] for job in listed.json()["data"]] == ["video_abc"]

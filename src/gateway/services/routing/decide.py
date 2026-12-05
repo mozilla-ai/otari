@@ -66,7 +66,11 @@ class RoutingSignal:
     """
 
     conversation_id: str | None = None
-    """The client's ``Otari-Conversation-Id``, which automatic routing keeps a conversation on."""
+    """The client's ``Otari-Conversation-Id``."""
+    prompt_cache_key: str | None = None
+    """The caller's own ``prompt_cache_key``, which automatic routing keeps a conversation on without a session."""
+    opening: str | None = None
+    """A digest of the conversation's opening messages, which automatic routing falls back to last."""
     opted_out: bool = False
     """The client sent ``Otari-Router: off`` for this request."""
 

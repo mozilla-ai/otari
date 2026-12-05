@@ -805,10 +805,26 @@ deployment's account, whose calls are gated and charged the same way (see
 
 A deployment-paid credential's provider account is shared by every
 organization the deployment serves, so a request on one cannot name state
-stored on that account. A provider `container` id, `previous_response_id`,
-`conversation` and an `item_reference` input item are refused with `400`, and a
-routing plan passes over the candidate to the next one. Send the previous turns
-in `input` instead, or use a model on the organization's own key.
+stored on that account. A provider `container` id (Anthropic's top-level field,
+an OpenAI `code_interpreter` tool's `container`, or a `shell` tool's
+`container_reference` environment), a `shell` tool `container_auto`
+environment that mounts state by id (a `file_ids` entry, or a `skill_reference`
+skill's `skill_id`), as well as `previous_response_id`, `conversation` and an
+`item_reference` input item, is refused with `400`, and a routing plan passes
+over the candidate to the next one. Send the previous turns in `input` instead,
+or use a model on the organization's own key. Attach a file as an input item, or
+list it under a `code_interpreter` tool, which copies it into the caller's own
+account. An inline skill carries its own instructions in the request and is
+served.
+
+Sending the previous turns in `input` means echoing the previous response's
+output items back, and a `shell_call` item (where the Codex dialect puts a call)
+carries the `environment` the earlier call was answered with. On a
+deployment-paid credential Otari takes that environment off each replayed
+`shell_call` before sending it, so the turn continues and the provider starts a
+fresh container for it, which is where a shared account cannot resume the
+earlier one. A `code_interpreter_call` item's `container_id` is left as it is,
+because the provider's schema requires it.
 
 This covers every provider path: Chat Completions, Messages, Responses, the
 Playground, the pass-through endpoints (embeddings, images, audio, rerank,

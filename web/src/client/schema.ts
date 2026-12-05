@@ -8727,9 +8727,10 @@ export interface paths {
          * List Videos
          * @description The caller's video jobs, newest first, from the gateway's own records.
          *
-         *     A key sees the jobs its user started in its workspace; the master key sees
-         *     every job. The records say what the gateway knows without asking a
-         *     provider; a job's status is ``GET /api/v1/videos/{video_id}``'s.
+         *     A key sees the jobs its user started in its workspace, and a service key
+         *     also those it started for its owner's end users; the master key sees every
+         *     job. The records say what the gateway knows without asking a provider; a
+         *     job's status is ``GET /api/v1/videos/{video_id}``'s.
          */
         get: operations["videos-list_videos"];
         put?: never;
@@ -8750,6 +8751,9 @@ export interface paths {
          *     - Master key + user field: Use specified user (must exist)
          *     - API key + user field: Use specified user (must exist)
          *     - API key without user field: Use the shared "default" user
+         *     - Service key: a ``user`` field names one of the key owner's end users,
+         *       created on first use on the budget ``Otari-End-User-Budget`` names (or
+         *       the key's default), and the job is reserved against that end user's budget.
          */
         post: operations["videos-create_video"];
         delete?: never;
@@ -8773,7 +8777,8 @@ export interface paths {
          *     model's per-second video price. A job whose length neither the provider
          *     nor the request states is billed what the provider charged for it, else
          *     the length its reservation assumed. A key reads only the jobs its user
-         *     started in its workspace; the master key reads any job.
+         *     started in its workspace, and a service key also those it started for its
+         *     owner's end users; the master key reads any job.
          */
         get: operations["videos-retrieve_video"];
         put?: never;
@@ -18878,7 +18883,7 @@ export interface components {
             new_account: boolean;
             /**
              * Password Removed
-             * @description Whether this sign-in removed a password the account held: the first provider sign-in on an address nobody had proven removes the password set before then. The person can set a new one from Account settings.
+             * @description Whether this sign-in removed a password the account held: a sign-in through a link the account already holds retires the credentials set before it where its address carried no proof.
              * @default false
              */
             password_removed: boolean;
@@ -23182,7 +23187,7 @@ export interface components {
             max_urls_per_call?: number | null;
             /**
              * Options
-             * @description The native options a tool may set, under the provider's own names. Null when there is no schema for the provider yet, so a tool's options are passed unchecked.
+             * @description The native options a tool may set, under the provider's own names.
              */
             options?: components["schemas"]["SearchProviderOptionSchema"][] | null;
             /**
@@ -23535,6 +23540,27 @@ export interface components {
             reason?: string | null;
             /** Transport */
             transport: string;
+        };
+        /**
+         * SessionModelPublic
+         * @description One model a session's requests named.
+         */
+        SessionModelPublic: {
+            /**
+             * Maker
+             * @description The maker's vendor slug, the prefix of a catalog id (`deepseek`, `moonshotai`); null where nobody can say who made it.
+             */
+            maker: string | null;
+            /**
+             * Model
+             * @description The id its spans named it by; of several spellings, the one with the most tokens.
+             */
+            model: string;
+            /**
+             * Name
+             * @description The catalog's name for the model, or, for a model the catalog does not list, its id without the maker's prefix.
+             */
+            name: string;
         };
         /**
          * SessionResponse
@@ -23911,7 +23937,7 @@ export interface components {
             expires_at: string;
             /**
              * Password Removed
-             * @description Whether this sign-in removed a password the account held: the first provider sign-in on an address nobody had proven removes the password set before then.
+             * @description Whether this sign-in removed a password the account held: a sign-in through a link the account already holds retires the credentials set before it where its address carried no proof.
              * @default false
              */
             password_removed: boolean;
@@ -24572,12 +24598,94 @@ export interface components {
             /** Turns */
             turns: components["schemas"]["TurnPublic"][];
         };
+        /**
+         * TraceListItemPublic
+         * @description One agent session as the session list shows it, with the models it used.
+         */
+        TraceListItemPublic: {
+            /** Api Key Id */
+            api_key_id: string | null;
+            /**
+             * Client Language
+             * @description The language the client was written in, from its SDK's headers or its HTTP library's User-Agent. `javascript` covers TypeScript.
+             */
+            client_language?: ("python" | "javascript" | "go" | "java" | "rust" | "ruby") | null;
+            /**
+             * Client Version
+             * @description The client's version, from its own User-Agent.
+             */
+            client_version?: string | null;
+            /**
+             * Cost
+             * @description USD, a snapshot of the usage rows' cost. Usage stays the billing record.
+             */
+            cost: number;
+            /**
+             * Error Count
+             * @description Spans that ended in an error no fallback recovered, including tools' errors, which do not fail the session.
+             */
+            error_count: number;
+            /**
+             * Harness
+             * @description The agent or client that sent the requests, from its User-Agent.
+             */
+            harness: string | null;
+            /** Input Tokens */
+            input_tokens: number;
+            /**
+             * Last Activity At
+             * Format: date-time
+             */
+            last_activity_at: string;
+            /**
+             * Models
+             * @description Every model the session's spans name, a failed attempt's included, one per model however many ids it was requested as: the most tokens first, then the first used.
+             */
+            models: components["schemas"]["SessionModelPublic"][];
+            /** Name */
+            name: string | null;
+            /** Output Tokens */
+            output_tokens: number;
+            /**
+             * Private
+             * @description Whether any of its model requests was served inside an attested enclave, encrypted by the client.
+             * @default false
+             */
+            private: boolean;
+            /**
+             * Session Source
+             * @description What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).
+             * @enum {string}
+             */
+            session_source: "client" | "harness" | "otlp" | "none";
+            /** Span Count */
+            span_count: number;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Step Count
+             * @description Requests the gateway served in the session.
+             */
+            step_count: number;
+            /** Trace Id */
+            trace_id: string;
+            /** User Id */
+            user_id: string | null;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+        };
         /** TraceListPublic */
         TraceListPublic: {
             /** Has More */
             has_more: boolean;
             /** Items */
-            items: components["schemas"]["TraceSummaryPublic"][];
+            items: components["schemas"]["TraceListItemPublic"][];
         };
         /** TraceSeriesPublic */
         TraceSeriesPublic: {

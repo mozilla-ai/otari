@@ -92,8 +92,8 @@ _RESULT_TRUNCATION_NOTICE = "\n\n[Content truncated at the 50 KiB tool-result li
 _BODY_MAX_CHARS = 1500
 # One more than a hit's body shows, so an enriched page longer than that still ends in the ellipsis.
 _ENRICHMENT_MAX_CHARS = _BODY_MAX_CHARS + 1
-# How many of one search's pages are fetched at once, and at most in all: the older backend's
-# ceiling of 20 results a search, so a count above it shows the rest by their snippets.
+# How many of one search's pages are fetched at once, and at most in all: at most 20 hits
+# without page text are enriched, and any further ones keep their snippets.
 _ENRICHMENT_CONCURRENCY = 5
 _ENRICHMENT_MAX_HITS = 20
 

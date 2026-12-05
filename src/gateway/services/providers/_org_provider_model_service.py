@@ -49,7 +49,7 @@ from fastapi import BackgroundTasks
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.core.metered_pricing import quantize_rate
-from gateway.core.provider_params import TENANT_ENDPOINT_PROVIDERS, tenant_client_args
+from gateway.core.provider_params import TENANT_ENDPOINT_PROVIDERS, tenant_client_args, unshaped_client_args
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.providers_exceptions import (
     OrgProviderKeyNotFoundError,
@@ -138,6 +138,15 @@ _ENDPOINT_CREDENTIAL_REJECTED = (
 _ENDPOINT_CREDENTIAL_UNSERVABLE = (
     "The stored endpoint credential cannot be sent as it stands, so this key serves nothing. "
     "Replace it, or clear the base URL to remove it."
+)
+
+# What an admin needs when a place name stored with a key, or with a key's
+# endpoint credential, is not shaped like a place. The SDK would build another
+# host from it, so the value is never dialed. It is not echoed: it is exactly
+# the text that would have chosen the host.
+_CLIENT_ARGS_UNSERVABLE = (
+    "A place name stored with this key is not shaped like a place, so this key serves nothing. "
+    "Replace the key's client settings, then try again."
 )
 
 _RATE_FIELDS = (
@@ -939,6 +948,8 @@ class OrgProviderModelService:
         """
         api_key = credential.api_key
         client_args: dict[str, object] = tenant_client_args(key.provider, credential.client_args)
+        if unshaped_client_args(key.provider, client_args):
+            return ProviderDiscovery(provider=key.provider, models=[], error=_CLIENT_ARGS_UNSERVABLE)
         engine_client = None
         try:
             endpoint_headers = endpoint_auth_headers(key)

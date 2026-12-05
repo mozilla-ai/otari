@@ -55,7 +55,8 @@ spend this period against it. See [Budgets](budgets.md).
 
 A request can name a user (`user` on most routes, `metadata.user_id` on
 Messages). By default, an API key only accepts its own user there and refuses
-anything else with `403` (`user_mismatch`).
+anything else with `403` (`user_mismatch`). A [service key](end-users.md) is not
+governed by this check: anyone but its own user names one of its end users.
 
 Some clients fill that field with a value of their own: Claude Code and Junie
 do, and so do applications that pass their customers' ids. For those keys, set
@@ -69,7 +70,8 @@ form:
 | **Always accept** | Accepted, and billed to the key's own user |
 
 On an ordinary key, spend always stays with the key's user, so accepting a
-mismatch never lets a key charge someone else.
+mismatch never lets a key charge someone else. A service key instead bills the
+end user it names, on that end user's budget.
 
 An application that passes its own customer ids has two options:
 
