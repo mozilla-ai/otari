@@ -860,6 +860,7 @@ class RecordingBilling:
         billed: BilledModel | None,
         tools: frozenset[str],
         actor_user_id: uuid.UUID | None,
+        api_key_id: str | None = None,
     ) -> None:
         self.calls.append(("require_funds_on_deposit", organization_id))
         self.billed.append(billed)

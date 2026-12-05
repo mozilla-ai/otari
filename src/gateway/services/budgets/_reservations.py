@@ -1272,10 +1272,14 @@ async def reconcile_reservation(
     # The user's row before the ceilings, here and in every transaction that writes
     # both, so they always lock in one order; the ceilings last because a key's
     # requests all share its ceiling's row, which is then locked only until the commit.
+    #
+    # A soft-deleted user is written too: reviving one keeps its counters, and a
+    # deleted user of a service key is revived by its next request, so skipping
+    # the row here would lose this request's spend and leave its hold outstanding.
     if values:
         await db.execute(
             update(User)
-            .where(User.user_id == handle.user_id, User.deleted_at.is_(None))
+            .where(User.user_id == handle.user_id)
             .values(**values)
             .execution_options(synchronize_session=False)
         )
@@ -1341,6 +1345,7 @@ async def refund_reservation(db: AsyncSession, handle: ReservationHandle) -> Non
         await db.commit()
         return
     # The user's row first, the ceilings last; see :func:`reconcile_reservation`.
+    # A soft-deleted user is written too, for the reason given there.
     if handle.reserved:
         values: dict[str, object] = {"reserved": ledger.release_reserved_expression(handle.estimate)}
         if handle.token_estimate:
@@ -1353,7 +1358,7 @@ async def refund_reservation(db: AsyncSession, handle: ReservationHandle) -> Non
             )
         await db.execute(
             update(User)
-            .where(User.user_id == handle.user_id, User.deleted_at.is_(None))
+            .where(User.user_id == handle.user_id)
             .values(**values)
             .execution_options(synchronize_session=False)
         )
@@ -1513,7 +1518,7 @@ async def increase_reservation(
                 )
             await db.execute(
                 update(User)
-                .where(User.user_id == handle.user_id, User.deleted_at.is_(None))
+                .where(User.user_id == handle.user_id)
                 .values(**values)
                 .execution_options(synchronize_session=False)
             )

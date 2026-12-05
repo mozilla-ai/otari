@@ -49,13 +49,19 @@ from sqlmodel import col
 
 from gateway.core.config import PROVIDER_TYPE_ALIASES, RESERVED_PROVIDER_INSTANCE_NAMES, GatewayConfig
 from gateway.core.database import create_session
-from gateway.core.provider_params import TENANT_ENDPOINT_PROVIDERS, tenant_client_args, tenant_client_args_allowed
+from gateway.core.provider_params import (
+    TENANT_ENDPOINT_PROVIDERS,
+    tenant_client_args,
+    tenant_client_args_allowed,
+    unshaped_client_args,
+)
 from gateway.exceptions.providers_exceptions import (
     OrgDefaultProviderKeyConflictError,
     OrgProviderKeyAlreadyExistsError,
     OrgProviderKeyArchivedError,
     OrgProviderKeyClientArgsRefusedError,
     OrgProviderKeyClientArgsUnreadableError,
+    OrgProviderKeyClientArgsUnshapedError,
     OrgProviderKeyCredentialRequiredError,
     OrgProviderKeyDisabledForWorkspaceError,
     OrgProviderKeyEndpointAuthRefusedError,
@@ -183,7 +189,10 @@ def _row_to_entry(key: OrgProviderKey) -> dict[str, Any]:
         if key.provider not in TENANT_ENDPOINT_PROVIDERS:
             raise UnservableEndpointError(f"a {key.provider} key cannot be served on a custom api_base")
         entry["api_base"] = key.api_base
-    if client_args := tenant_client_args(key.provider, client_args_of(key)):
+    client_args = tenant_client_args(key.provider, client_args_of(key))
+    if unshaped_client_args(key.provider, client_args):
+        raise UnservableEndpointError(f"a {key.provider} key's place name is not shaped like a place")
+    if client_args:
         entry["client_args"] = client_args
     if key.encrypted_api_key:
         entry["api_key"] = decrypt_secret(key.encrypted_api_key)
@@ -639,11 +648,21 @@ async def _gate_api_base(provider: str, api_base: str | None) -> None:
         ) from None
 
 
-def _check_client_args(provider: str, client_args: dict[str, Any] | None) -> None:
-    """Refuse ``client_args`` naming anything outside the provider's allow-list (``core/provider_params.py``)."""
-    refused = sorted(set(client_args or {}) - tenant_client_args_allowed(provider))
+def _check_client_args(provider: str, client_args: dict[str, Any] | None) -> dict[str, Any]:
+    """Refuse ``client_args`` naming anything outside the provider's allow-list (``core/provider_params.py``).
+
+    A place name the provider's SDK concatenates into the address it calls is
+    also held to the shape of a place, so the deployment's credential reaches
+    the provider and nowhere else. Returns ``client_args`` once it passes.
+    """
+    args = dict(client_args or {})
+    refused = sorted(set(args) - tenant_client_args_allowed(provider))
     if refused:
         raise OrgProviderKeyClientArgsRefusedError(provider, refused, sorted(tenant_client_args_allowed(provider)))
+    unshaped = unshaped_client_args(provider, args)
+    if unshaped:
+        raise OrgProviderKeyClientArgsUnshapedError(provider, unshaped)
+    return args
 
 
 class OrgProviderKeyService:
@@ -762,7 +781,7 @@ class OrgProviderKeyService:
         provider = _validated_provider(request.provider)
         name = _validated_name(request.name)
         await _gate_api_base(provider, request.api_base)
-        _check_client_args(provider, request.client_args)
+        client_args = _check_client_args(provider, request.client_args)
         endpoint_auth = _endpoint_auth_for_storage(request.endpoint_auth, stored=None)
         _gate_endpoint_auth(endpoint_auth, api_base=request.api_base, stored=None)
         slug = await self._slug_for(
@@ -785,7 +804,7 @@ class OrgProviderKeyService:
                 encrypted_api_key=encrypted_api_key,
                 last4=last4,
                 api_base=request.api_base,
-                encrypted_client_args=_encrypt_client_args(request.client_args),
+                encrypted_client_args=_encrypt_client_args(client_args),
                 zero_data_retention=request.zero_data_retention,
                 endpoint_auth=endpoint_auth,
             )
@@ -904,7 +923,7 @@ class OrgProviderKeyService:
             ):
                 raise OrgProviderKeyClientArgsUnreadableError
             client_args = restore_redacted_values(update_data.pop("client_args"), stored_client_args)
-            _check_client_args(key.provider, client_args)
+            client_args = _check_client_args(key.provider, client_args)
             update_data["encrypted_client_args"] = _encrypt_client_args(client_args)
         if "endpoint_auth" in update_data:
             update_data.pop("endpoint_auth")

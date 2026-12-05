@@ -155,7 +155,19 @@ async def update_password(
     The port, unchanged in substance: no stored password is a refusal rather
     than an opening, a wrong current password is its own 400, and re-submitting
     the same password is refused rather than silently rehashed.
+
+    NOTE: The password the caller proves must be the one the account holds now, so the account is
+    locked and read again before the proof below. Proved against a copy read earlier, a password an
+    operator has since replaced still passes, and the write that follows lands after that
+    replacement and undoes it.
+
+    NOTE: The lock does not reach the write, so the hash proved here is handed to ``set_password``
+    and asked again there. ``set_password`` asks an organization's own sign-in enforcement first,
+    through a block that commits where no caller holds one, and a commit releases every row lock the
+    transaction holds, so a replacement can land between this proof and the write.
     """
+    await UserRepository(db).lock(identity.id)
+    await db.refresh(identity)
     if identity.hashed_password is None:
         raise PasswordNotSetError
     if not await verify_password_async(current_password, identity.hashed_password):
@@ -173,6 +185,7 @@ async def update_password(
         sso_enforcement=sso_enforcement,
         authority=AddressAuthority.SESSION,
         keep_session_token_hash=keep_session_token_hash,
+        proved_hash=identity.hashed_password,
     )
 
 
@@ -185,6 +198,7 @@ async def set_password(
     authority: AddressAuthority,
     email: str | None = None,
     keep_session_token_hash: str | None = None,
+    proved_hash: str | None = None,
 ) -> None:
     """Set a password without proof of the previous one, and commit.
 
@@ -239,6 +253,21 @@ async def set_password(
         raise PasswordLinkUnavailableError(
             "Every organization this account belongs to requires sign-in through its own connection."
         )
+    # Hashed before the lock, because it is slow by design and the lock protects nothing it needs.
+    hashed_password = await hash_password_async(new_password)
+    # Before the lock: the check above reads through its own block, whose commit would release it.
+    # Locked and re-read before the branch below, because that branch decides from what the account
+    # holds now. A provider sign-in holds this same lock across its own checks, so without it this
+    # read lands before that sign-in commits while the write below lands after, which moves the date
+    # the address became usable. It orders the two writers and refuses neither: an account can still
+    # come out holding a password and a provider, because nothing here refuses the second kind.
+    await UserRepository(db).lock(identity.id)
+    await db.refresh(identity)
+    # The caller proved a password against a row this lock did not cover, because the check above
+    # commits where no caller holds a block and a commit drops every row lock. So the proof is asked
+    # again here, where nothing commits between this read and the write below.
+    if proved_hash is not None and identity.hashed_password != proved_hash:
+        raise CurrentPasswordIncorrectError
     if email is not None:
         identity.email = await _claimable_email(db, identity, email)
         record_address(identity, now=datetime.now(UTC), authority=authority)
@@ -246,7 +275,7 @@ async def set_password(
         raise SignInAddressRequiredError
     elif identity.hashed_password is None:
         mark_address_usable(identity, now=datetime.now(UTC))
-    identity.hashed_password = await hash_password_async(new_password)
+    identity.hashed_password = hashed_password
     identity.email_verification_token_hash = None
     identity.email_verification_token_expires_at = None
     identity.password_reset_token_hash = None

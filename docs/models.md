@@ -500,7 +500,18 @@ model's id is its vendor and its name, `z-ai/glm-5.3`, or the bare name where
 nobody could say the vendor. The vendor is the org of models.dev's
 `canonical_model_id` where the dataset has one, else the org segment of the
 provider's id, else the model family (`claude`, `nemotron`). A dated build, a size or tier, and a mode a
-reseller exposes as its own id stay separate models. models.dev's description,
+reseller exposes as its own id stay separate models, and so does a `+` tier: Command R and Command R+
+are two models with two ids (`cohere/command-r`, `cohere/command-r+`). A request that names a base tier
+never settles on the `+` tier's offering, and one that names either `+` id never settles on the base
+model's, which is what keeps a cheaper model's request from billing at a tier several times its price.
+An id a tier used to be known by, spelling the vendor's `+` model as its base one
+(`cohere/cohere-command-r`), still reaches that tier, bare and in its `instance:` form, so a pin saved on
+the old id keeps reaching the same model. That holds only while no live model carries that id and
+exactly one `+` model reads as it: an id a model now carries, or one two tiers' names drop to, is left
+to them rather than guessed. Put the other way, an id that used to reach a `+` tier only because the
+`+` was dropped reaches the base tier now, or nothing: a base-tier request never settles on a `+`
+offering once the base model is served.
+models.dev's description,
 capabilities and modalities are served to every catalog reader here, where
 `GET /api/v1/models/metadata` stays operator-only.
 
@@ -729,17 +740,21 @@ flowchart LR
     G -->|Success| I[Remember provider + credential<br/>Refresh idle expiry<br/>1 hour by default]
 ```
 
-Send the same `Otari-Conversation-Id` on each turn. Without it, every request is
-ranked independently. Region remains a preference, so fallback can cross regions.
+A conversation keeps its binding while each turn names the same
+[session](sessions-reference.md): `Otari-Conversation-Id`, or the session header an
+agent harness such as opencode sends on its own. Without a session, requests sharing
+a `prompt_cache_key` keep one binding, and failing that, requests opening with the
+same instructions and first message. Region remains a preference, so fallback can
+cross regions.
 
 Selection uses these signals:
 
 - **Health:** recent upstream 429s, 5xx responses, connection failures and timeouts
   put an offering behind healthy alternatives for 15 seconds, doubling with each
   consecutive failure up to 10 minutes; a success resets it. A stream whose first
-  output took more than 15 seconds still answers its caller, but counts as such a
-  failure, so the next request starts elsewhere and the session is not kept on
-  that offering; a stream running the gateway's own tools is exempt, since its
+  output took more than 15 seconds still answers its caller and keeps its session,
+  whose prompt cache that provider now holds, but new sessions start elsewhere for
+  the same backoff; a stream running the gateway's own tools is exempt, since its
   first output also waits on them. A 402 or a rejected
   credential cools every model served on that credential the same way, for the
   workspace that saw it. An offering the deployment refuses to serve a caller on its
@@ -773,16 +788,26 @@ Selection uses these signals:
   exponentially weighted latency estimate: time to first output for streams,
   completion time otherwise, kept separately by API and response mode. Unknown
   latency is neutral; measurements expire after five minutes.
-- **Sticky sessions:** send the same `Otari-Conversation-Id` on every turn. After
-  a successful response, that conversation keeps its provider and credential,
-  even if another offering becomes cheaper or faster. The binding is reused only
+- **Sticky sessions:** after a successful response, a conversation in a
+  [session](sessions-reference.md) keeps its provider and credential, even if
+  another offering becomes cheaper or faster. The session is named by
+  `Otari-Conversation-Id` or by the session header an agent harness such as Claude
+  Code or opencode sends. Outside a session, requests that send the same
+  `prompt_cache_key` are kept together the same way, and failing that, requests
+  with the same instructions and first other message, which every turn repeats.
+  Only the text of those messages counts, so openings that differ only in their
+  images share a binding, and one whose first message has no text is ranked
+  independently. Each is scoped to the API key, the user and the requested model.
+  Two conversations that open identically therefore share a provider; send
+  `Otari-Conversation-Id` to keep them apart. The binding is reused only
   while the provider is healthy, matches the current region preference, remains
   allowed, and passes budget and rate-limit admission (including concurrency).
   An unhealthy or refused bound provider loses its binding; a successful fallback
   becomes the new binding. Cancellation does not invalidate or refresh it.
   Sessions expire after one hour without a successful response by default,
-  configurable with `automatic_routing.session_ttl_seconds`. Without a conversation
-  ID, each request is ranked independently; matching prompt text is not a session.
+  configurable with `automatic_routing.session_ttl_seconds`. A Responses request
+  that continues a stored response or conversation carries no opening messages, so
+  without a session or cache key it is ranked independently.
   Stickiness does not require cache pricing. It improves the chance of reusing a
   provider prompt cache but neither enables caching nor guarantees a hit, and
   never discounts the budget reservation.

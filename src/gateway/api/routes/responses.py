@@ -30,7 +30,12 @@ from gateway.api.deps import (
 )
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import responses_targets
-from gateway.api.routes._helpers import USER_MISMATCH_METADATA_DETAIL, routing_signal, with_retry_hint
+from gateway.api.routes._helpers import (
+    USER_MISMATCH_METADATA_DETAIL,
+    opening_digest,
+    routing_signal,
+    with_retry_hint,
+)
 from gateway.api.routes._idempotency import IdempotencyGuardDep, IdempotentReplay
 from gateway.api.routes._normalize import (
     interpreter_copies_step,
@@ -60,6 +65,7 @@ from gateway.api.routes._schema_derive import (
     derive_request_base,
 )
 from gateway.api.routes._tools import _strip_gateway_fields
+from gateway.api.routes._unavailable_files import report_unavailable_files
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import ErrorKind
 from gateway.core.unit_of_work import UnitOfWork
@@ -480,6 +486,9 @@ async def create_response(
     Supports MCP tool-use loops, sandboxed code execution, and SearXNG
     web_search.
     """
+    report_files = report_unavailable_files(
+        raw_request, lambda detail: _ADAPTER.error(400, detail, ErrorKind.INVALID_REQUEST)
+    )
     # max_output_tokens comes from an extra="allow" body, so it may be absent,
     # non-int, or negative — only trust a non-negative int for the estimate.
     raw_max_output = getattr(request_body, "max_output_tokens", None)
@@ -556,7 +565,14 @@ async def create_response(
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
             user_forbidden_detail=USER_MISMATCH_METADATA_DETAIL,
             streaming=bool(request_body.stream),
-            routing_signal=lambda: routing_signal(raw_request),
+            routing_signal=lambda: routing_signal(
+                raw_request,
+                prompt_cache_key=request_body.prompt_cache_key,
+                # A turn that continues stored state sends only its new input, which opens nothing.
+                opening=None
+                if request_body.previous_response_id or request_body.conversation
+                else opening_digest(request_body.instructions, request_body.input),
+            ),
             residency=request_body.residency,
             normalize_messages=_normalize,
             declared=declared,
@@ -685,6 +701,7 @@ async def create_response(
             base_request_fields=base_request_fields,
             prepare_kwargs=prepare_kwargs,
             response=response,
+            report_unavailable_files=report_files,
         )
 
     # ------------------------------------------------------------------

@@ -1,13 +1,13 @@
 import type {
   TraceDetail,
   TraceGateSummary,
+  TraceListItem,
   TraceSpan,
-  TraceSummary,
 } from "@/client"
 
 export function traceSummary(
-  overrides: Partial<TraceSummary> = {},
-): TraceSummary {
+  overrides: Partial<TraceListItem> = {},
+): TraceListItem {
   return {
     trace_id: "s-0123456789abcdef",
     workspace_id: "22222222-2222-2222-2222-222222222222",
@@ -25,6 +25,7 @@ export function traceSummary(
     output_tokens: 4,
     cost: 0.02,
     private: false,
+    models: [],
     ...overrides,
   }
 }

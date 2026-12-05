@@ -25,7 +25,7 @@ import {
   useCreateOrgWebSearchKey,
   useUpdateOrgWebSearchKey,
 } from "@/shared/api/webSearchKeys"
-import { KIND_COPY, needsApiKey, offeredProviders } from "./webSearchKeys"
+import { KIND_COPY, needsApiKey } from "./webSearchKeys"
 
 // Adds one of the organization's search or fetch keys, or edits one. The
 // provider comes first and decides the rest: what it requires, then its
@@ -87,8 +87,8 @@ export function WebSearchKeyDialog({
   const set = (patch: Partial<Draft>) => setDraft({ ...draft, ...patch })
 
   const provider = providers.find((entry) => entry.id === draft.provider)
-  // A key on a provider the catalog does not describe, such as a Tavily key
-  // added through the API, keeps only its name and secret editable here.
+  // A key on a provider the catalog does not list keeps only its name and
+  // secret editable here, since there is no option schema to edit the rest by.
   const isUncataloged = isEdit && provider === undefined
   const apiBase = draft.apiBase.trim()
   const movesHost =
@@ -195,7 +195,7 @@ export function WebSearchKeyDialog({
             set({ provider: next, apiBase: "", options: {}, extraJson: "" })
           }
           placeholder="Choose a provider"
-          options={offeredProviders(providers).map((entry) => ({
+          options={providers.map((entry) => ({
             value: entry.id,
             label: entry.id,
           }))}
@@ -252,8 +252,8 @@ export function WebSearchKeyDialog({
           />
           {isUncataloged ? (
             <p className="text-caption">
-              This provider runs on the older search code, which takes no
-              endpoint or options.
+              Otari has no settings to show for this provider, so only the name
+              and key can be changed here.
             </p>
           ) : (
             <>

@@ -113,6 +113,7 @@ from gateway.api.routes._tools import (
     _resolve_sandbox_purpose_hint,
     _resolve_web_search_purpose_hint,
 )
+from gateway.api.routes._unavailable_files import UnavailableFiles, eligible_for_file_header
 from gateway.api.trace_capture import begin_request_trace
 from gateway.core.config import (
     ATTEMPT_COUNT_HEADER,
@@ -467,6 +468,8 @@ from gateway.services.workspace_scope import (
 from gateway.streaming import (
     IncompleteStreamError,
     StreamFormat,
+    TerminalPrefix,
+    close_stream_quietly,
     hold_for_first_chunk,
     merge_stream_usage,
     streaming_generator,
@@ -1004,6 +1007,24 @@ def _server_timing(ctx: RequestContext, now: float) -> dict[str, str]:
             f'{name};dur={max(seconds, 0) * 1000:.1f};desc="{desc}"' for name, seconds, desc in metrics
         )
     }
+
+
+def _session_anchor(model: str, session: SessionRef | None, signal: RoutingSignal) -> str:
+    """What keeps a conversation on one provider: its session, else its cache key, else its opening messages.
+
+    The session is the one traces resolve, so a harness's own session header counts as well as
+    ``Otari-Conversation-Id``. Each is scoped to the requested model, which keeps a subagent on
+    another model from taking or dropping the binding.
+    """
+    if session is not None:
+        anchor = f"session:{session.source}:{session.key}"
+    elif signal.prompt_cache_key:
+        anchor = f"prompt_cache_key:{signal.prompt_cache_key}"
+    elif signal.opening:
+        anchor = f"opening:{signal.opening}"
+    else:
+        return ""
+    return json.dumps([model, anchor])
 
 
 def scope_prompt_cache_key(
@@ -2810,7 +2831,7 @@ async def resolve_request_context(
             costs=costs,
             scope=f"{workspace_id}:{user_id}:{api_key_id}:{adapter.endpoint}",
             organization=str(organization_id or workspace_id),
-            anchor=signal.conversation_id or "",
+            anchor=_session_anchor(model, session, signal),
             region=preferred_region(config.automatic_routing, raw_request.headers),
             mode=f"{adapter.endpoint}:{'stream' if streaming else 'completion'}",
             own=organization_offerings(workspace_id=workspace_id, organization_id=organization_id),
@@ -4845,18 +4866,22 @@ async def _copying_produced_files(
     stream: AsyncIterator[ChunkT],
     dialect: str,
     copy: Callable[[list[ProviderFile]], Awaitable[None]],
-    files_bridge: SandboxFileBridge,
+    files_bridge: SandboxFileBridge | None,
+    report: UnavailableFiles | None = None,
 ) -> AsyncIterator[ChunkT]:
-    """Forward ``stream``, copying the provider-held files an event cites before that event goes on.
-
-    So the caller never sees a file ID before Otari holds the file's bytes. A file
-    the provider sent inline (Gemini) is stored and the event rewritten to name it.
-    """
-    async for chunk in stream:
-        await files_bridge.store_inline_outputs(dialect, chunk)
-        if files := files_bridge.produced_files(dialect, chunk):
-            await copy(files)
-        yield chunk
+    """Track and try to copy the provider files an outgoing event cites before forwarding it."""
+    try:
+        async for chunk in stream:
+            files = SandboxFileBridge.produced_files(dialect, chunk)
+            if report is not None:
+                report.record(files)
+            if files_bridge is not None:
+                await files_bridge.store_inline_outputs(dialect, chunk)
+                if files:
+                    await copy(files)
+            yield chunk
+    finally:
+        await close_stream_quietly(stream)
 
 
 async def _log_unpriced_tool_rejection(adapter: FormatAdapter[Any, Any], ctx: RequestContext, tool: PricedTool) -> None:
@@ -6264,6 +6289,7 @@ def build_streaming_response(
     residency_source: str = "none",
     sovereignty_map: SovereigntyMap | None = None,
     requested_model: str | None = None,
+    terminal_prefix: TerminalPrefix | None = None,
 ) -> StreamingResponse:
     """Wrap an already-opened upstream stream in an SSE response.
 
@@ -6714,6 +6740,7 @@ def build_streaming_response(
             error_payload=lambda exc: adapter.stream_error_payload(exc, provider),
             is_external_failure=lambda exc: UpstreamFailure(exc).is_external,
             completes_stream=adapter.stream_completion(),
+            terminal_prefix=terminal_prefix,
         ),
         media_type="text/event-stream",
         headers=headers,
@@ -6823,25 +6850,72 @@ def names_stored_provider_state(call_kwargs: Mapping[str, Any]) -> str | None:
 
 def refuse_provider_state_on_deployment_credential(
     adapter: FormatAdapter[Any, Any], call_kwargs: dict[str, Any], *, deployment_paid: bool
-) -> None:
+) -> dict[str, Any]:
     """Refuse to send a caller-chosen id for provider-side state on a credential the deployment owns.
 
-    A provider ``container``, a stored response or conversation, or a referenced
-    input item is addressed on the provider account that minted it, not on an
-    Otari workspace. The deployment's own account is shared by every
-    organization it serves, so forwarding an id the caller picked would let one
-    workspace resume another's state. The id cannot be namespaced, so the
-    candidate is refused.
+    A provider ``container``, a raw file or skill id, a stored response or
+    conversation, or a referenced input item is addressed on the provider account
+    that minted it, not on an Otari workspace. The deployment's own account is
+    shared by every organization it serves, so forwarding an id the caller picked
+    would let one workspace reach another's state. The id cannot be namespaced, so
+    the candidate is refused. A replayed ``shell_call`` input item that names the
+    container it ran in is not one of these: it is rewritten out of the returned
+    kwargs, because continuing a turn means echoing the item back.
+
+    Returns:
+        ``call_kwargs``, or a copy of it with each replayed item's container taken
+        off, which is what the candidate is sent. The input reaches a provider through
+        ``input_data`` and, for a Codex turn, through the raw body's ``input``, so both
+        are rewritten. The caller's dict is left as it was, because the request is
+        logged as sent.
 
     Raises:
         CandidateCannotServe: ``deployment_paid`` and ``call_kwargs`` names provider-side state.
     """
     if not deployment_paid:
-        return
+        return call_kwargs
     if names_provider_container(call_kwargs):
         raise CandidateCannotServe(domain_error(adapter, ContainerOnManagedCredentialError()))
     if (name := names_stored_provider_state(call_kwargs)) is not None:
         raise CandidateCannotServe(domain_error(adapter, StoredStateOnManagedCredentialError(name)))
+    stripped = dict(call_kwargs)
+    input_data = stripped.get("input_data")
+    if isinstance(input_data, list):
+        stripped["input_data"] = without_replayed_shell_environments(input_data)
+    extra_body = stripped.get("extra_body")
+    if isinstance(extra_body, Mapping) and "input" in extra_body:
+        stripped["extra_body"] = {**extra_body, "input": without_replayed_shell_environments(extra_body["input"])}
+    return stripped
+
+
+def without_replayed_shell_environments(input_data: Any) -> Any:
+    """An inbound Responses ``input`` with the environment each replayed ``shell_call`` carries taken off it.
+
+    Continuing a turn means echoing the previous ``response.output`` back, and a
+    ``shell_call`` (where the Codex dialect puts a call) names the container it ran
+    in. That id is the provider's, so sending it back asks the provider's account,
+    which a shared one cannot honor on the caller's behalf; the item says where the
+    earlier call ran, not where this one should. A ``code_interpreter_call`` item's
+    ``container_id`` is left as it is: the provider's schema requires it, so taking
+    it off would refuse the turn. Only touches a list, and copies the items it
+    rewrites, so what the caller sent is left as it was.
+    """
+    if not isinstance(input_data, list):
+        return input_data
+    if not any(isinstance(item, dict) and _replayed_shell_call(item) for item in input_data):
+        return input_data
+    # Rebuilt rather than copied on write: a request model's dump may be shared with another model.
+    return [
+        {key: value for key, value in item.items() if key != "environment"}
+        if isinstance(item, dict) and _replayed_shell_call(item)
+        else item
+        for item in input_data
+    ]
+
+
+def _replayed_shell_call(item: Mapping[Any, Any]) -> bool:
+    """Whether an input item is a ``shell_call`` carrying the environment it was answered with."""
+    return item.get("type") == "shell_call" and "environment" in item
 
 
 def _failover_kwargs(
@@ -6862,7 +6936,9 @@ def _failover_kwargs(
         fields = tool_ctx.request_fields_for(attempt.provider.value, attempt.model, base_request_fields)
         fields = with_request_fields(config, attempt.instance, fields, ctx.request_extras)
         call_kwargs = with_failover_retries(attempt.provider, adapter.local_attempt_kwargs(attempt, fields))
-        refuse_provider_state_on_deployment_credential(adapter, call_kwargs, deployment_paid=attempt.deployment_paid)
+        call_kwargs = refuse_provider_state_on_deployment_credential(
+            adapter, call_kwargs, deployment_paid=attempt.deployment_paid
+        )
         return _without_unused_reasoning(attempt, call_kwargs)
 
     return _build
@@ -6955,7 +7031,9 @@ async def _admitted_and_prepared(
         hold = await ctx.rate_limit_grant.admit_model(instance, model, name_model=ctx.plan is None)
     try:
         try:
-            refuse_provider_state_on_deployment_credential(adapter, call_kwargs, deployment_paid=ctx.deployment_paid)
+            call_kwargs = refuse_provider_state_on_deployment_credential(
+                adapter, call_kwargs, deployment_paid=ctx.deployment_paid
+            )
         except CandidateCannotServe as exc:
             raise exc.refusal from exc
         return await _prepared(adapter, prepare_kwargs, instance, call_kwargs)
@@ -6977,6 +7055,7 @@ async def run_single_attempt_stream(
     base_request_fields: dict[str, Any] | None = None,
     prepare_kwargs: PrepareKwargs | None = None,
     response: Response | None = None,
+    report_unavailable_files: bool = False,
 ) -> StreamingResponse:
     """Open a single-attempt stream and wrap it with settlement callbacks.
 
@@ -7122,12 +7201,13 @@ async def run_single_attempt_stream(
         ) from exc
 
     files_bridge = tool_ctx.sandbox_files
-    if files_bridge is not None:
+    file_report = UnavailableFiles(adapter.name, files_bridge) if report_unavailable_files else None
+    if files_bridge is not None or file_report is not None:
 
         async def _copy(files: list[ProviderFile]) -> None:
             await _copy_provider_files(ctx, files_bridge, files, instance=provider)
 
-        stream = _copying_produced_files(stream, adapter.name, _copy, files_bridge)
+        stream = _copying_produced_files(stream, adapter.name, _copy, files_bridge, file_report)
 
     return build_streaming_response(
         adapter=adapter,
@@ -7166,6 +7246,9 @@ async def run_single_attempt_stream(
         tags=ctx.tags,
         source_label=ctx.source_label,
         requested_model=ctx.requested_model,
+        terminal_prefix=TerminalPrefix(file_report.ends_stream, file_report.terminal_prefix)
+        if file_report is not None
+        else None,
         safety_identifier=ctx.upstream_user,
         tool_loop=served_tools.use_tool_loop,
         deployment_charge=ctx.deployment_charge,
@@ -7676,9 +7759,18 @@ async def run_non_stream(
         if refused is not None:
             raise refused
         _attach_settled_cost(adapter, result, logged)
-        if (bridge := tool_ctx.sandbox_files) is not None:
-            await bridge.store_inline_outputs(adapter.name, result)
-            await _copy_provider_files(ctx, bridge, bridge.produced_files(adapter.name, result), instance=provider)
+        bridge = tool_ctx.sandbox_files
+        report_files = eligible_for_file_header(adapter.name, result, response)
+        if bridge is not None or report_files:
+            files = SandboxFileBridge.produced_files(adapter.name, result)
+            file_report = UnavailableFiles(adapter.name, bridge) if files and report_files else None
+            if file_report is not None:
+                file_report.record(files)
+            if bridge is not None:
+                await bridge.store_inline_outputs(adapter.name, result)
+                await _copy_provider_files(ctx, bridge, files, instance=provider)
+            if file_report is not None:
+                await file_report.add_header(response)
         if display_model is not None:
             relabel_model(result, display_model)
         return result

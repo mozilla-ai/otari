@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.api.deps import get_config, get_db, get_log_writer, verify_api_key_or_master_key
+from gateway.api.deps import BudgetServiceDep, get_config, get_db, get_log_writer, verify_api_key_or_master_key
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._passthrough import run_passthrough
 from gateway.core.config import GatewayConfig
@@ -59,6 +59,7 @@ async def create_moderation(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     log_writer: Annotated[LogWriter, Depends(get_log_writer)],
+    budgets: BudgetServiceDep,
     include_raw: Annotated[bool, Query()] = False,
 ) -> ModerationResponse:
     """OpenAI-compatible moderations endpoint.
@@ -95,6 +96,7 @@ async def create_moderation(
         log_writer=log_writer,
         model=request.model,
         user=request.user,
+        budgets=budgets,
         call_provider=call_provider,
         request_params=request.model_fields_set,
         estimate=estimate,

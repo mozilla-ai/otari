@@ -518,6 +518,8 @@
 @media (hover: hover) {
   .otari-table .table__row:hover .table__cell {
     background-color: var(--color-surface-muted);
+    /* The fill, for what inside a cell paints the row's ground over a neighbor. */
+    --row-ground: var(--color-surface-muted);
   }
 }
 

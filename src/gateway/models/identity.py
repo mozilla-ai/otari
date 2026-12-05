@@ -86,6 +86,41 @@ class AddressAuthority(StrEnum):
         return member
 
 
+class ProviderSignInRefusal(StrEnum):
+    """Why a provider sign-in cannot reach the account that holds the address it asserted.
+
+    ``advice`` is what the person can do about it, and it differs by member: two of the three name a
+    credential of their own, and the third names none this reads.
+    """
+
+    HOLDS_A_PASSWORD = (
+        "holds_a_password",
+        "Sign in with its password, or reset the password if you have forgotten it or never confirmed the address.",
+    )
+    """A password is its way in, and an address a provider asserts is not one.
+
+    NOTE: The advice names the reset as well, because a password on an address nobody has confirmed
+    does not open a session either, and a reset is what resolves both.
+    """
+
+    NAMES_ANOTHER_PROVIDER = ("names_another_provider", "Sign in with the provider that account uses.")
+    """A second way in would be a second account, so the provider it names is the only one."""
+
+    NAMES_NO_WAY_IN = (
+        "names_no_way_in",
+        "Sign in with a passkey if the account holds one, or ask whoever administers this deployment to restore it.",
+    )
+    """Nothing this reads names a way in. A passkey is not read here, so the advice names it as a possibility."""
+
+    advice: str
+
+    def __new__(cls, value: str, advice: str) -> "ProviderSignInRefusal":
+        member = str.__new__(cls, value)
+        member._value_ = value
+        member.advice = advice
+        return member
+
+
 class MailedLinkStatus(StrEnum):
     """Whether a mailed verification or password reset link can still be used.
 
@@ -281,10 +316,11 @@ class OIDCConnection(Base):
 __all__ = [
     "APP_CREDENTIAL_ACCESS_TOKEN",
     "APP_CREDENTIAL_API_KEY",
+    "AddressAuthority",
     "AppCredential",
     "MAX_ACCESS_TOKEN_NAME_LENGTH",
-    "MAX_DYNAMIC_CLIENT_NAME_LENGTH",
     "MAX_BLOCK_REASON_LENGTH",
+    "MAX_DYNAMIC_CLIENT_NAME_LENGTH",
     "BlockedEmail",
     "EmailAssertion",
     "MailedLinkStatus",
@@ -293,6 +329,7 @@ __all__ = [
     "OIDCConnection",
     "PersonalAccessToken",
     "ProviderIdentity",
+    "ProviderSignInRefusal",
     "is_organization_connection_provider",
     "oidc_flow_provider",
     "oidc_identity_provider",

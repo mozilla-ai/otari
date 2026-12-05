@@ -24,7 +24,6 @@ import {
   describeOptions,
   type ListedWebTool,
   ORGANIZATION_KEY_ROW,
-  servesTheModel,
   TEST_INPUT,
   type ToolPrice,
   testOutcome,
@@ -88,9 +87,6 @@ function toolMarks(
 ): string[] {
   const marks: string[] = []
   if (!tool.isKeyReadable) marks.push("Key unreadable: check OTARI_SECRET_KEY")
-  if (tool.kind === "search" && !servesTheModel(provider)) {
-    marks.push("Search API only: the model cannot search with it yet")
-  }
   if (tool.kind === "fetch" && provider?.reports_final_url === false) {
     marks.push("Redirects unchecked against a workspace's domain lists")
   }
@@ -122,7 +118,7 @@ export function PriceCell({ price }: { price: ToolPrice }) {
 
 /** What the row's star does: make the tool the default, stop using it, or nothing. */
 type DefaultAction =
-  | { type: "make"; refusal: string; onPress: () => void }
+  | { type: "make"; onPress: () => void }
   | { type: "stop"; onPress: () => void }
   | { type: "none" }
 
@@ -154,12 +150,8 @@ function ToolActions({
           <RowAction
             icon={FiStar}
             label="Make default"
-            ariaLabel={
-              defaultAction.refusal
-                ? `Make ${tool.name} the default. Unavailable: ${defaultAction.refusal}`
-                : `Make ${tool.name} the default`
-            }
-            isDisabled={isSettingDefault || defaultAction.refusal !== ""}
+            ariaLabel={`Make ${tool.name} the default`}
+            isDisabled={isSettingDefault}
             onPress={defaultAction.onPress}
           />
         ) : defaultAction.type === "stop" ? (
@@ -349,11 +341,7 @@ export function WebToolsTable({
     if (kind === "fetch" && tool.name === BUILTIN_FETCH) {
       return defaultName === BUILTIN_FETCH
         ? { type: "none" }
-        : {
-            type: "make",
-            refusal: "",
-            onPress: () => onSetDefault(BUILTIN_FETCH),
-          }
+        : { type: "make", onPress: () => onSetDefault(BUILTIN_FETCH) }
     }
     if (tool.name === defaultName) {
       return {
@@ -361,11 +349,7 @@ export function WebToolsTable({
         onPress: () => onSetDefault(kind === "fetch" ? BUILTIN_FETCH : null),
       }
     }
-    const refusal =
-      kind === "search" && !servesTheModel(providerOf(tool))
-        ? `the model cannot search with ${tool.provider} yet`
-        : ""
-    return { type: "make", refusal, onPress: () => onSetDefault(tool.name) }
+    return { type: "make", onPress: () => onSetDefault(tool.name) }
   }
 
   const columns: DataTableColumn<WebToolTableRow>[] = [

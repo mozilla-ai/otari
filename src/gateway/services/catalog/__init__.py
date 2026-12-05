@@ -9,6 +9,7 @@ from gateway.services.catalog._limits import (
     served_context_window,
 )
 from gateway.services.catalog._metadata import load_catalog_metadata, metadata_entry
+from gateway.services.catalog._model_names import ModelName, ModelNames
 from gateway.services.catalog._model_type import (
     catalog_model_type,
     model_type,
@@ -57,6 +58,8 @@ __all__ = [
     "KeyOwner",
     "MetadataOverride",
     "ModelArchitecture",
+    "ModelName",
+    "ModelNames",
     "ModelMetadataOverrideService",
     "ModelReasoning",
     "ModelType",

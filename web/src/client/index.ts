@@ -113,6 +113,8 @@ export type CreatedAccessToken = Schemas["AccessTokenCreated"]
 // ---------------------------------------------------------------------------
 export type UsageEntry = Schemas["UsageEntry"]
 export type TraceSummary = Schemas["TraceSummaryPublic"]
+export type TraceListItem = Schemas["TraceListItemPublic"]
+export type SessionModel = Schemas["SessionModelPublic"]
 export type TraceList = Schemas["TraceListPublic"]
 export type TraceCount = Schemas["TraceCountPublic"]
 export type TraceSeries = Schemas["TraceSeriesPublic"]

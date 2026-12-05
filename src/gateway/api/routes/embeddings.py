@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
+    BudgetServiceDep,
     get_config,
     get_db,
     get_log_writer,
@@ -65,6 +66,7 @@ async def create_embedding(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     log_writer: Annotated[LogWriter, Depends(get_log_writer)],
+    budgets: BudgetServiceDep,
 ) -> EmbeddingResponse:
     """OpenAI-compatible embeddings endpoint.
 
@@ -117,6 +119,7 @@ async def create_embedding(
         log_writer=log_writer,
         model=request.model,
         user=request.user,
+        budgets=budgets,
         call_provider=call_provider,
         refuse_model=refuse_model,
         request_params=request.model_fields_set,

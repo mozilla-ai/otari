@@ -4,9 +4,11 @@
  * peek it carries.
  */
 
-import type { TraceSummary } from "@/client"
+import type { TraceListItem } from "@/client"
 import type { DataTableColumn } from "@/design-system/data/DataTable"
+import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { Chip } from "@/design-system/indicators/Chip"
+import { Tooltip } from "@/design-system/overlays/Tooltip"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
 import { TeeMarker } from "@/features/activity/TeeMarker"
 import { memberLabel } from "@/features/organization/roles"
@@ -15,6 +17,7 @@ import {
   formatTraceTimestamp,
   plural,
 } from "@/features/traces/format"
+import { SessionModels } from "@/features/traces/SessionModels"
 import {
   sessionDurationMs,
   sessionName,
@@ -28,33 +31,52 @@ import { formatCost, formatNumber } from "@/shared/helpers/format"
 const EMPTY = <span className="text-subtle">—</span>
 
 /**
- * Who a session ran for, as the rest of the product shows a person: their
- * avatar and name. An id with no member behind it (a service
- * account, someone who left) stays the id, which is all there is to say.
+ * Who a session ran for. A row in the table shows their avatar and names them
+ * on hover or focus; a phone's card has the room, and no hover, so it names
+ * them beside it. An id with no member behind it (a service account, someone
+ * who left) stays the id, which is all there is to say.
  */
 function SessionUser({ userId }: { userId: string }) {
   const members = useOrganizationMembers()
+  const isMobile = useIsMobile()
   const member = (members.data ?? []).find(
     (one) => one.attribution_user_id === userId || one.user_id === userId,
   )
   if (!member) {
+    if (isMobile) {
+      return <span className="text-mono-caption text-muted">{userId}</span>
+    }
     return (
-      <span className="block max-w-48 truncate text-mono-caption text-muted">
-        {userId}
+      <Tooltip content={userId} delay={0}>
+        <span className="block max-w-10 truncate text-mono-caption text-muted hover:text-foreground">
+          {userId}
+        </span>
+      </Tooltip>
+    )
+  }
+  const name = memberLabel(member)
+  const avatar = (
+    <MemberAvatar
+      userId={member.user_id ?? undefined}
+      face={member.avatar_face}
+      isCompact
+    />
+  )
+  if (isMobile) {
+    return (
+      <span className="flex min-w-0 items-center gap-2">
+        {avatar}
+        <span className="truncate text-body">{name}</span>
       </span>
     )
   }
   return (
-    <span className="flex max-w-56 min-w-0 items-center gap-2.5">
-      <MemberAvatar
-        userId={member.user_id ?? undefined}
-        face={member.avatar_face}
-        isCompact
-      />
-      <span className="truncate text-sm text-foreground">
-        {memberLabel(member)}
+    <Tooltip content={name} delay={0}>
+      <span className="flex w-fit items-center rounded-sm hover:shadow-[0_0_0_1px_var(--row-ground,var(--color-background)),0_0_0_3px_var(--color-foreground)]">
+        {avatar}
+        <span className="sr-only">{name}</span>
       </span>
-    </span>
+    </Tooltip>
   )
 }
 
@@ -62,7 +84,7 @@ function SessionUser({ userId }: { userId: string }) {
 export function columns(
   peekId: string,
   withMarks: boolean,
-): DataTableColumn<TraceSummary>[] {
+): DataTableColumn<TraceListItem>[] {
   return [
     {
       id: "last_activity",
@@ -79,7 +101,7 @@ export function columns(
       header: "Name",
       isRowHeader: true,
       cell: (session) => (
-        <span className="flex min-w-0 items-center gap-2">
+        <span className="flex min-w-0 items-center gap-2 md:max-w-64">
           {withMarks ? (
             <HarnessMark
               harness={session.harness}
@@ -96,6 +118,11 @@ export function columns(
           ) : null}
         </span>
       ),
+    },
+    {
+      id: "model",
+      header: "Model",
+      cell: (session) => <SessionModels models={session.models} />,
     },
     {
       id: "user",

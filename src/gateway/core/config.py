@@ -84,6 +84,8 @@ TRACE_CONTENT_KEEP = "keep"
 # Response header naming one inference request, minted by the gateway. Clients use
 # it to correlate a response with its usage record.
 REQUEST_ID_HEADER = "Otari-Request-ID"
+REPORT_UNAVAILABLE_FILES_HEADER = "Otari-Report-Unavailable-Files"
+UNAVAILABLE_FILES_HEADER = "Otari-Unavailable-Files"
 # Response headers describing how a completion was served: the
 # provider instance that answered (its name, never its base URL), the model it
 # was sent, how many candidates were sent the request, whether a candidate other

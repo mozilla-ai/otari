@@ -2756,6 +2756,16 @@ body {
 .otari-sessions-table .table__column[data-key="name"] {
   min-width: 10rem;
 }
+/* A fixed lane, like Tokens, so the table is as wide before its rows land as
+   after. The name in it truncates; the marks and the count never shrink. */
+.otari-sessions-table .table__column[data-key="model"] {
+  width: 18rem;
+  min-width: 18rem;
+}
+.otari-sessions-table .table__column[data-key="user"] {
+  width: 4.5rem;
+  min-width: 4.5rem;
+}
 .otari-sessions-table .table__column[data-key="levels"] {
   width: 6rem;
   min-width: 6rem;
@@ -2805,6 +2815,7 @@ body {
    paints its own background over the row's. */
 .otari-sessions-table .table__row.is-peeked .table__cell {
   background-color: var(--color-surface-subtle);
+  --row-ground: var(--color-surface-subtle);
 }
 /* The request open in the panel. A translucent wash on the cells, so a failed or
    absorbed row keeps its tint and a pinned cell keeps its own background. */

@@ -1,7 +1,7 @@
 """The session list's sort on SQLite, where timestamps are text and latency cannot be a plain subtraction."""
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -14,11 +14,15 @@ from gateway.api.deps import NoSessionOwners
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.repositories.traces import TracesRepositories
 from gateway.services.traces import SpanContent, TraceService
-from gateway.types.traces import SpanRecord, TraceFilter, TraceScope, TraceSort, TraceWrite
+from gateway.types.traces import ModelLabel, SpanRecord, TraceFilter, TraceScope, TraceSort, TraceWrite
 
 
 def _no_window(provider: str | None, model: str, organization_id: uuid.UUID | None) -> int | None:
     return None
+
+
+def _no_names(model_ids: Collection[str]) -> dict[str, ModelLabel]:
+    return {}
 
 
 pytestmark = pytest.mark.asyncio
@@ -35,7 +39,9 @@ async def store() -> AsyncIterator[TraceService]:
             await conn.run_sync(SQLModel.metadata.create_all)
         async with async_sessionmaker(engine, expire_on_commit=False)() as session:
             uow = UnitOfWork(session)
-            yield TraceService(uow, TracesRepositories.on(uow), SpanContent.disabled(), NoSessionOwners(), _no_window)
+            yield TraceService(
+                uow, TracesRepositories.on(uow), SpanContent.disabled(), NoSessionOwners(), _no_window, _no_names
+            )
     finally:
         await engine.dispose()
 

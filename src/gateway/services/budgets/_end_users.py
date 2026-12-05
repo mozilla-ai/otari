@@ -91,6 +91,11 @@ class _EndUsers:
         """The key owner's end user named ``external_id``."""
         return EndUserPublic.from_model(await self._existing(api_key, external_id))
 
+    async def has(self, api_key: APIKey, user_id: str) -> bool:
+        """Whether ``user_id`` is a live end user of the key's owner."""
+        _require_service_key(api_key)
+        return await self._repositories.end_users.owns(str(api_key.user_id), user_id)
+
     async def put(self, api_key: APIKey, external_id: str, budget_id: str) -> tuple[EndUserPublic, bool]:
         """Put the end user on ``budget_id``, creating it when there is none, and say whether it was created.
 

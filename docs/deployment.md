@@ -46,7 +46,7 @@ When the path has several hops (for example a tunnel process on the host, then
 an nginx container, then the gateway), every hop that appends to
 `X-Forwarded-For` must be on the trust list. The client address resolves to the
 rightmost forwarded value that is *not* on the list, so one missing hop becomes
-the recorded client for every request through it — the limits then count the
+the recorded client for every request through it. The limits then count the
 whole site in one bucket again, which looks configured but is not. Two peers are
 easy to miss behind Docker: a tunnel or proxy running on the host and connecting
 to a published port appears as the host's own address (host-originated
@@ -61,7 +61,7 @@ Verify the setting after every deploy or topology change:
    from the list.
 2. From a network that is not on the list, send a request with a forged
    `X-Forwarded-For` and confirm the log shows the sender's real address, not
-   the forged one. Peers on the list can always set their own client address —
+   the forged one. Peers on the list can always set their own client address;
    that is what makes the list a security boundary, so keep it to the addresses
    of your actual proxies and nothing wider.
 

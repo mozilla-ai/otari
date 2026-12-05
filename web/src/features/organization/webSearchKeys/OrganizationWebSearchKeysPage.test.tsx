@@ -90,16 +90,6 @@ const SEARCH_CATALOG: SearchProviderInfo[] = [
     tier: "production",
     options: [],
   },
-  // Listed with no tier, as the catalog lists a provider no library serves.
-  {
-    id: "legacy",
-    kind: "search",
-    requires_api_key: false,
-    requires_api_base: false,
-    reports_cost: false,
-    tier: null,
-    options: null,
-  },
 ]
 
 const FETCH_CATALOG: SearchProviderInfo[] = [
@@ -273,7 +263,7 @@ describe("OrganizationWebSearchKeysPage", () => {
     ).toContain("include_archived=true&limit=1000")
   })
 
-  it("adds a key on a provider the catalog offers, leaving out one no library serves", async () => {
+  it("adds a key on a provider the catalog offers", async () => {
     const user = userEvent.setup()
     const requests = mockApi()
     await renderPage()
@@ -284,7 +274,6 @@ describe("OrganizationWebSearchKeysPage", () => {
     const dialog = await screen.findByRole("dialog")
     await user.click(within(dialog).getByRole("button", { name: /Provider/ }))
     expect(screen.getByRole("option", { name: "exa" })).toBeInTheDocument()
-    expect(screen.queryByRole("option", { name: "legacy" })).toBeNull()
     await user.click(screen.getByRole("option", { name: "exa" }))
     await user.type(within(dialog).getByLabelText(/^Name/), "AAA")
     await user.type(within(dialog).getByLabelText(/API key/), "exa-secret")
@@ -443,14 +432,14 @@ describe("OrganizationWebSearchKeysPage", () => {
 
   it("edits only the name and secret of a key on a provider the catalog does not list", async () => {
     const user = userEvent.setup()
-    mockApi({ keys: [key({ provider: "tavily", name: "old" })] })
+    mockApi({ keys: [key({ provider: "retired", name: "old" })] })
     await renderPage()
 
     await pressRowAction(user, "Edit old")
     const dialog = await screen.findByRole("dialog")
 
     expect(
-      within(dialog).getByText(/runs on the older search code/),
+      within(dialog).getByText(/no settings to show for this provider/),
     ).toBeInTheDocument()
     expect(
       within(dialog).queryByRole("button", { name: /More settings/ }),

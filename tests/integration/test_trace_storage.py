@@ -9,7 +9,7 @@ the tenancy rows it points at are committed before it runs.
 import asyncio
 import dataclasses
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -39,12 +39,24 @@ from gateway.services.secret_box import generate_secret_key
 from gateway.services.traces import SpanContent, TraceService
 from gateway.services.traces import _service as trace_service_module
 from gateway.services.traces._collector import call_id_digest
-from gateway.types.traces import BreakGlass, SpanRecord, TraceFilter, TraceScope, TraceWrite, WorkspaceContent
+from gateway.types.traces import (
+    BreakGlass,
+    ModelLabel,
+    SpanRecord,
+    TraceFilter,
+    TraceScope,
+    TraceWrite,
+    WorkspaceContent,
+)
 from otari_agent.domain.definitions import GateDefinition, definition_digest
 
 
 def _no_window(provider: str | None, model: str, organization_id: uuid.UUID | None) -> int | None:
     return None
+
+
+def _no_names(model_ids: Collection[str]) -> dict[str, ModelLabel]:
+    return {}
 
 
 pytestmark = pytest.mark.asyncio
@@ -82,6 +94,7 @@ async def store(test_config: GatewayConfig, clean_database: None) -> AsyncIterat
                 SpanContent(build_content_key_port(test_config)),
                 _Members(),
                 _no_window,
+                _no_names,
             )
     finally:
         await dispose_db()
@@ -503,6 +516,7 @@ async def test_two_writers_sharing_traces_in_opposite_order_do_not_deadlock(
                 SpanContent(build_content_key_port(test_config)),
                 _Members(),
                 _no_window,
+                _no_names,
             ).write(tuple(_write(workspace, trace_id, _span(f"{tag}-{trace_id}")) for trace_id in order))
 
     for attempt in range(5):
@@ -713,7 +727,7 @@ async def test_concurrent_new_guardrail_versions_never_pass_the_workspace_cap(
         async with create_unit_of_work() as uow:
             try:
                 await TraceService(
-                    uow, TracesRepositories.on(uow), SpanContent.disabled(), _Members(), _no_window
+                    uow, TracesRepositories.on(uow), SpanContent.disabled(), _Members(), _no_window, _no_names
                 ).record_definition(workspace, version, definition_digest(version))
             except GuardrailVersionLimitError:
                 return False
@@ -757,7 +771,7 @@ async def test_two_users_spans_sharing_an_id_in_one_batch_keep_their_own_content
 
 def _store_on(config: GatewayConfig, uow: Any) -> TraceService:
     return TraceService(
-        uow, TracesRepositories.on(uow), SpanContent(build_content_key_port(config)), _Members(), _no_window
+        uow, TracesRepositories.on(uow), SpanContent(build_content_key_port(config)), _Members(), _no_window, _no_names
     )
 
 
@@ -1212,6 +1226,7 @@ async def test_content_is_not_stored_where_the_workspace_stopped_keeping_it_befo
                 SpanContent(build_content_key_port(test_config)),
                 _SwitchedOff(),
                 _no_window,
+                _no_names,
             )
             result = await store.write(
                 (_write(workspace, "s-off", _span("tool-1", kind="tool", content={"prompt": "x"})),)
@@ -1242,6 +1257,7 @@ async def test_content_is_not_stored_for_a_user_who_left_the_workspace_before_th
                 SpanContent(build_content_key_port(test_config)),
                 _Members(gone=frozenset({"alice"})),
                 _no_window,
+                _no_names,
             )
             result = await store.write(
                 (_write(workspace, "s-left", _span("tool-1", kind="tool", content={"prompt": "x"})),)

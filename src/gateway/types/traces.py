@@ -576,11 +576,37 @@ class TraceBucket:
 
 
 @dataclass(frozen=True)
+class ModelLabel:
+    """The model one recorded id belongs to, as the catalog names it."""
+
+    group: str
+    """Shared by every spelling of one model."""
+    name: str
+    maker: str | None
+    """The vendor slug of the model's maker, or None where nobody can say."""
+
+
+@dataclass(frozen=True)
+class SessionModel:
+    """One model a session's spans named, with its spellings folded into one."""
+
+    model: str
+    """The spelling that carried the most tokens."""
+    name: str
+    maker: str | None
+
+
+@dataclass(frozen=True)
 class TracePage:
-    """One page of traces, in the order the read asked for."""
+    """One page of traces, in the order the read asked for.
+
+    ``models`` holds each listed trace's models, the most tokens first; a trace
+    whose spans name no model has no entry.
+    """
 
     items: tuple[TraceSummary, ...]
     has_more: bool
+    models: Mapping[TraceKey, tuple[SessionModel, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

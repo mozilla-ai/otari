@@ -689,7 +689,7 @@ def test_a_dangling_search_default_warns(caplog: pytest.LogCaptureFixture) -> No
 
 def test_a_search_default_on_a_provider_without_adapter_warns(caplog: pytest.LogCaptureFixture) -> None:
     logged = _warnings(caplog, _with_stored(GatewayConfig(web_search_default_tool="local"), local=_RETIRED))
-    assert "cannot use yet" in logged
+    assert "whose provider Otari cannot search with" in logged
 
 
 # --------------------------------------------------------------------------- #
@@ -785,7 +785,7 @@ def test_a_default_is_compared_stripped_at_write_as_every_read_takes_it() -> Non
     "key,value,expected",
     [
         ("web_search_default_tool", "gone", "must name a search instance, or be 'none'"),
-        ("web_search_default_tool", "retired", "cannot search with provider 'retired-search' yet"),
+        ("web_search_default_tool", "retired", "Otari cannot search with provider 'retired-search'."),
         ("web_search_default_tool", "exa-fetch", "must name a search instance"),
         ("web_search_default_tool", BUILTIN_FETCH, "must name a search instance"),
         ("web_fetch_default_tool", "gone", "must name a fetch instance, or be 'builtin_fetch'"),

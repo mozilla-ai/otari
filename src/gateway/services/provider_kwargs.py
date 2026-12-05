@@ -168,6 +168,7 @@ _MAX_RETRIES_CLIENT_PROVIDERS: frozenset[LLMProvider] = frozenset(
         LLMProvider.SAMBANOVA,
         LLMProvider.TELNYX,
         LLMProvider.TOGETHER,
+        LLMProvider.VERDA,
         LLMProvider.VLLM,
         LLMProvider.ZAI,
     }
