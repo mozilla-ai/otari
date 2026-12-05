@@ -17,6 +17,9 @@ Otari publishes `mzdotai/otari` on Docker Hub. For local setup, use the
   [Provider copies](configuration.md#provider-copies)).
 - Configure explicit pricing, or turn on default pricing deliberately.
 - Terminate TLS in front of the gateway.
+- If a proxy fronts the gateway, set `forwarded_allow_ips` and verify client
+  addresses resolve per visitor, not per proxy hop (see
+  [Behind a reverse proxy](#behind-a-reverse-proxy)).
 - Restrict database and management access.
 - Monitor `/api/v1/health/readiness` and, with `enable_metrics` (see
   [Common settings](configuration.md#common-settings)), `/metrics`.
@@ -38,6 +41,29 @@ Use `*` only where the proxy is the only path to the container:
 any peer in the list can set its own client address. When the setting is unset,
 uvicorn's `FORWARDED_ALLOW_IPS` applies, and without that only `127.0.0.1` is
 trusted.
+
+When the path has several hops (for example a tunnel process on the host, then
+an nginx container, then the gateway), every hop that appends to
+`X-Forwarded-For` must be on the trust list. The client address resolves to the
+rightmost forwarded value that is *not* on the list, so one missing hop becomes
+the recorded client for every request through it — the limits then count the
+whole site in one bucket again, which looks configured but is not. Two peers are
+easy to miss behind Docker: a tunnel or proxy running on the host and connecting
+to a published port appears as the host's own address (host-originated
+connections are not SNAT'd), and a sibling container appears as the destination
+bridge network's gateway (e.g. `172.17.0.1`), not its own address.
+
+Verify the setting after every deploy or topology change:
+
+1. Request any endpoint through each public path and check the access log shows
+   the real client address for each (a rewritten address logs port `:0`).
+   `127.0.0.1` or a bridge-gateway address in the log means a hop is missing
+   from the list.
+2. From a network that is not on the list, send a request with a forged
+   `X-Forwarded-For` and confirm the log shows the sender's real address, not
+   the forged one. Peers on the list can always set their own client address —
+   that is what makes the list a security boundary, so keep it to the addresses
+   of your actual proxies and nothing wider.
 
 ### Watch the connection pool
 
