@@ -676,6 +676,31 @@ describe("WebSearchPage", () => {
     expect(writes(requests, "POST", "/pricing")).toHaveLength(0)
   })
 
+  it("lets a search tool read no pages through Enrich with", async () => {
+    const user = userEvent.setup()
+    const requests = mockApi()
+    await renderPage()
+
+    await pressRowAction(user, "Edit exa")
+    const dialog = await screen.findByRole("dialog", { name: "Configure exa" })
+    await user.click(
+      within(dialog).getByRole("button", { name: "More settings for exa" }),
+    )
+    await pickOption(user, "Enrich with", "None: read no pages", dialog)
+    expect(
+      within(dialog).getByText(/Reads no page: a result without page text/),
+    ).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: "Save" }))
+
+    await waitFor(() =>
+      expect(writes(requests, "PATCH", "/search-tools/exa")).toHaveLength(1),
+    )
+    expect(writes(requests, "PATCH", "/search-tools/exa")[0].body).toEqual({
+      expected_updated_at: "2026-10-20T10:00:00",
+      fetch_tool: "none",
+    })
+  })
+
   it("shows the legacy SearXNG backend only while it is set", async () => {
     mockApi()
     const { unmount } = await renderPage()

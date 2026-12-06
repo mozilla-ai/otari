@@ -93,6 +93,7 @@ class OrgWebSearchKeyRepository(
         last4: str | None,
         api_base: str | None,
         encrypted_options: str | None,
+        fetch_tool: str | None = None,
     ) -> OrgWebSearchKey:
         """Stage a new key.
 
@@ -108,6 +109,7 @@ class OrgWebSearchKeyRepository(
             last4=last4,
             api_base=api_base,
             encrypted_options=encrypted_options,
+            fetch_tool=fetch_tool,
         )
         self.db.add(key)
         await self._flush_or_conflict()

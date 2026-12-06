@@ -1570,7 +1570,9 @@ Rules for instances:
   cannot be declared. A search instance's `fetch_tool` names the fetch instance that
   enriches its results; without one, `web_fetch_default_tool` does. Each page it
   reads is billed as a fetch on that instance, at the cost its provider reports, or
-  else at the instance's price.
+  else at the instance's price. A `fetch_tool` of `none`, in any case, reads no
+  page: a result without page text keeps its snippet, and no fetch price is
+  needed for the instance's searches.
 - A name contains no `/` or `:`, is not `builtin_fetch` or `none` in any case
   (`None` and `BUILTIN_FETCH` are reserved too), and is unique across both maps.
 - `options` are checked against the provider's options. A search instance may also

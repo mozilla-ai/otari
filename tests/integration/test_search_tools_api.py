@@ -879,6 +879,32 @@ def test_fetch_tool_names_a_fetch_instance_and_only_a_search_instance_has_one(
     assert client.patch(url, json={"fetch_tool": None}, headers=master_key_header).json()["fetch_tool"] is None
 
 
+def test_a_search_instances_fetch_tool_may_be_none_in_any_case(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    created = _create(client, master_key_header, name="s", provider="fake", api_base=None, fetch_tool="None")
+    assert created.status_code == 201, created.text
+    assert created.json()["fetch_tool"] == "none"
+    assert effective_search_instances(_config(client))["s"].fetch_tool == "none"
+
+    url = f"{API_ROOT}/search-tools/s"
+    assert client.patch(url, json={"fetch_tool": None}, headers=master_key_header).json()["fetch_tool"] is None
+    assert client.patch(url, json={"fetch_tool": " NONE "}, headers=master_key_header).json()["fetch_tool"] == "none"
+    on_fetch = _create(
+        client, master_key_header, name="f", kind="fetch", provider="fake", api_base=None, fetch_tool="none"
+    )
+    assert on_fetch.status_code == 422
+
+
+def test_a_config_search_tool_lists_its_fetch_tool_of_none_as_it_reads_it(
+    test_config: GatewayConfig, clean_database: None, master_key_header: dict[str, str]
+) -> None:
+    tools = {"file-search": {"provider": "fake", "fetch_tool": "NONE"}}
+    for client in build_test_client(test_config.model_copy(update={"search_tools": tools})):
+        listed = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
+        assert [tool["fetch_tool"] for tool in listed["config"]] == ["none"]
+
+
 # --------------------------------------------------------------------------- #
 # The pin: a second search instance names the first as the default
 # --------------------------------------------------------------------------- #
