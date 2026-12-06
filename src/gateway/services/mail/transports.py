@@ -20,7 +20,7 @@ from email.charset import Charset
 from email.errors import MessageError
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from email.utils import formataddr, parseaddr
+from email.utils import formataddr, formatdate, make_msgid, parseaddr
 from typing import Protocol
 
 from gateway.core.addresses import normalized_address
@@ -97,6 +97,12 @@ def build_mime(envelope: MailEnvelope) -> MIMEMultipart:
     message["To"] = sanitize_header_value(envelope.to)
     if envelope.reply_to:
         message["Reply-To"] = sanitize_header_value(envelope.reply_to)
+    # Receivers score their absence as spam and smtplib adds neither. The
+    # Message-ID domain follows the sender so the id stays a real domain-literal
+    # where the host's own hostname is meaningless (containers).
+    message["Date"] = formatdate(usegmt=True)
+    sender_domain = sanitize_header_value(envelope.sender_email).rpartition("@")[2].strip()
+    message["Message-ID"] = make_msgid(domain=sender_domain or None)
     # Plain text first, then HTML: per RFC 2046, a mail client renders the last
     # alternative it understands, so this is the order that prefers HTML.
     message.attach(MIMEText(envelope.message.text, "plain"))
