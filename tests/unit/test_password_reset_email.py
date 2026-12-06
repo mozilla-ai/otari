@@ -62,7 +62,7 @@ def test_render_password_reset_email_says_how_a_passwordless_account_signs_in() 
 
     subject, html, text = _render(sign_in_hint=hint)
 
-    assert subject == "Set or reset your Otari password"
+    assert subject == "Set or reset your North Router password"
     for rendered in (html, text):
         assert "This account signs in with GitHub and has no password." in rendered
         assert RESET_LINK in rendered
@@ -120,7 +120,7 @@ def test_render_account_exists_email_says_how_the_account_signs_in(
         sign_in_link="https://gw.example.com/", has_password=has_password, provider=provider, asset_root=None
     )
 
-    assert message.subject == "You already have an Otari account"
+    assert message.subject == "You already have a North Router account"
     assert expected in message.text
     assert "https://gw.example.com/" in message.html
     assert "token=" not in message.text

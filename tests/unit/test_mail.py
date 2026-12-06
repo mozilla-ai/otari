@@ -570,12 +570,12 @@ async def test_a_templated_message_sends_over_a_configured_transport(recorded_ma
     delivery = await Mailer(_ready()).send_template(
         "mail_test",
         to="ada@example.com",
-        subject="Otari test message",
+        subject="North Router test message",
         values={"UI_BASE_URL": "https://otari.example.com", "TRANSPORT": "smtp"},
     )
     assert delivery.delivered is True
     assert delivery.transport == "smtp"
-    assert "Your Otari mail settings work" in recorded_mail.last.message.text
+    assert "Your North Router mail settings work" in recorded_mail.last.message.text
     assert recorded_mail.last.to == "ada@example.com"
 
 
@@ -701,11 +701,13 @@ def test_link_does_not_double_a_trailing_slash() -> None:
 
 
 def test_render_wraps_a_body_in_the_shared_layout() -> None:
-    message = render_email("mail_test", subject="Otari test message", values={"UI_BASE_URL": "u", "TRANSPORT": "t"})
+    message = render_email(
+        "mail_test", subject="North Router test message", values={"UI_BASE_URL": "u", "TRANSPORT": "t"}
+    )
     assert message.html.startswith("<!doctype html>")
-    assert "<title>Otari test message</title>" in message.html
-    assert "Your Otari mail settings work" in message.html
-    assert message.text.rstrip().endswith("Otari")
+    assert "<title>North Router test message</title>" in message.html
+    assert "Your North Router mail settings work" in message.html
+    assert message.text.rstrip().endswith("North Router")
 
 
 def test_the_mark_and_fonts_load_from_the_asset_root_and_are_left_out_without_one() -> None:
@@ -803,7 +805,7 @@ def test_the_preheader_is_filled_escaped_and_hidden() -> None:
 
 def test_a_placeholder_with_no_value_fails_here_rather_than_in_an_inbox() -> None:
     with pytest.raises(MailTemplateError, match="TRANSPORT"):
-        render_email("mail_test", subject="Otari test message", values={"UI_BASE_URL": "u"})
+        render_email("mail_test", subject="North Router test message", values={"UI_BASE_URL": "u"})
 
 
 def test_every_shipped_template_loads() -> None:

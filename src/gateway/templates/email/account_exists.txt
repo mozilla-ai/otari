@@ -1,6 +1,6 @@
-You already have an Otari account
+You already have a North Router account
 
-Someone, probably you, asked to sign up or to reset a password with this address. It already has an Otari account, so nothing was changed.
+Someone, probably you, asked to sign up or to reset a password with this address. It already has a North Router account, so nothing was changed.
 
 {{SIGN_IN_HINT}}
 

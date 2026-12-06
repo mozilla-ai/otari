@@ -7,7 +7,7 @@ from gateway.services.mail import MailMessage, render_email
 from gateway.services.organizations._invitation_facts import InvitationFacts
 
 # The wording of the email that is not in a template, A to Z.
-_CHECKED_HEADING = "Checked by Otari"
+_CHECKED_HEADING = "Checked by North Router"
 _DOMAIN_PROVEN = "This organization controls the email domain {domain}."
 _EXPIRY = "The invitation expires on {day} {month} {year} at {hour:02}:{minute:02} UTC."
 _INVITER_NOT_VERIFIED = "The inviter has not verified an email address."
@@ -104,7 +104,7 @@ def render_invitation_email(
     """
     return render_email(
         "organization_invitation",
-        subject="You're invited to join {{ORGANIZATION_NAME}} on Otari",
+        subject="You're invited to join {{ORGANIZATION_NAME}} on North Router",
         preheader="{{INVITER}} invited you. {{EXPIRY}}",
         asset_root=asset_root,
         values={

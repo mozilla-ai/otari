@@ -81,7 +81,7 @@ def test_a_provider_with_nothing_answering_is_called_down() -> None:
         [], [_outcome("flakyco:a", "fail", 503, "upstream overloaded"), _outcome("flakyco:b", "fail", 503)]
     )
 
-    assert subject == "Otari health on us.otari.example: flakyco is down"
+    assert subject == "North Router health on us.otari.example: flakyco is down"
     assert "flakyco: 0 of 2 models answer" in text
     assert "  flakyco:a  HTTP 503 · upstream overloaded" in text
     assert "https://us.otari.example/health-checks" in text

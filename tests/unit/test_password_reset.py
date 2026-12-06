@@ -510,7 +510,7 @@ def test_reset_request_says_the_same_thing_for_a_first_password_and_a_forgotten_
         assert len(messages) == 1
         assert "set or reset" in messages.pop()
         assert mailed == 1
-        assert recorded_mail.last.message.subject == "Set or reset your Otari password"
+        assert recorded_mail.last.message.subject == "Set or reset your North Router password"
 
 
 def test_a_reset_link_stops_working_once_the_invitation_behind_it_is_revoked(

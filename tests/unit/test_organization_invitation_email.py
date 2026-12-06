@@ -19,7 +19,7 @@ _JOINING = (
     "Your other organizations do not change, and this organization cannot see them. "
     "An organization admin can remove you."
 )
-_CHECKED_HEADING = "Checked by Otari"
+_CHECKED_HEADING = "Checked by North Router"
 _ACME_COM = "This organization controls the email domain acme.com."
 _ACME_ORG = "This organization controls the email domain acme.org."
 _NO_PROOF = "This organization has not proven a domain. Check that you know the person who invited you."
@@ -67,7 +67,7 @@ def _shown_lines(body: str) -> list[str]:
 
 
 def _checked_block(body: str) -> list[str]:
-    """The lines under the heading "Checked by Otari" in either body."""
+    """The lines under the heading "Checked by North Router" in either body."""
     if "<html" in body:
         found = re.search(rf">{_CHECKED_HEADING}</div>\s*<div[^>]*>(.*?)</div>", body, re.DOTALL)
     else:
@@ -92,7 +92,7 @@ def test_every_fact_is_in_both_bodies() -> None:
 
 
 def test_the_subject_names_the_organization() -> None:
-    assert _message().subject == "You're invited to join Acme on Otari"
+    assert _message().subject == "You're invited to join Acme on North Router"
 
 
 def test_the_expiry_is_an_absolute_time_in_utc() -> None:
@@ -162,9 +162,9 @@ def test_an_inviter_with_no_name_is_an_organization_admin() -> None:
 def test_an_organization_whose_name_shows_nothing_is_an_organization() -> None:
     message = _message(replace(_FACTS, organization_name=f" {_BLANK_LETTER}{_RIGHT_TO_LEFT_OVERRIDE}"))
 
-    assert message.subject == "You're invited to join an organization on Otari"
+    assert message.subject == "You're invited to join an organization on North Router"
     for body in (message.html, message.text):
-        assert "Ada has invited you to join an organization on Otari" in body
+        assert "Ada has invited you to join an organization on North Router" in body
 
 
 @pytest.mark.parametrize(
@@ -175,9 +175,9 @@ def test_an_organization_whose_name_shows_nothing_is_an_organization() -> None:
 def test_a_name_with_no_visible_character_shows_nothing(name: str) -> None:
     message = _message(replace(_FACTS, organization_name=name, inviter_name=name))
 
-    assert message.subject == "You're invited to join an organization on Otari"
+    assert message.subject == "You're invited to join an organization on North Router"
     for body in (message.html, message.text):
-        assert "An organization admin has invited you to join an organization on Otari" in body
+        assert "An organization admin has invited you to join an organization on North Router" in body
 
 
 def test_a_workspace_whose_name_shows_nothing_is_left_out() -> None:
@@ -227,9 +227,9 @@ def test_free_text_that_looks_like_a_placeholder_is_shown_as_typed() -> None:
 
     message = _message(facts)
 
-    assert message.subject == "You're invited to join {{ROLE}} on Otari"
+    assert message.subject == "You're invited to join {{ROLE}} on North Router"
     for body in (message.html, message.text):
-        assert "join {{ROLE}} on Otari" in body
+        assert "join {{ROLE}} on North Router" in body
         assert "{{ACCEPT_LINK}} has invited you" in body
         assert "- {{ORGANIZATION_NAME}}" in body
 
@@ -243,7 +243,7 @@ def test_free_text_is_shown_on_one_line() -> None:
     )
 
     for body in _bodies(facts):
-        assert "join Acme Corp on Otari" in body
+        assert "join Acme Corp on North Router" in body
         assert "Ada L has invited you" in body
         assert "- Al - pha\n- Be ta\n- Ga mma\n" in body
 
@@ -267,9 +267,9 @@ def test_a_typed_name_is_cleaned_before_it_is_shown(typed: str, shown: str) -> N
 
     message = _message(facts)
 
-    assert message.subject == f"You're invited to join {shown} on Otari"
+    assert message.subject == f"You're invited to join {shown} on North Router"
     for body in (message.html, message.text):
-        assert f"{shown} has invited you to join {shown} on Otari" in body
+        assert f"{shown} has invited you to join {shown} on North Router" in body
         assert f"{_WORKSPACES_HEADING}\n- {shown}\n" in body
 
 
@@ -298,7 +298,7 @@ def test_an_inviter_name_that_reads_as_a_verified_address_is_shown_only_in_the_s
     for body in _bodies(facts):
         assert _checked_block(body) == [_ACME_COM, _ACME_ORG, _INVITER_NOT_VERIFIED]
         holding = [line for line in _shown_lines(body) if "security@acme.com" in line]
-        assert f"{typed} has invited you to join Acme on Otari with the role admin. {_EXPIRY}" in holding
+        assert f"{typed} has invited you to join Acme on North Router with the role admin. {_EXPIRY}" in holding
         for line in holding:
             assert line.startswith((f"{typed} has invited you", f"{typed} invited you"))
 
@@ -343,9 +343,9 @@ def test_a_name_keeps_the_characters_that_join_its_letters(typed: str) -> None:
 
     message = _message(facts)
 
-    assert message.subject == f"You're invited to join {typed} on Otari"
+    assert message.subject == f"You're invited to join {typed} on North Router"
     for body in (message.html, message.text):
-        assert f"{typed} has invited you to join {typed} on Otari" in body
+        assert f"{typed} has invited you to join {typed} on North Router" in body
         assert f"- {typed}\n" in body
 
 

@@ -183,7 +183,7 @@ def render_health_alert(
         found.append(f"{_plural(len(change.recovered), 'model')} that {verb} again")
     return render_email(
         "health_alert",
-        subject="Otari health on {{DEPLOYMENT}}: {{HEADLINE}}",
+        subject="North Router health on {{DEPLOYMENT}}: {{HEADLINE}}",
         preheader="{{INTRO}}",
         asset_root=asset_root,
         values={
@@ -202,7 +202,7 @@ def render_unavailable_alert(
     """The email saying a hosted model was switched off because its provider refused to serve it."""
     return render_email(
         "model_unavailable",
-        subject="Otari on {{DEPLOYMENT}}: {{HEADLINE}}",
+        subject="North Router on {{DEPLOYMENT}}: {{HEADLINE}}",
         preheader="{{INTRO}}",
         asset_root=asset_root,
         values={

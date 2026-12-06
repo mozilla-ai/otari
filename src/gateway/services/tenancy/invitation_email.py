@@ -43,7 +43,7 @@ def render_invitation_email(
     """Render the invitation message for one recipient."""
     return render_email(
         "invitation",
-        subject="You're invited to join {{ORGANIZATION_NAME}} on Otari",
+        subject="You're invited to join {{ORGANIZATION_NAME}} on North Router",
         preheader="{{INVITER}} invited you as {{ROLE_ARTICLE}} {{ROLE}}. The invitation expires in {{VALID_DAYS}}.",
         asset_root=asset_root,
         values={

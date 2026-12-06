@@ -42,7 +42,7 @@ _RESERVED_VALUES: Final = frozenset({"BODY", "SUBJECT", "PREHEADER", "MARK", "FO
 # Files the dashboard serves from ``web/public``, by their path under its root.
 # A test holds them to that directory, since a moved file would break every
 # message without failing anything.
-MARK_PATH: Final = "pwa/icon-192.png"
+MARK_PATH: Final = "email-mark.png"
 FONT_FILES: Final = (
     ("Mozilla Text", "fonts/MozillaText-Variable.woff2", "200 700"),
     ("Mozilla Headline", "fonts/MozillaHeadline-Variable.woff2", "200 700"),

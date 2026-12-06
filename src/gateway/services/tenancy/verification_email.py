@@ -13,7 +13,7 @@ def render_verification_email(*, verify_link: str, expiry_hours: int, asset_root
     """Render the email-verification message for one recipient."""
     return render_email(
         "verify_email",
-        subject="Verify your email for Otari",
+        subject="Verify your email for North Router",
         preheader="Confirm this address to finish signing in. The link expires in {{VALID_PERIOD}}.",
         asset_root=asset_root,
         values={

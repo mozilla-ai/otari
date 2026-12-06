@@ -326,9 +326,9 @@ async def test_the_alert_list_hears_when_a_provider_fails_and_when_it_is_back(
     await _run_with(service, _all_answer, outbox)
 
     assert [to for to, _message in outbox.sent] == ["ops@example.com", "oncall@example.com"] * 2
-    assert outbox.subjects[0] == "Otari health on otari.example.com: bedrock is down"
+    assert outbox.subjects[0] == "North Router health on otari.example.com: bedrock is down"
     # The second run found bedrock still down, which the list already knew.
-    assert outbox.subjects[2] == "Otari health on otari.example.com: bedrock is answering again"
+    assert outbox.subjects[2] == "North Router health on otari.example.com: bedrock is answering again"
     assert "  bedrock:claude  failed for 10 minutes, 2 runs in a row" in outbox.sent[2][1].text
     assert "https://otari.example.com/health-checks" in outbox.sent[0][1].text
 
@@ -349,7 +349,7 @@ async def test_an_alert_nobody_received_is_sent_again_on_the_next_run(
     clock.now += timedelta(minutes=5)
     await _run_with(service, _completion, outbox)
 
-    assert outbox.subjects == ["Otari health on otari.example.com: bedrock is down"] * 2
+    assert outbox.subjects == ["North Router health on otari.example.com: bedrock is down"] * 2
 
 
 @pytest.mark.asyncio
@@ -369,7 +369,7 @@ async def test_with_nobody_on_the_list_a_failure_is_remembered_not_saved_up(
     clock.now += timedelta(minutes=5)
     await _run_with(service, _all_answer, outbox)
 
-    assert outbox.subjects == ["Otari health on otari.example.com: bedrock is answering again"]
+    assert outbox.subjects == ["North Router health on otari.example.com: bedrock is answering again"]
 
 
 @pytest.mark.asyncio
@@ -652,7 +652,7 @@ async def test_a_model_its_provider_refuses_is_switched_off_by_the_run(
 
     assert roster.switched_off == [{"deepinfra": {"llama"}}]
     # Told once that it was switched off, and not again as a model that is down.
-    assert outbox.subjects == ["Otari on otari.example.com: deepinfra:llama switched off"]
+    assert outbox.subjects == ["North Router on otari.example.com: deepinfra:llama switched off"]
     assert "non-serverless model llama" in outbox.sent[0][1].text
     status = await service.get_status()
     assert "deepinfra:llama" not in {result.selector for result in status.results}
@@ -681,7 +681,7 @@ async def test_a_switch_off_that_fails_leaves_the_model_in_the_runs_alert(
 
     await _run_with(service, llama_refused, outbox)
 
-    assert outbox.subjects == ["Otari health on otari.example.com: 1 model on deepinfra stopped answering"]
+    assert outbox.subjects == ["North Router health on otari.example.com: 1 model on deepinfra stopped answering"]
     status = await service.get_status()
     assert status.last_run is not None
     assert "deepinfra:llama" in {result.selector for result in status.results if result.status == "fail"}

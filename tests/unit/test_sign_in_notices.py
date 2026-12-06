@@ -48,9 +48,9 @@ def test_a_provider_link_names_the_provider_and_does_not_offer_a_new_password_as
         asset_root=None,
         details=SignInChangeDetails(provider="GitHub"),
     )
-    assert message.subject == "A GitHub account was linked to your Otari account"
+    assert message.subject == "A GitHub account was linked to your North Router account"
     assert "with the GitHub account that confirmed your address." in message.text
-    assert "secure the GitHub account, and contact your Otari administrator" in message.text
+    assert "secure the GitHub account, and contact your North Router administrator" in message.text
     assert "Forgot your password?" not in message.text
     assert "removed" not in message.text
 

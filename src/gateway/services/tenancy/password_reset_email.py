@@ -24,7 +24,7 @@ def render_password_reset_email(
         values["SIGN_IN_HINT"] = sign_in_hint
     return render_email(
         "password_reset" if sign_in_hint is None else "password_reset_with_hint",
-        subject="Set or reset your Otari password",
+        subject="Set or reset your North Router password",
         preheader="The link expires in {{VALID_PERIOD}} and can only be used once.",
         asset_root=asset_root,
         values=values,
@@ -85,9 +85,9 @@ def render_account_exists_email(
         hint = _NO_PROVIDER_HINT
     return render_email(
         "account_exists",
-        subject="You already have an Otari account",
+        subject="You already have a North Router account",
         values={"SIGN_IN_HINT": hint, "SIGN_IN_LINK": sign_in_link},
-        preheader="This address already has an Otari account, so nothing was changed.",
+        preheader="This address already has a North Router account, so nothing was changed.",
         asset_root=asset_root,
     )
 

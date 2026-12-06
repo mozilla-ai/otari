@@ -1,6 +1,6 @@
 Verify your email
 
-Confirm this address to finish signing in to Otari.
+Confirm this address to finish signing in to North Router.
 
 Verify your email (expires in {{VALID_PERIOD}}) by opening this link:
 {{VERIFY_LINK}}

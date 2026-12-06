@@ -141,7 +141,7 @@ async def send_test_mail(
     delivery = await mailer.send_template(
         "mail_test",
         to=recipient,
-        subject="Otari test message",
+        subject="North Router test message",
         preheader="Delivered over {{TRANSPORT}}. Nothing else is needed.",
         values={
             "UI_BASE_URL": config.effective_ui_base_url,

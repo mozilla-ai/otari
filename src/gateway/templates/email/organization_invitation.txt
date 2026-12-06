@@ -1,6 +1,6 @@
-You're invited to join {{ORGANIZATION_NAME}} on Otari
+You're invited to join {{ORGANIZATION_NAME}} on North Router
 
-{{INVITER}} has invited you to join {{ORGANIZATION_NAME}} on Otari with the role {{ROLE}}. {{EXPIRY}}
+{{INVITER}} has invited you to join {{ORGANIZATION_NAME}} on North Router with the role {{ROLE}}. {{EXPIRY}}
 
 {{CHECKED_HEADING}}
 {{CHECKED}}

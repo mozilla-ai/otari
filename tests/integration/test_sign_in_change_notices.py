@@ -69,17 +69,17 @@ def test_each_change_to_how_an_account_signs_in_mails_its_owner(
         )
     )
     assert created.status_code == 201, created.text
-    _assert_notice(added, "A passkey was added to your Otari account", 'named "Work laptop"')
+    _assert_notice(added, "A passkey was added to your North Router account", 'named "Work laptop"')
 
     turned_off, off_notice = recorded_mail.sent_during(lambda: client.delete(f"{API_ROOT}/auth/password"))
     assert turned_off.status_code == 204, turned_off.text
-    _assert_notice(off_notice, "Password sign-in was turned off for your Otari account")
+    _assert_notice(off_notice, "Password sign-in was turned off for your North Router account")
 
     turned_on, on_notice = recorded_mail.sent_during(
         lambda: client.put(f"{API_ROOT}/auth/password", json={"new_password": PASSWORD})
     )
     assert turned_on.status_code == 200, turned_on.text
-    _assert_notice(on_notice, "A password was added to your Otari account")
+    _assert_notice(on_notice, "A password was added to your North Router account")
 
     changed, change_notice = recorded_mail.sent_during(
         lambda: client.put(
@@ -87,13 +87,13 @@ def test_each_change_to_how_an_account_signs_in_mails_its_owner(
         )
     )
     assert changed.status_code == 200, changed.text
-    _assert_notice(change_notice, "Your Otari password was changed")
+    _assert_notice(change_notice, "Your North Router password was changed")
 
     removed, removal_notice = recorded_mail.sent_during(
         lambda: client.delete(f"{API_ROOT}/auth/webauthn/credentials/{created.json()['id']}")
     )
     assert removed.status_code == 204, removed.text
-    _assert_notice(removal_notice, "A passkey was removed from your Otari account", 'named "Work laptop"')
+    _assert_notice(removal_notice, "A passkey was removed from your North Router account", 'named "Work laptop"')
 
 
 REMOVED_PASSKEYS = (
@@ -145,10 +145,10 @@ def test_a_password_reset_mails_its_owner_after_the_link_that_made_it(
     notice = _reset(client, recorded_mail)
 
     if passkey_only:
-        _assert_notice(notice, "Your Otari password was reset", REMOVED_PASSKEYS)
+        _assert_notice(notice, "Your North Router password was reset", REMOVED_PASSKEYS)
         assert _passkey_count(db_session) == 0
     else:
-        _assert_notice(notice, "Your Otari password was reset")
+        _assert_notice(notice, "Your North Router password was reset")
         assert "passkeys have also been removed" not in notice.message.text
 
 
@@ -168,7 +168,7 @@ def test_a_reset_of_a_proven_address_keeps_its_passkeys_and_claims_no_removal(
 
     notice = _reset(client, recorded_mail, new_password=PASSWORD)
 
-    _assert_notice(notice, "Your Otari password was reset")
+    _assert_notice(notice, "Your North Router password was reset")
     assert "passkeys have also been removed" not in notice.message.text
     assert _passkey_count(db_session) == 1
 
@@ -242,7 +242,7 @@ def test_a_password_link_an_administrator_passed_on_mails_the_owner_once_redeeme
     )
 
     assert confirmed.status_code == 204, confirmed.text
-    _assert_notice(notice, "Your Otari password was reset", "You have been signed out of existing sessions.")
+    _assert_notice(notice, "Your North Router password was reset", "You have been signed out of existing sessions.")
 
 
 def test_a_refused_change_mails_nothing(
@@ -298,7 +298,7 @@ def test_claiming_the_deployment_is_setup_and_mails_nothing_but_a_later_change_d
         lambda: client.put(f"{API_ROOT}/auth/password", headers=master_key_header, json={"new_password": NEW_PASSWORD})
     )
     assert changed.status_code == 200, changed.text
-    _assert_notice(notice, "Your Otari password was changed")
+    _assert_notice(notice, "Your North Router password was changed")
 
 
 def test_a_change_stands_when_its_notice_does_not_go_out(

@@ -79,32 +79,32 @@ def _wording(change: SignInChange, details: SignInChangeDetails) -> _Wording:
     match change:
         case SignInChange.PASSKEY_ADDED:
             return _Wording(
-                "A passkey was added to your Otari account",
+                "A passkey was added to your North Router account",
                 "A passkey was added",
                 f"A passkey{named} was added to your account. It can now be used to sign in as you.",
             )
         case SignInChange.PASSKEY_REMOVED:
             return _Wording(
-                "A passkey was removed from your Otari account",
+                "A passkey was removed from your North Router account",
                 "A passkey was removed",
                 f"A passkey{named} was removed from your account. It can no longer be used to sign in.",
             )
         case SignInChange.PASSWORD_TURNED_OFF:
             return _Wording(
-                "Password sign-in was turned off for your Otari account",
+                "Password sign-in was turned off for your North Router account",
                 "Password sign-in was turned off",
                 "You can no longer sign in with a password. You have been signed out of other existing sessions. "
                 "Your personal access tokens have been revoked.",
             )
         case SignInChange.PASSWORD_TURNED_ON:
             return _Wording(
-                "A password was added to your Otari account",
+                "A password was added to your North Router account",
                 "A password was added",
                 "You can now sign in with a password as well. You have been signed out of other existing sessions.",
             )
         case SignInChange.PASSWORD_CHANGED:
             return _Wording(
-                "Your Otari password was changed",
+                "Your North Router password was changed",
                 "Your password was changed",
                 "Your password was changed. You have been signed out of other existing sessions.",
             )
@@ -116,7 +116,7 @@ def _wording(change: SignInChange, details: SignInChangeDetails) -> _Wording:
                 else ""
             )
             return _Wording(
-                "Your Otari password was reset",
+                "Your North Router password was reset",
                 "Your password was reset",
                 "Your password was reset with a password reset link. You have been signed out of existing "
                 f"sessions.{passkeys}",
@@ -137,13 +137,13 @@ def _provider_linked(provider: str, details: SignInChangeDetails) -> _Wording:
         else ""
     )
     return _Wording(
-        f"A {provider} account was linked to your Otari account",
+        f"A {provider} account was linked to your North Router account",
         f"A {provider} account was linked",
         f"Your account can now be signed in to with the {provider} account that confirmed your address.{taken}",
         advice=(
             "If this was you, there is nothing more to do. If it wasn't, whoever holds that "
             f"{provider} account can sign in as you, and a new password does not stop them: secure the "
-            f"{provider} account, and contact your Otari administrator."
+            f"{provider} account, and contact your North Router administrator."
         ),
     )
 

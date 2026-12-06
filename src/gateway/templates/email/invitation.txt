@@ -1,6 +1,6 @@
-You're invited to join {{ORGANIZATION_NAME}} on Otari
+You're invited to join {{ORGANIZATION_NAME}} on North Router
 
-{{INVITER}} has invited you to join {{ORGANIZATION_NAME}} on Otari as {{ROLE_ARTICLE}} {{ROLE}}. The invitation expires in {{VALID_DAYS}}.
+{{INVITER}} has invited you to join {{ORGANIZATION_NAME}} on North Router as {{ROLE_ARTICLE}} {{ROLE}}. The invitation expires in {{VALID_DAYS}}.
 
 Accept the invitation by opening this link:
 {{ACCEPT_LINK}}

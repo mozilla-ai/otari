@@ -251,7 +251,7 @@ def test_signup_on_a_verified_identity_writes_nothing_and_tells_the_owner_how_it
 
         assert response.status_code == 200
         assert response.json() == _signup(client, email="nobody@example.com").json()
-        assert "You already have an Otari account" in recorded_mail.last.message.text
+        assert "You already have a North Router account" in recorded_mail.last.message.text
         assert "signs in with Google" in recorded_mail.last.message.text
         assert "token=" not in recorded_mail.last.message.text
 
@@ -271,7 +271,7 @@ def test_signup_on_a_verified_password_account_mails_its_owner_a_notice(
         again = _signup(client, email="ada@example.com", password="a-different-password")
 
         assert again.json() == _signup(client, email="nobody@example.com").json()
-        assert "You already have an Otari account" in recorded_mail.last.message.text
+        assert "You already have a North Router account" in recorded_mail.last.message.text
         assert "Forgot your password?" in recorded_mail.last.message.text
         assert "token=" not in recorded_mail.last.message.text
 
