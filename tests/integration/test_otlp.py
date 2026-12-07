@@ -272,6 +272,45 @@ def test_otlp_traces_gen_ai_is_ingested(
     assert row.counts_toward_budget is False
 
 
+def test_otlp_traces_free_text_session_label_drops_the_label_not_the_usage(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    """A caller names its own session, so a label with a space costs the label, not the row."""
+    headers = _exempt_key(client, master_key_header)
+    _seed_pricing(client, master_key_header)
+    span = _span_record(**{"otari.session_label": "project alpha"})
+
+    resp = client.post("/otlp/v1/traces", json=_otlp_traces(span), headers=headers)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json().get("partialSuccess", {}).get("rejectedSpans", 0) == 0
+    row = db_session.query(UsageLog).filter(UsageLog.source_event_id == "resp_gen_ai_1").one()
+    assert row.source_label is None
+    assert row.prompt_tokens == 1000 and row.completion_tokens == 50
+
+
+def test_otlp_traces_backwards_span_duration_does_not_drop_the_usage(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    """A span whose end precedes its start reads as no elapsed time, and its tokens still book."""
+    headers = _exempt_key(client, master_key_header)
+    _seed_pricing(client, master_key_header)
+    span = {
+        **_span_record(),
+        # 1.5s of clock skew, the same shape as end_time_unix_nano < start_time_unix_nano.
+        "startTimeUnixNano": "1784000001500000000",
+        "endTimeUnixNano": "1784000000000000000",
+    }
+
+    resp = client.post("/otlp/v1/traces", json=_otlp_traces(span), headers=headers)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json().get("partialSuccess", {}).get("rejectedSpans", 0) == 0
+    row = db_session.query(UsageLog).filter(UsageLog.source_event_id == "resp_gen_ai_1").one()
+    assert row.latency_ms == 0
+    assert row.prompt_tokens == 1000 and row.completion_tokens == 50
+
+
 def _genai_anthropic_export(scope: str, **attrs: Any) -> dict[str, Any]:
     """One Anthropic call an instrumentation library reported, with 300 tokens read from the cache."""
     attrs = {
