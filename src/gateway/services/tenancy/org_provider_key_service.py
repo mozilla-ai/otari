@@ -612,8 +612,10 @@ def slug_from_name(name: str) -> str:
 def _slug_problem(slug: str, config: GatewayConfig | None) -> str | None:
     """Why a selector could not name a key by ``slug``, or ``None`` when it could.
 
-    A provider's own name would be shadowed by, or shadow, that provider, and a
-    configured instance is resolved before any organization's key is.
+    A provider's own name would be shadowed by, or shadow, that provider, a
+    configured instance is resolved before any organization's key is, and a
+    hosted provider's name is resolved as the deployment's credential rather than
+    the key's.
     """
     if not _SLUG_PATTERN.fullmatch(slug):
         return (
@@ -624,6 +626,11 @@ def _slug_problem(slug: str, config: GatewayConfig | None) -> str | None:
         return f"'{slug}' names a provider, so it cannot name a key"
     if config is not None and (slug in config.providers or slug in (config._provider_baseline or {})):
         return f"'{slug}' is a configured provider instance, so it cannot name a key"
+    # Imported here: the providers package imports this module through model discovery.
+    from gateway.services.providers import hosted_implementation
+
+    if hosted_implementation(slug) is not None:
+        return f"'{slug}' names a hosted provider, so it cannot name a key"
     return None
 
 
