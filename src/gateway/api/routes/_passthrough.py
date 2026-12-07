@@ -1097,7 +1097,14 @@ async def run_passthrough(
     # is the last statement on the request session and nothing commits it. An
     # image generation or a long transcription outlasts a completion, so this
     # path reaches the pool ceiling sooner rather than later.
-    await release_session(db)
+    if not await release_session(db) and held > 0:
+        # The hold went with the failed commit: the call is not dispatched without one, and nothing is released.
+        logger.error(
+            "Could not commit a deployment-paid call's hold: organization=%s request_id=%s",
+            deployment_charge.organization_id if deployment_charge is not None else None,
+            request_id,
+        )
+        raise await _refuse(reservation, resolved, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL)
 
     track_request(
         raw_request,
@@ -1138,6 +1145,8 @@ async def run_passthrough(
         return owed if owed is not None and owed > 0 else None
 
     served = False
+    # Whether the writer took the success row, which carries the cost and cannot be retracted.
+    published = False
     cost: Decimal | None = None
     # What the call holds, restored if a failed settlement's rollback undoes the release.
     call_hold = held
@@ -1194,7 +1203,7 @@ async def run_passthrough(
             ttft_ms=None,
             completion_tokens=usage_log.completion_tokens,
         )
-        await log_writer.put(usage_log)
+        published = await log_writer.put(usage_log)
         # The measured total, so a token ceiling counts this endpoint's traffic.
         # These paths hold no token estimate at admission (the estimate callback is
         # priced in dollars), so a token cap refuses them once it is exhausted
@@ -1234,9 +1243,10 @@ async def run_passthrough(
                 completion_tokens=None,
             )
         owed = await _owed_after_served(e) if served else None
-        if owed:
-            failed_row.cost = owed
-        await log_writer.put(failed_row)
+        if not published:
+            if owed:
+                failed_row.cost = owed
+            await log_writer.put(failed_row)
         await _end_hold()
         if owed:
             if deployment_charge is not None:
@@ -1644,8 +1654,14 @@ async def run_decision(
     if quote.charge is None:
         # A decisions model is not in the community pricing dataset, which could
         # only produce a false match on the bare model name.
+        # With an organization the call is deployment-paid, so no override it wrote prices it.
         pricing = await find_model_pricing(
-            db, provider_name, model, use_defaults=False, organization_id=organization_id
+            db,
+            provider_name,
+            model,
+            use_defaults=False,
+            organization_id=organization_id,
+            deployment_paid=organization_id is not None,
         )
     elif organization_id is None:
         # Deployment-paid, and nobody to bill: refused before anything is held.
@@ -1790,7 +1806,16 @@ async def run_decision(
         )
 
     # As in run_passthrough: nothing else runs on the session before settlement.
-    await release_session(db)
+    if not await release_session(db) and funding is not None and funding.hold > 0:
+        # The hold went with the failed commit: the call is not dispatched without one, and nothing is released.
+        logger.error(
+            "Could not commit a decision's hold: organization=%s request_id=%s", funding.organization_id, request_id
+        )
+        await refund_reservation(db, reservation)
+        await log_rejection(
+            FUNDS_CHECK_UNAVAILABLE_DETAIL, row_model=model, row_provider=provider_name, status_code=503
+        )
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
     track_request(
         raw_request,
         endpoint=DECISIONS_ENDPOINT,

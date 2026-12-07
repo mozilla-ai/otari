@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.usage import UsageLog
+from gateway.services.budgets import reconcile_reservation
 
 from .conftest import build_test_client, held_reservations
 
@@ -235,6 +236,33 @@ def test_a_served_call_whose_settlement_fails_is_charged_not_refunded(
     assert row.status == "error"
     assert row.cost == Decimal("0.000165")
     _settled(client, master_key_header, 0.000165)
+
+
+def test_a_served_call_whose_settlement_fails_after_its_row_is_written_keeps_that_one_row(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The writer already took the priced success row, so the failure writes no second one and settles once."""
+    _price_rates(client, master_key_header, "openai:tts-1", {"text": {"input": {"price": 15, "unit": "character"}}})
+    headers = _user_key(client, master_key_header)
+    attempts = 0
+
+    async def first_settlement_fails(*args: Any, **kwargs: Any) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("settlement commit failed")
+        await reconcile_reservation(*args, **kwargs)
+
+    with patch("gateway.api.routes._passthrough.reconcile_reservation", new=first_settlement_fails):
+        response = _speak(client, headers, "Hello world")
+
+    assert response.status_code == 502, response.text
+    row = _row(db_session_factory)
+    assert (row.status, row.cost) == ("success", Decimal("0.000165"))
+    _settled(client, master_key_header, 0.000165)
+    time.sleep(0.3)
+    with db_session_factory() as db:
+        assert len(db.scalars(select(UsageLog.id).where(UsageLog.user_id == USER_ID)).all()) == 1
 
 
 def test_a_call_the_provider_refuses_is_refunded_with_no_cost(

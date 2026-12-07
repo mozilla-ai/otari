@@ -65,7 +65,10 @@ from gateway.core.error_codes import (
 )
 from gateway.log_config import logger as gateway_logger
 from gateway.models.inference import BatchRecord, VideoJobRecord
+from gateway.models.money import to_usd
+from gateway.models.pricing import API_ORIGIN, OrganizationModelPricing
 from gateway.models.routing import RoutingConfig
+from gateway.models.tenancy import Organization
 from gateway.models.usage import UsageLog
 from gateway.ports.billing_port import BilledModel, ToolUse
 from gateway.ports.rate_limit_store_port import RateLimitStorePort
@@ -92,7 +95,8 @@ SESSIONS = []
 FUNDS = {"available": Decimal("10")}
 FAULTS = set()
 LIMIT = {"concurrency": None}
-HELD = {"amount": Decimal("0")}  # What is held on the organization's funds now.
+HELD = {"amount": Decimal("0")}  # What is held on the organization's funds now, as committed.
+HELD_PENDING = {}  # Hold changes written on a session, by its id, until it commits, rolls back or closes.
 HOLDS = []  # Every hold placed and ended, in order.
 FUNDING = {"plan": False}  # A plan pays for each call, so nothing is held for it.
 
@@ -135,23 +139,29 @@ class ProbeBilling:
     async def concurrency_limit(self, *, organization_id, billed, actor_user_id):
         return LIMIT["concurrency"]
 
+    def _unheld(self):
+        return FUNDS["available"] - HELD["amount"] - sum(HELD_PENDING.get(id(self.session), []))
+
+    def _stage_hold(self, amount):
+        HELD_PENDING.setdefault(id(self.session), []).append(amount)
+
     async def hold(self, *, organization_id, amount):
-        if FUNDS["available"] - HELD["amount"] < amount:
-            raise InsufficientFundsError(FUNDS["available"] - HELD["amount"])
-        HELD["amount"] += amount
+        if self._unheld() < amount:
+            raise InsufficientFundsError(self._unheld())
+        self._stage_hold(amount)
         HOLDS.append(("hold", amount))
 
     async def hold_for_call(self, *, organization_id, amount, billed, actor_user_id, api_key_id, lasts):
         if FUNDING["plan"]:
             return Decimal("0")
-        if FUNDS["available"] - HELD["amount"] < amount:
-            raise InsufficientFundsError(FUNDS["available"] - HELD["amount"])
-        HELD["amount"] += amount
+        if self._unheld() < amount:
+            raise InsufficientFundsError(self._unheld())
+        self._stage_hold(amount)
         HOLDS.append(("hold", amount, lasts))
         return amount
 
     async def release_hold(self, *, organization_id, amount):
-        HELD["amount"] -= amount
+        self._stage_hold(-amount)
         HOLDS.append(("release", amount))
 
     async def charge(
@@ -186,21 +196,24 @@ def _no_ambient_provider_keys(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @contextmanager
 def _session_ledger(probe: ModuleType) -> Iterator[None]:
-    """Land a probe session's pending entries when it commits, and drop them when it rolls back or closes."""
+    """Land a probe session's pending entries and holds when it commits, and drop them when it rolls back or closes."""
     commit, rollback, close = AsyncSession.commit, AsyncSession.rollback, AsyncSession.close
 
     async def committed(self: AsyncSession) -> None:
         await commit(self)
         if any(self is session for session in probe.SESSIONS):
             probe.LEDGER.extend(probe.PENDING.pop(id(self), []))
+            probe.HELD["amount"] += sum(probe.HELD_PENDING.pop(id(self), []))
 
     async def rolled_back(self: AsyncSession) -> None:
         await rollback(self)
         probe.PENDING.pop(id(self), None)
+        probe.HELD_PENDING.pop(id(self), None)
 
     async def closed(self: AsyncSession) -> None:
         await close(self)
         probe.PENDING.pop(id(self), None)
+        probe.HELD_PENDING.pop(id(self), None)
 
     with (
         patch.object(AsyncSession, "commit", committed),
@@ -810,6 +823,34 @@ def test_embeddings_on_a_deployment_paid_credential_are_gated_then_charged(
     assert refused.status_code == status.HTTP_402_PAYMENT_REQUIRED, refused.text
     assert refused.headers[ERROR_CODE_HEADER] == INSUFFICIENT_FUNDS
     refused_call.assert_not_called()
+    assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
+async def _commit_fails(session: AsyncSession) -> bool:
+    """``release_session`` when its commit fails: the session is rolled back and nothing it wrote lands."""
+    await session.rollback()
+    return False
+
+
+def test_an_embedding_whose_hold_does_not_commit_is_not_served(billed: tuple[TestClient, ModuleType]) -> None:
+    client, probe = billed
+    _price(client, "openai:text-embedding-3-small")
+    key = _key(client)
+
+    with (
+        patch("gateway.api.routes._passthrough.release_session", new=_commit_fails),
+        patch("gateway.api.routes.embeddings.aembedding", new=AsyncMock()) as call,
+    ):
+        response = client.post(
+            f"{API_ROOT}/embeddings", json={"model": "openai:text-embedding-3-small", "input": "hi"}, headers=_auth(key)
+        )
+
+    assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.text
+    call.assert_not_called()
+    # Placed, never landed, and not released either.
+    assert [entry[0] for entry in probe.HOLDS] == ["hold"]
+    assert probe.HELD["amount"] == 0
+    assert probe.LEDGER == []
     assert _user(client)["reserved"] == pytest.approx(0.0)
 
 
@@ -1814,6 +1855,51 @@ def test_a_decision_is_refused_without_funds_before_the_provider_is_called(
     upstream.assert_not_called()
     assert probe.LEDGER == []
     assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
+def test_a_decision_whose_hold_does_not_commit_is_not_served(billed_decisions: tuple[TestClient, ModuleType]) -> None:
+    client, probe = billed_decisions
+    _price_decisions(client)
+    key = _key(client)
+
+    with patch("gateway.api.routes._passthrough.release_session", new=_commit_fails):
+        response, upstream = _decide(client, key)
+
+    assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.text
+    upstream.assert_not_called()
+    assert [entry[0] for entry in probe.HOLDS] == ["hold"]
+    assert probe.HELD["amount"] == 0
+    assert probe.LEDGER == []
+    assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
+def test_a_decision_on_the_deployments_key_is_charged_at_the_deployments_rate(
+    billed_decisions: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    """An organization's own rate for the model does not lower what the deployment's key charges it."""
+    client, probe = billed_decisions
+    _price_decisions(client)
+    key = _key(client)
+    with db_session_factory() as db:
+        organizations = [organization.id for organization in db.scalars(select(Organization))]
+        assert organizations
+        for organization_id in organizations:
+            db.add(
+                OrganizationModelPricing(
+                    organization_id=organization_id,
+                    model_key="typesafe:jev-latest",
+                    input_price_per_million=to_usd(0.0),
+                    output_price_per_million=to_usd(0.0),
+                    effective_from=datetime.now(UTC) - timedelta(days=1),
+                    origin=API_ORIGIN,
+                )
+            )
+        db.commit()
+
+    response, _ = _decide(client, key)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert [(entry[0], entry[2]) for entry in probe.LEDGER] == [("charge", Decimal("0.0021"))]
 
 
 def test_a_failed_decision_gives_its_hold_back_uncharged(billed_decisions: tuple[TestClient, ModuleType]) -> None:
