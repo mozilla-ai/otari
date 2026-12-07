@@ -949,7 +949,7 @@ fetch carries what it settled at in `Otari-Cost-USD` and `Otari-Pricing-Source`
 | No credentials, or a key that is not valid | 401 | |
 | `web_fetch_enabled` is off | 400 | |
 | The tool named is not configured, or cannot run as configured | 400 | |
-| The URL is not a valid public `http` or `https` URL or names a private address, asked for or reported by a provider after a redirect | 400 | |
+| The URL is not a valid public `http` or `https` URL or names a private address, asked for or reported by a provider after a redirect; on the built-in fetcher, a host that cannot be resolved or resolves to a private address | 400 | |
 | A `provider_options` key the provider does not take from a request | 400 | |
 | The master key without a `user` | 400 | |
 | The body fails schema validation, such as a `max_chars` below 1 | 422 | `invalid_request` |
@@ -963,7 +963,7 @@ fetch carries what it settled at in `Otari-Cost-USD` and `Otari-Pricing-Source`
 | The tool runs on the deployment's account and the organization has no funds paid in | 402 | `insufficient_funds` |
 | A rate limit is full | 429 | `rate_limited` |
 | The workspace's organization fetch key cannot be used as it is | 502 | |
-| The provider, or the built-in fetcher, failed the fetch: the page answered an error status, timed out, could not be reached, has a content type the fetcher does not read, or could not be extracted; on the built-in fetcher, a host that cannot be resolved or resolves to a private address (`url_invalid`) | 502 | |
+| The provider, or the built-in fetcher, failed the fetch: the page answered an error status, timed out, could not be reached, has a content type the fetcher does not read, or could not be extracted | 502 | |
 | The workspace's stored web-access policy cannot be read | 503 | |
 
 A failed fetch is a 502 whose `detail` names no upstream detail; the failure's
@@ -971,7 +971,7 @@ safe fields ride as the same headers a [search](#search)'s 502 carries:
 `Otari-Error-Provider` (`builtin` for the gateway's own fetcher),
 `Otari-Error-Status` (the page's own HTTP status, when the fetcher reports one),
 `Otari-Error-Tag` (the provider's own tag, or the built-in fetcher's: `timeout`,
-`network`, `http_status`, `redirect`, `url_invalid`, `content_type`,
+`network`, `http_status`, `redirect`, `content_type`,
 `extraction`, `content_decoding`) and `Otari-Error-Retryable`. A fetch
 provider whose own API answers with a redirect fails with `http_error` and no
 `Otari-Error-Status`, since Otari's calls to a provider's API follow none; the

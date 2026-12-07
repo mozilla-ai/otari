@@ -462,6 +462,7 @@ class DirectToolService:
             workspace_id: uuid.UUID | None = None,
             answer: str | None = None,
             answer_headers: dict[str, str] | None = None,
+            deployment_paid: bool = False,
         ) -> DirectToolCallError:
             """Record a call the gateway itself refused, and return the error that answers it.
 
@@ -481,6 +482,7 @@ class DirectToolService:
                         latency_ms=_elapsed_ms(started_at),
                         # A refusal has no cost for the flag to gate, and a row with it off reads as imported usage.
                         counts_toward_budget=True,
+                        deployment_paid=deployment_paid,
                         request_group_id=request_id,
                         error_message=redacted_upstream_detail(detail, PASSTHROUGH_PROVIDER_ERROR_DETAIL),
                         status_code=status_code,
@@ -600,9 +602,13 @@ class DirectToolService:
         )
 
         async def refused_after_hold(
-            detail: str, status_code: int, answer_headers: dict[str, str] | None = None
+            detail: str,
+            status_code: int,
+            answer_headers: dict[str, str] | None = None,
+            *,
+            deployment_paid: bool = False,
         ) -> DirectToolCallError:
-            """Refund the hold, then record and return the refusal."""
+            """Refund the hold, then record and return the refusal; ``deployment_paid`` once funds were admitted."""
             await self._ledger.refund(hold)
             return await refused(
                 detail,
@@ -611,6 +617,7 @@ class DirectToolService:
                 provider=tool.provider,
                 workspace_id=workspace_id,
                 answer_headers=answer_headers,
+                deployment_paid=deployment_paid,
             )
 
         # After the budget checks, so a missing or exhausted budget answers first. The
@@ -689,7 +696,9 @@ class DirectToolService:
             if isinstance(exc, TenancyError) and not isinstance(exc, DirectToolFailedError) and exc.status_code < 500:
                 # The call's own checks refused it after the hold, as a fetch refuses the
                 # URL a provider found the page at: a refusal, not a provider failure.
-                raise await refused_after_hold(exc.message, exc.status_code) from exc
+                raise await refused_after_hold(
+                    exc.message, exc.status_code, deployment_paid=funding is not None
+                ) from exc
             if isinstance(exc, DirectToolFailedError):
                 # The failure's safe fields ride as headers (decision 67); the detail stays generic.
                 failed, row_status, failure_headers = (
@@ -703,7 +712,9 @@ class DirectToolService:
                 failed, row_status, failure_headers = type(exc).__name__, HTTPStatus.BAD_GATEWAY, None
             await self._gates.record(usage(status="error", error_message=failed, status_code=row_status))
             await self._ledger.refund(hold)
-            logger.error("%s failed for tool '%s' (%s): %s", kind.capitalize(), tool.name, call.provider, failed)
+            # A provider's own failure is answered with a 502 and a usage row, so it is not the deployment's error.
+            log = logger.warning if isinstance(exc, DirectToolFailedError) and not exc.internal else logger.error
+            log("%s failed for tool '%s' (%s): %s", kind.capitalize(), tool.name, call.provider, failed)
             raise DirectToolCallError(
                 PASSTHROUGH_PROVIDER_ERROR_DETAIL, status_code=HTTPStatus.BAD_GATEWAY, headers=failure_headers
             ) from exc

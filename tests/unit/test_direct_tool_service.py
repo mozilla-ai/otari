@@ -5,6 +5,8 @@ and the workspace's policy are fakes that record what the service asked of them.
 """
 
 import asyncio
+import ipaddress
+import logging
 import uuid
 from collections.abc import Mapping
 from decimal import Decimal
@@ -26,6 +28,7 @@ from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, ToolUse
 from gateway.schemas.tools import FetchRequest, SearchRequest
 from gateway.services.tools import DirectCaller, DirectToolCall, DirectToolRate, DirectToolService, DirectToolUsage
 from gateway.services.upstream_redaction import PASSTHROUGH_PROVIDER_ERROR_DETAIL
+from gateway.services.web_retrieval_network import SystemAddressResolver
 
 WORKSPACE = uuid.uuid4()
 RATE_LIMIT = {"X-RateLimit-Limit": "3"}
@@ -369,6 +372,7 @@ async def _fetch(
     gates: _Gates | None = None,
     policies: _Policies | None = None,
     options: dict[str, Any] | None = None,
+    tool: str = "fake-fetch",
     **config: Any,
 ) -> Any:
     async with httpx.AsyncClient() as client:
@@ -382,7 +386,7 @@ async def _fetch(
         )
         caller = DirectCaller(api_key=None, is_master_key=True, user="billed", end_user_budget_id=None, request_id="r2")
         request = FetchRequest(url=url, provider_options=options)
-        return await service.fetch(request, caller=caller, tool_name="fake-fetch", endpoint="/v1/fetch")
+        return await service.fetch(request, caller=caller, tool_name=tool, endpoint="/v1/fetch")
 
 
 @pytest.mark.asyncio
@@ -442,3 +446,73 @@ async def test_a_page_found_at_a_disallowed_url_is_a_refusal_after_the_hold() ->
     assert ledger.steps[-1] == ("refund", "hold")
     (row,) = gates.rows
     assert (row.status, row.status_code, row.cost) == ("error", 403, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer", [(), (ipaddress.ip_address("10.0.0.7"),)], ids=["does not resolve", "resolves to a private address"]
+)
+async def test_a_host_the_builtin_fetcher_refuses_is_a_400_refusal_not_a_provider_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, answer: tuple[Any, ...]
+) -> None:
+    """The caller's URL is refused after the lookup: the hold is refunded, the row is a 400, nothing is logged."""
+
+    async def resolve(self: SystemAddressResolver, host: str, port: int) -> tuple[Any, ...]:
+        return answer
+
+    monkeypatch.setattr(SystemAddressResolver, "resolve", resolve)
+    ledger, gates = _Ledger(), _Gates()
+
+    with caplog.at_level(logging.WARNING, logger="gateway"), pytest.raises(DirectToolCallError) as refused:
+        await _fetch("https://nowhere.example/page", tool="builtin_fetch", ledger=ledger, gates=gates)
+
+    assert refused.value.status_code == 400
+    assert refused.value.message.startswith("The URL cannot be fetched")
+    assert ledger.steps[-1] == ("refund", "hold")
+    (row,) = gates.rows
+    assert (row.status, row.status_code, row.cost, row.provider) == ("error", 400, None, "builtin")
+    # Refused after the funds were admitted, so the row is still the deployment's.
+    assert row.deployment_paid is True
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+@pytest.mark.asyncio
+async def test_a_providers_failure_is_logged_as_a_warning_not_an_error(caplog: pytest.LogCaptureFixture) -> None:
+    failing = {"error": "http_error", "error_status": 503}
+
+    with caplog.at_level(logging.WARNING, logger="gateway"), pytest.raises(DirectToolCallError) as failed:
+        await _fetch(options=failing)
+
+    assert failed.value.status_code == 502
+    (record,) = [record for record in caplog.records if "failed for tool" in record.getMessage()]
+    assert record.levelno == logging.WARNING
+
+
+@pytest.mark.asyncio
+async def test_a_failure_outside_the_provider_is_still_logged_as_an_error(caplog: pytest.LogCaptureFixture) -> None:
+    async def broken(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("a bug of the gateway's own")
+
+    with (
+        pytest.MonkeyPatch.context() as patch,
+        caplog.at_level(logging.WARNING, logger="gateway"),
+        pytest.raises(DirectToolCallError) as failed,
+    ):
+        patch.setattr("gateway.services.tools._direct_tool_call.run_direct_fetch", broken)
+        await _fetch()
+
+    assert failed.value.status_code == 502
+    (record,) = [record for record in caplog.records if "failed for tool" in record.getMessage()]
+    assert (record.levelno, record.getMessage().endswith("RuntimeError")) == (logging.ERROR, True)
+
+
+@pytest.mark.asyncio
+async def test_an_exception_inside_the_fetcher_is_still_logged_as_an_error(caplog: pytest.LogCaptureFixture) -> None:
+    """fetch_page turns it into an ``internal_error`` failure: the gateway's side, not the provider's answer."""
+    with caplog.at_level(logging.WARNING, logger="gateway"), pytest.raises(DirectToolCallError) as failed:
+        await _fetch(options={"leak_url": True})
+
+    assert failed.value.status_code == 502
+    assert failed.value.headers is not None and failed.value.headers["Otari-Error-Tag"] == "internal_error"
+    (record,) = [record for record in caplog.records if "failed for tool" in record.getMessage()]
+    assert record.levelno == logging.ERROR

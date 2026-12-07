@@ -1546,7 +1546,7 @@ at, as [Fetch providers](#fetch-providers) says.
 | --- | --- |
 | A URL the domain lists disallow | `403`, before anything is held |
 | Not a public `http` or `https` URL, or a URL naming a private address | `400`, before anything is held |
-| A host the built-in fetcher cannot resolve, or that resolves to a private address | `502` (a provider tool resolves hosts on its own network, unchecked) |
+| A host the built-in fetcher cannot resolve, or that resolves to a private address | `400`, after the fetcher looks the host up; the hold is refunded (a provider tool resolves hosts on its own network, unchecked) |
 
 The request, the response and the errors are in the
 [API reference](api-reference.md#fetch).
