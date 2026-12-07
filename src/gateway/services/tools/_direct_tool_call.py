@@ -19,7 +19,6 @@ what it needs as interfaces (:class:`DirectToolAccounts`, :class:`DirectToolLedg
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -27,6 +26,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Generic, NamedTuple, Protocol, TypeVar
+
+import anyio
+import anyio.lowlevel
 
 from gateway.core.config import COST_USD_HEADER, END_USER_BUDGET_HEADER, PRICING_SOURCE_HEADER
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
@@ -321,44 +323,61 @@ async def _settle_after_the_answer(
 ) -> None:
     """Record the served call and settle what it owes, even when the request was dropped mid-way.
 
-    The provider already charged for this call, so each step runs to completion even
-    when the request is cancelled: a step interrupted this way is started again, and
-    one that fails otherwise fails as it always did.
+    The provider already charged for this call, so the steps run to the end however the
+    request ends, as a stream's settlement does in ``gateway.streaming``. The usage write
+    failing still settles the organization's funding and releases the hold: the provider
+    was paid either way, and the error is raised once both have.
+
+    Call this with the request's session still open, since every step writes on it. Raises
+    the caught :class:`asyncio.CancelledError` itself, as a new one escapes a shield.
     """
-    steps: list[Callable[[], Awaitable[Any]]] = [lambda: gates.record(row)]
-    if funding is not None:
-        steps.append(
-            lambda: ledger.settle_funding(
+    cancelled: asyncio.CancelledError | None = None
+    with anyio.CancelScope(shield=True):
+        try:
+            await gates.record(row)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+        except Exception:
+            await _settle_what_it_owes(ledger, hold, funding=funding, cost=cost, call=call, tool=tool, end=cancelled)
+            raise
+        # The hold always settles; only a call nothing admitted is not funded.
+        await _settle_what_it_owes(ledger, hold, funding=funding, cost=cost, call=call, tool=tool, end=cancelled)
+    if cancelled is not None:
+        raise cancelled
+    # A cancellation that arrived while the steps were shielded is redelivered here, so a
+    # dropped request reports the disconnect its client made instead of answering into it.
+    await anyio.lowlevel.checkpoint()
+
+
+async def _settle_what_it_owes(
+    ledger: DirectToolLedger,
+    hold: object,
+    *,
+    funding: object | None,
+    cost: Decimal,
+    call: DirectToolCall[Any],
+    tool: ToolInstance,
+    end: asyncio.CancelledError | None = None,
+) -> None:
+    """Charge the organization's funds what the call owes, then settle its hold at that cost.
+
+    A disconnect caught during the funding charge, leaving ``end`` set, does not take the
+    hold with it: the hold settles first, then ``end`` is raised as the caught instance.
+    """
+    try:
+        if funding is not None:
+            await ledger.settle_funding(
                 funding,
                 cost,
                 tools={call.pricing_key: ToolUse(calls=1, amount=cost)},
                 model=tool.name,
                 description=f"{tool.provider}:{tool.name}",
             )
-        )
-    steps.append(lambda: ledger.settle(hold, cost))
-    # The steps run on tasks of their own, waited on here one settlement task at a time,
-    # so a cancellation lands on this coroutine and never on the step that is running. A
-    # step cancelled part way through leaves its write unknown, so it is started again;
-    # the usage writer and the ledger both take the same row a second time without
-    # charging twice.
-    cancelled = False
-    for step in steps:
-        task = asyncio.ensure_future(step())
-        while True:
-            try:
-                await asyncio.shield(task)
-                break
-            except asyncio.CancelledError:
-                cancelled = True
-            if not task.done():
-                with contextlib.suppress(BaseException):
-                    await asyncio.wait([task])
-            if task.cancelled():
-                task = asyncio.ensure_future(step())
-        task.result()
-    if cancelled:
-        raise asyncio.CancelledError
+    except asyncio.CancelledError as exc:
+        end = exc
+    await ledger.settle(hold, cost)
+    if end is not None:
+        raise end
 
 
 class DirectToolService:

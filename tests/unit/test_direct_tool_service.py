@@ -8,10 +8,12 @@ import asyncio
 import ipaddress
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
+import anyio
 import httpx
 import pytest
 
@@ -25,8 +27,15 @@ from gateway.exceptions.tools_exceptions import (
 )
 from gateway.models.tools import ResolvedWebSearchConfig
 from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, ToolUse
-from gateway.schemas.tools import FetchRequest, SearchRequest
-from gateway.services.tools import DirectCaller, DirectToolCall, DirectToolRate, DirectToolService, DirectToolUsage
+from gateway.schemas.tools import FetchRequest, SearchRequest, SearchResponse
+from gateway.services.tools import (
+    DirectCaller,
+    DirectToolCall,
+    DirectToolRate,
+    DirectToolResult,
+    DirectToolService,
+    DirectToolUsage,
+)
 from gateway.services.upstream_redaction import PASSTHROUGH_PROVIDER_ERROR_DETAIL
 from gateway.services.web_retrieval_network import SystemAddressResolver
 
@@ -151,8 +160,10 @@ async def _search(
     gates: _Gates | None = None,
     policies: _Policies | None = None,
     request: dict[str, Any] | None = None,
+    run: Callable[[], Awaitable[DirectToolResult[Any]]] | None = None,
     **config: Any,
 ) -> Any:
+    """Run one billed search; ``run`` stands in for the provider call, which answers from the config by default."""
     async with httpx.AsyncClient() as client:
         service = DirectToolService(
             config=_config(**config),
@@ -163,9 +174,90 @@ async def _search(
             web_client=client,
         )
         caller = DirectCaller(api_key=None, is_master_key=True, user="billed", end_user_budget_id=None, request_id="r1")
-        return await service.search(
-            SearchRequest(query="otari", **(request or {})), caller=caller, tool_name=tool, endpoint="/v1/search"
-        )
+        if run is None:
+            return await service.search(
+                SearchRequest(query="otari", **(request or {})), caller=caller, tool_name=tool, endpoint="/v1/search"
+            )
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("gateway.services.tools._direct_tool_call.run_direct_search", lambda *_: run())
+            return await service.search(
+                SearchRequest(query="otari"), caller=caller, tool_name=tool, endpoint="/v1/search"
+            )
+
+
+@dataclass(frozen=True)
+class _Result:
+    """What a search's provider answered, and what it said the call cost."""
+
+    response: SearchResponse
+    cost: Decimal | None
+
+
+# Any answer will do: these tests are about the settlement after it.
+_RESPONSE = SearchResponse(search_tool="fake-search", results=[])
+
+
+# What one served deployment-paid search owes the organization: one call at its settled cost.
+_TOOLS_OWED = {"otari:web_search": ToolUse(calls=1, amount=Decimal("0.007"))}
+
+
+def _assert_billed_once(ledger: _Ledger, gates: _Gates) -> None:
+    """The disconnect charged everything exactly once, and refunded nothing."""
+    assert [step for step in ledger.steps if step[0] in ("settle", "settle_funding", "refund")] == [
+        ("settle_funding", "funding", Decimal("0.007"), "fake:fake-search", _TOOLS_OWED),
+        ("settle", "hold", Decimal("0.007")),
+    ]
+    assert [row.status for row in gates.rows] == ["success"]
+
+
+@dataclass
+class _StepHeld:
+    """A settlement step held mid-write, as one whose database write hangs when the client hangs up."""
+
+    held: asyncio.Event = field(default_factory=asyncio.Event)
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+def _drops_at(
+    dropped_at: str, step: str, held: _StepHeld, settling: Callable[..., Awaitable[None]], *args: Any
+) -> Callable[..., Awaitable[None]]:
+    """``settling`` at ``step``, held mid-write until the client that hung up has left, then run to the end.
+
+    As a shield does, the held step swallows the disconnect and raises it again once its write has landed, so
+    the cancellation reaches the service through this step, as a real one does when the connection drops.
+    """
+
+    async def wedged(*settling_args: Any, **settling_kwargs: Any) -> None:
+        if step != dropped_at:
+            await settling(*args, *settling_args, **settling_kwargs)
+            return
+        held.held.set()
+        dropped = False
+        while True:
+            try:
+                await asyncio.shield(held.release.wait())
+                break
+            except asyncio.CancelledError:
+                dropped = True
+        await settling(*args, *settling_args, **settling_kwargs)
+        if dropped:
+            raise asyncio.CancelledError
+
+    return wedged
+
+
+async def _dropped_by_its_client(call: Coroutine[Any, Any, Any], step: _StepHeld) -> BaseException:
+    """Run ``call`` in a task, cancel it from the outside while a settlement step is held, then let the step finish.
+
+    Returns the failure the task ended with, which is the disconnect its caller gets.
+    """
+    task = asyncio.create_task(call)
+    await step.held.wait()
+    task.cancel()
+    step.release.set()
+    with pytest.raises(BaseException) as caught:
+        await task
+    return caught.value
 
 
 @pytest.mark.asyncio
@@ -367,42 +459,83 @@ async def test_a_canceled_call_is_refunded() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("dropped_at", ["usage", "funding", "hold"], ids=["usage", "funding", "hold"])
 async def test_a_call_canceled_after_the_provider_answered_is_still_charged(dropped_at: str) -> None:
-    """The provider was paid, so a disconnect on any settlement step after its answer still bills the call."""
+    """A client that leaves while a settlement step runs still leaves the call billed."""
     ledger, gates = _Ledger(), _Gates()
-    # Cancelled once, so the step the test stops at is the only one interrupted and the rest are its settlement.
-    cancel_next = True
+    step = _StepHeld()
 
-    def cancel_once() -> None:
-        nonlocal cancel_next
-        if cancel_next:
-            cancel_next = False
-            raise asyncio.CancelledError
+    async def run() -> _Result:
+        return _Result(_RESPONSE, Decimal("0.007"))
 
-    async def record(usage: DirectToolUsage) -> None:
-        if usage.status == "success" and dropped_at == "usage":
-            cancel_once()
-        await _Gates.record(gates, usage)
+    async def search() -> Any:
+        return await _search(ledger=ledger, gates=gates, run=run)
 
-    async def settle_funding(*args: Any, **kwargs: Any) -> None:
-        if dropped_at == "funding":
-            cancel_once()
-        await _Ledger.settle_funding(ledger, *args, **kwargs)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(gates, "record", _drops_at(dropped_at, "usage", step, _Gates.record, gates))
+        patch.setattr(ledger, "settle_funding", _drops_at(dropped_at, "funding", step, _Ledger.settle_funding, ledger))
+        patch.setattr(ledger, "settle", _drops_at(dropped_at, "hold", step, _Ledger.settle, ledger))
+        caught = await _dropped_by_its_client(search(), step)
 
-    async def settle(hold: object, cost: Decimal) -> None:
-        if dropped_at == "hold":
-            cancel_once()
-        await _Ledger.settle(ledger, hold, cost)
+    assert type(caught) is asyncio.CancelledError
+    _assert_billed_once(ledger, gates)
 
-    with pytest.MonkeyPatch.context() as patch, pytest.raises(asyncio.CancelledError):
-        patch.setattr(gates, "record", record)
-        patch.setattr(ledger, "settle_funding", settle_funding)
-        patch.setattr(ledger, "settle", settle)
+
+@pytest.mark.asyncio
+async def test_a_call_canceled_by_an_anyio_scope_after_the_provider_answered_is_still_charged() -> None:
+    """The same disconnect, raised by an anyio cancel scope as Starlette raises it on a hang-up."""
+    ledger, gates = _Ledger(), _Gates()
+    step = _StepHeld()
+    caught: list[type[BaseException]] = []
+    scope: anyio.CancelScope | None = None
+    loop = asyncio.get_running_loop()
+
+    async def run() -> _Result:
+        return _Result(_RESPONSE, Decimal("0.007"))
+
+    def hang_up() -> None:
+        # From the loop's own callback queue, so the scope is cancelled while the held write is suspended
+        # inside the service's shield, and the escape check that follows is the one that notices.
+        assert scope is not None
+        scope.cancel()
+        step.release.set()
+
+    async def search() -> None:
+        nonlocal scope
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(ledger, "settle", _drops_at("hold", "hold", step, _Ledger.settle, ledger))
+            with anyio.CancelScope() as scope:
+                try:
+                    await _search(ledger=ledger, gates=gates, run=run)
+                except BaseException as exc:
+                    caught.append(type(exc))
+                    raise
+                pytest.fail("the cancelled call answered its client")
+
+    async def hang_up_once_held() -> None:
+        await step.held.wait()
+        loop.call_soon(hang_up)
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(search)
+        group.start_soon(hang_up_once_held)
+
+    assert caught == [asyncio.CancelledError]
+    _assert_billed_once(ledger, gates)
+
+
+@pytest.mark.asyncio
+async def test_a_usage_write_that_fails_still_settles_what_the_call_owes() -> None:
+    """The provider was paid, so a sick writer does not leave the funding and the hold open."""
+    ledger, gates = _Ledger(), _Gates(failing_writer=RuntimeError("the writer is gone"))
+
+    with pytest.raises(RuntimeError, match="the writer is gone"):
         await _search(ledger=ledger, gates=gates)
 
-    assert ("settle_funding", "funding", Decimal("0.007")) in [step[:3] for step in ledger.steps], ledger.steps
-    assert ("settle", "hold", Decimal("0.007")) in ledger.steps, ledger.steps
+    assert ledger.steps[-2:] == [
+        ("settle_funding", "funding", Decimal("0.007"), "fake:fake-search", _TOOLS_OWED),
+        ("settle", "hold", Decimal("0.007")),
+    ]
     assert ("refund", "hold") not in ledger.steps, ledger.steps
-    assert [row.status for row in gates.rows] == ["success"]
+    assert gates.rows == []
 
 
 async def _fetch(
