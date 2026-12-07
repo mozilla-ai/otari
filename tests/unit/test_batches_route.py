@@ -1,8 +1,9 @@
 """Unit tests for batch route Pydantic request models and helpers."""
 
+import logging
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -17,6 +18,7 @@ from gateway.api.routes.batches import (
     _authorize_record,
     _lifecycle_workspace_id,
 )
+from gateway.log_config import logger as gateway_logger
 from gateway.services.batch_service import record_batch
 
 
@@ -252,12 +254,22 @@ class TestRecordBatch:
         assert session.add.call_args.args[0].deployment_paid is True
 
     @pytest.mark.asyncio
-    async def test_a_write_that_fails_twice_is_reported_without_its_message(self) -> None:
+    async def test_a_write_that_fails_twice_is_reported_without_its_message(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         session = AsyncMock(spec=AsyncSession)
         session.commit.side_effect = OperationalError("INSERT 'sk-leak'", {}, Exception("sk-leak"))
-
-        with patch("gateway.services.batch_service.logger") as logger:
-            assert await self._record(session) is False
+        # The gateway logger does not propagate, so caplog sees it only with its handler attached.
+        gateway_logger.addHandler(caplog.handler)
+        try:
+            with caplog.at_level(logging.WARNING, logger=gateway_logger.name):
+                assert await self._record(session) is False
+        finally:
+            gateway_logger.removeHandler(caplog.handler)
 
         assert session.commit.await_count == 2
-        assert all("sk-leak" not in str(call) for call in logger.warning.call_args_list)
+        attempts = [record for record in caplog.records if "batch-1" in record.getMessage()]
+        assert len(attempts) == 2
+        assert all(record.exc_info is None and record.exc_text is None for record in attempts)
+        assert "sk-leak" not in caplog.text
+        assert "Traceback" not in caplog.text
