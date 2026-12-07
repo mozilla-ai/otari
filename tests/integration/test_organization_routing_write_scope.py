@@ -88,11 +88,13 @@ def _identity(
     organization_id: uuid.UUID,
     role: str = "member",
     workspace_ids: tuple[uuid.UUID, ...] = (),
+    is_superuser: bool = False,
 ) -> str:
     user = User(
         email=email,
         full_name=email.split("@")[0].title(),
         active_organization_id=organization_id,
+        is_superuser=is_superuser,
     )
     session.add(user)
     session.commit()
@@ -156,6 +158,12 @@ def world(client: TestClient, master_key_header: dict[str, str], db_session_fact
                 workspace_ids=(alpha_one.id,),
             ),
             "beta_owner": _identity(session, email="owner@beta.test", organization_id=beta.id, role="owner"),
+            # A deployment operator on Alpha's roster. The deployment-wide writers
+            # are open to the header master key, whose session acts in the default
+            # organization, so Alpha's rows are seeded through this one.
+            "alpha_operator": _identity(
+                session, email="operator@alpha.test", organization_id=alpha.id, role="owner", is_superuser=True
+            ),
         }
         return built
     finally:
@@ -601,19 +609,18 @@ def test_a_user_scoped_row_is_neither_listed_nor_destroyed_by_a_tenant_delete(
     nothing about the result looked wrong.
     """
     operator_workspace = str(world.workspaces["alpha_one"])
-    assert (
-        client.post(f"{API_ROOT}/users", json={"user_id": "scoped-user"}, headers=master_key_header).status_code == 200
-    )
     for user_id in (None, "scoped-user"):
-        stored = client.post(
-            f"{API_ROOT}/routing/policies",
-            json={
+        stored = _operator_writes_row(
+            client,
+            master_key_header,
+            world,
+            path=f"{API_ROOT}/routing/policies",
+            body={
                 "name": "shared",
                 "spec": {"select": [{"default": _ALPHA_TARGET}]},
                 "workspace_id": operator_workspace,
                 **({"user_id": user_id} if user_id is not None else {}),
             },
-            headers=master_key_header,
         )
         assert stored.status_code == status.HTTP_200_OK, stored.text
 
@@ -644,19 +651,18 @@ def test_the_alias_list_omits_user_scoped_rows_too(
 ) -> None:
     """The sibling half of the rule above, over ``model_aliases``."""
     operator_workspace = str(world.workspaces["alpha_one"])
-    assert (
-        client.post(f"{API_ROOT}/users", json={"user_id": "alias-user"}, headers=master_key_header).status_code == 200
-    )
     for user_id in (None, "alias-user"):
-        stored = client.post(
-            f"{API_ROOT}/aliases",
-            json={
+        stored = _operator_writes_row(
+            client,
+            master_key_header,
+            world,
+            path=f"{API_ROOT}/aliases",
+            body={
                 "name": "shared-alias",
                 "target": _ALPHA_TARGET,
                 "workspace_id": operator_workspace,
                 **({"user_id": user_id} if user_id is not None else {}),
             },
-            headers=master_key_header,
         )
         assert stored.status_code == status.HTTP_200_OK, stored.text
 
@@ -667,3 +673,57 @@ def test_the_alias_list_omits_user_scoped_rows_too(
     }
     assert ("shared-alias", None) in scopes
     assert ("shared-alias", "alias-user") not in scopes
+
+
+def _operator_writes_row(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    world: _World,
+    *,
+    path: str,
+    body: dict[str, Any],
+) -> Any:
+    """Seed a routing row as a deployment operator whose session acts in Alpha.
+
+    The deployment-wide writers are open to the header master key, whose session
+    acts in the default organization. Alpha's rows are written here by an
+    operator on Alpha's roster instead, so the seeding step does not depend on
+    which organization that key points at. It is a seeding step and not an answer
+    under test: the unknowns it leaves are what each test narrows.
+    """
+    users = {body["user_id"]} if "user_id" in body else set()
+    for user_id in sorted(users):
+        created = client.post(f"{API_ROOT}/users", json={"user_id": user_id}, headers=master_key_header)
+        assert created.status_code == status.HTTP_200_OK, created.text
+    client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_operator"])
+    try:
+        return client.post(path, json=body)
+    finally:
+        client.cookies.clear()
+
+
+def _operator_writes_row(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    world: _World,
+    *,
+    path: str,
+    body: dict[str, Any],
+) -> Any:
+    """Seed a routing row as a deployment operator whose session acts in Alpha.
+
+    The deployment-wide writers are open to the header master key, whose session
+    acts in the default organization. Alpha's rows are written here by an
+    operator on Alpha's roster instead, so the seeding step does not depend on
+    which organization that key points at. It is a seeding step and not an answer
+    under test: the unknowns it leaves are what each test narrows.
+    """
+    users = {body["user_id"]} if "user_id" in body else set()
+    for user_id in sorted(users):
+        created = client.post(f"{API_ROOT}/users", json={"user_id": user_id}, headers=master_key_header)
+        assert created.status_code == status.HTTP_200_OK, created.text
+    client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_operator"])
+    try:
+        return client.post(path, json=body)
+    finally:
+        client.cookies.clear()
