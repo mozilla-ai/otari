@@ -297,30 +297,36 @@ def hosted_credential_unusable(provider: str, exc: Exception) -> HTTPException:
     return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=HOSTED_CREDENTIAL_UNUSABLE_DETAIL)
 
 
-async def resolve_passthrough_end_user(
+async def resolve_passthrough_billed_user(
     raw_request: Request,
-    api_key: APIKey | None,
+    auth_result: tuple[APIKey | None, bool],
     user: str | None,
     *,
     budgets: BudgetService,
-) -> tuple[str | None, str | None]:
-    """The billed end user and its budget for a request a service key sent naming one, else ``(None, None)``.
+    reject_mismatch: bool,
+) -> tuple[str, str | None]:
+    """The billed user, and the end user's budget when a service key named one of its owner's end users.
 
     A service key is not governed by ``reject_user_mismatch``: anyone but its own
     user names one of its owner's end users, which is found or created here on the
     budget ``Otari-End-User-Budget`` names when it is new, as a completion request
     does. A request naming that budget without naming an end user is refused.
+    Any other request is billed as :func:`resolve_passthrough_user_id` says.
     """
+    api_key, _ = auth_result
+    end_user_id: str | None = None
+    end_user_budget_id: str | None = None
     if api_key is not None and user is not None and names_end_user(api_key, user):
         end_user = await budgets.resolve_end_user(
             api_key=api_key,
             external_id=user,
             requested_budget_id=raw_request.headers.get(END_USER_BUDGET_HEADER) or None,
         )
-        return end_user.user_id, end_user.budget_id
-    if raw_request.headers.get(END_USER_BUDGET_HEADER):
+        end_user_id, end_user_budget_id = end_user.user_id, end_user.budget_id
+    elif raw_request.headers.get(END_USER_BUDGET_HEADER):
         raise EndUserBudgetWithoutEndUserError()
-    return None, None
+    user_id = end_user_id or resolve_passthrough_user_id(auth_result, user, reject_mismatch=reject_mismatch)
+    return user_id, end_user_budget_id
 
 
 def resolve_passthrough_user_id(
@@ -528,11 +534,8 @@ async def run_passthrough(
     if end_user_named and api_key is not None:
         rate_limit_info = await check_rate_limit(raw_request, str(api_key.user_id))
     try:
-        end_user_id, end_user_budget_id = await resolve_passthrough_end_user(
-            raw_request, api_key, user, budgets=budgets
-        )
-        user_id = end_user_id or resolve_passthrough_user_id(
-            auth_result, user, reject_mismatch=config.reject_user_mismatch
+        user_id, end_user_budget_id = await resolve_passthrough_billed_user(
+            raw_request, auth_result, user, budgets=budgets, reject_mismatch=config.reject_user_mismatch
         )
     except HTTPException as exc:
         # Only the user/key mismatch (403) has a user to attribute the drop to;
@@ -1912,11 +1915,8 @@ async def run_decision(
     if end_user_named and api_key is not None:
         rate_limit_info = await check_rate_limit(raw_request, str(api_key.user_id))
     try:
-        end_user_id, end_user_budget_id = await resolve_passthrough_end_user(
-            raw_request, api_key, user, budgets=budgets
-        )
-        user_id = end_user_id or resolve_passthrough_user_id(
-            auth_result, user, reject_mismatch=config.reject_user_mismatch
+        user_id, end_user_budget_id = await resolve_passthrough_billed_user(
+            raw_request, auth_result, user, budgets=budgets, reject_mismatch=config.reject_user_mismatch
         )
     except HTTPException as exc:
         # As in run_passthrough: only the mismatch has a user to attribute the refusal to.
