@@ -48,6 +48,7 @@ from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
 from openai.types.batch_request_counts import BatchRequestCounts
 from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -344,16 +345,15 @@ def _price(client: TestClient, model_key: str) -> None:
     assert response.status_code == status.HTTP_200_OK, response.text
 
 
-def _key(client: TestClient) -> dict[str, Any]:
+def _key(client: TestClient, *, exempt: bool = False) -> dict[str, Any]:
     budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=MASTER)
     assert budget.status_code == status.HTTP_200_OK, budget.text
     user = client.post(
         f"{API_ROOT}/users", json={"user_id": "billed", "budget_id": budget.json()["budget_id"]}, headers=MASTER
     )
     assert user.status_code == status.HTTP_200_OK, user.text
-    created = client.post(
-        f"{API_ROOT}/keys", json={"scopes": ALL_KEY_SCOPES, "key_name": "billed", "user_id": "billed"}, headers=MASTER
-    )
+    body = {"scopes": ALL_KEY_SCOPES, "key_name": "billed", "user_id": "billed", "exclude_from_budget": exempt}
+    created = client.post(f"{API_ROOT}/keys", json=body, headers=MASTER)
     assert created.status_code == status.HTTP_200_OK, created.text
     key: dict[str, Any] = created.json()
     return key
@@ -1176,6 +1176,57 @@ def test_a_completed_video_with_no_price_is_not_counted_as_settled_and_is_given_
     )
 
 
+def _locally_configured(module: str) -> Any:
+    """``resolve_provider_by_name`` as it answers once an operator names the provider as a local instance."""
+    real = getattr(sys.modules[module], "resolve_provider_by_name")
+
+    async def resolve(*args: Any, **kwargs: Any) -> tuple[Any, dict[str, Any], bool]:
+        impl, provider_kwargs, _ = await real(*args, **kwargs)
+        return impl, provider_kwargs, False
+
+    return patch(f"{module}.resolve_provider_by_name", new=resolve)
+
+
+def test_a_video_is_charged_as_its_start_was_funded_after_its_provider_turns_local(
+    billed: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = billed
+    _price_video(client)
+    key = _key(client)
+    _start_video(client, key, "video_relocated")
+    with db_session_factory() as db:
+        assert db.scalar(select(VideoJobRecord.deployment_paid).where(VideoJobRecord.id == "video_relocated")) is True
+
+    module = "gateway.api.routes._video_settlement"
+    completed = _video("video_relocated", "completed", seconds=8)
+    with _locally_configured(module), patch(f"{module}.aretrieve_video", new=AsyncMock(return_value=completed)):
+        settled = _sweep_videos(client)
+
+    assert settled == 1
+    assert _charges(probe) == [VIDEO_ESTIMATE]
+
+
+def test_a_video_whose_record_cannot_be_written_keeps_its_hold_and_is_logged_for_reconciliation(
+    billed: tuple[TestClient, ModuleType], gateway_logs: pytest.LogCaptureFixture
+) -> None:
+    client, probe = billed
+    _price_video(client)
+    key = _key(client)
+    failure = OperationalError("INSERT INTO video_jobs VALUES ('sk-leak')", {}, Exception("sk-leak"))
+
+    with patch(
+        "gateway.repositories.inference.video_job_repository.VideoJobRepository.add", new=AsyncMock(side_effect=failure)
+    ):
+        started, _ = _start_video(client, key, "video_unrecorded")
+
+    assert started.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR, started.text
+    assert [entry[0] for entry in probe.HOLDS] == ["hold"]
+    assert probe.HELD["amount"] == VIDEO_ESTIMATE
+    [logged] = [record.getMessage() for record in gateway_logs.records if "video_unrecorded" in record.getMessage()]
+    assert str(VIDEO_ESTIMATE) in logged
+    assert "sk-leak" not in logged
+
+
 class _SupportsBatch:
     SUPPORTS_BATCH = True
 
@@ -1652,6 +1703,168 @@ def test_a_cancelled_batchs_charge_is_recorded_and_folded_into_its_owners_spend(
         (share, "billed", True, True)
     ]
     assert _user(client)["spend"] == pytest.approx(float(share))
+
+
+def _uncounted(batch: Batch) -> Batch:
+    """The batch as an adapter reports it with no request counts, as Together's can for a cancelled one."""
+    return batch.model_copy(update={"request_counts": None})
+
+
+def test_a_stopped_batch_whose_provider_counts_no_finished_line_ends_uncharged(
+    billed: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    _create_batch(client, key, "batch_none_done", lines=2)
+    stopped = _batch("batch_none_done", "cancelled", total=0, completed=0)
+
+    with (
+        patch(f"{BATCHES}.aretrieve_batch", new=AsyncMock(return_value=stopped)),
+        patch(f"{BATCHES}.aretrieve_batch_results", new=_no_results("batch_none_done")),
+    ):
+        settled = _sweep_batches(client)
+
+    assert settled == 1
+    assert _charges(probe) == []
+    assert _held(probe) == 0
+    with db_session_factory() as db:
+        assert db.scalar(select(BatchRecord.ended_at).where(BatchRecord.id == "batch_none_done")) is not None
+
+
+def test_a_stopped_batch_whose_provider_gives_no_counts_stays_unsettled_until_the_give_up(
+    billed: tuple[TestClient, ModuleType],
+    db_session_factory: Callable[[], Session],
+    gateway_logs: pytest.LogCaptureFixture,
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    _create_batch(client, key, "batch_uncounted", lines=2)
+    stopped = _uncounted(_batch("batch_uncounted", "cancelled"))
+    week = _batch_settlement.GIVE_UP_AFTER
+
+    with (
+        patch(f"{BATCHES}.aretrieve_batch", new=AsyncMock(return_value=stopped)),
+        patch(f"{BATCHES}.aretrieve_batch_results", new=_no_results("batch_uncounted")),
+    ):
+        unsettled = _sweep_batches(client)
+        with db_session_factory() as db:
+            assert db.scalar(select(BatchRecord.ended_at).where(BatchRecord.id == "batch_uncounted")) is None
+        ended = _sweep_batches(client, after=week)
+
+    assert (unsettled, ended) == (0, 1)
+    assert _charges(probe) == []
+    assert any(
+        "batch_uncounted" in record.getMessage() for record in gateway_logs.records if record.levelname == "ERROR"
+    )
+
+
+def test_an_unpriced_batch_of_an_exempt_key_on_a_deployment_paid_credential_stays_unsettled(
+    billed: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    """Exempt from budgets is not exempt from the deployment's charge: a price set later still charges it."""
+    client, probe = billed
+    key = _key(client, exempt=True)
+    _create_batch(client, key, "batch_exempt_unpriced")
+    completed = _batch("batch_exempt_unpriced", "completed")
+
+    with (
+        patch(f"{BATCHES}.aretrieve_batch", new=AsyncMock(return_value=completed)),
+        patch(f"{BATCHES}.aretrieve_batch_results", new=AsyncMock(return_value=_batch_results())),
+    ):
+        unpriced = _sweep_batches(client)
+        with db_session_factory() as db:
+            accounted = db.scalar(
+                select(BatchRecord.results_accounted_at).where(BatchRecord.id == "batch_exempt_unpriced")
+            )
+        _price(client, "openai:gpt-4o")
+        settled = _sweep_batches(client)
+
+    assert (unpriced, accounted, settled) == (0, None, 1)
+    assert _charges(probe) == [COST]
+
+
+def test_a_batch_is_charged_as_its_creation_was_funded_after_its_provider_turns_local(
+    billed: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    _create_batch(client, key, "batch_relocated")
+    with db_session_factory() as db:
+        assert db.scalar(select(BatchRecord.deployment_paid).where(BatchRecord.id == "batch_relocated")) is True
+
+    with (
+        _locally_configured(BATCHES),
+        patch(f"{BATCHES}.aretrieve_batch", new=AsyncMock(return_value=_batch("batch_relocated", "completed"))),
+        patch(f"{BATCHES}.aretrieve_batch_results", new=AsyncMock(return_value=_batch_results())),
+    ):
+        settled = _sweep_batches(client)
+
+    assert settled == 1
+    assert _charges(probe) == [COST]
+
+
+def test_a_batch_whose_input_file_cannot_be_written_gives_its_hold_back(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    refund = AsyncMock()
+
+    with (
+        patch("gateway.api.routes.batches.tempfile.NamedTemporaryFile", side_effect=OSError("disk full")),
+        patch("gateway.api.routes.batches.refund_reservation", new=refund),
+    ):
+        response, create = _create_batch(client, key, "batch_no_input")
+
+    assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR, response.text
+    create.assert_not_called()
+    assert [entry[0] for entry in probe.HOLDS] == ["hold", "release"]
+    assert _held(probe) == 0
+    refund.assert_awaited_once()
+
+
+def test_a_batch_create_cancelled_before_the_provider_answers_gives_its_hold_back(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    refund = AsyncMock()
+    body = {"model": "openai:gpt-4o", "requests": [{"custom_id": "r0", "body": {"messages": []}}]}
+
+    with (
+        patch("gateway.api.routes.batches.AnyLLM.get_provider_class", return_value=_SupportsBatch),
+        patch("gateway.api.routes.batches.acreate_batch", new=AsyncMock(side_effect=asyncio.CancelledError)),
+        patch("gateway.api.routes.batches.refund_reservation", new=refund),
+        pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)),
+    ):
+        client.post(f"{API_ROOT}/batches", json=body, headers=_auth(key))
+
+    assert [entry[0] for entry in probe.HOLDS] == ["hold", "release"]
+    assert _held(probe) == 0
+    refund.assert_awaited_once()
+
+
+def test_a_batch_whose_record_cannot_be_written_keeps_its_hold_and_is_logged_for_reconciliation(
+    billed: tuple[TestClient, ModuleType], gateway_logs: pytest.LogCaptureFixture
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+
+    with patch("gateway.api.routes.batches.record_batch", new=AsyncMock(return_value=False)):
+        response, _ = _create_batch(client, key, "batch_unrecorded")
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert [entry[0] for entry in probe.HOLDS] == ["hold"]
+    held = _held(probe)
+    assert held > 0
+    [logged] = [record.getMessage() for record in gateway_logs.records if "batch_unrecorded" in record.getMessage()]
+    assert str(held) in logged
 
 
 # A gateway-run tool is charged by whose account ran it, whoever paid for the model call.

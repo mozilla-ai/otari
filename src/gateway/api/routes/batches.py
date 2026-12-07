@@ -1,5 +1,7 @@
 """Batch API endpoints for asynchronous LLM processing."""
 
+import asyncio
+import contextlib
 import json
 import os
 import tempfile
@@ -9,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any
 
+import anyio
 from any_llm import AnyLLM, LLMProvider
 from any_llm.api import acancel_batch, acreate_batch, alist_batches, aretrieve_batch, aretrieve_batch_results
 from any_llm.exceptions import AnyLLMError, BatchNotCompleteError, MissingApiKeyError
@@ -41,7 +44,7 @@ from gateway.api.routes._pipeline import (
     _raise_for_unresolvable_model,
 )
 from gateway.core.config import GatewayConfig
-from gateway.core.database import release_session
+from gateway.core.database import DATABASE_ERRORS, release_session
 from gateway.core.error_codes import INSUFFICIENT_FUNDS, MODEL_NOT_ALLOWED, USER_MISMATCH, error_headers
 from gateway.core.metered_pricing import allocate_rounded_total, calculate_token_cost
 from gateway.core.usage import cache_read_tokens_of
@@ -61,6 +64,7 @@ from gateway.services.batch_service import (
 )
 from gateway.services.budgets import (
     BudgetScopeRequest,
+    ReservationHandle,
     estimate_cost,
     reconcile_reservation,
     refund_reservation,
@@ -583,14 +587,15 @@ async def create_batch(
             ) from exc
 
     async def end_hold() -> None:
-        """Give the hold back when no batch was created, or none was recorded to end it later."""
+        """Give the hold back when no batch was created."""
         if deployment_charge is None or held <= 0:
             return
         try:
             await deployment_charge.release(held)
             await db.commit()
         except Exception as exc:
-            await db.rollback()
+            with contextlib.suppress(*DATABASE_ERRORS):
+                await db.rollback()
             logger.error(
                 "Could not end a batch's hold of %s on organization %s; it stays claimed until it lapses: %s",
                 held,
@@ -609,17 +614,15 @@ async def create_batch(
     # enforced on retrieve/cancel/results; a client-supplied value never wins.
     metadata = {**(request.metadata or {}), _OWNER_METADATA_KEY: user_id}
 
-    # Build JSONL temp file from requests
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as tmp:
-        for req_item in request.requests:
-            line = {
-                "custom_id": req_item.custom_id,
-                "method": "POST",
-                "url": "/v1/chat/completions",
-                "body": {**req_item.body, "model": model},
-            }
-            tmp.write(json.dumps(line) + "\n")
-        tmp_path = tmp.name
+    try:
+        tmp_path = _write_batch_input(request.requests, model)
+    except OSError as exc:
+        logger.error("Could not write a batch's input file (%s)", type(exc).__name__)
+        await end_hold()
+        await refund_reservation(db, reservation)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Could not prepare the batch's input"
+        ) from exc
 
     try:
         batch: Batch = await acreate_batch(
@@ -630,6 +633,19 @@ async def create_batch(
             metadata=metadata,
             **provider_kwargs,
         )
+    except asyncio.CancelledError:
+        # No batch id came back, so nothing could settle a hold kept for it.
+        with anyio.CancelScope(shield=True):
+            if held > 0:
+                logger.warning(
+                    "A batch create was cancelled before the provider answered; its hold of %s on organization %s "
+                    "is given back. Reconcile it upstream if the provider took the batch.",
+                    held,
+                    organization_id,
+                )
+            await end_hold()
+            await refund_reservation(db, reservation)
+        raise
     except HTTPException:
         await end_hold()
         await refund_reservation(db, reservation)
@@ -660,6 +676,79 @@ async def create_batch(
         except OSError:
             logger.warning("Failed to remove temp file %s", tmp_path)
 
+    # The provider took the batch, so a cancellation now must not cut off the record that settles it.
+    with anyio.CancelScope(shield=True):
+        recorded = await _record_accepted_batch(
+            db,
+            batch,
+            log_writer=log_writer,
+            reservation=reservation,
+            resolved=resolved,
+            api_key_id=api_key_id,
+            user_id=user_id,
+            model=model,
+            workspace_id=workspace_id,
+            budget_exempt=budget_exempt,
+            held=held,
+            estimate=estimate,
+        )
+    if not recorded and deployment_charge is not None:
+        # Kept, not released: the provider runs the batch, and its hold lapses rather than freeing funds now.
+        logger.error(
+            "Batch %s on %s has no record to settle it: organization=%s estimate=%s held=%s. It goes uncharged; "
+            "reconcile it upstream.",
+            batch.id,
+            resolved.instance,
+            organization_id,
+            estimate,
+            held,
+        )
+
+    if rate_limit_info:
+        for key, value in rate_limit_headers(rate_limit_info).items():
+            response.headers[key] = value
+
+    response_data = batch.model_dump()
+    response_data["provider"] = resolved.instance
+    return response_data
+
+
+def _write_batch_input(requests: list[BatchRequestItem], model: str) -> str:
+    """Write the batch's lines to a JSONL temp file and return its path; a partial file is removed."""
+    tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False)  # noqa: SIM115
+    try:
+        with tmp:
+            for req_item in requests:
+                line = {
+                    "custom_id": req_item.custom_id,
+                    "method": "POST",
+                    "url": "/v1/chat/completions",
+                    "body": {**req_item.body, "model": model},
+                }
+                tmp.write(json.dumps(line) + "\n")
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp.name)
+        raise
+    return tmp.name
+
+
+async def _record_accepted_batch(
+    db: AsyncSession,
+    batch: Batch,
+    *,
+    log_writer: LogWriter,
+    reservation: ReservationHandle,
+    resolved: ResolvedProvider,
+    api_key_id: str | None,
+    user_id: str,
+    model: str,
+    workspace_id: uuid.UUID,
+    budget_exempt: bool,
+    held: Decimal,
+    estimate: Decimal | None,
+) -> bool:
+    """Write the submission's usage row, settle its reservation and record the batch; whether the record landed."""
     # Read once, as the credential that took the batch declared it, for the
     # submission's row now and the result rows the record keeps it for.
     served_location = _served_location(resolved)
@@ -685,7 +774,7 @@ async def create_batch(
     # spend can be folded once, and ownership enforced without depending on the
     # provider round-tripping the metadata marker. Best-effort: the batch already
     # exists upstream, so a persistence failure must not fail the request.
-    recorded = await record_batch(
+    return await record_batch(
         db,
         batch_id=batch.id,
         provider=resolved.instance,
@@ -696,17 +785,8 @@ async def create_batch(
         data_location=served_location,
         held=held,
         estimate=estimate,
+        deployment_paid=resolved.deployment_paid,
     )
-    if not recorded:
-        await end_hold()
-
-    if rate_limit_info:
-        for key, value in rate_limit_headers(rate_limit_info).items():
-            response.headers[key] = value
-
-    response_data = batch.model_dump()
-    response_data["provider"] = resolved.instance
-    return response_data
 
 
 @router.get("/{batch_id}", response_model=None, openapi_extra=key_scope(KeyScope.BATCHES_READ))
@@ -896,6 +976,8 @@ async def retrieve_batch_results(
         workspace_id=origin_workspace_id,
     )
 
+    deployment_paid = funded_by_deployment(record, current=deployment_paid)
+
     batch = await _retrieve_batch_or_502(provider_enum, batch_id, provider, provider_kwargs)
     if record is None:
         _authorize_legacy_batch(batch, batch_id, api_key, is_master_key)
@@ -966,6 +1048,13 @@ async def retrieve_batch_results(
             for item, line in zip(result.results, result_lines, strict=True)
         ]
     }
+
+
+def funded_by_deployment(record: BatchRecord | None, *, current: bool) -> bool:
+    """Whether the batch settles as deployment-paid: as recorded at its creation, else as its provider is now."""
+    if record is None or record.deployment_paid is None:
+        return current
+    return record.deployment_paid
 
 
 async def created_exempt(db: AsyncSession, record: BatchRecord | None) -> bool:
@@ -1116,10 +1205,13 @@ async def account_batch_results(
 
     # A retrieval that finds billable tokens but no pricing row (cost is None)
     # does not claim the slot, so once pricing exists a later retrieval still
-    # accounts it. Legacy batches with no record keep the prior behavior (one
+    # accounts it. A budget-exempt batch owes no spend and is accounted
+    # unpriced, unless the deployment paid for it: that one still owes a charge,
+    # exempt or not. Legacy batches with no record keep the prior behavior (one
     # aggregate row on every retrieval, no spend fold), since they cannot be
     # deduplicated and a row per line would multiply with every poll.
-    pricing_missing = record is not None and bool(total_tokens) and cost is None and not batch_exempt
+    owes_price = deployment_paid or not batch_exempt
+    pricing_missing = record is not None and bool(total_tokens) and cost is None and owes_price
     if not pricing_missing:
         batch_usage_logs: list[UsageLog] = []
         if result_lines and record is not None:

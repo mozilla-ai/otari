@@ -2,11 +2,13 @@
 
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.routes.batches import (
     BatchRequestItem,
@@ -15,6 +17,7 @@ from gateway.api.routes.batches import (
     _authorize_record,
     _lifecycle_workspace_id,
 )
+from gateway.services.batch_service import record_batch
 
 
 class TestBatchRequestItem:
@@ -222,3 +225,39 @@ class TestAuthorizeLegacyBatch:
             _authorize_legacy_batch(batch, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
 
         assert exc_info.value.status_code == 404
+
+
+class TestRecordBatch:
+    """The ownership record of a batch the provider accepted: tried twice, never failing the request."""
+
+    @staticmethod
+    async def _record(session: AsyncMock) -> bool:
+        return await record_batch(
+            session,
+            batch_id="batch-1",
+            provider="openai",
+            user_id="owner",
+            api_key_id=None,
+            model="gpt-4o",
+            deployment_paid=True,
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_write_that_fails_once_is_tried_again(self) -> None:
+        session = AsyncMock(spec=AsyncSession)
+        session.commit.side_effect = [OperationalError("INSERT", {}, Exception("down")), None]
+
+        assert await self._record(session) is True
+        assert session.add.call_count == 2
+        assert session.add.call_args.args[0].deployment_paid is True
+
+    @pytest.mark.asyncio
+    async def test_a_write_that_fails_twice_is_reported_without_its_message(self) -> None:
+        session = AsyncMock(spec=AsyncSession)
+        session.commit.side_effect = OperationalError("INSERT 'sk-leak'", {}, Exception("sk-leak"))
+
+        with patch("gateway.services.batch_service.logger") as logger:
+            assert await self._record(session) is False
+
+        assert session.commit.await_count == 2
+        assert all("sk-leak" not in str(call) for call in logger.warning.call_args_list)

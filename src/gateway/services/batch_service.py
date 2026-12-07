@@ -8,11 +8,12 @@ existed carry no record; the route keeps the metadata-anchored fallback for them
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 
 from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
 
+from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.log_config import logger
 from gateway.models.inference import BatchRecord
 
@@ -36,42 +37,50 @@ async def record_batch(
     data_location: str | None = None,
     held: Decimal | None = None,
     estimate: Decimal | None = None,
+    deployment_paid: bool,
 ) -> bool:
     """Persist an ownership record for a newly created batch, returning whether it landed.
 
     ``data_location`` is where the hosted credential that took the batch
     declared it keeps data, kept for the usage rows its results write.
-    ``held`` is the hold its creation claimed on its organization's funds, and
-    ``estimate`` what a deployment-paid batch's lines were estimated to cost.
+    ``held`` is the hold its creation claimed on its organization's funds,
+    ``estimate`` what a deployment-paid batch's lines were estimated to cost,
+    and ``deployment_paid`` whether the deployment paid for its credential,
+    which its settlement charges by.
 
     Best-effort: the provider has already accepted the batch, so a failure to
-    persist the record must not fail the request. Ownership then degrades to the
-    metadata-anchored fallback (the ``otari_user_id`` marker) for that batch.
+    persist the record must not fail the request. A write that fails is tried
+    once more. Ownership then degrades to the metadata-anchored fallback (the
+    ``otari_user_id`` marker) for that batch.
 
     ``workspace_id`` anchors which workspace's organization-scoped provider key
     (otari#643) later lifecycle calls (retrieve/cancel/results) should resolve
     credentials from, rather than the retriever's own current workspace.
     """
-    db.add(
-        BatchRecord(
-            id=batch_id,
-            provider=provider,
-            user_id=user_id,
-            api_key_id=api_key_id,
-            model=model,
-            workspace_id=workspace_id,
-            data_location=data_location,
-            held=held if held else None,
-            estimate=estimate,
+    for _ in range(2):
+        db.add(
+            BatchRecord(
+                id=batch_id,
+                provider=provider,
+                user_id=user_id,
+                api_key_id=api_key_id,
+                model=model,
+                workspace_id=workspace_id,
+                data_location=data_location,
+                held=held if held else None,
+                estimate=estimate,
+                deployment_paid=deployment_paid,
+            )
         )
-    )
-    try:
-        await db.commit()
-    except SQLAlchemyError as e:
-        await db.rollback()
-        logger.warning("Failed to persist batch record for '%s': %s", batch_id, e)
-        return False
-    return True
+        try:
+            await db.commit()
+        except DATABASE_ERRORS as exc:
+            with contextlib.suppress(*DATABASE_ERRORS):
+                await db.rollback()
+            logger.warning("Failed to persist batch record for '%s': %s", batch_id, describe_database_error(exc))
+        else:
+            return True
+    return False
 
 
 async def get_batch_record(db: AsyncSession, batch_id: str) -> BatchRecord | None:

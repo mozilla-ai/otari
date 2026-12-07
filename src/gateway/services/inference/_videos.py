@@ -161,18 +161,21 @@ class VideoJobService:
         input_video: bool | None,
         generate_audio: bool | None,
         created_at: datetime,
+        deployment_paid: bool,
         held: Decimal | None = None,
     ) -> None:
         """Keep the record of a job the provider accepted, with what its price's rules may ask.
 
         ``created_at`` is when the request started, the time the job is billed at.
-        ``held`` is the hold its start claimed on its organization's funds, which
-        its settlement ends.
+        ``deployment_paid`` says the deployment paid for the credential that
+        started it, which its settlement charges by. ``held`` is the hold its
+        start claimed on its organization's funds, which its settlement ends.
 
         A write that fails is tried once more. One that fails again is logged
-        with the job's id, so an operator can reconcile the job upstream, and
-        raised: a job the gateway cannot find again must not be handed to the
-        caller as started.
+        with the job's id, workspace and hold, so an operator can reconcile the
+        job upstream, and raised: a job the gateway cannot find again must not
+        be handed to the caller as started. Its hold is kept until it lapses,
+        since the provider still renders the job.
         """
         for attempt in (1, 2):
             try:
@@ -191,14 +194,20 @@ class VideoJobService:
                         input_video=input_video,
                         generate_audio=generate_audio,
                         created_at=created_at,
+                        deployment_paid=deployment_paid,
                         held=held if held else None,
                     )
             except DATABASE_ERRORS as exc:
                 if attempt == 2:
                     logger.error(
-                        "The record of video job '%s' on %s could not be written; the job runs upstream unrecorded: %s",
+                        "The record of video job '%s' on %s could not be written; the job runs upstream unrecorded, "
+                        "uncharged, with its hold of %s left to lapse (workspace=%s deployment_paid=%s). "
+                        "Reconcile it upstream: %s",
                         video_id,
                         provider,
+                        held,
+                        workspace_id,
+                        deployment_paid,
                         describe_database_error(exc),
                     )
                     raise
@@ -409,12 +418,17 @@ class VideoJobService:
         await self._usage.recorded(usage)
         return True
 
-    async def end_uncharged(self, video_id: str, *, release_hold: Callable[[Decimal], Awaitable[None]] | None) -> None:
-        """End a job that will not be charged (it failed), and the hold its start claimed, in one transaction."""
+    async def end_uncharged(self, video_id: str, *, release_hold: Callable[[Decimal], Awaitable[None]] | None) -> bool:
+        """End a job that will not be charged, and the hold its start claimed, in one transaction.
+
+        True to the one caller that ends it; False for a job already ended or charged.
+        """
         async with self._uow:
+            if not await self._jobs.end(video_id):
+                return False
             if release_hold is not None and (held := await self._jobs.take_hold(video_id)) is not None:
                 await release_hold(held)
-            await self._jobs.end(video_id)
+        return True
 
     async def due_for_settlement(self, *, started_before: datetime, limit: int, now: datetime) -> list[VideoJobRecord]:
         """The jobs the settlement sweep asks about next, marked as tried at ``now`` in the same commit."""

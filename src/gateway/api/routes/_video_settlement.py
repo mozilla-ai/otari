@@ -74,17 +74,18 @@ async def _give_up(container: Container, record: VideoJobRecord) -> bool:
     """End a job the sweep could not settle in ``GIVE_UP_AFTER``, uncharged; True once it is ended."""
     try:
         async with create_unit_of_work_with_session() as (session, uow):
-            await build_video_job_service(container, uow, session).end_uncharged(record.id, release_hold=None)
+            ended = await build_video_job_service(container, uow, session).end_uncharged(record.id, release_hold=None)
     except DATABASE_ERRORS as exc:
         logger.warning("Could not end video job %s: %s", record.id, describe_database_error(exc))
         return False
-    logger.error(
-        "Video job %s on %s could not be settled within %s; it ends uncharged. Reconcile it upstream.",
-        record.id,
-        record.provider,
-        GIVE_UP_AFTER,
-    )
-    return True
+    if ended:
+        logger.error(
+            "Video job %s on %s could not be settled within %s; it ends uncharged. Reconcile it upstream.",
+            record.id,
+            record.provider,
+            GIVE_UP_AFTER,
+        )
+    return ended
 
 
 async def _settle_one(config: GatewayConfig, container: Container, record: VideoJobRecord) -> bool:
@@ -93,9 +94,12 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Video
         jobs = build_video_job_service(container, uow, session)
         if record.workspace_id is None:
             # Its workspace was deleted: nothing names an organization to charge.
-            await jobs.end_uncharged(record.id, release_hold=None)
-            logger.error("Video job %s ends uncharged: its workspace was deleted. Reconcile it upstream.", record.id)
-            return True
+            ended = await jobs.end_uncharged(record.id, release_hold=None)
+            if ended:
+                logger.error(
+                    "Video job %s ends uncharged: its workspace was deleted. Reconcile it upstream.", record.id
+                )
+            return ended
         organization_id = await organization_for_workspace_id(session, record.workspace_id)
         provider, kwargs, deployment_paid = await resolve_provider_by_name(
             config,

@@ -6,7 +6,8 @@ batch that is neither accounted nor ended, least recently tried first: a
 completed one is accounted as a results read would, and a failed one ends with
 its hold. One the provider stopped part way (cancelled or expired) is accounted
 from its results where the provider returns them, and otherwise charged the
-share of its estimate its finished lines come to; once ended, results read
+share of its estimate its finished lines come to, nothing when none did, and
+asked about again when the provider does not say; once ended, results read
 later are served but never charged. A batch the sweep still cannot settle once
 it is older than ``GIVE_UP_AFTER`` ends uncharged and is logged for an operator
 to reconcile. Its hold is not released there: ``GIVE_UP_AFTER`` outlasts the
@@ -25,7 +26,13 @@ from any_llm.exceptions import BatchNotCompleteError
 
 from gateway.api.deps import build_batch_results_service
 from gateway.api.routes._passthrough import resolve_provider_by_name
-from gateway.api.routes.batches import USAGE_ENDPOINT_RESULTS, account_batch_results, created_exempt, log_batch_usage
+from gateway.api.routes.batches import (
+    USAGE_ENDPOINT_RESULTS,
+    account_batch_results,
+    created_exempt,
+    funded_by_deployment,
+    log_batch_usage,
+)
 from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
 from gateway.core.metered_pricing import quantize_cost
 from gateway.core.unit_of_work import create_unit_of_work_with_session
@@ -106,7 +113,8 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Batch
         if record.workspace_id is None:
             # Its workspace was deleted: nothing names an organization to charge.
             ended = await results.end(record.id, release_hold=None)
-            logger.error("Batch %s ends uncharged: its workspace was deleted. Reconcile it upstream.", record.id)
+            if ended:
+                logger.error("Batch %s ends uncharged: its workspace was deleted. Reconcile it upstream.", record.id)
             return ended
         organization_id = await organization_for_workspace_id(session, record.workspace_id)
         provider, kwargs, deployment_paid = await resolve_provider_by_name(
@@ -117,6 +125,7 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Batch
             country_gate=None,
             workspace_id=record.workspace_id,
         )
+        deployment_paid = funded_by_deployment(record, current=deployment_paid)
         exempt = await created_exempt(session, record)
         await release_session(session)
         batch = await aretrieve_batch(provider, record.id, **kwargs)
@@ -133,9 +142,12 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Batch
                 # No results to account, so the estimate stands in for the lines the provider finished.
                 result = None
             if result is None:
-                amount = _finished_share(record, batch.request_counts)
                 stopped = None
-                if deployment_paid and organization_id is not None and amount is not None:
+                if deployment_paid and organization_id is not None and record.estimate is not None:
+                    amount = _finished_share(record.estimate, batch.request_counts)
+                    if amount is None:
+                        # Neither how many lines finished nor that none did: asked again until the give-up.
+                        return False
                     stopped = StoppedBatchCharge(
                         charge=deferred_charge(
                             billing,
@@ -193,13 +205,15 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Batch
         return accounted
 
 
-def _finished_share(record: BatchRecord, counts: BatchRequestCounts | None) -> Decimal | None:
-    """The part of the batch's estimate its finished lines come to; the whole of it when the provider says nothing.
+def _finished_share(estimate: Decimal, counts: BatchRequestCounts | None) -> Decimal | None:
+    """The part of ``estimate`` the batch's finished lines come to; None when the provider gives no counts.
 
     Which lines finished is unknown without their results, so each is charged
-    the batch's average line estimate rather than its own.
+    the batch's average line estimate rather than its own. Counts that say no
+    line finished come to nothing.
     """
-    if record.estimate is None:
+    if counts is None:
         return None
-    share = Decimal(counts.completed) / Decimal(counts.total) if counts is not None and counts.total else Decimal("1")
-    return quantize_cost(record.estimate * share)
+    if not counts.total or not counts.completed:
+        return Decimal("0")
+    return quantize_cost(estimate * Decimal(counts.completed) / Decimal(counts.total))

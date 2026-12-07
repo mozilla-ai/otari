@@ -120,8 +120,19 @@ async def test_a_deferred_charge_that_fails_raises_and_logs_no_detail(gateway_lo
 
 
 def test_a_stopped_batchs_share_rounds_half_up_to_the_micro_dollar() -> None:
-    record = BatchRecord(id="batch-1", estimate=Decimal("0.000005"))
-
-    share = _batch_settlement._finished_share(record, BatchRequestCounts(total=2, completed=1, failed=0))
+    share = _batch_settlement._finished_share(Decimal("0.000005"), BatchRequestCounts(total=2, completed=1, failed=0))
 
     assert share == Decimal("0.000003")
+
+
+@pytest.mark.parametrize(
+    ("total", "completed"), [(0, 0), (4, 0)], ids=["no lines counted", "none of its lines finished"]
+)
+def test_a_stopped_batch_whose_provider_counts_no_finished_line_comes_to_nothing(total: int, completed: int) -> None:
+    counts = BatchRequestCounts(total=total, completed=completed, failed=total)
+
+    assert _batch_settlement._finished_share(Decimal("2"), counts) == Decimal("0")
+
+
+def test_a_stopped_batch_whose_provider_gives_no_counts_has_no_share_yet() -> None:
+    assert _batch_settlement._finished_share(Decimal("2"), None) is None

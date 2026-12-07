@@ -234,6 +234,7 @@ async def create_video(
             input_video=input_video,
             generate_audio=request.generate_audio,
             created_at=started,
+            deployment_paid=outcome.resolved.deployment_paid,
             held=outcome.held,
         )
     except DATABASE_ERRORS as exc:
@@ -423,6 +424,8 @@ async def settle_job(
 
     True once the job is billed or ended. A job still running, or completed
     with no price to bill it at, is left for a later read or the settlement sweep.
+    ``deployment_paid`` is the provider's funding now, which counts only for a
+    job recorded before its start's funding was kept.
 
     Raises:
         DeferredChargeError: If the charge fails, which leaves the job unbilled.
@@ -441,6 +444,8 @@ async def settle_job(
         return False
     if record.accounted_at is not None:
         return True
+    if record.deployment_paid is not None:
+        deployment_paid = record.deployment_paid
     deployment_charge = None
     if deployment_paid and organization_id is not None:
         deployment_charge = deferred_charge(
