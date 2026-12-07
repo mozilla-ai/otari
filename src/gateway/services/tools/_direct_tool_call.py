@@ -34,6 +34,7 @@ from gateway.core.config import COST_USD_HEADER, END_USER_BUDGET_HEADER, PRICING
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.error_codes import INSUFFICIENT_FUNDS, PRICING_REQUIRED, WEB_ACCESS_DISABLED, error_headers
 from gateway.core.metered_pricing import quantize_cost
+from gateway.core.run_to_completion import run_to_completion
 from gateway.exceptions import TenancyError
 from gateway.exceptions.budget_exceptions import EndUserBudgetWithoutEndUserError
 from gateway.exceptions.tools_exceptions import (
@@ -47,7 +48,6 @@ from gateway.log_config import logger
 from gateway.models.pricing import REPORTED_SOURCE, PriceSource, SettledSource
 from gateway.models.tools import WebTool
 from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, InsufficientFundsError, ToolUse
-from gateway.services.tools._run_to_completion import run_to_completion
 from gateway.services.tools._tool_prices import unfunded_tool_detail
 from gateway.services.tools._web_access import web_access_disabled_refusal
 from gateway.services.tools._web_search import (
