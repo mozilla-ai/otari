@@ -27,6 +27,7 @@ from sqlmodel import col
 from _mail_support import MAIL_CONFIGURED
 from gateway.adapters.api_key_format_adapter import DefaultApiKeyFormatAdapter
 from gateway.adapters.identity_provider_adapter import DeploymentIdentityProviderAdapter
+from gateway.adapters.signup_address_adapter import NullSignupAddressAdapter
 from gateway.adapters.signup_invite_adapter import NullSignupInviteAdapter
 from gateway.api.deps import get_api_key_service, get_user_access
 from gateway.api.deps.usage_and_telemetry import get_usage_service
@@ -1321,6 +1322,7 @@ async def test_a_signup_racing_a_password_accept_never_overwrites_the_winner(
                     background_tasks=BackgroundTasks(),
                     blocked_addresses=NO_BLOCKED_ADDRESSES,
                     invites=NullSignupInviteAdapter(),
+                    signup_addresses=NullSignupAddressAdapter(),
                     submission=user_service.SignupSubmission(
                         email="iris@example.com", password=f"signup-password-{index}"
                     ),
@@ -1399,6 +1401,7 @@ async def test_a_password_accept_waits_for_a_signup_hashing_under_its_locks(
                     background_tasks=BackgroundTasks(),
                     blocked_addresses=NO_BLOCKED_ADDRESSES,
                     invites=NullSignupInviteAdapter(),
+                    signup_addresses=NullSignupAddressAdapter(),
                     submission=user_service.SignupSubmission(email="iris@example.com", password="signup-password"),
                     **claim_writes(session),
                 )
@@ -1498,6 +1501,7 @@ async def test_concurrent_open_signups_of_one_address_register_one_identity(
             background_tasks=BackgroundTasks(),
             blocked_addresses=NO_BLOCKED_ADDRESSES,
             invites=NullSignupInviteAdapter(),
+            signup_addresses=NullSignupAddressAdapter(),
             submission=user_service.SignupSubmission(email="nova@example.com", password="signup-password"),
             **claim_writes(session),
         )
@@ -1594,6 +1598,7 @@ async def test_concurrent_open_signup_claims_of_an_unwanted_identity_found_one_o
             background_tasks=BackgroundTasks(),
             blocked_addresses=NO_BLOCKED_ADDRESSES,
             invites=NullSignupInviteAdapter(),
+            signup_addresses=NullSignupAddressAdapter(),
             submission=user_service.SignupSubmission(email="nova@example.com", password="signup-password"),
             **claim_writes(session),
         )

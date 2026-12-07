@@ -2,7 +2,7 @@
 
 from fastapi import status
 
-from gateway.core.error_codes import TERMS_NOT_ACCEPTED
+from gateway.core.error_codes import DISPOSABLE_EMAIL_ADDRESS, TERMS_NOT_ACCEPTED
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyError,
@@ -725,6 +725,15 @@ class ResetTokenInvalidError(TenancyValidationError):
         super().__init__("This password reset link is invalid, expired, or already used")
 
 
+class DisposableEmailAddressError(TenancyValidationError):
+    """The deployment's signup policy identified the address as disposable."""
+
+    error_code = DISPOSABLE_EMAIL_ADDRESS
+
+    def __init__(self) -> None:
+        super().__init__("Try a different email address. This one appears to be temporary.")
+
+
 class TermsNotAcceptedError(TenancyValidationError):
     """An account was about to become usable without accepting the terms this deployment publishes."""
 
@@ -810,6 +819,7 @@ __all__ = [
     "DeploymentAdministrationUnavailableError",
     "DeploymentUserNotFoundError",
     "DeploymentUserSelfChangeError",
+    "DisposableEmailAddressError",
     "EmailAlreadyInUseError",
     "EmailChangeNotSupportedError",
     "EmailNotVerifiedError",

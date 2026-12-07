@@ -833,7 +833,9 @@ export interface paths {
          *     from signing in until it verifies, so there is nothing yet to sign it into.
          *
          *     Refused with a 400 where the deployment publishes terms and ``terms_accepted``
-         *     is not set, whatever the address.
+         *     is not set, whatever the address. Also refused with a 400 and code
+         *     ``disposable_email_address`` when the deployment's signup policy rejects a
+         *     disposable email domain, including for invited addresses.
          *
          *     With an ``invite`` that names this address, the account is verified as it is
          *     created and ``verified`` says so: the invitation reached the mailbox, so a
