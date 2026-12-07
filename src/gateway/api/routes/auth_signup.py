@@ -106,7 +106,8 @@ class SignupRequest(BaseModel):
         max_length=_MAX_SUBMITTED_CHALLENGE_TOKEN,
         description=(
             "Proof from the deployment's signup challenge, such as a CAPTCHA token. Ignored where the "
-            "deployment asks for none."
+            "deployment asks for none. At most 4096 characters: a longer value is refused with 422 "
+            "whatever the deployment asks for."
         ),
     )
 

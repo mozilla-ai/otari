@@ -241,8 +241,7 @@ address restriction by default.
 A deployment can also ask an email signup to pass a challenge, such as a
 CAPTCHA, before anything else is checked. The signup page sends the challenge's
 token as `challenge_token`, and a signup it does not admit is refused with HTTP
-403 and code `signup_verification_required`. On otari.ai the challenge is a
-Cloudflare Turnstile check on the signup card. Standalone Otari asks for none.
+403 and code `signup_verification_required`. Standalone Otari asks for none.
 
 What an unknown address does depends on `open_signup`:
 

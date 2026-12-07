@@ -23400,7 +23400,7 @@ export interface components {
         SignupRequest: {
             /**
              * Challenge Token
-             * @description Proof from the deployment's signup challenge, such as a CAPTCHA token. Ignored where the deployment asks for none.
+             * @description Proof from the deployment's signup challenge, such as a CAPTCHA token. Ignored where the deployment asks for none. At most 4096 characters: a longer value is refused with 422 whatever the deployment asks for.
              */
             challenge_token?: string | null;
             /**
