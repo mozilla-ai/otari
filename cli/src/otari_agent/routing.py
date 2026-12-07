@@ -1,0 +1,408 @@
+"""`otari routing`: let Otari pick the model each new subagent starts on, in Claude Code and pi.
+
+`otari setup` connects the tools; this turns on the subagent router for them. In Claude Code that is the
+`otari-router` plugin, installed for every session, plain `claude` included: Otari picks among Claude Code's own
+haiku, sonnet and opus. In pi it is the pi-otari extension with pi-subagents, and the models to choose among are
+named in pi's settings. Each pick is one decision call billed to this machine's Otari key.
+
+What `routing on` adds is recorded in Otari's setup file, so `routing off` and `otari logout` remove exactly that
+and nothing the person had before.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import click
+import httpx
+
+from otari_agent.setup import (
+    API_ROOT,
+    KeyStore,
+    SetupError,
+    _approve,
+    _auth,
+    _home,
+    _read_manifest,
+    _require_cli_app,
+    _resolve_url,
+    _write_private,
+    claude_router_key,
+    update_manifest,
+)
+
+PLUGIN = "otari-router@otari"
+MARKETPLACE = "mozilla-ai/otari"
+PI_EXTENSIONS = ("npm:@mozilla-ai/pi-otari", "npm:pi-subagents")
+PI_MIN_VERSION = (0, 99, 0)
+# The first pi-otari that takes a candidate by its catalog id, such as alibaba/qwen3.6.
+PI_OTARI_MIN_VERSION = (0, 9, 0)
+# What each candidate is for, cheapest first. Two candidates take the first and the last.
+TIERS = (
+    "Simple, mechanical work: find, search, read and report.",
+    "Moderate reasoning: contained code changes, tests.",
+    "Hard reasoning: design choices, subtle bugs, large refactors.",
+)
+# The probe's task reads as simple work, so a router that answers shows its cheapest pick.
+PROBE_TASK = "Find where the config file is read and report the function names."
+TOOL_IDS = ("claude-code", "pi")
+_LABELS = {"claude-code": "Claude Code", "pi": "pi"}
+_BINARIES = {"claude-code": "claude", "pi": "pi"}
+
+# Replaced in tests: every change to a tool goes through its own CLI.
+_run = subprocess.run
+
+
+@dataclass(frozen=True)
+class Probe:
+    """What the gateway said when asked for one recommendation."""
+
+    status: int
+    model: str | None = None
+    detail: str = ""
+
+
+def _pi_dir() -> Path:
+    return Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent")
+
+
+def _pi_settings() -> Path:
+    return _pi_dir() / "settings.json"
+
+
+def _tool(argv: list[str], *, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    return _run(argv, input=stdin, text=True, capture_output=True, check=False)  # noqa: S603
+
+
+def _fail(what: str, done: subprocess.CompletedProcess[str]) -> SetupError:
+    detail = (done.stderr or done.stdout or "").strip().splitlines()
+    return SetupError(f"{what} failed: {detail[-1] if detail else f'exit {done.returncode}'}")
+
+
+# --------------------------------------------------------------------------- the gateway
+
+
+def _probe(client: httpx.Client, base: str, key: str, tool: str, candidates: dict[str, str] | None) -> Probe:
+    """Ask for one recommendation, as the tool would at a spawn. One decision call, billed to the key."""
+    body: dict[str, Any] = {
+        "harness": tool,
+        "session_id": f"otari-routing-check-{uuid.uuid4()}",
+        "tool_use_id": "otari-routing-check",
+        "agent_type": "Explore",
+        "description": "Check that subagent routing works",
+        "prompt": PROBE_TASK,
+        "parent_model": next(iter(candidates)) if candidates else "opus",
+    }
+    if candidates:
+        body["candidates"] = candidates
+    try:
+        response = client.post(f"{base}{API_ROOT}/routing/recommend", json=body, headers=_auth(key), timeout=30)
+    except httpx.HTTPError:
+        raise SetupError(f"Could not reach Otari at {base}. Check the address and your connection.") from None
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = {}
+    detail = answer.get("detail") if isinstance(answer, dict) else None
+    model = answer.get("model") if isinstance(answer, dict) else None
+    return Probe(response.status_code, model if isinstance(model, str) else None, str(detail or ""))
+
+
+def _served(client: httpx.Client, base: str, key: str) -> list[tuple[str, float]]:
+    """The workspace's models with what a million input and output tokens cost together."""
+    response = client.get(f"{base}{API_ROOT}/models", headers=_auth(key))
+    if response.status_code != httpx.codes.OK:
+        return []
+    served = []
+    for model in response.json().get("data", []):
+        pricing = model.get("pricing") or {}
+        price = float(pricing.get("input_price_per_million") or 0) + float(pricing.get("output_price_per_million") or 0)
+        served.append((str(model["id"]), price))
+    return served
+
+
+def pick_candidates(served: list[tuple[str, float]], wanted: list[str] | None) -> dict[str, str]:
+    """Up to three models to choose among, cheapest first, each with what it is for.
+
+    `wanted` names them in that order; otherwise the cheapest, the middle and the dearest served model.
+    """
+    if wanted:
+        names = wanted
+    else:
+        ordered = [name for name, _ in sorted(served, key=lambda item: item[1])]
+        names = list(dict.fromkeys([ordered[0], ordered[len(ordered) // 2], ordered[-1]])) if ordered else []
+    tiers = [TIERS[0], TIERS[-1]] if len(names) == 2 else list(TIERS[: len(names)])  # noqa: PLR2004
+    return dict(zip(names, tiers, strict=True))
+
+
+def _refused(probe: Probe, base: str) -> SetupError:
+    if probe.status == httpx.codes.BAD_REQUEST and "router" in probe.detail.lower():
+        return SetupError(
+            f"Otari at {base} has no subagent router switched on, so nothing would answer. "
+            f"An operator adds one at {base}/admin/recommender."
+        )
+    if probe.status == httpx.codes.UNPROCESSABLE_ENTITY:
+        return SetupError(f"Otari refused the models to choose among: {probe.detail or 'invalid request'}.")
+    if probe.status == httpx.codes.UNAUTHORIZED:
+        return SetupError("Otari no longer accepts the stored key. Run otari setup again.")
+    return SetupError(f"The subagent router did not answer (HTTP {probe.status}). Nothing was changed.")
+
+
+def _key_that_may_ask(
+    client: httpx.Client, base: str, store: KeyStore, key: str, *, open_browser: bool, say: Any
+) -> str:
+    """The stored key when it may ask the router; otherwise a new one, approved in the browser."""
+    response = client.post(f"{base}{API_ROOT}/routing/recommend", json={}, headers=_auth(key))
+    if response.status_code != httpx.codes.FORBIDDEN:
+        return key
+    say("This key was approved without access to the subagent router, so this asks for one that has it.")
+    say()
+    _require_cli_app(client, base)
+    budget = client.get(f"{base}{API_ROOT}/key/budget", headers=_auth(key))
+    cap = next(
+        (
+            item
+            for item in (budget.json().get("limits", []) if budget.status_code == httpx.codes.OK else [])
+            if item.get("scope") == "api_token" and item.get("limit_usd") is not None
+        ),
+        None,
+    )
+    new_key, scopes, _ = _approve(
+        client,
+        base,
+        limit=None if cap is None else str(cap["limit_usd"]),
+        expiration="30-days",
+        open_browser=open_browser,
+        say=say,
+    )
+    if "agents:write" not in scopes:
+        raise SetupError(
+            "The approved key still has no access to the subagent router. This Otari does not offer it to the CLI."
+        )
+    store.save(new_key)
+    client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key})
+    say(f"Approved. The new key ending in {new_key[-4:]} is stored in {store.where}. The old one was revoked.")
+    claude_router_key(new_key)
+    return new_key
+
+
+# --------------------------------------------------------------------------- Claude Code
+
+
+def _claude_on(base: str, key: str) -> dict[str, Any]:
+    marketplace = os.environ.get("OTARI_ROUTER_MARKETPLACE") or MARKETPLACE
+    done = _tool(["claude", "plugin", "marketplace", "add", marketplace, "--json"])
+    if done.returncode != 0:
+        raise _fail("Adding the Otari plugin marketplace to Claude Code", done)
+    done = _tool(["claude", "plugin", "install", PLUGIN, "--config", f"otari_url={base}", "--json"], stdin="")
+    if done.returncode != 0:
+        raise _fail("Installing the otari-router plugin", done)
+    # Through stdin, never argv: Claude Code keeps it in its secure storage.
+    done = _tool(
+        ["claude", "plugin", "configure", PLUGIN, "--values-stdin", "--json"],
+        stdin=json.dumps({"otari_url": base, "otari_api_key": key}),
+    )
+    if done.returncode != 0:
+        raise _fail("Giving the otari-router plugin its key", done)
+    return {"plugin": PLUGIN}
+
+
+def _claude_off() -> None:
+    done = _tool(["claude", "plugin", "uninstall", PLUGIN, "--json"])
+    if done.returncode != 0 and "not_installed" not in done.stdout:
+        raise _fail("Removing the otari-router plugin", done)
+
+
+# --------------------------------------------------------------------------- pi
+
+
+def _pi_version() -> tuple[int, ...] | None:
+    return _version(_tool(["pi", "--version"]).stdout or "")
+
+
+def _version(text: str) -> tuple[int, ...] | None:
+    found = re.search(r"(\d+)\.(\d+)\.(\d+)", text)
+    return tuple(int(part) for part in found.groups()) if found else None
+
+
+def _pi_otari_version() -> tuple[int, ...] | None:
+    package = _pi_dir() / "npm" / "node_modules" / "@mozilla-ai" / "pi-otari" / "package.json"
+    return _version(str(_read_json(package).get("version", "")))
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        raise SetupError(f"{path} is not valid JSON, so it was left alone. Fix it and run this again.") from None
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _pi_on(candidates: dict[str, str]) -> dict[str, Any]:
+    version = _pi_version()
+    if version is not None and version < PI_MIN_VERSION:
+        raise SetupError(f"Subagent routing needs pi 0.99.0 or newer; this is {'.'.join(map(str, version))}.")
+    before = _read_json(_pi_settings()).get("packages", [])
+    installed = []
+    for extension in PI_EXTENSIONS:
+        if extension in before:
+            continue
+        done = _tool(["pi", "install", extension])
+        if done.returncode != 0:
+            raise _fail(f"Installing {extension} in pi", done)
+        installed.append(extension)
+    updated = False
+    if (found := _pi_otari_version()) is not None and found < PI_OTARI_MIN_VERSION:
+        done = _tool(["pi", "update", PI_EXTENSIONS[0]])
+        if done.returncode != 0:
+            raise _fail("Updating pi-otari", done)
+        updated = True
+    # pi rewrote its settings for the installs; merge into what is there now.
+    settings = _read_json(_pi_settings())
+    otari = settings.setdefault("otari", {})
+    otari["subagentRouting"] = {"enabled": True, "candidates": candidates}
+    _write_private(_pi_settings(), json.dumps(settings, indent=2) + "\n")
+    return {"installed": installed, "updated_pi_otari": updated, "candidates": candidates}
+
+
+def _pi_off(recorded: dict[str, Any]) -> None:
+    path = _pi_settings()
+    settings = _read_json(path)
+    otari = settings.get("otari")
+    if isinstance(otari, dict) and "subagentRouting" in otari:
+        del otari["subagentRouting"]
+        if not otari:
+            del settings["otari"]
+        _write_private(path, json.dumps(settings, indent=2) + "\n")
+    for extension in recorded.get("installed", []):
+        _tool(["pi", "remove", extension])
+
+
+# --------------------------------------------------------------------------- commands
+
+
+def routing_off_all(say: Any) -> list[str]:
+    """Undo every `routing on`; what `otari logout` calls. Returns the tools it was on for."""
+    recorded = _read_manifest().get("routing") or {}
+    for tool, entry in recorded.items():
+        if tool == "claude-code" and shutil.which("claude"):
+            _claude_off()
+        elif tool == "pi":
+            _pi_off(entry)
+    if recorded:
+        update_manifest(routing=None)
+        say(f"Subagent routing is off in {', '.join(_LABELS.get(tool, tool) for tool in recorded)}.")
+    return list(recorded)
+
+
+def _selected(tools: tuple[str, ...]) -> list[str]:
+    chosen = list(tools) or [tool for tool in TOOL_IDS if shutil.which(_BINARIES[tool])]
+    missing = [tool for tool in chosen if shutil.which(_BINARIES[tool]) is None]
+    if missing:
+        raise SetupError(f"{_LABELS[missing[0]]} is not installed: no `{_BINARIES[missing[0]]}` command was found.")
+    if not chosen:
+        raise SetupError("Neither Claude Code nor pi is installed, so there is nothing to route.")
+    return chosen
+
+
+@click.group("routing")
+def routing() -> None:
+    """Let Otari pick the model each new subagent starts on, in Claude Code and pi."""
+
+
+@routing.command("on")
+@click.option(
+    "--tool",
+    "tools",
+    multiple=True,
+    type=click.Choice(TOOL_IDS),
+    help="Only this tool. Repeat for both. Default: each of Claude Code and pi installed here.",
+)
+@click.option(
+    "--models",
+    help="For pi: the models to choose among, cheapest first, comma-separated. Default: three your workspace serves.",
+)
+@click.option("--url", help="The Otari API address. Default: the one `otari setup` used.")
+@click.option("--no-browser", is_flag=True, help="Print the approval link without opening it, if a new key is needed.")
+@click.option("--json", "as_json", is_flag=True, help="Print one JSON object when done. It never contains the key.")
+def routing_on(tools: tuple[str, ...], models: str | None, url: str | None, no_browser: bool, as_json: bool) -> None:
+    """Turn subagent routing on.
+
+    Asks Otari for one recommendation first, so nothing is installed when no router would answer. In Claude
+    Code it installs the otari-router plugin for every session, plain `claude` included. In pi it installs
+    pi-otari and pi-subagents if missing and names the models to choose among in pi's settings. Each pick
+    is one decision call billed to this machine's Otari key.
+    """
+
+    def say(text: str = "") -> None:
+        click.echo(text, err=as_json)
+
+    base = _resolve_url(url)
+    store = KeyStore(base)
+    key = store.load()
+    if key is None:
+        raise SetupError("Not set up. Run otari setup first.")
+    chosen = _selected(tools)
+    wanted = [name.strip() for name in models.split(",") if name.strip()] if models else None
+    if wanted is not None and len(wanted) < 2:  # noqa: PLR2004
+        raise click.BadParameter("Name at least two models.", param_hint="--models")
+    results: dict[str, Any] = {}
+    with httpx.Client(timeout=30, follow_redirects=False) as client:
+        key = _key_that_may_ask(client, base, store, key, open_browser=not no_browser, say=say)
+        recorded = dict(_read_manifest().get("routing") or {})
+        say("Subagent routing")
+        for tool in chosen:
+            candidates = None
+            if tool == "pi":
+                candidates = pick_candidates(_served(client, base, key), wanted)
+                if len(candidates) < 2:  # noqa: PLR2004
+                    raise SetupError("pi needs at least two models to choose among, and your workspace serves fewer.")
+            probe = _probe(client, base, key, tool, candidates)
+            if probe.status != httpx.codes.OK:
+                raise _refused(probe, base)
+            recorded[tool] = _claude_on(base, key) if tool == "claude-code" else _pi_on(candidates or {})
+            update_manifest(routing=recorded)
+            results[tool] = {"check_pick": probe.model, "candidates": candidates}
+            if tool == "claude-code":
+                say(f"  Claude Code  on, in every session, plain claude too. A simple task got: {probe.model}")
+                say("               Otari picks among haiku, sonnet and opus.")
+            else:
+                say(f"  pi           on. A simple task got: {probe.model}")
+                if recorded[tool].get("updated_pi_otari"):
+                    say("               pi-otari was updated to a version that takes these model ids.")
+                width = max(map(len, candidates or {"": ""}))
+                for name, use in (candidates or {}).items():
+                    say(f"               {name:<{width}}  {use}")
+                say("               Start pi with Otari's key: otari pi")
+        say("Each pick is one decision call billed to your Otari key. Turn it off with: otari routing off")
+    if as_json:
+        click.echo(json.dumps({"status": "ok", "url": base, "routing": results}))
+
+
+@routing.command("off")
+@click.option("--tool", "tools", multiple=True, type=click.Choice(TOOL_IDS), help="Only this tool. Default: all.")
+def routing_off(tools: tuple[str, ...]) -> None:
+    """Turn subagent routing off and remove what `otari routing on` added."""
+    recorded = dict(_read_manifest().get("routing") or {})
+    targets = [tool for tool in (tools or tuple(recorded)) if tool in recorded]
+    if not targets:
+        click.echo("Subagent routing is not on.")
+        return
+    for tool in targets:
+        if tool == "claude-code":
+            _claude_off()
+        else:
+            _pi_off(recorded[tool])
+        del recorded[tool]
+    update_manifest(routing=recorded or None)
+    click.echo(f"Subagent routing is off in {', '.join(_LABELS[tool] for tool in targets)}.")

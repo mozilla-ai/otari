@@ -39,6 +39,7 @@ Running `otari setup` again says "Already connected" and changes nothing.
 otari claude
 otari codex
 otari opencode
+otari pi
 ```
 
 Each starts the tool through Otari. Anything after the command name goes to the
@@ -62,6 +63,30 @@ otari limit 20
 
 sets or lowers the key's limit, in USD, straight away. Raising it needs your
 approval in the browser.
+
+## Let Otari pick each subagent's model
+
+```bash
+otari routing on
+otari routing off
+```
+
+turns on the [subagent router](routing.md#subagent-routers) in Claude Code and
+pi, whichever are installed (`--tool` picks one). It first asks Otari for one
+recommendation, so nothing is installed when no router would answer.
+
+- **Claude Code** gets the `otari-router` plugin, with the key handed to Claude
+  Code's secure storage. The plugin runs in every session, plain `claude` too,
+  and Otari picks among haiku, sonnet and opus. See the
+  [Claude Code guide](claude-code.md#let-otari-choose-a-subagents-model).
+- **pi** gets pi-otari and pi-subagents if they are missing, and the models to
+  choose among in `~/.pi/agent/settings.json`: by default the cheapest, a
+  middle and the dearest model your workspace serves, or the ones you name with
+  `--models`. Start pi with `otari pi`, which hands it this machine's key.
+
+Each pick is one decision call billed to the key. A key approved before routing
+existed is replaced, after your approval in the browser, by one that may ask.
+`routing off` and `otari logout` remove only what `routing on` added.
 
 ## Use a key you already have
 
@@ -111,4 +136,4 @@ Run `otari setup --help` for the full list.
 otari logout
 ```
 
-revokes the key, removes it from this machine and deletes the settings files the command wrote, listing each one.
+revokes the key, removes it from this machine, turns subagent routing off and deletes the settings files the command wrote, listing each one.

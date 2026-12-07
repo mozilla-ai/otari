@@ -1,0 +1,281 @@
+"""`otari routing`: checks the router answers before touching a tool, records what it adds, and removes only that."""
+
+import json
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from click.testing import CliRunner
+
+from otari_agent import routing as otari_routing
+from otari_agent import setup as otari_setup
+from otari_agent.routing import TIERS, pick_candidates, routing
+from otari_agent.setup import KeyStore, logout, status
+
+URL = "https://api.otari.example"
+KEY = "otk_v1_us_routing-secret-value"
+NEW_KEY = "otk_v1_us_routing-new-secret"
+REAL_CLIENT = httpx.Client
+MODELS = [("alibaba/qwen3.8-27b", 0.4), ("deepseek/deepseek-v4-pro", 3.0), ("openai/gpt-oss-120b", 1.0)]
+
+
+class Gateway:
+    """The routes `otari routing on` asks: a recommendation, the model list, the key's budget."""
+
+    def __init__(self, *, router: bool = True, scoped: bool = True) -> None:
+        self.router = router
+        self.scoped = scoped
+        self.asked: list[dict[str, Any]] = []
+        self.revoked: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if path.endswith("/routing/recommend"):
+            if not self.scoped and token == KEY:
+                return httpx.Response(403, json={"detail": "This key lacks the agents:write scope"})
+            body = json.loads(request.content)
+            if not body:
+                return httpx.Response(422, json={"detail": []})
+            if not self.router:
+                return httpx.Response(400, json={"detail": "No subagent router is switched on"})
+            self.asked.append(body)
+            pick = next(iter(body["candidates"])) if body.get("candidates") else "haiku"
+            return httpx.Response(200, json={"model": pick, "reason": f"{pick} with 82%", "decision_id": "d1"})
+        if path.endswith("/models"):
+            data = [{"id": name, "pricing": {"input_price_per_million": price}} for name, price in MODELS]
+            return httpx.Response(200, json={"data": data})
+        if path.endswith("/key/budget"):
+            return httpx.Response(200, json={"limits": []})
+        if path.endswith("/oauth/apps/revoke"):
+            self.revoked.append(request.content.decode().removeprefix("token="))
+            return httpx.Response(200)
+        return httpx.Response(404)
+
+
+class Tools:
+    """Stands in for the `claude` and `pi` CLIs, and acts on pi's settings the way pi does."""
+
+    def __init__(self, pi_dir: Path) -> None:
+        self.calls: list[tuple[list[str], str | None]] = []
+        self.pi_dir = pi_dir
+
+    def __call__(self, argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        self.calls.append((list(argv), options.get("input")))
+        if argv[:2] == ["pi", "--version"]:
+            return subprocess.CompletedProcess(argv, 0, "1.7.0\n", "")
+        if argv[:2] in (["pi", "install"], ["pi", "remove"]):
+            path = self.pi_dir / "settings.json"
+            settings = json.loads(path.read_text()) if path.exists() else {}
+            packages = settings.setdefault("packages", [])
+            if argv[1] == "install":
+                packages.append(argv[2])
+            else:
+                packages.remove(argv[2])
+            path.write_text(json.dumps(settings))
+        return subprocess.CompletedProcess(argv, 0, "{}", "")
+
+    def argvs(self) -> list[list[str]]:
+        return [argv for argv, _ in self.calls]
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("OTARI_SETUP_HOME", str(tmp_path))
+    monkeypatch.setenv("OTARI_SETUP_NO_KEYCHAIN", "1")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    monkeypatch.delenv("OTARI_URL", raising=False)
+    monkeypatch.delenv("OTARI_ROUTER_MARKETPLACE", raising=False)
+    (tmp_path / "pi").mkdir()
+    KeyStore(URL).save(KEY)
+    otari_setup.update_manifest(url=URL, files=[])
+    return tmp_path
+
+
+@pytest.fixture
+def tools(home: Path, monkeypatch: pytest.MonkeyPatch) -> Tools:
+    fake = Tools(home / "pi")
+    monkeypatch.setattr(otari_routing, "_run", fake)
+    monkeypatch.setattr(otari_setup.subprocess, "run", fake)
+    monkeypatch.setattr(otari_routing.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(otari_setup.shutil, "which", lambda name: f"/usr/bin/{name}")
+    return fake
+
+
+@pytest.fixture
+def serve(monkeypatch: pytest.MonkeyPatch) -> Callable[[Gateway], Gateway]:
+    def install(gateway: Gateway) -> Gateway:
+        monkeypatch.setattr(
+            httpx, "Client", lambda **options: REAL_CLIENT(transport=httpx.MockTransport(gateway), **options)
+        )
+        return gateway
+
+    return install
+
+
+def _manifest(home: Path) -> dict[str, Any]:
+    return json.loads((home / ".config" / "otari" / "setup.json").read_text())
+
+
+def _pi_settings(home: Path) -> dict[str, Any]:
+    return json.loads((home / "pi" / "settings.json").read_text())
+
+
+def test_candidates_are_the_cheapest_the_middle_and_the_dearest_served_model() -> None:
+    assert pick_candidates(MODELS, None) == {
+        "alibaba/qwen3.8-27b": TIERS[0],
+        "openai/gpt-oss-120b": TIERS[1],
+        "deepseek/deepseek-v4-pro": TIERS[2],
+    }
+
+
+def test_two_candidates_are_the_simple_and_the_hard_one() -> None:
+    assert pick_candidates([("a/cheap", 1.0), ("b/dear", 2.0)], None) == {"a/cheap": TIERS[0], "b/dear": TIERS[2]}
+    assert pick_candidates(MODELS, ["x/one", "y/two"]) == {"x/one": TIERS[0], "y/two": TIERS[2]}
+
+
+def test_claude_code_gets_the_plugin_and_its_key_through_stdin(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    gateway = serve(Gateway())
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "claude-code"])
+
+    assert result.exit_code == 0, result.output
+    assert gateway.asked[0]["harness"] == "claude-code"
+    assert "candidates" not in gateway.asked[0]
+    assert ["claude", "plugin", "marketplace", "add", "mozilla-ai/otari", "--json"] in tools.argvs()
+    assert ["claude", "plugin", "install", "otari-router@otari", "--config", f"otari_url={URL}", "--json"] in (
+        tools.argvs()
+    )
+    configure = next(stdin for argv, stdin in tools.calls if "configure" in argv)
+    assert json.loads(configure or "") == {"otari_url": URL, "otari_api_key": KEY}
+    assert all(KEY not in " ".join(argv) for argv in tools.argvs())
+    assert KEY not in result.output
+    assert "plain claude too" in result.output
+    assert _manifest(home)["routing"] == {"claude-code": {"plugin": "otari-router@otari"}}
+
+
+def test_nothing_is_installed_when_no_router_would_answer(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    serve(Gateway(router=False))
+
+    result = CliRunner().invoke(routing, ["on"])
+
+    assert result.exit_code == 1
+    assert "no subagent router switched on" in result.output
+    assert f"{URL}/admin/recommender" in result.output
+    assert not [argv for argv in tools.argvs() if argv[:2] != ["pi", "--version"]]
+    assert "routing" not in _manifest(home)
+
+
+def test_pi_gets_its_extensions_and_candidates_merged_into_its_own_settings(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    (home / "pi" / "settings.json").write_text(json.dumps({"packages": ["npm:pi-subagents"], "theme": "dark"}))
+    gateway = serve(Gateway())
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "pi"])
+
+    assert result.exit_code == 0, result.output
+    assert gateway.asked[0]["harness"] == "pi"
+    assert list(gateway.asked[0]["candidates"]) == [name for name, _ in sorted(MODELS, key=lambda item: item[1])]
+    assert ["pi", "install", "npm:@mozilla-ai/pi-otari"] in tools.argvs()
+    assert ["pi", "install", "npm:pi-subagents"] not in tools.argvs()
+    settings = _pi_settings(home)
+    assert settings["theme"] == "dark"
+    assert settings["packages"] == ["npm:pi-subagents", "npm:@mozilla-ai/pi-otari"]
+    assert settings["otari"]["subagentRouting"]["enabled"] is True
+    assert _manifest(home)["routing"]["pi"]["installed"] == ["npm:@mozilla-ai/pi-otari"]
+
+
+def test_an_old_pi_otari_is_updated_to_one_that_takes_catalog_ids(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    package = home / "pi" / "npm" / "node_modules" / "@mozilla-ai" / "pi-otari" / "package.json"
+    package.parent.mkdir(parents=True)
+    package.write_text(json.dumps({"version": "0.7.3"}))
+    (home / "pi" / "settings.json").write_text(json.dumps({"packages": list(otari_routing.PI_EXTENSIONS)}))
+    serve(Gateway())
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "pi"])
+
+    assert result.exit_code == 0, result.output
+    assert ["pi", "update", "npm:@mozilla-ai/pi-otari"] in tools.argvs()
+
+
+def test_off_removes_only_what_on_added(home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]) -> None:
+    (home / "pi" / "settings.json").write_text(json.dumps({"packages": ["npm:pi-subagents"], "otari": {"x": 1}}))
+    serve(Gateway())
+    CliRunner().invoke(routing, ["on"])
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert result.exit_code == 0, result.output
+    assert ["claude", "plugin", "uninstall", "otari-router@otari", "--json"] in tools.argvs()
+    assert ["pi", "remove", "npm:@mozilla-ai/pi-otari"] in tools.argvs()
+    assert _pi_settings(home) == {"packages": ["npm:pi-subagents"], "otari": {"x": 1}}
+    assert "routing" not in _manifest(home)
+
+
+def test_a_key_without_router_access_is_replaced_after_approval(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = serve(Gateway(scoped=False))
+    approved: list[dict[str, Any]] = []
+
+    def approve(*_: Any, **options: Any) -> tuple[str, list[str], str]:
+        approved.append(options)
+        return NEW_KEY, ["inference:run", "agents:write"], ""
+
+    monkeypatch.setattr(otari_routing, "_approve", approve)
+    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
+
+    assert result.exit_code == 0, result.output
+    assert approved[0]["open_browser"] is False
+    assert KeyStore(URL).load() == NEW_KEY
+    assert gateway.revoked == [KEY]
+    configure = [stdin for argv, stdin in tools.calls if "configure" in argv]
+    assert json.loads(configure[-1] or "")["otari_api_key"] == NEW_KEY
+
+
+def test_a_new_key_reaches_the_plugin(home: Path, tools: Tools) -> None:
+    otari_setup.update_manifest(routing={"claude-code": {"plugin": "otari-router@otari"}})
+
+    otari_setup.claude_router_key(NEW_KEY)
+
+    argv, stdin = tools.calls[-1]
+    assert argv[:4] == ["claude", "plugin", "configure", "otari-router@otari"]
+    assert json.loads(stdin or "") == {"otari_api_key": NEW_KEY}
+
+
+def test_a_new_key_is_not_handed_to_a_plugin_that_was_never_installed(home: Path, tools: Tools) -> None:
+    otari_setup.claude_router_key(NEW_KEY)
+
+    assert tools.calls == []
+
+
+def test_logout_turns_routing_off(home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]) -> None:
+    serve(Gateway())
+    CliRunner().invoke(routing, ["on", "--tool", "claude-code"])
+
+    result = CliRunner().invoke(logout, [])
+
+    assert result.exit_code == 0, result.output
+    assert ["claude", "plugin", "uninstall", "otari-router@otari", "--json"] in tools.argvs()
+    assert "Subagent routing is off in Claude Code." in result.output
+
+
+def test_status_names_where_routing_is_on(home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]) -> None:
+    serve(Gateway())
+    CliRunner().invoke(routing, ["on", "--tool", "pi"])
+
+    result = CliRunner().invoke(status, ["--json"])
+
+    assert json.loads(result.output)["routing"] == ["pi"]

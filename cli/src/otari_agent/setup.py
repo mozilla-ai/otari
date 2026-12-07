@@ -634,7 +634,33 @@ def _write_manifest(
 ) -> None:
     files = sorted({str(path) for item in configured for path in item.files})
     document = {"url": url, "model": model, "files": files, "expires_at": expires_at}
+    if routing := _read_manifest().get("routing"):
+        document["routing"] = routing
     _write_private(_manifest_path(), json.dumps(document, indent=2) + "\n")
+
+
+def update_manifest(**fields: Any) -> None:
+    """Change some fields of the setup file and keep the rest; a field set to None is removed."""
+    document = _read_manifest()
+    for name, value in fields.items():
+        if value is None:
+            document.pop(name, None)
+        else:
+            document[name] = value
+    _write_private(_manifest_path(), json.dumps(document, indent=2) + "\n")
+
+
+def claude_router_key(key: str) -> None:
+    """Hand a new key to the otari-router plugin, which keeps its own copy, when routing is on in Claude Code."""
+    if "claude-code" not in (_read_manifest().get("routing") or {}) or shutil.which("claude") is None:
+        return
+    subprocess.run(  # noqa: S603
+        ["claude", "plugin", "configure", "otari-router@otari", "--values-stdin", "--json"],  # noqa: S607
+        input=json.dumps({"otari_api_key": key}),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
 
 
 def _expiry_for(expiration: str, issued: dict[str, Any]) -> str | None:
@@ -788,6 +814,7 @@ def setup(
                 )
             key = adopted
             store.save(key)
+            claude_router_key(key)
             say(f"The key ending in {key[-4:]} is stored in {store.where}.")
         else:
             stored = store.load()
@@ -832,6 +859,7 @@ def setup(
                     issued=issued,
                 )
                 store.save(key)
+                claude_router_key(key)
                 expires_at = _expiry_for(expiration, issued)
                 say(f"Approved. The key ending in {key[-4:]} is stored in {store.where}.")
                 if (line := _expiry_line(expires_at)) is not None:
@@ -984,14 +1012,39 @@ def opencode(arguments: tuple[str, ...]) -> None:
     _launch(_BY_ID["opencode"], _opencode_config(), list(arguments), needs_key_in_env=True)
 
 
+@click.command("pi", context_settings=_PASS_THROUGH)
+@click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
+def pi(arguments: tuple[str, ...]) -> None:
+    """Start pi on Otari with this machine's key. Arguments go to `pi` unchanged.
+
+    Needs the pi-otari extension (`otari routing on --tool pi` installs it). A key saved in pi with
+    `/login otari` takes precedence over this one.
+    """
+    url = _read_manifest().get("url")
+    key = KeyStore(str(url)).load() if url else None
+    if not url or key is None:
+        raise SetupError("pi is not set up for Otari on this machine. Run otari setup first.")
+    if shutil.which("pi") is None:
+        raise SetupError("pi is not installed: no `pi` command was found.")
+    env = {**os.environ, "OTARI_BASE_URL": f"{url}{API_ROOT}", "OTARI_API_KEY": key}
+    # pi lists a discovered model only once it is scoped in; named here, the routing candidates are there at once.
+    named = list((_read_manifest().get("routing") or {}).get("pi", {}).get("candidates", {}))
+    if named and "OTARI_MODELS" not in env:
+        env["OTARI_MODELS"] = ",".join(named)
+    _exec("pi", ["pi", *arguments], env)
+
+
 @click.command("logout")
 @click.option("--url", help="The Otari API address. Default: the one the last setup used.")
 def logout(url: str | None) -> None:
     """Revoke the stored key and remove everything `otari setup` wrote."""
+    from otari_agent.routing import routing_off_all  # noqa: PLC0415 - routing builds on this module
+
     base = _resolve_url(url)
     store = KeyStore(base)
     key = store.load()
     removed: list[Path] = []
+    routing_off_all(click.echo)
     if key is not None:
         with contextlib.suppress(httpx.HTTPError), httpx.Client(timeout=30) as client:
             client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key})
@@ -1042,6 +1095,7 @@ def status(url: str | None, as_json: bool) -> None:
         "spent_usd": None,
         "expires_at": manifest.get("expires_at"),
         "tools": _configured_tools(),
+        "routing": sorted(manifest.get("routing") or {}),
         "problem": None,
     }
     lines: list[str] = []
@@ -1091,6 +1145,11 @@ def status(url: str | None, as_json: bool) -> None:
         if (expiry := _expiry_line(report["expires_at"])) is not None:
             lines.append(f"  {expiry.replace('Expires ', 'Expires  ', 1)}")
         lines.append(f"  Tools    {', '.join(report['tools']) or 'none configured'}")
+        routed = {"claude-code": "Claude Code", "pi": "pi"}
+        lines.append(
+            "  Routing  "
+            + (", ".join(routed.get(tool, tool) for tool in report["routing"]) or "off (otari routing on)")
+        )
     else:
         lines.append("Run otari setup" + (f" --url {base}" if base and report["problem"] != "no_key" else "") + ".")
         if base:

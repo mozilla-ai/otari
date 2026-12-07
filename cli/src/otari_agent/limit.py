@@ -28,6 +28,7 @@ from otari_agent.setup import (
     _require_cli_app,
     _resolve_url,
     _usd,
+    claude_router_key,
 )
 
 EXIT_NOT_SET_UP = 1
@@ -171,6 +172,7 @@ def limit(usd: str | None, url: str | None, no_browser: bool, expiration: str, a
             finish(EXIT_REFUSED, {"status": "refused", "url": base, "error": message}, message)
             return
         store.save(new_key)
+        claude_router_key(new_key)
         revoked = _revoke(client, base, key)
         applied = _read_cap(client, base, new_key)[1]
         say(f"Approved. The new key ending in {new_key[-4:]} is stored in {store.where}.")

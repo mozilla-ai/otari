@@ -31,11 +31,14 @@ create the account or approve the key: the user does both in the browser.
 5. Only if the user asks for a spending limit, run `otari limit <usd>`.
    Lowering or setting a limit is immediate. Raising one needs the user to
    approve it again in the browser.
-6. Tell the user how to start a tool through Otari: `otari claude`,
+6. Only if the user asks for subagent routing (Otari picking each subagent's
+   model), run `otari routing on`. It installs a Claude Code plugin and pi
+   extensions, so say that first.
+7. Tell the user how to start a tool through Otari: `otari claude`,
    `otari codex` or `otari opencode`. Anything after the name goes to the tool,
    for example `otari codex exec "fix the tests"`. A plain `claude` or `codex`
    is unchanged.
-7. If asked to get the project running, start it with the tool through Otari,
+8. If asked to get the project running, start it with the tool through Otari,
    or run the project's own start command if it does not need Otari.
 
 ## If something goes wrong
