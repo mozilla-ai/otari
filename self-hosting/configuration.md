@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/89e2a0e827fdcb1877400b3fd2ea23ef54144007/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/9e21b5d82bbc3dd37f639822540a96bc07717d0b/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -911,7 +911,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/89e2a0e827fdcb1877400b3fd2ea23ef54144007/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/9e21b5d82bbc3dd37f639822540a96bc07717d0b/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -1863,15 +1863,15 @@ An invitation over a limit is still created, and its link is returned to share
 by hand, as when mail is off: the link costs the deployment nothing, and
 refusing would stop a legitimate admin partway through a bulk invite.
 
-A member added directly through `POST /api/v1/organizations/me/members` gets
-no invitation link, so on a deployment with no mail and no provider sign-in a
-new address waits for an operator's password link. Invite it instead, since the
-invitation link can set its first password.
+An invitation link can set its invitee's first password, which is what lets
+somebody in on a deployment with no mail and no provider sign-in: the link is
+shared by hand. Without one, a new address waits for an operator's password
+link.
 
 ## Signup
 
 `open_signup` (default `false`) decides what signup and a first Google or GitHub
-sign-in do with an address nobody has added or invited. `true` gives each new
+sign-in do with an address no organization still wants. `true` gives each new
 address an organization of its own. The signup form needs [mail](#mail)
 configured either way, because it sends a verification link; a provider sign-in
 does not. See [Signup](sign-in.md#signup).
@@ -2025,7 +2025,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/89e2a0e827fdcb1877400b3fd2ea23ef54144007/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/9e21b5d82bbc3dd37f639822540a96bc07717d0b/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team
