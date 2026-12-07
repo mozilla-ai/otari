@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import partial
 from typing import cast
 from unittest.mock import AsyncMock
 
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.inference import BatchRecord
 from gateway.models.usage import UsageLog
+from gateway.services.budgets import record_external_spend
 from gateway.services.inference import BatchResultsService, DeferredChargeError, DeploymentCharge, StoppedBatchCharge
 
 
@@ -134,6 +136,23 @@ async def test_a_stopped_batch_is_charged_its_amount_with_no_hold_to_release() -
     budgets.assert_awaited_once_with("user-1", Decimal("0.5"))
     cast(AsyncMock, session.commit).assert_awaited_once()
     cast(AsyncMock, writer.after_commit).assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_batchs_charge_and_spend_commit_once_before_the_row_is_told_of() -> None:
+    """The spend fold stages in the end's transaction, so one commit lands the end, the charge and the spend."""
+    session = AsyncMock(spec=AsyncSession)
+    claim = _BatchClaim(AsyncMock(return_value=True))
+    writer = AsyncMock()
+    service = BatchResultsService(UnitOfWork(session), claim, AsyncMock(), partial(record_external_spend, session))
+    events: list[str] = []
+    cast(AsyncMock, session.commit).side_effect = lambda: events.append("commit")
+    cast(AsyncMock, writer.after_commit).side_effect = lambda _rows: events.append("after_commit")
+
+    assert await service.end("batch-1", release_hold=None, stopped=_stopped(_charge(), writer)) is True
+
+    cast(AsyncMock, session.execute).assert_awaited()
+    assert events == ["commit", "after_commit"]
 
 
 @pytest.mark.asyncio
