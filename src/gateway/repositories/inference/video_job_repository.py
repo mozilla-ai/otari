@@ -173,17 +173,33 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
             .execution_options(synchronize_session=False)
         )
 
-    async def unsettled(self, *, started_before: datetime, started_after: datetime, limit: int) -> list[VideoJobRecord]:
-        """The oldest ``limit`` jobs started in the window that are neither charged nor ended."""
+    async def unsettled(self, *, started_before: datetime, limit: int) -> list[VideoJobRecord]:
+        """Up to ``limit`` jobs started before ``started_before`` that are neither charged nor ended.
+
+        The least recently tried come first, a job never tried before any, so a
+        job that keeps failing leaves room for the rest.
+        """
         statement = (
             select(VideoJobRecord)
             .where(
                 VideoJobRecord.accounted_at.is_(None),
                 VideoJobRecord.ended_at.is_(None),
                 VideoJobRecord.created_at < started_before,
-                VideoJobRecord.created_at > started_after,
             )
-            .order_by(VideoJobRecord.created_at, VideoJobRecord.id)
+            .order_by(
+                VideoJobRecord.settle_attempted_at.asc().nulls_first(), VideoJobRecord.created_at, VideoJobRecord.id
+            )
             .limit(limit)
         )
         return list((await self.db.execute(statement)).scalars().all())
+
+    async def mark_attempted(self, video_ids: list[str], *, at: datetime) -> None:
+        """Record that the settlement sweep picked these jobs at ``at``."""
+        if not video_ids:
+            return
+        await self.db.execute(
+            update(VideoJobRecord)
+            .where(VideoJobRecord.id.in_(video_ids))
+            .values(settle_attempted_at=at)
+            .execution_options(synchronize_session=False)
+        )

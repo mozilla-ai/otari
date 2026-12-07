@@ -3,7 +3,9 @@
 A video or a batch is charged when it completes, long after the request that
 started it returned. The estimate is held on the organization's funds from the
 start, so concurrent jobs cannot all pass on the same funds, and the record
-keeps the amount until the settlement or the failure that ends it. The indexes
+keeps the amount until the settlement or the failure that ends it. A batch
+also keeps its estimate, which a plan-funded batch holds none of, to charge
+the finished share of one the provider stops. The indexes and the last attempt
 serve the sweeps that settle the jobs nobody reads back.
 
 Revision ID: c7d2e9a4f1b8
@@ -29,6 +31,7 @@ def upgrade() -> None:
     """Upgrade schema."""
     op.add_column("video_jobs", sa.Column("held", sa.Numeric(18, 6), nullable=True))
     op.add_column("video_jobs", sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True))
+    op.add_column("video_jobs", sa.Column("settle_attempted_at", sa.DateTime(timezone=True), nullable=True))
     op.create_index(
         UNSETTLED_INDEX,
         "video_jobs",
@@ -37,7 +40,9 @@ def upgrade() -> None:
         sqlite_where=sa.text("accounted_at IS NULL AND ended_at IS NULL"),
     )
     op.add_column("batches", sa.Column("held", sa.Numeric(18, 6), nullable=True))
+    op.add_column("batches", sa.Column("estimate", sa.Numeric(18, 6), nullable=True))
     op.add_column("batches", sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True))
+    op.add_column("batches", sa.Column("settle_attempted_at", sa.DateTime(timezone=True), nullable=True))
     op.create_index(
         UNSETTLED_BATCHES_INDEX,
         "batches",
@@ -50,8 +55,11 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Downgrade schema."""
     op.drop_index(UNSETTLED_BATCHES_INDEX, table_name="batches")
+    op.drop_column("batches", "settle_attempted_at")
     op.drop_column("batches", "ended_at")
+    op.drop_column("batches", "estimate")
     op.drop_column("batches", "held")
     op.drop_index(UNSETTLED_INDEX, table_name="video_jobs")
+    op.drop_column("video_jobs", "settle_attempted_at")
     op.drop_column("video_jobs", "ended_at")
     op.drop_column("video_jobs", "held")

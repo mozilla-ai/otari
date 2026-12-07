@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from gateway.api.routes._batch_settlement import sweep_unsettled_batches
 from gateway.api.routes._video_settlement import sweep_unsettled_videos
+from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.log_config import logger
 
 if TYPE_CHECKING:
@@ -33,6 +34,13 @@ async def run_job_settlement_sweeper(interval: float, config: GatewayConfig, con
                     logger.info("Job settlement sweep settled or ended %d %s", settled, name)
             except asyncio.CancelledError:
                 raise
+            except DATABASE_ERRORS as exc:
+                logger.warning(
+                    "Job settlement sweep of %s failed; retrying in %ss: %s",
+                    name,
+                    interval,
+                    describe_database_error(exc),
+                )
             except Exception:
                 # An escaping error would end this worker, and nothing restarts it.
                 logger.warning("Job settlement sweep of %s failed; retrying in %ss", name, interval, exc_info=True)

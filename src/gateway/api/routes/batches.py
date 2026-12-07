@@ -147,7 +147,7 @@ class CreateBatchRequest(BaseModel):
 
 
 # How long a deployment-paid batch's hold on its estimate lasts: past the
-# 24 hour completion window, and past the settlement sweep's window.
+# 24 hour completion window, with room for the settlement sweep to end it first.
 BATCH_HOLD = timedelta(hours=50)
 
 
@@ -551,6 +551,7 @@ async def create_batch(
     # The estimate is held on the organization's funds until the results are
     # charged, so batches created together cannot all pass on the same funds.
     held = Decimal("0")
+    estimate: Decimal | None = None
     if deployment_charge is not None:
         pricing = await find_model_pricing(
             db, resolved.instance, model, organization_id=organization_id, deployment_paid=True
@@ -685,6 +686,7 @@ async def create_batch(
         workspace_id=workspace_id,
         data_location=served_location,
         held=held,
+        estimate=estimate,
     )
     if not recorded:
         await end_hold()
@@ -920,7 +922,7 @@ async def retrieve_batch_results(
         logger.error("Batch results retrieve failed for %s: %s", provider, e)
         raise provider_call_failure(e) from e
 
-    result_lines = await account_batch_results(
+    result_lines, _ = await account_batch_results(
         result,
         db=db,
         record=record,
@@ -977,10 +979,12 @@ async def account_batch_results(
     log_writer: LogWriter,
     batch_results: BatchResultsService,
     billing: BillingPort,
-) -> list[_BatchResultLine]:
+) -> tuple[list[_BatchResultLine], bool]:
     """Price a completed batch's results and account them once, for a results read or the settlement sweep.
 
-    Ends the hold the batch's creation claimed in the same transaction as its charge.
+    Ends the hold the batch's creation claimed in the same transaction as its
+    charge. Returns the priced lines, and False when billable tokens found no
+    price, which leaves the batch for a later read once one exists.
     """
 
     async def release_hold(held: Decimal) -> None:
@@ -1167,4 +1171,4 @@ async def account_batch_results(
             description=f"{provider}:{batch_model}",
             release_hold=release_hold,
         )
-    return result_lines
+    return result_lines, not pricing_missing

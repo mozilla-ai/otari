@@ -416,7 +416,9 @@ class VideoJobService:
                 await release_hold(held)
             await self._jobs.end(video_id)
 
-    async def unsettled(self, *, started_before: datetime, started_after: datetime, limit: int) -> list[VideoJobRecord]:
-        """The oldest jobs started in the window that are neither charged nor ended, for the settlement sweep."""
+    async def due_for_settlement(self, *, started_before: datetime, limit: int, now: datetime) -> list[VideoJobRecord]:
+        """The jobs the settlement sweep asks about next, marked as tried at ``now`` in the same commit."""
         async with self._uow:
-            return await self._jobs.unsettled(started_before=started_before, started_after=started_after, limit=limit)
+            records = await self._jobs.unsettled(started_before=started_before, limit=limit)
+            await self._jobs.mark_attempted([record.id for record in records], at=now)
+        return records

@@ -88,7 +88,7 @@ USAGE_ENDPOINT = "/v1/videos"
 USAGE_ENDPOINT_COMPLETED = "/v1/videos/completed"
 
 # How long a deployment-paid job's hold on its estimate lasts: past any render,
-# and past the settlement sweep's window, which settles it before then.
+# with room for the settlement sweep to end it first.
 VIDEO_HOLD = timedelta(hours=26)
 
 ConfigDep = Annotated[GatewayConfig, Depends(get_config)]

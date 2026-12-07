@@ -2,10 +2,12 @@
 
 A video is billed when a read finds it completed, but the provider charges for
 it whether or not anyone reads it back. This sweep asks the provider about
-every recent job that is neither charged nor ended, and settles it as a read
-would: a completed job is billed once, and a failed one ends with its hold.
-A job past the window is left alone; its hold lapses on the billing port's own
-timer.
+every job that is neither charged nor ended, least recently tried first, and
+settles it as a read would: a completed job is billed once, and a failed one
+ends with its hold. A job the sweep still cannot settle once it is older than
+``GIVE_UP_AFTER`` ends uncharged and is logged for an operator to reconcile:
+by then the provider has long forgotten it, and the hold has lapsed on the
+billing port's own timer, so there is nothing left to release.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from any_llm import aretrieve_video
+from any_llm.exceptions import InvalidRequestError
 
 from gateway.api.deps import build_video_job_service
 from gateway.api.routes._passthrough import resolve_provider_by_name
@@ -33,8 +36,8 @@ if TYPE_CHECKING:
 
 # A job younger than this is left to the caller polling it, who usually settles it first.
 SETTLE_AFTER = timedelta(minutes=2)
-# How far back the sweep looks. A provider keeps a job about a day, and the hold lasts past this.
-SETTLE_WITHIN = timedelta(hours=24)
+# Past any outage the sweep could catch up from, and past the job's hold.
+GIVE_UP_AFTER = timedelta(days=7)
 SWEEP_BATCH = 50
 
 
@@ -44,25 +47,44 @@ async def sweep_unsettled_videos(
     """Ask the provider about up to ``limit`` unsettled jobs and settle each it reports finished.
 
     Returns how many it looked at that are now settled or ended. Each job is
-    settled on its own transaction, so one that fails is retried next time
-    without holding back the rest.
+    settled on its own transaction, so one that fails is retried on a later
+    sweep, after the jobs tried less recently.
     """
     async with create_unit_of_work_with_session() as (session, uow):
         jobs = build_video_job_service(container, uow, session)
-        records = await jobs.unsettled(
-            started_before=now - SETTLE_AFTER, started_after=now - SETTLE_WITHIN, limit=limit
-        )
+        records = await jobs.due_for_settlement(started_before=now - SETTLE_AFTER, limit=limit, now=now)
     finished = 0
     for record in records:
+        settled = False
         try:
-            finished += await _settle_one(config, container, record)
+            settled = await _settle_one(config, container, record)
         except asyncio.CancelledError:
             raise
         except DATABASE_ERRORS as exc:
             logger.warning("Could not settle video job %s: %s", record.id, describe_database_error(exc))
         except Exception as exc:
             logger.warning("Could not settle video job %s on %s (%s)", record.id, record.provider, type(exc).__name__)
+        if not settled and record.created_at < now - GIVE_UP_AFTER:
+            settled = await _give_up(container, record)
+        finished += settled
     return finished
+
+
+async def _give_up(container: Container, record: VideoJobRecord) -> bool:
+    """End a job the sweep could not settle in ``GIVE_UP_AFTER``, uncharged; True once it is ended."""
+    try:
+        async with create_unit_of_work_with_session() as (session, uow):
+            await build_video_job_service(container, uow, session).end_uncharged(record.id, release_hold=None)
+    except DATABASE_ERRORS as exc:
+        logger.warning("Could not end video job %s: %s", record.id, describe_database_error(exc))
+        return False
+    logger.error(
+        "Video job %s on %s could not be settled within %s; it ends uncharged. Reconcile it upstream.",
+        record.id,
+        record.provider,
+        GIVE_UP_AFTER,
+    )
+    return True
 
 
 async def _settle_one(config: GatewayConfig, container: Container, record: VideoJobRecord) -> bool:
@@ -72,6 +94,7 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Video
         if record.workspace_id is None:
             # Its workspace was deleted: nothing names an organization to charge.
             await jobs.end_uncharged(record.id, release_hold=None)
+            logger.error("Video job %s ends uncharged: its workspace was deleted. Reconcile it upstream.", record.id)
             return True
         organization_id = await organization_for_workspace_id(session, record.workspace_id)
         provider, kwargs, deployment_paid = await resolve_provider_by_name(
@@ -85,7 +108,13 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Video
         await release_session(session)
         job = jobs.remembered(record)
         if job is None:
-            job = await aretrieve_video(provider, record.id, **kwargs)
+            try:
+                job = await aretrieve_video(provider, record.id, **kwargs)
+            except InvalidRequestError:
+                # A provider that has forgotten the job, as a read finds it: its stored completion still settles it.
+                job = jobs.as_recorded(record)
+                if job is None:
+                    raise
             if job.status == "completed":
                 await jobs.remember_completed(record, job)
         if job.status not in ("completed", "failed"):

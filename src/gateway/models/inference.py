@@ -81,9 +81,16 @@ class BatchRecord(Base):
     # creation, ended when its results are charged or it ends without them; NULL
     # once ended, and for a batch nobody holds for.
     held: Mapped[Decimal | None] = mapped_column(UsdCost())
+    # What a deployment-paid batch's lines were estimated to cost, kept apart
+    # from the hold, which a plan-funded batch never places: a batch the
+    # provider stops part way is charged its finished share of this.
+    estimate: Mapped[Decimal | None] = mapped_column(UsdCost())
     # When the batch ended without results to account (failed, cancelled or
     # expired), so the sweep stops asking.
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the settlement sweep last picked the batch, so it asks about the
+    # least recently tried first and one that keeps failing holds back no other.
+    settle_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         Index(
@@ -150,6 +157,9 @@ class VideoJobRecord(Base):
     held: Mapped[Decimal | None] = mapped_column(UsdCost())
     # When the job ended without a charge (it failed, or the sweep gave up on it), so the sweep stops asking.
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the settlement sweep last picked the job, so it asks about the least
+    # recently tried first and one that keeps failing holds back no other.
+    settle_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         Index(

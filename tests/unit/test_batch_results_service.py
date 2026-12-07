@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import cast
 from unittest.mock import AsyncMock
@@ -7,8 +8,9 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.models.inference import BatchRecord
 from gateway.models.usage import UsageLog
-from gateway.services.inference import BatchResultsService
+from gateway.services.inference import BatchResultsService, DeploymentCharge
 
 
 def _usage_row() -> UsageLog:
@@ -20,6 +22,8 @@ class _BatchClaim:
     claim_accounting: AsyncMock
     take_hold: AsyncMock = field(default_factory=lambda: AsyncMock(return_value=None))
     end: AsyncMock = field(default_factory=lambda: AsyncMock(return_value=True))
+    unsettled: AsyncMock = field(default_factory=lambda: AsyncMock(return_value=[]))
+    mark_attempted: AsyncMock = field(default_factory=AsyncMock)
 
 
 def _service() -> tuple[BatchResultsService, AsyncSession, _BatchClaim, AsyncMock, AsyncMock, AsyncMock]:
@@ -95,3 +99,58 @@ async def test_usage_write_failure_rolls_back_claim_and_skips_settlement() -> No
     cast(AsyncMock, session.rollback).assert_awaited_once()
     budgets.assert_not_awaited()
     cast(AsyncMock, writer.after_commit).assert_not_awaited()
+
+
+def _charge() -> AsyncMock:
+    return AsyncMock(spec=DeploymentCharge)
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_batch_is_charged_its_amount_with_no_hold_to_release() -> None:
+    """A plan-funded batch holds nothing, and its finished lines are still charged."""
+    service, session, claim, _, _, _ = _service()
+    charge = _charge()
+    release = AsyncMock()
+
+    ended = await service.end(
+        "batch-1", release_hold=release, charge=charge, amount=Decimal("0.5"), description="openai:test-model"
+    )
+
+    assert ended is True
+    release.assert_not_awaited()
+    charge.charge.assert_awaited_once()
+    assert charge.charge.await_args.args == (Decimal("0.5"),)
+    cast(AsyncMock, session.commit).assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_batch_whose_charge_fails_is_not_ended() -> None:
+    """The end and the hold's release roll back with the charge, so the next sweep tries the batch again."""
+    service, session, claim, _, _, _ = _service()
+    claim.take_hold.return_value = Decimal("2")
+    charge = _charge()
+    charge.charge.side_effect = RuntimeError("ledger down")
+    release = AsyncMock()
+
+    with pytest.raises(RuntimeError, match="ledger down"):
+        await service.end("batch-1", release_hold=release, charge=charge, amount=Decimal("0.5"))
+
+    claim.end.assert_awaited_once_with("batch-1")
+    release.assert_awaited_once_with(Decimal("2"))
+    cast(AsyncMock, session.commit).assert_not_awaited()
+    cast(AsyncMock, session.rollback).assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_batches_due_for_settlement_are_marked_tried_in_the_same_commit() -> None:
+    service, session, claim, _, _, _ = _service()
+    records = [BatchRecord(id="batch-1"), BatchRecord(id="batch-2")]
+    claim.unsettled.return_value = records
+    before = now = datetime.now(UTC)
+
+    due = await service.due_for_settlement(created_before=before, limit=2, now=now)
+
+    assert due == records
+    claim.unsettled.assert_awaited_once_with(created_before=before, limit=2)
+    claim.mark_attempted.assert_awaited_once_with(["batch-1", "batch-2"], at=now)
+    cast(AsyncMock, session.commit).assert_awaited_once()
