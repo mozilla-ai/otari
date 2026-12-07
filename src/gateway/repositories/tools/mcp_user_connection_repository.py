@@ -9,9 +9,9 @@ the commit to the caller.
 import uuid
 from collections.abc import Callable, Collection
 from datetime import UTC, datetime
-from typing import Never
+from typing import Any, Never
 
-from sqlalchemy import ColumnElement, case, delete, event, func, select, update
+from sqlalchemy import ColumnElement, Select, case, delete, event, func, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -396,3 +396,8 @@ class McpUserConnectionRepository(BaseRepository[McpUserConnection, Never, Never
     async def remove_for_server(self, server_id: uuid.UUID) -> None:
         """Stage the removal of every connection to a server."""
         await self.db.execute(delete(McpUserConnection).where(McpUserConnection.server_id == server_id))
+
+    async def remove_all_for_every_server(self, server_ids: Select[Any]) -> None:
+        """Stage the removal of every connection to any server ``server_ids`` selects, shared accounts included."""
+        await self.db.execute(delete(McpUserConnection).where(McpUserConnection.server_id.in_(server_ids)))
+        await self.db.execute(delete(McpSharedConnection).where(McpSharedConnection.server_id.in_(server_ids)))
