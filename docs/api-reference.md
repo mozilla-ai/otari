@@ -122,6 +122,14 @@ request that sets `input_type` for any other provider is refused with a `400`
 rather than embedded as if the field were absent. With the OpenAI SDK, send it
 through `extra_body={"input_type": "search_query"}`.
 
+### Background responses
+
+`/api/v1/responses` refuses `background: true` with a `400`, on every provider.
+A background response comes back queued, with no usage, and the provider bills
+the run later; Otari has no way to read it back, so neither a budget nor an
+organization's funds would ever see its cost. Send the request without
+`background`, and stream it if it runs long.
+
 ### Responses on providers without a Responses API
 
 `/api/v1/responses` also serves providers that only implement Chat Completions
@@ -144,8 +152,8 @@ through `text.format`, and reasoning text a provider returns. Gateway-run tools
 Some requests have no chat equivalent and are refused with a `400` that names
 the field:
 
-- `previous_response_id`, `conversation`, `background`, `context_management`
-  and `prompt`, which need the provider to keep state. Send the full
+- `previous_response_id`, `conversation`, `context_management` and `prompt`,
+  which need the provider to keep state. Send the full
   conversation in `input` instead.
 - Hosted tools such as `file_search` or `computer_use`, and any tool type other
   than `function`.

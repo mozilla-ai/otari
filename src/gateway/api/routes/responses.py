@@ -455,6 +455,11 @@ def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:
 
 _ADAPTER = _ResponsesAdapter()
 
+BACKGROUND_REFUSED_DETAIL = (
+    "background is not supported: the gateway cannot read a background response back to bill it. "
+    "Send the request without background, and stream it if it runs long."
+)
+
 
 @router.post("/responses", response_model=None, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
 async def create_response(
@@ -477,6 +482,10 @@ async def create_response(
     Supports MCP tool-use loops, sandboxed code execution, and SearXNG
     web_search.
     """
+    if getattr(request_body, "background", None):
+        # The provider answers a queued response with no usage and bills the run
+        # later, and nothing here can fetch it back, so no budget or funds see it.
+        raise _ADAPTER.error(400, BACKGROUND_REFUSED_DETAIL, ErrorKind.INVALID_REQUEST)
     report_files = report_unavailable_files(
         raw_request, lambda detail: _ADAPTER.error(400, detail, ErrorKind.INVALID_REQUEST)
     )
