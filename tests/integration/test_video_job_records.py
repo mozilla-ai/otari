@@ -478,7 +478,14 @@ async def test_a_providers_charge_past_what_a_cost_holds_is_not_remembered(async
     assert record is not None
 
     await service.remember_completed(
-        record, VideoJob(id="video_done", model="veo", status="completed", outputs=[], cost=1e13)
+        record,
+        VideoJob(
+            id="video_done",
+            model="veo",
+            status="completed",
+            outputs=[VideoOutput(url="https://cdn.example/v.mp4")],
+            cost=1e13,
+        ),
     )
     remembered = service.remembered(await service.find("video_done"))  # type: ignore[arg-type]
 
@@ -486,17 +493,17 @@ async def test_a_providers_charge_past_what_a_cost_holds_is_not_remembered(async
 
 
 @pytest.mark.asyncio
-async def test_a_completed_job_with_only_inline_data_is_remembered_without_an_output(async_db: AsyncSession) -> None:
+async def test_a_completed_job_with_only_inline_data_is_not_remembered_as_final(async_db: AsyncSession) -> None:
     service = await _service(async_db)
     await _record(service, "video_done")
     record = await service.find("video_done")
     assert record is not None
 
     await service.remember_completed(record, VideoJob(id="video_done", model="veo", status="completed", outputs=[]))
-    remembered = service.remembered(await service.find("video_done"))  # type: ignore[arg-type]
-
-    assert remembered is not None and remembered.outputs == [] and remembered.seconds is None
-    assert remembered.cost is None
+    without_output = await service.find("video_done")
+    assert without_output is not None
+    assert without_output.completed_at is not None
+    assert service.remembered(without_output) is None
 
 
 @pytest.mark.asyncio
@@ -532,3 +539,28 @@ async def test_a_new_address_that_cannot_be_kept_still_serves_the_download(async
     service._jobs.remember_output = AsyncMock(side_effect=SQLAlchemyError("down"))  # type: ignore[method-assign]
 
     assert await service.remember_output(record, job) == fresh
+
+
+@pytest.mark.asyncio
+async def test_a_completed_job_with_only_inline_data_keeps_its_length_and_charge(async_db: AsyncSession) -> None:
+    service = await _service(async_db)
+    await _record(service, "video_done")
+    record = await service.find("video_done")
+    assert record is not None
+
+    await service.remember_completed(
+        record,
+        VideoJob(
+            id="video_done",
+            model="veo",
+            status="completed",
+            seconds=5,
+            cost=0.25,
+            outputs=[VideoOutput(b64_data="AAAA", mime_type="video/webm")],
+        ),
+    )
+    completed = await service.find("video_done")
+    assert completed is not None
+    assert (completed.completed_seconds, completed.completed_cost) == (5, Decimal("0.25"))
+    assert (completed.output_url, completed.output_mime_type) == (None, None)
+    assert service.remembered(completed) is None

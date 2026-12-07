@@ -559,6 +559,59 @@ def test_a_job_rendered_in_the_start_call_with_no_length_is_billed_its_charge_on
     assert _spend(client, master_key_header) == (0.25, 0.0)
 
 
+def test_a_job_completed_in_the_start_call_with_only_inline_data_is_billed_once_and_served(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    _per_second(client, master_key_header)
+    headers = _user_key(client, master_key_header)
+    inline = _job(status="completed", seconds=5, outputs=[VideoOutput(b64_data="aW5saW5l", mime_type="video/webm")])
+    assert _start(client, headers, inline, seconds=5).status_code == 200
+    asked = AsyncMock(return_value=inline)
+
+    with patch("gateway.api.routes.videos.aretrieve_video", new=asked):
+        read = client.get(f"{API_ROOT}/videos/video_abc", headers=headers)
+    with (
+        patch("gateway.api.routes.videos.aretrieve_video", new=asked),
+        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock(return_value=b"webm")) as fetched,
+    ):
+        content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert read.status_code == 200, read.text
+    assert content.status_code == 200, content.text
+    assert (content.headers["content-type"], content.content) == ("video/webm", b"webm")
+    assert fetched.call_args.args[1].b64_data == "aW5saW5l"
+    assert asked.await_count == 2, "the record keeps no inline bytes, so each read asks the provider that has them"
+    (row,) = _rows(db_session_factory, "/v1/videos/completed", expected=1)
+    assert row.cost == Decimal("0.5")
+    assert _spend(client, master_key_header) == (0.5, 0.0)
+
+
+def test_a_job_remembered_without_a_url_is_asked_for_again_after_billing(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    _per_second(client, master_key_header)
+    headers = _user_key(client, master_key_header)
+    assert _start(client, headers, seconds=4).status_code == 200
+    inline = _job(status="completed", seconds=4, outputs=[VideoOutput(b64_data="aW5saW5l")])
+    assert _read(client, headers, inline).status_code == 200
+    (row,) = _rows(db_session_factory, "/v1/videos/completed", expected=1)
+    assert row.cost == Decimal("0.4")
+    asked = AsyncMock(return_value=inline)
+
+    with patch("gateway.api.routes.videos.aretrieve_video", new=asked):
+        second = client.get(f"{API_ROOT}/videos/video_abc", headers=headers)
+    with (
+        patch("gateway.api.routes.videos.aretrieve_video", new=asked),
+        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock(return_value=b"mp4")) as fetched,
+    ):
+        content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert second.status_code == 200, second.text
+    assert (content.status_code, content.content) == (200, b"mp4"), content.text
+    assert fetched.call_args.args[1].b64_data == "aW5saW5l"
+    assert len(_rows(db_session_factory, "/v1/videos/completed", expected=2, timeout=0.5)) == 1
+
+
 def test_a_failed_job_is_never_billed(
     client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
 ) -> None:

@@ -17,7 +17,9 @@ charged, else the length the estimate assumed. A model with no per-second video
 rate is refused before the job starts.
 
 A completed job is remembered on its record, so a later read answers from it
-even where the provider keeps no job to look up, as DeepInfra does.
+even where the provider keeps no job to look up, as DeepInfra does. A record
+that kept no output address, because the provider returned the video inline,
+does not answer a read: the provider is asked again.
 """
 
 import uuid
