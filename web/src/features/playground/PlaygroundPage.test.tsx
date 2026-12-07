@@ -1212,6 +1212,7 @@ describe("sending a question", () => {
     const enabledTools: PlaygroundTools = {
       ...NO_TOOLS,
       web_search: { configured: true, enabled: true, reason: null },
+      files: { configured: true, enabled: true, reason: null },
     }
     const { fetchSpy } = mockApi({ tools: enabledTools })
     const previous = fetchSpy.getMockImplementation()
@@ -1247,6 +1248,13 @@ describe("sending a question", () => {
     })
 
     const callsBefore = stream.mock.calls.length
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')
+    if (!input) throw new Error("no file input")
+    await user.upload(
+      input,
+      new File(["quarterly numbers"], "report.txt", { type: "text/plain" }),
+    )
+    await screen.findByRole("button", { name: "Remove report.txt" })
     await user.type(screen.getByLabelText("Message"), "second")
     await user.click(screen.getByRole("button", { name: "Send message" }))
 
@@ -1267,6 +1275,10 @@ describe("sending a question", () => {
     await act(async () => {
       await pendingToolsPromise
     })
+    expect(screen.getByLabelText("Message")).toHaveValue("second")
+    expect(
+      screen.getByRole("button", { name: "Remove report.txt" }),
+    ).toBeInTheDocument()
     expect(stream.mock.calls.length).toBe(callsBefore)
   })
 

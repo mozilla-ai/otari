@@ -448,16 +448,14 @@ export function usePlayground() {
             ]
           : [],
       )
+      const submittedAttachmentKeys = new Set(
+        attachments.map((attachment) => attachment.key),
+      )
       const turn: ChatTurn = {
         role: "user",
         content: trimmed,
         ...(sent.length > 0 ? { attachments: sent } : {}),
       }
-
-      setDraft("")
-      setAttachments([])
-      setUploadError(undefined)
-      invalidateSavedState()
 
       const dispatchVersion = dispatchVersionRef.current
       isResolvingToolsRef.current = true
@@ -474,6 +472,15 @@ export function usePlayground() {
       if (dispatchVersionRef.current !== dispatchVersion) {
         return
       }
+
+      setDraft((current) => (current === question ? "" : current))
+      setAttachments((prev) =>
+        prev.filter(
+          (attachment) => !submittedAttachmentKeys.has(attachment.key),
+        ),
+      )
+      setUploadError(undefined)
+      invalidateSavedState()
 
       // Both comparison panels receive the same question and stream independently.
       await Promise.all([
@@ -524,7 +531,6 @@ export function usePlayground() {
       }
       const base = turnsForRegenerate(panel.turns)
       if (base[base.length - 1]?.role !== "user") return
-      invalidateSavedState()
       const dispatchVersion = dispatchVersionRef.current
       isResolvingToolsRef.current = true
       setIsResolvingTools(true)
@@ -540,6 +546,7 @@ export function usePlayground() {
       if (dispatchVersionRef.current !== dispatchVersion) {
         return
       }
+      invalidateSavedState()
       await streamReply(
         setPanel,
         panel.model,
