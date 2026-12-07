@@ -273,8 +273,8 @@ def test_no_funds_is_refused_before_the_recommender_is_asked(rebound: tuple[Test
     assert user["reserved"] == pytest.approx(0.0)
 
 
-def test_a_charge_that_fails_settles_nothing(rebound: tuple[TestClient, ModuleType]) -> None:
-    """The hold ends and the charge lands before the budget settles, so a failed charge finds the reservation."""
+def test_a_charge_that_keeps_failing_settles_nothing(rebound: tuple[TestClient, ModuleType]) -> None:
+    """A served call is settled again once; when that charge fails too, the hold is released and the budget refunded."""
     client, probe = rebound
     key = _key(client)
     probe.FAULTS.add("charge")
@@ -283,8 +283,8 @@ def test_a_charge_that_fails_settles_nothing(rebound: tuple[TestClient, ModuleTy
         client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
 
     assert len(probe.ASKED) == 1
-    # The release before the failed charge went with the rollback and was done again; one landed.
-    assert len(probe.RELEASES) == 2
+    # Each attempt's release went with its rollback; the undo's landed.
+    assert len(probe.RELEASES) == 3
     assert [(entry[0], entry[2]) for entry in probe.LEDGER] == [
         ("hold", Decimal("0.002")),
         ("release", Decimal("0.002")),
@@ -295,23 +295,26 @@ def test_a_charge_that_fails_settles_nothing(rebound: tuple[TestClient, ModuleTy
     assert user["reserved"] == pytest.approx(0.0)
 
 
-def test_a_release_that_fails_midway_is_rolled_back_and_done_again(rebound: tuple[TestClient, ModuleType]) -> None:
-    """What the port wrote before raising goes with the rollback; the second release starts from the committed hold."""
+def test_a_served_call_whose_release_fails_midway_is_settled_again(rebound: tuple[TestClient, ModuleType]) -> None:
+    """What the port wrote before raising goes with the rollback; settling again starts from the committed hold."""
     client, probe = rebound
     key = _key(client)
     probe.FAULTS.add("release-once")
 
-    with pytest.raises(RuntimeError, match="ledger down"):
-        client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
+    response = client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
 
+    assert response.status_code == status.HTTP_200_OK, response.text
     assert len(probe.RELEASES) == 2
     assert [(entry[0], entry[2]) for entry in probe.LEDGER] == [
         ("hold", Decimal("0.002")),
         ("release", Decimal("0.002")),
+        ("charge", Decimal("0.0015")),
     ]
-    assert _usage_rows(client, key["user_id"]) == []
+    (row,) = _usage_rows(client, key["user_id"])
+    assert row["status"] == "success"
+    assert float(row["cost"]) == pytest.approx(0.0015)
     user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
-    assert user["spend"] == pytest.approx(0.0)
+    assert user["spend"] == pytest.approx(0.0015)
     assert user["reserved"] == pytest.approx(0.0)
 
 
@@ -326,7 +329,7 @@ def test_a_hold_still_claimed_after_the_second_release_is_logged(
     with pytest.raises(RuntimeError, match="ledger down"):
         client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
 
-    assert len(probe.RELEASES) == 2
+    assert len(probe.RELEASES) == 3
     assert [(entry[0], entry[2]) for entry in probe.LEDGER] == [("hold", Decimal("0.002"))]
     messages = [record.getMessage() for record in gateway_logs.records]
     assert any("0.002" in message and "still claimed" in message for message in messages), messages
@@ -405,6 +408,7 @@ def test_a_decision_on_the_deployments_provider_is_held_and_charged(rebound: tup
 
     assert response.status_code == status.HTTP_200_OK, response.text
     (row,) = _usage_rows(client, key["user_id"])
+    assert row["deployment_paid"] is True
     kinds = [entry[0] for entry in probe.LEDGER]
     assert kinds == ["hold", "release", "charge"]
     hold, release = probe.LEDGER[0][2], probe.LEDGER[1][2]

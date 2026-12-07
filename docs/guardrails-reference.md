@@ -341,8 +341,10 @@ vendor's own hosts:
 | `azure_content_safety`, `azure_prompt_shields` | a subdomain of `cognitiveservices.azure.com` (your resource's endpoint) |
 | `alinia` | none: Alinia publishes no API host, so leave the endpoint out to use the operator's `ALINIA_ENDPOINT` |
 
-Every definition must carry its own credentials (`api_key`, and for watsonx a
-`project_id` or `space_id`), each as non-empty text. Otherwise the guardrail
+Every definition must carry its own credentials, each as non-empty text: an
+`api_key` for the guardrails that take one, a `project_id` or `space_id` too for
+watsonx, and for `bedrock_guardrails` the `aws_access_key_id` and
+`aws_secret_access_key` pair instead of an `api_key`. Otherwise the guardrail
 would read the operator's environment variable, and every check the
 organization runs would be billed to the operator; a definition that names its
 own address would also send the operator's key there. Such a definition is

@@ -3272,6 +3272,9 @@ async def resolve_request_context(
                         "Could not bill the vision describe calls of a request whose normalization failed: %s",
                         describe_database_error(billing_error),
                     )
+                    # The failed statement aborts the transaction, which would fail the outer
+                    # refund. The reservation is already committed, so none of it goes.
+                    await db.rollback()
                 except Exception:
                     logger.exception("Could not bill the vision describe calls of a request whose normalization failed")
                 raise

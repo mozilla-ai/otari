@@ -11,6 +11,7 @@ import uuid
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from any_llm.types.completion import CompletionUsage
@@ -130,6 +131,7 @@ async def _normalize_then_fail(target: NormalizationTarget) -> tuple[int, Comple
 async def _resolve(
     config: GatewayConfig,
     normalize: Any = _normalize_with_vision,
+    db: Any = None,
 ) -> pipeline.RequestContext:
     app = SimpleNamespace(
         state=SimpleNamespace(
@@ -149,7 +151,7 @@ async def _resolve(
         adapter=chat._ADAPTER,
         raw_request=request,
         response=Response(),
-        db=cast(AsyncSession, object()),
+        db=cast(AsyncSession, object() if db is None else db),
         uow=cast(UnitOfWork, object()),
         config=config,
         log_writer=cast(Any, object()),
@@ -292,14 +294,18 @@ async def test_a_database_error_billing_the_side_calls_is_logged_without_its_row
         raise OperationalError("INSERT INTO usage_logs", {"api_key": "sk-leaked"}, Exception("sk-leaked"))
 
     monkeypatch.setattr(pipeline, "log_usage", failing_log_usage)
+    db = SimpleNamespace(rollback=AsyncMock())
     gateway_logger.addHandler(caplog.handler)
     try:
         with pytest.raises(HTTPException) as exc_info:
-            await _resolve(_config(), _normalize_then_fail)
+            await _resolve(_config(), _normalize_then_fail, db=db)
     finally:
         gateway_logger.removeHandler(caplog.handler)
 
     assert exc_info.value.status_code == 404
+    # The aborted transaction is rolled back, so the refund that follows can run.
+    db.rollback.assert_awaited_once()
+    assert recorder.refunded == 1
     (record,) = [r for r in caplog.records if "vision describe calls" in r.getMessage()]
     assert "OperationalError" in record.getMessage()
     assert "sk-leaked" not in caplog.text

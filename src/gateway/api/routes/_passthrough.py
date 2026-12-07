@@ -1801,6 +1801,7 @@ async def run_decision(
             endpoint=DECISIONS_ENDPOINT,
             latency_ms=_elapsed_ms(started_at),
             counts_toward_budget=not budget_exempt,
+            deployment_paid=funding is not None,
             request_group_id=request_id,
             **outcome,
         )
@@ -1827,6 +1828,53 @@ async def run_decision(
 
     try:
         outcome = await call.dispatch()
+    except DecisionCallError as exc:
+        await log_writer.put(
+            usage_row(status="error", error_message=stored_error_message(str(exc)), status_code=exc.logged_status)
+        )
+        await undo()
+        logger.error("Decision failed for %s:%s: %s", provider_name, model, exc)
+        raise exc.response from exc
+    except BaseException:
+        await undo()
+        raise
+
+    # Set once the writer has the row, so settling again never publishes a second priced one.
+    published = False
+
+    async def settle(row: UsageLog, cost: Decimal | None) -> None:
+        """End the hold, charge, record and settle the budget, whose commit lands them all."""
+        nonlocal published
+        if funding is not None:
+            if funding.hold > 0:
+                await billing.release_hold(organization_id=funding.organization_id, amount=funding.hold)
+            if cost is None:
+                logger.warning(
+                    "Decision on %s:%s settled with no price; organization %s is not charged (request_id=%s)",
+                    provider_name,
+                    model,
+                    funding.organization_id,
+                    request_id,
+                )
+            await billing.charge(
+                organization_id=funding.organization_id,
+                amount=cost if cost is not None else ZERO,
+                # A decision is priced by the service that answers it, not by a model's rates.
+                billed=None,
+                tools=NO_TOOLS,
+                description=f"{provider_name}:{model}",
+                api_key_id=api_key_id,
+            )
+        if not published:
+            published = await log_writer.put(row)
+        await reconcile_reservation(
+            db,
+            reservation,
+            cost if cost is not None else 0.0,
+            actual_tokens=outcome.input_tokens + outcome.output_tokens,
+        )
+
+    try:
         row = usage_row(
             status="success",
             prompt_tokens=outcome.input_tokens,
@@ -1856,54 +1904,31 @@ async def run_decision(
                 )
             cost = funding.hold if cost is None else min(cost, funding.hold)
             row.cost = cost
-        if funding is not None:
-            # The hold ends before the charge, and both before the budget settles,
-            # whose commit is what lands them: the request session is closed
-            # without one. A failure at any step leaves the earlier steps
-            # uncommitted for ``undo`` to roll back, and the reservation active
-            # for its refund, where a charge that failed after settlement would
-            # find nothing to undo and go uncharged.
-            if funding.hold > 0:
-                await billing.release_hold(organization_id=funding.organization_id, amount=funding.hold)
-            if cost is None:
-                logger.warning(
-                    "Decision on %s:%s settled with no price; organization %s is not charged (request_id=%s)",
-                    provider_name,
-                    model,
-                    funding.organization_id,
-                    request_id,
-                )
-            try:
-                await billing.charge(
-                    organization_id=funding.organization_id,
-                    amount=cost if cost is not None else ZERO,
-                    # A decision is priced by the service that answers it, not by a model's rates.
-                    billed=None,
-                    tools=NO_TOOLS,
-                    description=f"{provider_name}:{model}",
-                    api_key_id=api_key_id,
-                )
-            except Exception:
-                logger.exception(
-                    "Charge for %s:%s failed after the call was served; it goes unanswered", provider_name, model
-                )
-                raise
-        await log_writer.put(row)
-        await reconcile_reservation(
-            db,
-            reservation,
-            cost if cost is not None else 0.0,
-            actual_tokens=outcome.input_tokens + outcome.output_tokens,
-        )
-    except DecisionCallError as exc:
-        await log_writer.put(
-            usage_row(status="error", error_message=stored_error_message(str(exc)), status_code=exc.logged_status)
-        )
-        await undo()
-        logger.error("Decision failed for %s:%s: %s", provider_name, model, exc)
-        raise exc.response from exc
     except BaseException:
-        # Cancellation, a failed release, charge or settlement, or an unexpected error.
+        await undo()
+        raise
+    try:
+        await settle(row, cost)
+    except Exception as exc:
+        # The provider answered and billed the call, so it is settled again from
+        # the committed hold rather than undone. The port commits nothing, so the
+        # rollback takes whatever the failed attempt wrote.
+        logger.error(
+            "Settling a served decision on %s:%s failed (%s); settling it again",
+            provider_name,
+            model,
+            type(exc).__name__,
+        )
+        await db.rollback()
+        try:
+            await settle(row, cost)
+        except BaseException:
+            logger.exception(
+                "Charge for %s:%s failed after the call was served; it goes unanswered", provider_name, model
+            )
+            await undo()
+            raise
+    except BaseException:
         await undo()
         raise
 
