@@ -290,7 +290,7 @@ from gateway.services.inference import (
     provider_failure,
     upstream_exception_shape,
 )
-from gateway.services.log_writer import LogWriter
+from gateway.services.log_writer import LogWriter, RequestOrigin, note_request_origin
 from gateway.services.mcp_client import MCPClientPool
 from gateway.services.mcp_loop import (
     DEFAULT_MAX_TOOL_ITERATIONS,
@@ -2765,6 +2765,21 @@ async def _budget_minute_limits(
     return await get_budget_service(uow, db).minute_limits(user_id, strategy=strategy)
 
 
+def _note_origin(config: GatewayConfig, api_key: APIKey | None, headers: Mapping[str, str]) -> None:
+    """Record which registered app's key sent the request and which client its headers name.
+
+    Only a registered app's client ID is kept: an open app's is its callback's origin, and a
+    key's metadata is otherwise its creator's to write.
+    """
+    client_id = (api_key.metadata_ or {}).get("oauth_client_id") if api_key is not None else None
+    note_request_origin(
+        RequestOrigin(
+            key_app=client_id if isinstance(client_id, str) and client_id in config.oauth_apps else None,
+            harness=RequestClient.of(headers).harness,
+        )
+    )
+
+
 def _session_trace_id(
     session: SessionRef | None, workspace_id: uuid.UUID, user_id: str | None, api_key_id: str | None
 ) -> str | None:
@@ -2892,8 +2907,10 @@ async def resolve_request_context(
         workspace_id = session_principal.workspace_id
         user_id = session_principal.user_id
         key_allowlist = session_principal.allowed_models
+        _note_origin(config, None, raw_request.headers)
     else:
         api_key, is_master_key = await verify_api_key_or_master_key(raw_request, db, config)
+        _note_origin(config, api_key, raw_request.headers)
         api_key_id = api_key.id if api_key else None
         # This check runs ahead of the reservation and the pricing gate, so a key that may
         # not run a declared tool is told that rather than what the deployment prices. It

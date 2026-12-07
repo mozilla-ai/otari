@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from contextvars import ContextVar
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
 
@@ -362,6 +364,24 @@ def _llm_call(log: UsageLog) -> LlmCall:
     )
 
 
+@dataclass(frozen=True)
+class RequestOrigin:
+    """Where the request writing a usage row came from, as ``RecordedUsage`` reports it."""
+
+    key_app: str | None = None
+    harness: str | None = None
+
+
+# Set by the inference preamble once it knows the credential, and read into the facts
+# of each row the request writes. Unset for a row written outside such a request.
+_request_origin: ContextVar[RequestOrigin | None] = ContextVar("usage_request_origin", default=None)
+
+
+def note_request_origin(origin: RequestOrigin) -> None:
+    """Record where this request came from, for the facts of the usage rows it writes."""
+    _request_origin.set(origin)
+
+
 class SignalingLogWriter:
     """A usage log writer that also tells ``UsageSignalPort`` about each row the wrapped writer accepts.
 
@@ -380,7 +400,7 @@ class SignalingLogWriter:
         # building the facts nor whatever the adapter raises may reach settlement.
         # Built before the row is handed over, because a batch writer flushes it
         # from another task and the facts should not depend on how far it got.
-        usage = _usage_facts(log)
+        usage = _usage_facts(log, _request_origin.get())
         accepted = await self._inner.put(log)
         if accepted and usage is not None:
             await self._announce(usage)
@@ -388,8 +408,9 @@ class SignalingLogWriter:
 
     async def after_commit(self, logs: list[UsageLog]) -> None:
         await self._inner.after_commit(logs)
+        # Settled outside the request that asked for them, so no origin is known.
         for log in logs:
-            usage = _usage_facts(log)
+            usage = _usage_facts(log, None)
             if usage is not None:
                 await self._announce(usage)
 
@@ -406,16 +427,16 @@ class SignalingLogWriter:
         await self._inner.stop()
 
 
-def _usage_facts(log: UsageLog) -> RecordedUsage | None:
+def _usage_facts(log: UsageLog, origin: RequestOrigin | None) -> RecordedUsage | None:
     """The facts ``UsageSignalPort`` is told about ``log``, or ``None`` when they cannot be built."""
     try:
-        return recorded_usage(log)
+        return recorded_usage(log, origin)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Usage row not signaled (%s)", type(exc).__name__)
         return None
 
 
-def recorded_usage(log: UsageLog) -> RecordedUsage:
+def recorded_usage(log: UsageLog, origin: RequestOrigin | None = None) -> RecordedUsage:
     # Unset on a row the request path built, until the column default fills it at flush.
     source = log.source if log.source is not None else SERVED_HERE_SLUG
     return RecordedUsage(
@@ -439,6 +460,8 @@ def recorded_usage(log: UsageLog) -> RecordedUsage:
         integration_traffic=_integration_traffic(source, log.endpoint),
         # Unset, like ``source``, on a row built without it; the column default is false.
         deployment_paid=bool(log.deployment_paid),
+        key_app=origin.key_app if origin is not None else None,
+        harness=origin.harness if origin is not None else None,
     )
 
 

@@ -59,6 +59,11 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         )
         await self.db.flush()
 
+    async def owner_holds_any(self, user_id: str) -> bool:
+        """Whether any key, in any state, is billed to this user."""
+        result = await self.db.execute(select(APIKey.id).where(APIKey.user_id == user_id).limit(1))
+        return result.scalar_one_or_none() is not None
+
     async def get_workspace_id_for_key(self, key_id: str) -> uuid.UUID | None:
         """Return the ID of the workspace that owns a key, or None when no key has that ID."""
         result = await self.db.execute(select(APIKey.workspace_id).where(APIKey.id == key_id))

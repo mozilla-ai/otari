@@ -149,6 +149,10 @@ class ApiKeyService:
             raise KeyExpiryPastLimitError(days, latest, bound="held" if latest > limit else "creation")
         return requested
 
+    async def owner_holds_any_key(self, user_id: uuid.UUID) -> bool:
+        """Whether any key, in any state, is billed to this person, read inside the caller's transaction."""
+        return await self._keys.owner_holds_any(str(user_id))
+
     async def issue_app_key(
         self,
         *,

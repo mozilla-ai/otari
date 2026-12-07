@@ -466,6 +466,7 @@ async def create_own_key(
             user_id=identity.id,
             email=identity.email,
             organization_id=organization.id,
+            details={"origin": "dashboard"},
         )
     if first_key and growth is not None and identity.email is not None:
         # Skipped for an identity with no address, which is the bootstrap
