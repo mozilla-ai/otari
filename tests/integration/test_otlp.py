@@ -1339,6 +1339,27 @@ def test_otlp_claude_sdk_and_api_spans_of_one_request_are_one_row(
     assert list(_claude_rows(db_session)) == ["msg_claude_1"]
 
 
+def test_otlp_claude_backwards_span_duration_does_not_drop_the_usage(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    """A Claude span whose end precedes its start reads as no elapsed time, and its tokens still book."""
+    headers = _exempt_key(client, master_key_header)
+    _seed_pricing(client, master_key_header)
+    span = {
+        **_messages_create("4" * 16, kind=3),
+        # 1.5s of clock skew, the same shape as end_time_unix_nano < start_time_unix_nano.
+        "startTimeUnixNano": "1784000001500000000",
+        "endTimeUnixNano": "1784000000000000000",
+    }
+
+    resp = client.post("/otlp/v1/traces", json=_claude_export(span, scope="com.anthropic.sdk.python"), headers=headers)
+
+    assert resp.status_code == 200, resp.text
+    [row] = _claude_rows(db_session).values()
+    assert row.latency_ms == 0
+    assert row.prompt_tokens == 1000 and row.completion_tokens == 50
+
+
 def test_otlp_claude_free_text_conversation_id_drops_the_label_not_the_usage(
     client: TestClient, master_key_header: dict[str, str], db_session: Session
 ) -> None:
