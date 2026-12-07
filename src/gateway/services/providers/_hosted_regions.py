@@ -369,10 +369,13 @@ class HostedProviderRegions:
         return row, await self.regions.list_for_provider(row.id, fresh=True)
 
     async def _insert(self, row: HostedProvider, **fields: object) -> None:
+        # Read before the write: a refusal rolls the step back and expires ``row``,
+        # so naming the provider afterwards would try to load it from a dead session.
+        name = row.name
         try:
             await self.regions.insert(hosted_provider_id=row.id, **fields)
         except HostedRegionConflict as conflict:
-            raise HostedProviderRegionAlreadyExistsError(row.name, conflict.slug) from conflict
+            raise HostedProviderRegionAlreadyExistsError(name, conflict.slug) from conflict
 
     async def _written(self, name: str) -> None:
         """Bring this worker's name index and model listing up to the regions just stored.
