@@ -100,6 +100,22 @@ def is_empty_completion(exc: BaseException) -> bool:
     return any(isinstance(link, EmptyCompletionError) for link in upstream_exception_chain(exc))
 
 
+# The status Anthropic answers each of its documented ``error.type`` values with.
+# https://docs.anthropic.com/en/api/errors
+_ANTHROPIC_ERROR_TYPE_STATUS: Mapping[str, int] = {
+    "invalid_request_error": 400,
+    "authentication_error": 401,
+    "billing_error": 402,
+    "permission_error": 403,
+    "not_found_error": 404,
+    "request_too_large": 413,
+    "rate_limit_error": 429,
+    "api_error": 500,
+    "timeout_error": 504,
+    "overloaded_error": 529,
+}
+
+
 def _error_status_code(exc: BaseException) -> int | None:
     """The HTTP error status an upstream exception carries, or ``None``.
 
@@ -117,7 +133,22 @@ def _error_status_code(exc: BaseException) -> int | None:
     ):
         if isinstance(value, int) and 400 <= value <= 599:
             return value
-    return None
+    return _error_event_status(exc)
+
+
+def _error_event_status(exc: BaseException) -> int | None:
+    """The status an Anthropic SSE ``error`` event stands for, or ``None``.
+
+    Anthropic can answer a stream with a 200 and then an ``error`` event, which
+    its SDK raises as an ``APIStatusError`` whose status is that 200 and whose
+    ``body`` is the event. The event's ``error.type`` is the only status it has.
+    """
+    body = getattr(exc, "body", None)
+    if not isinstance(body, Mapping) or body.get("type") != "error":
+        return None
+    error = body.get("error")
+    error_type = error.get("type") if isinstance(error, Mapping) else None
+    return _ANTHROPIC_ERROR_TYPE_STATUS.get(error_type) if isinstance(error_type, str) else None
 
 
 def _response_metadata_status(response: object) -> int | None:

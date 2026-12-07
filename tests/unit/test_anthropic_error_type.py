@@ -18,6 +18,7 @@ from botocore.exceptions import ReadTimeoutError as BotocoreReadTimeoutError
 from fastapi import HTTPException, status
 from urllib3.exceptions import ReadTimeoutError as Urllib3ReadTimeoutError
 
+from gateway.api.routes._attempts import classify_local_attempt_error
 from gateway.api.routes.messages import (
     _ADAPTER,
     _ERROR_KIND_TO_ANTHROPIC_TYPE,
@@ -25,6 +26,7 @@ from gateway.api.routes.messages import (
     _ensure_anthropic_error,
 )
 from gateway.core.error_codes import ErrorKind, RefusalException, error_headers
+from gateway.services.inference import UpstreamFailure
 from gateway.streaming import ANTHROPIC_STREAM_FORMAT
 
 
@@ -222,3 +224,47 @@ def test_a_refusals_fields_go_at_the_top_of_the_envelope() -> None:
         "end_user": "alice",
     }
     assert rendered.headers == {"Otari-Error-Code": "user_blocked"}
+
+
+def test_an_overloaded_error_event_is_the_providers_529() -> None:
+    """Anthropic's SDK raises the event with the stream's 200, so the event's type is its only status."""
+    failure = UpstreamFailure(_mid_stream_error("overloaded_error"))
+
+    assert failure.is_external
+    assert failure.logged_status == 529
+    assert classify_local_attempt_error(failure.exc) == (True, "http_529")
+
+
+def test_an_error_event_keeps_its_status_through_an_any_llm_wrapper() -> None:
+    assert UpstreamFailure(_Wrapped(_mid_stream_error("rate_limit_error"))).logged_status == 429
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"type": "error", "error": {"type": "an_unknown_error", "message": "?"}},
+        # An OpenAI-shaped stream error carries the inner error alone, with no envelope.
+        {"type": "overloaded_error", "message": "Overloaded"},
+        {"error": {"type": "overloaded_error"}},
+    ],
+)
+def test_a_body_that_is_not_an_anthropic_error_event_names_no_status(body: dict[str, Any]) -> None:
+    response = httpx2.Response(200, request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
+    failure = UpstreamFailure(anthropic.APIStatusError(str(body), response=response, body=body))
+
+    assert not failure.is_external
+    assert failure.logged_status == status.HTTP_502_BAD_GATEWAY
+
+
+class _OverloadedStatusError(Exception):
+    status_code = 529
+
+
+@pytest.mark.parametrize("exc", [_mid_stream_error("overloaded_error"), _OverloadedStatusError("raw upstream detail")])
+def test_an_upstream_overload_before_the_stream_commits_is_answered_as_anthropic_would(exc: BaseException) -> None:
+    refused = _ensure_anthropic_error(_ADAPTER.provider_error(exc, "claude"))
+
+    assert refused.status_code == 529
+    assert refused.body["error"]["type"] == "overloaded_error"
+    assert "req_x" not in json.dumps(refused.body)
+    assert "raw" not in json.dumps(refused.body)
