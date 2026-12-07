@@ -132,6 +132,7 @@ _SETTING_NAMES = frozenset(
         "oauth_open_apps",
         "oidc_allow_private_hosts",
         "open_signup",
+        "organization_guardrails_need_own_credentials",
         "organization_oidc_enabled",
         "passkeys_enabled",
         "password_reset_expiry_hours",

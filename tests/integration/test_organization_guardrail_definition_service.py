@@ -427,18 +427,19 @@ async def test_a_credential_reaches_only_the_encrypted_column(async_db: AsyncSes
     assert json.loads(decrypt_secret(stored.encrypted_create_secrets)) == {"api_key": "lakera-key"}
 
 
-async def test_a_definition_with_no_secret_is_refused_and_writes_nothing(async_db: AsyncSession) -> None:
-    """Without its own key, the check would run on the operator's environment."""
+async def test_a_definition_with_no_secret_stores_no_ciphertext(async_db: AsyncSession) -> None:
+    """Nothing to keep, so nothing is written: an empty map is not a credential."""
     organization = await _organization(async_db)
     owner = await _member(async_db, organization, role="owner", full_name="Owner")
     service = _service(async_db)
 
-    with pytest.raises(OrganizationGuardrailDefinitionArgumentsError) as refused:
-        await service.create_definition(user=owner, request=_create(create_kwargs={"endpoint": VENDOR_ENDPOINT}))
+    created = await service.create_definition(
+        user=owner,
+        request=_create(create_kwargs={}),
+    )
 
-    assert "api_key" in str(refused.value)
-    rows = (await async_db.execute(select(OrganizationGuardrailDefinition))).scalars().all()
-    assert rows == []
+    assert created.create_secrets == {}
+    assert (await _row(async_db, created.id)).encrypted_create_secrets is None
 
 
 async def test_editing_another_field_keeps_the_stored_credential(async_db: AsyncSession) -> None:

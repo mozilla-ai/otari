@@ -1369,7 +1369,9 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         # Work of its own. It builds each stored definition into a vendor
         # client here so the first request to need one does not wait for a
         # vendor handshake.
-        await load_guardrail_runner_at_startup()
+        await load_guardrail_runner_at_startup(
+            own_credentials_required=config.organization_guardrails_need_own_credentials
+        )
         await load_provider_endpoints_at_startup()
         await load_served_models_at_startup()
         await load_workspace_hosted_access_at_startup()

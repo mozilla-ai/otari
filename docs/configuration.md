@@ -1893,6 +1893,7 @@ settings, and the deployment's Web search page shows the web-search ones. Common
   (see [Search tools](#search-tools))
 - `guardrails_url`
 - `guardrail_thread_pool_size`
+- `organization_guardrails_need_own_credentials` (see [Guardrails reference](guardrails-reference.md))
 - `mcp_private_hosts` (see [Connect an MCP server on a private network](connect-a-private-mcp-server.md#route-2-list-the-host-on-your-own-gateway))
 - `web_search_allow_private_hosts`
 - `provider_allow_private_hosts`

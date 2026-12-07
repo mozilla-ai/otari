@@ -626,17 +626,32 @@ def _refuse_ambiguous_addresses(arguments: dict[str, Any]) -> None:
             raise OrganizationGuardrailDefinitionUnsafeUrlError(argument, problem)
 
 
+# Whether every organization's definition must carry its own credentials, set from
+# ``organization_guardrails_need_own_credentials`` at startup (``require_own_credentials``).
+_own_credentials_required = False
+
+
+def require_own_credentials(required: bool) -> None:
+    """Set whether an organization's guardrail definitions may leave a credential to the environment."""
+    global _own_credentials_required
+    _own_credentials_required = required
+
+
 def _refuse_operator_values(spec: BuiltInGuardrailSpec, arguments: dict[str, Any]) -> None:
-    """Refuse a definition that leaves a credential to the environment.
+    """Refuse a definition that leaves a credential to the environment where that is not allowed.
 
     The guardrail would fill the gap from the operator's variable
-    (``LAKERA_API_KEY``, ``OPENAI_API_KEY``, ``WATSONX_APIKEY``): every check the
-    organization runs would then be billed to the operator, who meters none of
-    it, and one that names its own address would also send the operator's key
-    there. So every secret an environment variable could supply, and every
-    requirement group one could satisfy (watsonx's project or space), has to be
-    in the definition itself.
+    (``LAKERA_API_KEY``, ``OPENAI_API_KEY``, ``WATSONX_APIKEY``) and send it to
+    whatever address the definition names, so one that names its own address
+    always needs every secret an environment variable could supply, and every
+    requirement group one could satisfy (watsonx's project or space). A
+    deployment that turns on ``organization_guardrails_need_own_credentials``
+    needs them of every definition, so no organization's checks run on the
+    operator's accounts.
     """
+    names_an_address = any(True for _ in _dialable_urls(arguments))
+    if not names_an_address and not _own_credentials_required:
+        return
     # Only text counts: a vendor reads ``api_key or os.getenv(...)``, so any falsy or blank value
     # would be replaced by the operator's.
     supplied = {name for name, value in arguments.items() if isinstance(value, str) and value.strip()}
@@ -652,7 +667,7 @@ def _refuse_operator_values(spec: BuiltInGuardrailSpec, arguments: dict[str, Any
     )
     if not missing:
         return
-    if any(True for _ in _dialable_urls(arguments)):
+    if names_an_address:
         reason = "it names its own endpoint, and the environment's values are the operator's and would be sent there"
     else:
         reason = "the environment's values are the operator's, and an organization's checks do not run on them"

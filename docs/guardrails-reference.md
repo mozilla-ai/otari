@@ -316,8 +316,8 @@ definition is refused when:
   to use instead);
 - a required argument that no environment variable can supply is missing;
 - a credential an environment variable could supply is missing (`api_key`, and
-  for watsonx a `project_id` or `space_id`), whether or not the definition
-  names its own address.
+  for watsonx a `project_id` or `space_id`) and the definition names its own
+  address, or the deployment sets `organization_guardrails_need_own_credentials`.
 
 Whether a variable is *set* is never consulted, because the process that
 writes the row is not always the one that builds the guardrail.
@@ -341,17 +341,22 @@ vendor's own hosts:
 | `azure_content_safety`, `azure_prompt_shields` | a subdomain of `cognitiveservices.azure.com` (your resource's endpoint) |
 | `alinia` | none: Alinia publishes no API host, so leave the endpoint out to use the operator's `ALINIA_ENDPOINT` |
 
-Every definition must carry its own credentials, each as text with at least one non-whitespace character: an
-`api_key` for the guardrails that take one, a `project_id` or `space_id` too for
-watsonx, and for `bedrock_guardrails` the `aws_access_key_id` and
-`aws_secret_access_key` pair instead of an `api_key`. Otherwise the guardrail
-would read the operator's environment variable, and every check the
-organization runs would be billed to the operator; a definition that names its
-own address would also send the operator's key there. Such a definition is
-refused whether or not it names an address, which changes only the refusal's
-message, and a stored one without its own credential is refused when it is
-built. A credential sent as anything but text (`false`, `0`, a list) is refused
-on any definition.
+A definition that names its own address must carry its own credentials, each
+as text with at least one non-whitespace character: an `api_key` for the
+guardrails that take one, and a `project_id` or `space_id` too for watsonx.
+Otherwise the guardrail would read the operator's environment variable and send
+the operator's key to that address. A `bedrock_guardrails` definition always
+needs its `aws_access_key_id` and `aws_secret_access_key` pair, so it never runs
+on the host's own AWS identity. A credential sent as anything but text (`false`,
+`0`, a list) is refused on any definition.
+
+A definition that names no address may leave its credentials to the
+deployment's environment, so its checks run on the operator's vendor accounts.
+A deployment that bills organizations for what they use and does not want that
+sets `organization_guardrails_need_own_credentials: true`: every definition then
+needs its own credentials, whether or not it names an address. A definition
+stored before the setting was turned on is refused when it is next built, and
+stops running until it is given them.
 
 An address's host must be an IP address or plain letters, digits, dots and
 hyphens, and the URL may hold no user information, backslash, whitespace or
