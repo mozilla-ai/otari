@@ -481,7 +481,7 @@ class _ResponsesToolLoopStrategy:
     def fold_usage(self, result: Response, acc: dict[str, Any]) -> None:
         if result.usage is not None:
             result.usage = _with_usage(result.usage, acc)
-        elif any(acc[name] for name in _USAGE_COUNTS):
+        elif any(acc[name] for name in _USAGE_COUNTS) or acc["provider_web_searches"]:
             # A round that omits usage would otherwise return the answer with none,
             # dropping the rounds the loop hid from the caller.
             result.usage = _usage_from_counts(acc)

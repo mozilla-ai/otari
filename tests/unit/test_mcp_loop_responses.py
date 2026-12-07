@@ -554,6 +554,29 @@ async def test_loop_keeps_earlier_rounds_usage_when_the_final_round_omits_it(mon
 
 
 @pytest.mark.asyncio
+async def test_loop_keeps_the_searches_of_rounds_that_report_no_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Searches are billed apart from tokens, so rounds that report no usage at all still carry them."""
+    first = _response(output=[_provider_search("ws_1"), _function_call("c1", "fetch_url", "{}")])
+    first.usage = None
+    final = _response(output=[_provider_search("ws_2")])
+    final.usage = None
+    responses = iter([first, final])
+
+    async def fake_aresponses(**kwargs: Any) -> Response:
+        return next(responses)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    out = await responses_tool_loop(
+        completion_kwargs={"model": "fake", "input_data": "go"},
+        pool=cast(Any, _FakePool(tool_names=["fetch_url"])),
+        max_iterations=5,
+    )
+
+    assert provider_web_searches(out) == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["completed", "incomplete"])
 async def test_a_tool_call_on_the_last_round_ends_as_the_answer(monkeypatch: pytest.MonkeyPatch, status: str) -> None:
     """A provider that declares the conversation's tools anyway (Bedrock) lets the model call one on the last round.
