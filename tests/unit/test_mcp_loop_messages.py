@@ -33,7 +33,7 @@ from any_llm.types.messages import (
 )
 
 from any_search import SearchHit
-from gateway.api.routes.messages import _messages_stream_usage
+from gateway.api.routes.messages import _billable_messages_usage, _messages_stream_usage
 from gateway.core.usage import cache_read_tokens_of, cache_write_1h_tokens_of, cache_write_tokens_of
 from gateway.log_config import logger
 from gateway.services import mcp_loop_messages as messages_loop_module
@@ -454,6 +454,86 @@ async def test_loop_accumulates_usage_across_iterations(monkeypatch: pytest.Monk
         "message",
         "message",
     ]
+
+
+def _compaction_round(input_tokens: int, output_tokens: int) -> dict[str, Any]:
+    return {
+        "type": "compaction",
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+    }
+
+
+def _message_iteration(input_tokens: int, output_tokens: int) -> dict[str, Any]:
+    return {
+        "type": "message",
+        "model": "fake",
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+    }
+
+
+async def _two_rounds_billed(monkeypatch: pytest.MonkeyPatch, first: MessageResponse, second: MessageResponse) -> Any:
+    """Run a fetch round and an answering round, and return what the Messages route bills for them."""
+    responses = iter([first, second])
+
+    async def fake_amessages(**kwargs: Any) -> MessageResponse:
+        return next(responses)
+
+    monkeypatch.setattr(messages_loop_module, "amessages", fake_amessages)
+
+    out = await anthropic_tool_loop(
+        completion_kwargs={"model": "fake", "messages": [{"role": "user", "content": "go"}], "max_tokens": 100},
+        pool=cast(Any, _FakePool(tool_names=["fetch_url"])),
+        max_iterations=5,
+    )
+    assert out.usage is not None
+    return _billable_messages_usage(out.usage)
+
+
+@pytest.mark.asyncio
+async def test_loop_bills_a_round_without_iterations_beside_a_compacting_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settlement prices a usage's iterations in place of its totals, so every round has to be in them.
+
+    A compacting round's iterations list only that round, so the plain round
+    before it is owed for through an entry of its own rather than vanishing
+    from the charge.
+    """
+    compacting, compacted = 100, 12
+    billed = await _two_rounds_billed(
+        monkeypatch,
+        _message_response(
+            stop_reason="tool_use", content=[_tool_use("tu_1", "fetch_url", {})], input_tokens=10, output_tokens=4
+        ),
+        _message_response(
+            stop_reason="end_turn",
+            content=[_text_block("done")],
+            input_tokens=compacted,
+            output_tokens=5,
+            iterations=[_compaction_round(compacting, 20), _message_iteration(compacted, 5)],
+        ),
+    )
+
+    assert billed.prompt_tokens == 10 + compacting + compacted
+    assert billed.completion_tokens == 4 + 20 + 5
+
+
+@pytest.mark.asyncio
+async def test_loop_bills_rounds_that_sent_no_iterations_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No round sent iterations, so there are none to add: the folded totals are the charge."""
+    billed = await _two_rounds_billed(
+        monkeypatch,
+        _message_response(
+            stop_reason="tool_use", content=[_tool_use("tu_1", "fetch_url", {})], input_tokens=10, output_tokens=4
+        ),
+        _message_response(stop_reason="end_turn", content=[_text_block("done")], input_tokens=12, output_tokens=5),
+    )
+
+    assert (billed.prompt_tokens, billed.completion_tokens) == (22, 9)
 
 
 @pytest.mark.asyncio
