@@ -7,12 +7,14 @@ cannot. The fetch therefore runs through the transport that admits only public
 addresses and connects to the address it checked, and it follows no redirect.
 
 One destination needs the provider's own download instead: Gemini's Files API
-answers only to a request carrying the provider's API key, and the download has
-to go through the endpoint the instance is configured with. ``google-genai``
-reads the file name out of the URL it is given, so the output URL is passed as it
-is: for a Gemini instance the deployment configured, whatever ``api_base`` its
-proxy names, and for a tenant's Gemini only when the host is Google's. Any other
-host is the tenant's, and an output it reports is an ordinary URL.
+answers at ``generativelanguage.googleapis.com`` only to a request carrying the
+provider's API key, and the download has to go through the endpoint the instance
+is configured with. ``google-genai`` reads the file name out of the URL it is
+given, so such a URL is passed to it as it is when the instance is one the
+deployment ran the job on. Any other URL is an ordinary one and is fetched above,
+whatever provider reported it: any-llm's own download for a host it does not
+serve with the pinned client would follow redirects and reach an address no check
+admitted.
 
 A provider only the deployment can run is held to ``provider_allow_private_hosts``
 instead, as every other operator-supplied endpoint is: a self-hosted server may
@@ -51,18 +53,16 @@ async def _google_files_output(
 ) -> VideoOutput | None:
     """The output for Gemini's own download, else ``None``.
 
-    An instance the deployment configured downloads whatever URL it reports,
-    because the SDK sends it to the instance's own endpoint and no tenant chose
-    either. A tenant's Gemini downloads only a URL on Google's host, which is the
-    one its own client is told to fetch.
+    Only a URL on Google's own host is asked for that way. The SDK serves any
+    other host with a plain client that follows redirects, so such a URL stays an
+    ordinary one and is fetched through the pinned transport. An instance the
+    deployment ran the job on downloads from Google's host even where a proxy
+    ``api_base`` sits in front of it; a tenant's Gemini does only where it names
+    no address of its own.
     """
     if provider is not _GOOGLE_FILES_PROVIDER or output.url is None:
         return None
-    if operator_instance:
-        if api_base is None:
-            await validate_retrieval_target(f"https://{GOOGLE_FILES_HOST}")
-        return output
-    if api_base is not None:
+    if not operator_instance and api_base is not None:
         return None
     try:
         if httpx.URL(output.url).host != GOOGLE_FILES_HOST:
@@ -112,10 +112,10 @@ async def download_output(
     """The output's bytes, through an address the gateway may reach.
 
     Inline data is decoded. A URL is fetched through the transport that admits only
-    public addresses, except a Gemini Files output the provider's own download
-    serves because it carries the provider's key. Only a provider the deployment
-    configured is trusted with ``allow_private_hosts``, and ``operator_instance``
-    says whether this is a Gemini one of those rather than a tenant's.
+    public addresses, except a Gemini Files URL on Google's host, which the
+    provider's own download serves because it carries the provider's key. Only a
+    provider the deployment ran the job on is trusted with ``allow_private_hosts``,
+    and ``operator_instance`` says whether that provider is Gemini.
     """
     if output.b64_data is not None:
         return base64.b64decode(output.b64_data)

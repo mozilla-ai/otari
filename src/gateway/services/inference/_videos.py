@@ -167,6 +167,7 @@ class VideoJobService:
         deployment_paid: bool,
         held: Decimal | None = None,
         hold_id: str | None = None,
+        on_tenant_credential: bool = False,
     ) -> None:
         """Keep the record of a job the provider accepted, with what its price's rules may ask.
 
@@ -174,7 +175,9 @@ class VideoJobService:
         ``deployment_paid`` says the deployment paid for the credential that
         started it, which its settlement charges by. ``held`` is the hold its
         start claimed on its organization's funds under ``hold_id``, which its
-        settlement ends.
+        settlement ends. ``on_tenant_credential`` says the job ran on an
+        organization's key, or on an endpoint it named, which its output is read
+        under from then on.
 
         A write that fails is tried once more. One that fails again is logged
         with the job's id, workspace and hold, so an operator can reconcile the
@@ -202,6 +205,7 @@ class VideoJobService:
                         deployment_paid=deployment_paid,
                         held=held if held else None,
                         hold_id=hold_id if held else None,
+                        on_tenant_credential=on_tenant_credential,
                     )
             except DATABASE_ERRORS as exc:
                 if attempt == 2:

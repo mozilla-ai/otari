@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -16,6 +17,7 @@ import httpx2
 import openai
 import pytest
 from any_llm.exceptions import InvalidRequestError
+from any_llm.types.model import Model
 from any_llm.types.video import VideoError, VideoJob, VideoOutput
 from any_llm.utils.exception_handler import convert_exception
 from fastapi.testclient import TestClient
@@ -27,21 +29,27 @@ from sqlmodel import col
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.error_codes import ERROR_CODE_HEADER, PRICING_REQUIRED
+from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.providers_exceptions import OrgProviderKeyInvalidSlugError
 from gateway.models.inference import VideoJobRecord
+from gateway.models.provider_keys import OrgProviderKey
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.tenancy import User as TenancyUser
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
+from gateway.repositories.inference import VideoJobRepository
 from gateway.repositories.tenancy import (
     OrganizationMemberRepository,
     UserRepository,
 )
 from gateway.schemas.providers import OrgProviderKeyCreateRequest
 from gateway.services.inference import VideoJobService
+from gateway.services.model_discovery_service import ProviderDiscovery
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy import OrgProviderKeyService
 from gateway.services.tenancy.org_provider_key_service import (
     cached_org_provider_kwargs,
+    cached_org_slug_provider,
     refresh_org_provider_cache,
 )
 from gateway.services.tenancy.provisioning_service import DEFAULT_ORGANIZATION_SLUG, DEFAULT_WORKSPACE_NAME
@@ -209,13 +217,17 @@ def test_a_job_completed_in_the_start_call_is_read_and_served_without_the_provid
         read = client.get(f"{API_ROOT}/videos/video_abc", headers=headers)
     with (
         patch("gateway.api.routes.videos.aretrieve_video", new=forgotten),
-        patch("gateway.api.routes.videos.VideoJobService.download_output", new=AsyncMock(return_value=b"mp4")),
+        patch(
+            "gateway.api.routes.videos.VideoJobService.download_output", new=AsyncMock(return_value=b"mp4")
+        ) as fetched,
     ):
         content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
 
     assert read.status_code == 200, read.text
     assert (read.json()["status"], read.json()["seconds"]) == ("completed", 5)
     assert content.status_code == 200, content.text
+    # The address the record kept is the one fetched, which is what a later read needs no provider for.
+    assert fetched.call_args.args[0].url == "https://cdn.example/v.mp4"
     forgotten.assert_not_awaited()
 
 
@@ -1015,8 +1027,7 @@ def _organization_with_a_workspace(postgres_url: str, provider: str, api_base: s
                 await db.commit()
                 # What a boot does for this database, so the seeded key reaches the workspace its job runs in.
                 await refresh_org_provider_cache(db)
-                assert key.slug is not None
-                return _Organization(workspace_id=workspace.id, key_id=key.id, owner_id=owner.id, slug=key.slug)
+                return _Organization(workspace_id=workspace.id, key_id=key.id, owner_id=owner.id, slug=key.slug or "")
         finally:
             await engine.dispose()
 
@@ -1101,6 +1112,249 @@ def test_the_content_of_a_job_on_a_tenant_endpoint_is_never_dialed_privately(
     assert url not in response.text
     # A connection the stub refused would read the same 502, so nothing dialed at all is the assertion.
     assert _NoConnection.opened == []
+
+
+HOSTED_NAME = "openai-eu"
+
+
+@pytest.fixture
+def hosted_name(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """A hosted provider called ``HOSTED_NAME``, as an operator's is in this process, for the length of the test.
+
+    Every boot of an app in this module resets the name index, so the reset keeps this name.
+    """
+    from gateway.services.providers import _hosted_name_index
+
+    def remember() -> None:
+        _hosted_name_index.remember_hosted_name(HOSTED_NAME, "openai")
+
+    remember()
+    monkeypatch.setattr(_hosted_name_index, "reset_hosted_name_index", remember)
+    yield HOSTED_NAME
+
+
+def _register_hosted_provider(own: TestClient, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Give the deployment a hosted provider called ``name``, as an operator's does, discovering one model."""
+
+    async def discovered(_implementation: str, **_kwargs: Any) -> ProviderDiscovery:
+        return ProviderDiscovery(
+            provider="openai", models=[Model(id="sora-2", object="model", created=0, owned_by="openai")]
+        )
+
+    monkeypatch.setattr("gateway.services.providers._hosted_provider_service.test_provider_credentials", discovered)
+    created = own.post(
+        f"{API_ROOT}/hosted-providers",
+        json={"provider": "openai", "name": name, "api_key": "sk-hosted-1234", "api_base": "https://eu.example/v1"},
+        headers={"Authorization": "Bearer test-master-key"},
+    )
+    assert created.status_code == 201, created.text
+
+
+def _slug_a_key_to_a_hosted_name(postgres_url: str, organization: _Organization) -> str:
+    """Give the organization's key the slug of a hosted provider, as a row written before the slug check would.
+
+    The key keeps no address and no credential, so the key itself decides nothing
+    about the job: only the record can say the job ran on the organization.
+
+    Returns:
+        The ``owner_id`` a job on this key is billed to, since the key carries none.
+    """
+    account = f"slugged-owner-{uuid.uuid4().hex[:8]}"
+
+    async def relabel() -> None:
+        engine = create_async_engine(_to_async_url(postgres_url), pool_pre_ping=True)
+        try:
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                key = await db.get(OrgProviderKey, organization.key_id)
+                assert key is not None
+                key.slug = HOSTED_NAME
+                key.api_base = None
+                key.encrypted_api_key = None
+                db.add(User(user_id=account))
+                await db.commit()
+                await refresh_org_provider_cache(db)
+                assert cached_org_slug_provider(organization.workspace_id, HOSTED_NAME) is not None
+                assert cached_org_provider_kwargs(organization.workspace_id, HOSTED_NAME) == {}
+        finally:
+            await engine.dispose()
+
+    asyncio.run(relabel())
+    return account
+
+
+async def _record_a_job_on(postgres_url: str, organization: _Organization, user_id: str, **kwargs: Any) -> None:
+    """Record a job on a session of its own, as a start in the request that ran it does.
+
+    ``async_db`` is fixture-scoped to one loop, and a request runs on the test's
+    own, so the write gets an engine of its own.
+    """
+    engine = create_async_engine(_to_async_url(postgres_url), pool_pre_ping=True)
+    try:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+            await _record_a_job(UnitOfWork(db), organization, user_id, **kwargs)
+            await db.commit()
+    finally:
+        await engine.dispose()
+
+
+async def _record_a_job(
+    uow: UnitOfWork,
+    organization: _Organization,
+    user_id: str,
+    *,
+    on_tenant_credential: bool,
+    provider: str = HOSTED_NAME,
+) -> None:
+    """Keep the job's record as a start on the organization's key wrote it, in the caller's transaction."""
+
+    async def no_usage(_usage: Any) -> None:
+        return None
+
+    async def fold_spend(_user: str, _cost: Decimal) -> None:
+        return None
+
+    await VideoJobService(
+        uow,
+        VideoJobRepository(uow),
+        usage=SimpleNamespace(record=no_usage, recorded=no_usage),
+        fold_spend=fold_spend,
+        # No rate is asked for by a job that is only being recorded.
+        rate=AsyncMock(),
+    ).record(
+        video_id="video_abc",
+        provider=provider,
+        model="sora-2",
+        user_id=user_id,
+        api_key_id=None,
+        workspace_id=organization.workspace_id,
+        seconds=None,
+        counts_toward_budget=True,
+        resolution=None,
+        aspect_ratio=None,
+        input_video=None,
+        generate_audio=None,
+        created_at=datetime.now(UTC),
+        on_tenant_credential=on_tenant_credential,
+    )
+
+
+@pytest.mark.usefixtures("_secret_key")
+@pytest.mark.usefixtures("hosted_name")
+def test_a_job_recorded_on_a_key_named_after_a_hosted_provider_keeps_its_outputs_public(
+    test_config: GatewayConfig, postgres_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A job whose record says an organization's key ran it is never read as the deployment's own provider.
+
+    The key's slug is a hosted provider's name, which the selector resolves to the
+    key, and the provider's name reads as a hosted one. The record is what decides,
+    and it says the organization ran the job.
+    """
+    organization = _organization_with_a_workspace(postgres_url, "openai", "https://1.1.1.1/v1")
+    user_id = _slug_a_key_to_a_hosted_name(postgres_url, organization)
+    asyncio.run(_record_a_job_on(postgres_url, organization, user_id, on_tenant_credential=True))
+
+    with _own_gateway(test_config, providers={}, private_hosts=True) as own:
+        _register_hosted_provider(own, monkeypatch, HOSTED_NAME)
+        master = {"Authorization": "Bearer test-master-key"}
+        priced = own.post(
+            f"{API_ROOT}/pricing",
+            json={
+                "model_key": f"{HOSTED_NAME}:sora-2",
+                "rates": {"video": {"output": {"price": 0.1, "unit": "second"}}},
+            },
+            headers=master,
+        )
+        assert priced.status_code == 200, priced.text
+        # The record already names its user, so this key reads that user's job.
+        budget = own.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=master)
+        assert budget.status_code == 200, budget.text
+        created = own.post(
+            f"{API_ROOT}/keys",
+            json={"key_name": "tenant", "user_id": user_id, "budget_id": budget.json()["budget_id"]},
+            headers=master,
+        )
+        assert created.status_code == 200, created.text
+        headers = {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
+        private = "http://10.0.0.7/v.mp4"
+        done = _job(status="completed", seconds=3, outputs=[VideoOutput(url=private)])
+        _NoConnection.opened = []
+        with (
+            patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)),
+            patch("httpx.AsyncHTTPTransport", _NoConnection),
+        ):
+            response = own.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert response.status_code == 502, response.text
+    assert private not in response.text
+    # The gateway allows private hosts, so the record is the only thing that says not to.
+    assert test_config.provider_allow_private_hosts is True
+
+
+@pytest.mark.usefixtures("_secret_key")
+def test_a_job_recorded_on_an_organizations_key_stays_strict_after_that_key_is_gone(
+    test_config: GatewayConfig, postgres_url: str
+) -> None:
+    """The record outlives the key: a job it says ran on an organization's key is not read privately once it is gone.
+
+    The API requires the address and the API key together on creation, so this
+    writes the record a start on an organization's key keeps: the provider an
+    organization can key, and the job marked as having run on one, with the key
+    since deleted.
+    """
+    organization = _organization_with_a_workspace(postgres_url, "openai", None)
+
+    with _own_gateway(test_config, providers={}, private_hosts=True) as own:
+        master = {"Authorization": "Bearer test-master-key"}
+        _per_second(own, master)
+        headers = _user_key(own, master)
+        asyncio.run(_record_a_job_on(postgres_url, organization, _OWNER, on_tenant_credential=True, provider="openai"))
+        private = "http://10.0.0.7/v.mp4"
+        done = _job(status="completed", seconds=3, outputs=[VideoOutput(url=private)])
+        _NoConnection.opened = []
+        with (
+            patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)),
+            patch("httpx.AsyncHTTPTransport", _NoConnection),
+        ):
+            response = own.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert response.status_code == 502, response.text
+    assert private not in response.text
+    assert _NoConnection.opened == []
+
+
+@pytest.mark.usefixtures("_secret_key", "hosted_name")
+def test_a_key_cannot_be_named_after_a_hosted_provider(postgres_url: str) -> None:
+    """A slug a hosted provider answers to is refused where the key is created, so the selector never meets one."""
+
+    async def attempt() -> str:
+        engine = create_async_engine(_to_async_url(postgres_url), pool_pre_ping=True)
+        try:
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                organization = (
+                    await db.execute(select(Organization).where(col(Organization.slug) == DEFAULT_ORGANIZATION_SLUG))
+                ).scalar_one()
+                owner = await UserRepository(db).create_local_identity(
+                    full_name="Owner", active_organization_id=organization.id
+                )
+                await OrganizationMemberRepository(db).create_membership(
+                    organization_id=organization.id, user_id=owner.id, role="owner"
+                )
+                with pytest.raises(OrgProviderKeyInvalidSlugError) as refused:
+                    await OrgProviderKeyService(db).create_key_for_user(
+                        user=owner,
+                        request=OrgProviderKeyCreateRequest(
+                            provider="openai",
+                            name="hosted",
+                            api_key="sk-org-1234",
+                            api_base="https://1.1.1.1/v1",
+                            slug=HOSTED_NAME,
+                        ),
+                    )
+                return str(refused.value)
+        finally:
+            await engine.dispose()
+
+    assert "names a hosted provider" in asyncio.run(attempt())
 
 
 def test_the_content_of_a_job_on_the_deployments_own_provider_is_dialed_privately_with_private_hosts_on(

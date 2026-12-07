@@ -200,6 +200,47 @@ async def test_an_operator_gemini_instance_downloads_through_its_own_endpoint_wh
 
 
 @pytest.mark.asyncio
+async def test_an_operator_gemini_instance_fetches_any_other_host_through_the_gateway(
+    destinations: type[_Recorder],
+) -> None:
+    """Any host but Google's is fetched by the gateway, since the SDK's own fetch for one follows redirects."""
+    other = "https://cdn.example/v.mp4"
+
+    async def fetch(*_args: Any, **_kwargs: Any) -> bytes:
+        raise AssertionError("the provider's own download must not be asked")
+
+    with patch("gateway.services.inference._video_download.adownload_video", new=fetch):
+        content = await _download(
+            VideoOutput(url=other),
+            LLMProvider.GEMINI,
+            api_base="https://gemini.acme.example",
+            operator_instance=True,
+        )
+
+    assert content == b"mp4"
+    assert destinations.origins == [(_PUBLIC, None)]
+
+
+@pytest.mark.asyncio
+async def test_a_hosted_gemini_served_on_no_tenant_key_is_an_operator_instance() -> None:
+    """A hosted Gemini is the deployment's, so its Files URL goes to the SDK rather than a plain fetch without a key.
+
+    The route decides this from the job's record: a job not recorded as one an
+    organization's credential ran is the deployment's, whatever serves it.
+    """
+    asked: list[VideoOutput] = []
+
+    async def fetch(_provider: Any, output: VideoOutput, **_kwargs: Any) -> bytes:
+        asked.append(output)
+        return b"mp4"
+
+    with patch("gateway.services.inference._video_download.adownload_video", new=fetch):
+        assert await _download(VideoOutput(url=_FILES_URL), LLMProvider.GEMINI, operator_instance=True) == b"mp4"
+
+    assert [output.url for output in asked] == [_FILES_URL]
+
+
+@pytest.mark.asyncio
 async def test_a_tenants_gemini_instance_does_not_reach_a_files_url_through_the_gateway(
     destinations: type[_Recorder],
 ) -> None:

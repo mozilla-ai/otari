@@ -165,6 +165,11 @@ class VideoJobRecord(Base):
     # Whether the job's cost folds into the owner's spend: false for a key exempt
     # from budgets, decided when the job starts, so a key revoked since cannot change it.
     counts_toward_budget: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    # Whether the job ran on a credential an organization supplied (its key, or an
+    # endpoint it named), decided when the job starts, so its output is held to
+    # public addresses however that provider is keyed when the output is read.
+    # NULL for a job started before this was recorded.
+    on_tenant_credential: Mapped[bool | None] = mapped_column(Boolean, default=None)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=lambda: datetime.now(UTC))
     accounted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # What a completed job reported, kept because a provider that renders inside

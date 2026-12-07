@@ -106,24 +106,29 @@ address. A request that finds none free waits up to 10 seconds, then fails.
 A video job's output URL is chosen by whatever endpoint the job ran on, so
 `GET /api/v1/videos/{video_id}/content` fetches it under the same rule:
 
-- A provider an organization's key can serve is the organization's, whatever
-  `api_base` that key names today, and its URL is dialed only when it resolves
-  to public addresses, whatever `provider_allow_private_hosts` says. That is
-  true of the key the job started on and of a key that replaced it since: the
-  job's record keeps the URL the endpoint reported, not the key that is current
-  when it is read. Every other endpoint a tenant chose is held the same way.
-- A provider no organization key reaches at all, which is a `providers:` or
-  `hosted-providers:` instance or a key only the deployment holds, follows
-  `provider_allow_private_hosts`, the same setting that governs its endpoint
-  elsewhere: with it on (the default), a URL on a private address is fetched,
-  since a self-hosted model server may report one; with it off, a private
-  address is refused.
+- A job that ran on an organization's own credential, which is its key or an
+  endpoint that key names, is dialed only when the URL resolves to public
+  addresses, whatever `provider_allow_private_hosts` says. The job's record
+  keeps that decision from its start, so a later change to the key, a new key
+  that names no endpoint, or a name the provider shares with something else,
+  cannot relax it.
+- Any other job, which ran on a `providers:` or `hosted-providers:` instance or
+  a key only the deployment holds, follows `provider_allow_private_hosts`, the
+  same setting that governs its endpoint elsewhere: with it on (the default), a
+  URL on a private address is fetched, since a self-hosted model server may
+  report one; with it off, a private address is refused. A job started before
+  Otari kept that decision is read by this rule too.
 - Either way, Otari connects to the address it checked, and a cloud metadata
   address, link-local address, `0.0.0.0` or a multicast address is refused,
   while redirects are not followed, so a URL has to be the address of the bytes.
 
-A Gemini Files API output is the one exception: it is downloaded by the
-provider's own client, because the request needs the key. An instance the
-deployment configured downloads through its own endpoint, whatever `api_base`
-a proxy in front of it names. A tenant's Gemini downloads this way only when
-the URL is on `generativelanguage.googleapis.com`.
+A key's slug cannot be a provider's name, a configured instance's name, or a
+hosted provider's name, so no key is reachable as one of those.
+
+A Gemini Files URL, on `generativelanguage.googleapis.com`, is the one exception
+to the fetch: it is downloaded by the provider's own client, because the request
+needs the key, and that client reads the file name out of the URL. An instance
+the deployment ran the job on downloads one through its own endpoint, whatever
+`api_base` names. A tenant's Gemini downloads one that way only when the URL is
+on that host. Any other URL goes through the checked fetch, whichever provider
+reported it.
