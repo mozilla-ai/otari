@@ -1061,6 +1061,21 @@ async def test_a_deep_document_nest_under_a_tool_result_is_refused() -> None:
         await _normalize(msgs, _files(_stored("file-own", "own.png", "image/png"), data=b"\x89PNG\r\n\x1a\n"))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fmt", "message"),
+    [
+        ("anthropic", {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "is_error": True}]}),
+        ("responses", {"type": "function_call_output", "call_id": "c"}),
+    ],
+)
+async def test_a_nesting_block_without_its_content_field_is_forwarded_intact(fmt: str, message: dict[str, Any]) -> None:
+    """Anthropic makes a tool result's content optional, so a block that leaves it out has nothing to walk."""
+    out = await _normalize([message], _files(), fmt=fmt)
+
+    assert out == [message]
+
+
 def _text_document(text: str) -> dict[str, Any]:
     """A document built from content whose content is a string, which Anthropic allows."""
     return {"type": "document", "source": {"type": "content", "content": text}}

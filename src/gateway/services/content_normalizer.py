@@ -935,7 +935,7 @@ async def normalize_messages(
         if not isinstance(rewritten, dict):
             return rewritten
         field = _NESTED_CONTENT_FIELDS.get(str(rewritten.get("type")))
-        if field is None:
+        if field is None or field not in rewritten:
             return rewritten
         holder = rewritten.get(field)
         nested = holder if isinstance(holder, list) else [holder]
