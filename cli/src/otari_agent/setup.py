@@ -19,6 +19,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -369,6 +370,25 @@ def _models(client: httpx.Client, url: str, key: str) -> list[str]:
     return [str(model["id"]) for model in response.json().get("data", []) if model.get("id")]
 
 
+_CLAUDE_ID = re.compile(r"(?:anthropic/)?claude-(opus|sonnet|haiku)-(\d+(?:[.-]\d+)*)")
+
+
+def claude_families(served: list[str]) -> dict[str, str]:
+    """The newest served Claude model of each of opus, sonnet and haiku, for the families the workspace serves."""
+    newest: dict[str, tuple[tuple[int, ...], tuple[int, ...], str]] = {}
+    for model in served:
+        if not (found := _CLAUDE_ID.fullmatch(model)):
+            continue
+        parts = [int(part) for part in re.split(r"[.-]", found[2])]
+        # A dated snapshot, such as claude-haiku-4-5-20251001, is that version, not a later one.
+        version = tuple(part for part in parts if part < 10_000_000)  # noqa: PLR2004
+        date = tuple(part for part in parts if part >= 10_000_000)  # noqa: PLR2004
+        rank = (version, date, model)
+        if found[1] not in newest or rank > newest[found[1]]:
+            newest[found[1]] = rank
+    return {family: rank[2] for family, rank in newest.items()}
+
+
 def pick_models(served: list[str], wanted: str | None) -> list[str]:
     """The models to offer a tool, the default first; empty when the workspace serves none."""
     preferred = [model for model in CODING_MODELS if model in served]
@@ -537,20 +557,21 @@ def _opencode_config() -> Path:
     return _state_dir() / "opencode.json"
 
 
-def _configure_claude_code(url: str, store: KeyStore, models: list[str]) -> Configured:
+def _configure_claude_code(url: str, store: KeyStore, models: list[str], served: list[str] | None = None) -> Configured:
     model = models[0]
     settings = _claude_settings()
+    claude = claude_families(served or models)
     document = {
         # Claude Code runs this to get the key, so the key is not in this file.
         "apiKeyHelper": store.helper(),
         "env": {
             "ANTHROPIC_BASE_URL": f"{url}/api",
             "ANTHROPIC_MODEL": model,
-            # Background and subagent calls ask for these aliases, which would
-            # otherwise name Claude models this workspace may not serve.
-            "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
-            "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
+            # Background and subagent calls ask for these aliases. Each names the workspace's own model of
+            # that Claude family, so a subagent router's pick holds; a family not served falls back to the default.
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": claude.get("opus", model),
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": claude.get("sonnet", model),
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": claude.get("haiku", model),
         },
         "modelPicker": {
             "replaceBuiltInOptions": True,
@@ -884,7 +905,10 @@ def setup(
             say("Coding tools")
             otari = _invocation()
             for tool in selected:
-                item = _CONFIGURE[tool.id](base, store, offered)
+                if tool.id == "claude-code":
+                    item = _configure_claude_code(base, store, offered, served)
+                else:
+                    item = _CONFIGURE[tool.id](base, store, offered)
                 configured.append(item)
                 say(f"  {tool.label:<12} ready. Start it with: {otari} {tool.binary}")
             for tool in _installed(GUIDE_ONLY):

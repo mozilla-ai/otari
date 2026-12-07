@@ -74,6 +74,59 @@ def test_claude_code_gets_a_settings_file_of_its_own_that_reads_the_key_by_comma
     assert not (home / ".claude" / "settings.json").exists()
 
 
+def _aliases(home: Path) -> dict[str, str]:
+    env = json.loads((home / ".claude" / "otari.json").read_text(encoding="utf-8"))["env"]
+    return {family: env[f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL"] for family in ("opus", "sonnet", "haiku")}
+
+
+def test_claude_codes_aliases_name_the_newest_served_model_of_each_claude_family(home: Path) -> None:
+    served = [
+        "z-ai/glm-5.3",
+        "anthropic/claude-opus-4-8",
+        "anthropic/claude-opus-5",
+        "anthropic/claude-sonnet-4.6",
+        "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-haiku-4-5-20251001",
+        "anthropic/claude-haiku-4-6",
+        "anthropic/claude-fable-5",
+    ]
+    otari_setup._configure_claude_code(URL, KeyStore(URL), ["z-ai/glm-5.3"], served)  # noqa: SLF001
+
+    assert _aliases(home) == {
+        "opus": "anthropic/claude-opus-5",
+        "sonnet": "anthropic/claude-sonnet-5-5",
+        "haiku": "anthropic/claude-haiku-4-6",
+    }
+    settings = json.loads((home / ".claude" / "otari.json").read_text(encoding="utf-8"))
+    assert settings["env"]["ANTHROPIC_MODEL"] == "z-ai/glm-5.3"
+    assert [option["model"] for option in settings["modelPicker"]["options"]] == ["z-ai/glm-5.3"]
+
+
+def test_a_claude_family_the_workspace_does_not_serve_keeps_the_default_model(home: Path) -> None:
+    served = ["z-ai/glm-5.3", "anthropic/claude-sonnet-5"]
+    otari_setup._configure_claude_code(URL, KeyStore(URL), ["z-ai/glm-5.3"], served)  # noqa: SLF001
+
+    assert _aliases(home) == {"opus": "z-ai/glm-5.3", "sonnet": "anthropic/claude-sonnet-5", "haiku": "z-ai/glm-5.3"}
+
+
+def test_without_claude_models_every_alias_keeps_the_default_model(home: Path) -> None:
+    otari_setup._configure_claude_code(URL, KeyStore(URL), ["z-ai/glm-5.3", "deepseek/deepseek-v4-pro"])  # noqa: SLF001
+
+    assert _aliases(home) == dict.fromkeys(("opus", "sonnet", "haiku"), "z-ai/glm-5.3")
+
+
+def test_setup_finds_claude_models_beyond_the_ones_it_offers(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    filler = tuple(f"vendor/model-{n}" for n in range(otari_setup.OFFERED_MODELS))
+    _use_gateway(monkeypatch, models=("z-ai/glm-5.3", *filler, "anthropic/claude-opus-5"))
+
+    result = CliRunner().invoke(cli, _fresh_setup_args())
+
+    assert result.exit_code == 0, result.output
+    assert _aliases(home)["opus"] == "anthropic/claude-opus-5"
+    assert _aliases(home)["sonnet"] == "z-ai/glm-5.3"
+
+
 def test_codex_gets_a_profile_file_whose_auth_is_a_command(home: Path) -> None:
     store = KeyStore(URL)
     otari_setup._configure_codex(URL, store, ["vendor/model"])  # noqa: SLF001
@@ -212,8 +265,16 @@ def test_a_stored_key_with_another_limit_is_not_passed_off_as_the_one_asked_for(
 class _Gateway:
     """A stand-in for httpx.Client that answers the routes `otari setup` and `otari status` read."""
 
-    def __init__(self, *, key: str | None = KEY, limit: float | None = 10, spent: float = 0.5, **_: object) -> None:
-        self.key, self.limit, self.spent = key, limit, spent
+    def __init__(
+        self,
+        *,
+        key: str | None = KEY,
+        limit: float | None = 10,
+        spent: float = 0.5,
+        models: tuple[str, ...] = ("z-ai/glm-5.3",),
+        **_: object,
+    ) -> None:
+        self.key, self.limit, self.spent, self.models = key, limit, spent, models
         self.calls: list[str] = []
 
     def __enter__(self) -> "_Gateway":
@@ -241,7 +302,7 @@ class _Gateway:
         if path.endswith("/key/usage/summary"):
             return httpx.Response(200, json={"totals": {"cost": self.spent}})
         if path.endswith("/models"):
-            return httpx.Response(200, json={"data": [{"id": "z-ai/glm-5.3"}]})
+            return httpx.Response(200, json={"data": [{"id": model} for model in self.models]})
         return httpx.Response(404)
 
     def post(self, *_: object, **__: object) -> httpx.Response:

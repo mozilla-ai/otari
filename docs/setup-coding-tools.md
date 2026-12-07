@@ -77,7 +77,13 @@ recommendation, so nothing is installed when no router would answer.
 
 - **Claude Code** gets the `otari-router` plugin, with the key handed to Claude
   Code's secure storage. The plugin runs in every session, plain `claude` too,
-  and Otari picks among haiku, sonnet and opus. See the
+  and Otari picks among haiku, sonnet and opus. It pays off most in plain
+  `claude`, where those are the real Haiku, Sonnet and Opus on your Claude
+  subscription. Under `otari claude`, `otari setup` points each of them at the
+  newest model of that Claude family your workspace serves, so the pick runs
+  real Claude through Otari, billed to your Otari wallet. A family your
+  workspace does not serve names your default model instead, and when it serves
+  none of them the pick has no effect there. See the
   [Claude Code guide](claude-code.md#let-otari-choose-a-subagents-model).
 - **pi** gets pi-otari and pi-subagents if they are missing, and the models to
   choose among in `~/.pi/agent/settings.json`: by default the cheapest, a
