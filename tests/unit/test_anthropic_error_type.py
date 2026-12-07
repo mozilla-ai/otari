@@ -252,7 +252,8 @@ def test_a_body_that_is_not_an_anthropic_error_event_names_no_status(body: dict[
     response = httpx2.Response(200, request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
     failure = UpstreamFailure(anthropic.APIStatusError(str(body), response=response, body=body))
 
-    assert not failure.is_external
+    # Still the provider's failure: Anthropic's SDK raised it for something the provider sent.
+    assert failure.is_external
     assert failure.logged_status == status.HTTP_502_BAD_GATEWAY
 
 
