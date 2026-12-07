@@ -79,7 +79,7 @@ from gateway.services.inference import (
     with_upstream_user,
 )
 from gateway.services.log_writer import LogWriter
-from gateway.services.mcp_loop import RoundGate, ToolBackend
+from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend
 from gateway.services.mcp_loop_responses import (
     MAX_TOOL_ITERATIONS_CAP,
     responses_tool_loop,
@@ -400,9 +400,12 @@ class _ResponsesAdapter:
         native_tools: frozenset[str] = frozenset(),
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
+        rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
         extra: dict[str, Any] = {}
+        if rounds is not None:
+            extra["rounds"] = rounds
         if on_first_response is not None:
             extra["on_first_response"] = on_first_response
         if use_budget is not None:

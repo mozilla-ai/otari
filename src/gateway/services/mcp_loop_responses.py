@@ -34,6 +34,7 @@ from openai.types.responses.response_usage import InputTokensDetails, OutputToke
 from gateway.log_config import logger
 from gateway.services._tool_loop import (
     INVALID_ARGUMENTS_ERROR,
+    LoopRounds,
     RoundGate,
     StreamAction,
     log_tool_failure,
@@ -904,6 +905,7 @@ async def responses_tool_loop_stream(
     native_tools: frozenset[str] = frozenset(),
     on_first_response: Callable[[], None] | None = None,
     round_gate: RoundGate | None = None,
+    rounds: LoopRounds | None = None,
 ) -> AsyncGenerator[ResponseStreamEvent, None]:
     """Streaming OpenAI Responses tool-use loop.
 
@@ -934,6 +936,7 @@ async def responses_tool_loop_stream(
             on_first_response=on_first_response,
             round_gate=round_gate,
             use_budget=use_budget,
+            rounds=rounds,
         )
     ) as inner:
         async for event in inner:

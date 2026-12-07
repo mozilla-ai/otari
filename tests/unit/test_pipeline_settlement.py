@@ -88,9 +88,10 @@ from gateway.services.budgets import (
     settle_cut_stream,
 )
 from gateway.services.inference import DeploymentCharge, UnavailableModel, UnavailableModelReporter
-from gateway.services.mcp_loop import AnsweredRounds
+from gateway.services.mcp_loop import AnsweredRounds, LoopRounds
 from gateway.services.pricing_service import ResolvedPricing
 from gateway.services.routing import CompiledPlan
+from gateway.services.sandbox_backend import SandboxNotReachableError
 from gateway.services.tenancy.workspace_mcp_server_service import RequestMcpServers
 from gateway.services.tool_usage import ToolUsageTally
 from gateway.services.tools._mcp_admission import (
@@ -403,6 +404,7 @@ def _build(
     db: Any = None,
     source_label: str | None = None,
     prompt_chars: int | None = None,
+    loop_rounds: LoopRounds | None = None,
 ) -> Any:
     return build_streaming_response(
         report_refusal=lambda _exc: None,
@@ -424,6 +426,7 @@ def _build(
         deployment_charge=deployment_charge,
         source_label=source_label,
         prompt_chars=prompt_chars,
+        loop_rounds=loop_rounds,
     )
 
 
@@ -720,6 +723,140 @@ async def test_a_failed_tool_loop_bills_the_rounds_the_provider_answered(
     assert granted == ([150] if failed == "before-the-stream" else [])
     (logged,) = settlement.logged
     billed = logged["usage_override"]
+    assert (billed.prompt_tokens, billed.completion_tokens) == (120, 30)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ended_by",
+    [HTTPException(status_code=403, detail="Budget exceeded"), SandboxNotReachableError("sandbox down")],
+    ids=["refusal", "unreachable-sandbox"],
+)
+@pytest.mark.parametrize("failed", ["non-streaming", "before-the-stream"])
+async def test_a_tool_loop_ended_by_the_gateway_bills_the_rounds_the_provider_answered(
+    monkeypatch: pytest.MonkeyPatch, failed: str, ended_by: Exception
+) -> None:
+    """A refusal of the gateway's own, or a sandbox it cannot reach, can end a loop the provider already answered.
+
+    Those rounds were billed upstream, so they are recorded and settled as a provider failure's are.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    AnsweredRounds(result=_completion(usage=_ANSWERED)).attach(ended_by)
+
+    with pytest.raises(HTTPException):
+        if failed == "non-streaming":
+            await _run_non_stream(monkeypatch, error=ended_by, reservation=_reservation())
+        else:
+
+            async def failing_provider(**kwargs: Any) -> Any:
+                raise ended_by
+
+            monkeypatch.setattr(chat, "acompletion", failing_provider)
+            await run_single_attempt_stream(
+                adapter=chat._ADAPTER,
+                ctx=_ctx(GatewayConfig(), db=object(), log_writer=object(), reservation=_reservation()),
+                tool_ctx=_tool_ctx(),
+                call_kwargs={"model": "openai:gpt-4", "messages": [{"role": "user", "content": "hi"}]},
+                provider=LLMProvider.OPENAI,
+                model="gpt-4",
+            )
+
+    assert settlement.refunded == 0
+    assert settlement.reconciled == [Decimal("0.25")]
+    (logged,) = settlement.logged
+    billed = logged["usage_override"]
+    assert (billed.prompt_tokens, billed.completion_tokens) == (120, 30)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_before_any_round_is_answered_is_refunded_with_no_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    with pytest.raises(HTTPException):
+        await _run_non_stream(
+            monkeypatch, error=HTTPException(status_code=403, detail="Budget exceeded"), reservation=_reservation()
+        )
+
+    assert settlement.refunded == 1
+    assert settlement.logged == []
+
+
+class _AnsweredStrategy:
+    """Renders kept rounds as the terminal chunk a finished loop would forward."""
+
+    @staticmethod
+    def terminal_events(state: Any, acc: Any) -> list[ChatCompletionChunk]:
+        return [_chunk(_ANSWERED)]
+
+
+@pytest.mark.asyncio
+async def test_a_client_leaving_a_tool_loop_owes_the_rounds_it_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A round the loop continued past forwards no usage, and a client leaving raises nothing to carry it on."""
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    rounds = LoopRounds()
+    rounds.keep(cast(Any, _AnsweredStrategy()), (object(), object()))
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+        yield _chunk()
+
+    iterator = _build(stream(), GatewayConfig(), loop_rounds=rounds).body_iterator
+    await iterator.__anext__()
+    await iterator.aclose()
+
+    assert settlement.refunded == 0
+    assert settlement.reconciled == [Decimal("0.25")]
+    (logged,) = settlement.logged
+    billed = logged["usage_override"]
+    assert (billed.prompt_tokens, billed.completion_tokens) == (120, 30)
+
+
+def test_a_new_run_of_the_loop_forgets_the_rounds_of_the_last() -> None:
+    """A fallover candidate's rounds were settled with its own failure, so the candidate that served starts empty."""
+    rounds = LoopRounds()
+    rounds.keep(cast(Any, _AnsweredStrategy()), (object(), object()))
+
+    rounds.start()
+
+    assert rounds.answered() is None
+
+
+class _RollbackDb:
+    def __init__(self) -> None:
+        self.rolled_back = 0
+
+    async def rollback(self) -> None:
+        self.rolled_back += 1
+
+
+@pytest.mark.asyncio
+async def test_an_answer_whose_settlement_fails_is_still_billed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The provider answered and was paid; a failure writing its row must not record it as free."""
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    writes = 0
+    record = pipeline.record_usage
+
+    async def first_write_fails(**kwargs: Any) -> Any:
+        nonlocal writes
+        writes += 1
+        if writes == 1:
+            raise RuntimeError("row write failed")
+        return await record(**kwargs)
+
+    monkeypatch.setattr(pipeline, "record_usage", first_write_fails)
+    db = _RollbackDb()
+
+    with pytest.raises(HTTPException):
+        await _run_non_stream(monkeypatch, result=_completion(usage=_ANSWERED), reservation=_reservation(), db=db)
+
+    assert db.rolled_back == 1
+    assert settlement.refunded == 0
+    assert settlement.reconciled == [Decimal("0.25")]
+    billed = settlement.logged[-1]["usage_override"]
     assert (billed.prompt_tokens, billed.completion_tokens) == (120, 30)
 
 

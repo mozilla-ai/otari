@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Generator
 from decimal import Decimal
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from any_llm.types.audio import Transcription
@@ -194,6 +194,65 @@ def test_a_character_rate_holds_and_settles_the_characters_spoken(
         {"meter": "characters", "units": 11, "unit": "character", "rate_per_million": 15.0, "cost": 0.000165}
     ]
     _settled(client, master_key_header, 0.000165)
+
+
+def _fail_success_metrics(*_args: Any, failed: bool, **_kwargs: Any) -> None:
+    if not failed:
+        raise RuntimeError("metrics down")
+
+
+@pytest.mark.parametrize(
+    ("target", "replacement"),
+    [
+        pytest.param(
+            "gateway.api.routes._passthrough.price_usage",
+            Mock(side_effect=RuntimeError("pricing down")),
+            id="pricing-fails-so-the-estimate-is-owed",
+        ),
+        pytest.param(
+            "gateway.api.routes._passthrough.record_attempt",
+            _fail_success_metrics,
+            id="settling-fails-after-pricing-so-the-price-is-owed",
+        ),
+    ],
+)
+def test_a_served_call_whose_settlement_fails_is_charged_not_refunded(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    target: str,
+    replacement: Any,
+) -> None:
+    """The provider spoke the eleven characters, so their $0.000165 is spent even though the request errs."""
+    _price_rates(client, master_key_header, "openai:tts-1", {"text": {"input": {"price": 15, "unit": "character"}}})
+    headers = _user_key(client, master_key_header)
+
+    with patch(target, new=replacement):
+        response = _speak(client, headers, "Hello world")
+
+    assert response.status_code == 502, response.text
+    row = _row(db_session_factory)
+    assert row.status == "error"
+    assert row.cost == Decimal("0.000165")
+    _settled(client, master_key_header, 0.000165)
+
+
+def test_a_call_the_provider_refuses_is_refunded_with_no_cost(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    _price_rates(client, master_key_header, "openai:tts-1", {"text": {"input": {"price": 15, "unit": "character"}}})
+    headers = _user_key(client, master_key_header)
+
+    with patch("gateway.api.routes.audio.aspeech", new=AsyncMock(side_effect=RuntimeError("provider down"))):
+        response = client.post(
+            f"{API_ROOT}/audio/speech",
+            json={"model": "openai:tts-1", "input": "Hello world", "voice": "alloy"},
+            headers=headers,
+        )
+
+    assert response.status_code == 502, response.text
+    assert _row(db_session_factory).cost is None
+    _settled(client, master_key_header, 0.0)
 
 
 def test_an_images_rate_holds_the_requested_images_and_settles_the_returned_ones(

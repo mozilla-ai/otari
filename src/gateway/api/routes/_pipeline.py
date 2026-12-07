@@ -292,6 +292,7 @@ from gateway.services.mcp_loop import (
     DEFAULT_MAX_TOOL_ITERATIONS,
     MAX_TOOL_ITERATIONS_CAP,
     AnsweredRounds,
+    LoopRounds,
     MaxToolIterationsExceeded,
     RoundGate,
     ToolBackend,
@@ -564,7 +565,11 @@ def answered_rounds_usage(adapter: FormatAdapter[Any, Any], exc: BaseException |
     The provider billed those rounds, so the failure row bills them too, as a
     stream that dies after reporting usage still owes for it.
     """
-    answered = AnsweredRounds.of(exc)
+    return rounds_usage(adapter, AnsweredRounds.of(exc))
+
+
+def rounds_usage(adapter: FormatAdapter[Any, Any], answered: AnsweredRounds | None) -> CompletionUsage | None:
+    """What ``answered`` rounds owe, as their last round reports the usage of them all."""
     if answered is None:
         return None
     if answered.result is not None:
@@ -683,6 +688,7 @@ class FormatAdapter(Protocol, Generic[ResultT, ChunkT]):
         native_tools: frozenset[str] = frozenset(),
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
+        rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
     ) -> AsyncIterator[ChunkT]: ...
 
@@ -3508,6 +3514,7 @@ class ToolContext:
                 web_call_cap=web_call_cap,
             )
         self.tally: ToolUsageTally = shared.tally
+        self.rounds: LoopRounds = shared.rounds
         # The request's trace, handed to each backend beside the tally for the same reasons.
         self.trace = trace
         # Successful calls spend the caller's caps across all routing attempts.
@@ -3695,6 +3702,8 @@ class SharedToolUse:
     """What every attempt of one request spends together, whichever tools each is dispatched with."""
 
     tally: ToolUsageTally = field(default_factory=ToolUsageTally)
+    # The rounds a streaming tool loop answered, which a request abandoned mid-loop still owes.
+    rounds: LoopRounds = field(default_factory=LoopRounds)
     use_budget: ToolUseBudget | None = None
     round_gate: ReservationRoundGate | None = None
     # Sized by the deployment's ``web_search_max_calls`` when the request is admitted.
@@ -5733,6 +5742,51 @@ async def _log_failure_and_refund(
             await refund_reservation(ctx.db, ctx.reservation)
 
 
+async def _discard_uncommitted(ctx: RequestContext) -> None:
+    """Roll back what a failed settlement wrote, so the failure path settles the request once."""
+    try:
+        await ctx.db.rollback()
+    except DATABASE_ERRORS as exc:
+        logger.warning("Could not roll back a failed settlement: %s", describe_database_error(exc))
+
+
+async def _release_after_failure(
+    ctx: RequestContext,
+    adapter: FormatAdapter[Any, Any],
+    provider: Any,
+    model: str,
+    exc: BaseException,
+    *,
+    error: str,
+    status_code: int,
+    tool_tally: ToolUsageTally,
+    logged: bool,
+) -> None:
+    """Release the reservation of a request that ``exc`` ended, billing first what its tool loop ran.
+
+    A refusal of the gateway's own (an ``HTTPException``) or an unreachable
+    sandbox can end a tool loop after the provider answered rounds and the
+    gateway ran tools, which the provider and the tools' accounts billed. Those
+    are recorded and charged as any failure's answered rounds are. ``logged``
+    says a plan's failure row already did, so it is not written twice.
+    """
+    usage = answered_rounds_usage(adapter, exc)
+    if logged or (usage is None and tool_tally.is_empty()):
+        await release_reservation(ctx)
+        return
+    await _log_failure_and_refund(
+        ctx,
+        adapter,
+        provider,
+        model,
+        error,
+        status_code,
+        attribution=_failure_attribution(ctx),
+        tool_tally=tool_tally,
+        usage=usage,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Backend dispatch (the single copy of the mcp / sandbox / web_search ladder)
 # ---------------------------------------------------------------------------
@@ -6048,6 +6102,7 @@ async def _eager_backend_stream(
             **_loop_options(tool_ctx),
             **_container_loop_option(adapter, opened.sandbox),
             **lock_in,
+            rounds=tool_ctx.rounds,
         ):
             yield event
     except BaseException as exc:
@@ -6210,6 +6265,7 @@ def build_streaming_response(
     price_facts: PriceFacts = NO_FACTS,
     requested_model: str | None = None,
     terminal_prefix: TerminalPrefix | None = None,
+    loop_rounds: LoopRounds | None = None,
 ) -> StreamingResponse:
     """Wrap an already-opened upstream stream in an SSE response.
 
@@ -6231,7 +6287,8 @@ def build_streaming_response(
       (:class:`IncompleteStreamError`), so the caller gets an SSE error instead of
       an empty 200. ``tool_loop`` only labels that case's log line.
     * ``on_incomplete``: client disconnected mid-stream; refund so the
-      reservation does not leak.
+      reservation does not leak, after billing what it owes, the tool-loop
+      rounds in ``loop_rounds`` among it.
 
     A stream that fails or is abandoned after the provider reported usage (an
     Anthropic ``message_start`` carries the input tokens) still owes for those
@@ -6566,12 +6623,23 @@ def build_streaming_response(
         # metering exists to close. A row is written only when there is something to
         # bill: reported usage, tool work, or, under the 'estimate' policy, the
         # request and the text streamed so far.
+        # The rounds a tool loop continued past forwarded no usage, and the client
+        # leaving closed the loop with nothing raised to carry them, so they are
+        # read off the loop. The provider's final report already counts them.
+        answered = None if usage_is_final or loop_rounds is None else rounds_usage(adapter, loop_rounds.answered())
+        reported = (
+            reported_usage
+            if answered is None
+            else answered
+            if reported_usage is None
+            else merge_stream_usage(reported_usage, answered)
+        )
         row = settle_abandoned_stream(
             policy=config.stream_missing_usage_policy,
             prompt_chars=prompt_chars,
             streamed_chars=streamed_chars,
-            reported_usage=reported_usage,
-            usage_is_final=usage_is_final,
+            reported_usage=reported,
+            usage_is_final=usage_is_final and answered is None,
             has_tool_work=tool_tally is not None and not tool_tally.is_empty(),
         )
         if rate_limit_grant is not None:
@@ -6991,6 +7059,8 @@ async def run_single_attempt_stream(
     """
     # The tools of the candidate last opened, which is the one that served once the walk returns.
     served_tools = tool_ctx
+    # Set once a plan's failure row has billed what its loop ran, so the release below does not bill it again.
+    exhausted_logged = False
     observation: AutomaticObservation | None = None
     try:
         if (
@@ -7055,6 +7125,7 @@ async def run_single_attempt_stream(
                     on_terminal=stopped_on.append,
                 )
             except HTTPException as exhausted:
+                exhausted_logged = True
                 await log_exhausted_plan(
                     ctx, adapter, exhausted, stopped_on[0] if stopped_on else None, tool_tally=tool_ctx.tally
                 )
@@ -7079,16 +7150,37 @@ async def run_single_attempt_stream(
             # both belong on the row.
             stream_attribution = _attribution_for(ctx, ctx.plan.head) if ctx.plan is not None else None
             served_by = _served_by_headers(ctx, provider, model, None, 1)
-    except HTTPException:
-        await release_reservation(ctx)
+    except HTTPException as exc:
+        await _release_after_failure(
+            ctx,
+            adapter,
+            provider,
+            model,
+            exc,
+            error=str(exc.detail),
+            status_code=exc.status_code,
+            tool_tally=tool_ctx.tally,
+            logged=exhausted_logged,
+        )
         raise
     except SandboxNotReachableError as exc:
         # codeql[py/clear-text-logging-sensitive-data]
         logger.error("Sandbox unreachable for %s:%s: %s", provider, model, exc)
-        await release_reservation(ctx)
+        refusal = _sandbox_error(adapter, exc, tool_ctx=served_tools)
+        await _release_after_failure(
+            ctx,
+            adapter,
+            provider,
+            model,
+            exc,
+            error=str(refusal.detail),
+            status_code=refusal.status_code,
+            tool_tally=tool_ctx.tally,
+            logged=False,
+        )
         if isinstance(exc, SandboxSessionGoneError):
             await served_tools.forget_container()
-        raise _sandbox_error(adapter, exc, tool_ctx=served_tools) from exc
+        raise refusal from exc
     except Exception as exc:
         ctx.unavailable_model_reporter.report(
             exc, instance=provider, model=model, uses_deployment_credential=ctx.deployment_paid
@@ -7162,6 +7254,7 @@ async def run_single_attempt_stream(
         else None,
         safety_identifier=ctx.upstream_user,
         tool_loop=served_tools.use_tool_loop,
+        loop_rounds=served_tools.rounds if served_tools.use_tool_loop else None,
         deployment_charge=ctx.deployment_charge,
         tool_funding=ctx.tool_funding,
         automatic_observation=observation,
@@ -7470,6 +7563,12 @@ async def run_non_stream(
     """
     # The tools of the candidate last dispatched, which is the one that served once the walk returns.
     served_tools = tool_ctx
+    # Set once a plan's failure row has billed what its loop ran, so the release below does not bill it again.
+    exhausted_logged = False
+    # What the provider served, once it answered, and whether its settlement has committed: a
+    # failure in between still owes for the answer, and one after it owes nothing more.
+    served_usage: CompletionUsage | None = None
+    settled = False
     try:
         if (
             ctx.plan is not None
@@ -7536,6 +7635,7 @@ async def run_non_stream(
                     on_terminal=stopped_on.append,
                 )
             except HTTPException as exhausted:
+                exhausted_logged = True
                 await log_exhausted_plan(
                     ctx, adapter, exhausted, stopped_on[0] if stopped_on else None, tool_tally=tool_ctx.tally
                 )
@@ -7566,6 +7666,7 @@ async def run_non_stream(
         for key, value in _container_headers(served_tools.container_lease).items():
             response.headers[key] = value
         usage_data = adapter.extract_usage(result)
+        served_usage = usage_data
         # Before the row is written, so an answer a guardrail refuses is recorded as
         # refused, and still billed: the provider answered in full.
         refused: AnswerRefused | None = None
@@ -7640,6 +7741,7 @@ async def run_non_stream(
             await reconcile_reservation(
                 ctx.db, ctx.reservation, logged.cost or Decimal(0), actual_tokens=_settled_tokens(usage_data)
             )
+        settled = True
         if refused is not None:
             raise refused
         _attach_settled_cost(adapter, result, logged)
@@ -7661,8 +7763,18 @@ async def run_non_stream(
     except AnswerRefused:
         # Settled above, as the answer it refused.
         raise
-    except HTTPException:
-        await release_reservation(ctx)
+    except HTTPException as e:
+        await _release_after_failure(
+            ctx,
+            adapter,
+            provider,
+            model,
+            e,
+            error=str(e.detail),
+            status_code=e.status_code,
+            tool_tally=tool_ctx.tally,
+            logged=exhausted_logged,
+        )
         raise
     except MaxToolIterationsExceeded as e:
         # Gateway-owned cap, not an upstream provider failure. 422 lets
@@ -7686,15 +7798,33 @@ async def run_non_stream(
         # sandbox container being down.
         # codeql[py/clear-text-logging-sensitive-data]
         logger.error("Sandbox unreachable for %s:%s: %s", provider, model, e)
-        await release_reservation(ctx)
+        refusal = _sandbox_error(adapter, e, tool_ctx=served_tools)
+        await _release_after_failure(
+            ctx,
+            adapter,
+            provider,
+            model,
+            e,
+            error=str(refusal.detail),
+            status_code=refusal.status_code,
+            tool_tally=tool_ctx.tally,
+            logged=False,
+        )
         if isinstance(e, SandboxSessionGoneError):
             await served_tools.forget_container()
-        raise _sandbox_error(adapter, e, tool_ctx=served_tools) from e
+        raise refusal from e
     except Exception as e:
         ctx.unavailable_model_reporter.report(
             e, instance=provider, model=model, uses_deployment_credential=ctx.deployment_paid
         )
         failure = UpstreamFailure(e)
+        usage = answered_rounds_usage(adapter, e)
+        if served_usage is not None and not settled:
+            # The provider answered and settling the answer failed here. What the
+            # settlement wrote is uncommitted, so it is discarded and the answer
+            # billed once below.
+            await _discard_uncommitted(ctx)
+            usage = served_usage
         await _log_failure_and_refund(
             ctx,
             adapter,
@@ -7703,8 +7833,9 @@ async def run_non_stream(
             failure.logged_message,
             failure.logged_status,
             attribution=_failure_attribution(ctx),
-            tool_tally=tool_ctx.tally,
-            usage=answered_rounds_usage(adapter, e),
+            # A settled request already paid for its tools and its answer.
+            tool_tally=None if settled else tool_ctx.tally,
+            usage=None if settled else usage,
         )
         # codeql[py/clear-text-logging-sensitive-data]
         _failure_log(failure)("Provider call failed for %s:%s: %s", provider, model, e)

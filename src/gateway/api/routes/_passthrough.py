@@ -1111,7 +1111,36 @@ async def run_passthrough(
     )
 
     # Set once the provider has answered, so a later settlement failure is not counted as a failed attempt.
+    async def _owed_after_served(exc: Exception) -> Decimal | None:
+        """What a call the provider served owes when settling it failed: its price, else its estimate.
+
+        The provider billed the call, so it is not refunded. Nothing commits between
+        the call and its settlement, so what the settlement wrote before failing is
+        rolled back and the hold restored, for the failure path to end and charge
+        once. A call billed when its job completes owes nothing here.
+        """
+        nonlocal held
+        if billing.bills_on_completion:
+            return None
+        owed = cost if cost is not None else (estimate(pricing) if estimate is not None else None)
+        logger.error(
+            "Settling a served call to %s:%s failed, so it is charged %s: %s",
+            resolved.instance,
+            resolved.model,
+            owed,
+            type(exc).__name__,
+        )
+        try:
+            await db.rollback()
+        except DATABASE_ERRORS as rollback_error:
+            logger.warning("Could not roll back a failed settlement: %s", describe_database_error(rollback_error))
+        held = call_hold
+        return owed if owed is not None and owed > 0 else None
+
     served = False
+    cost: Decimal | None = None
+    # What the call holds, restored if a failed settlement's rollback undoes the release.
+    call_hold = held
     try:
         require_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs)
         result = await call_provider(resolved)
@@ -1204,9 +1233,24 @@ async def run_passthrough(
                 ttft_ms=None,
                 completion_tokens=None,
             )
+        owed = await _owed_after_served(e) if served else None
+        if owed:
+            failed_row.cost = owed
         await log_writer.put(failed_row)
         await _end_hold()
-        await refund_reservation(db, reservation)
+        if owed:
+            if deployment_charge is not None:
+                await deployment_charge.settle(
+                    owed,
+                    tools=NO_TOOLS,
+                    model=resolved.model,
+                    description=f"{resolved.instance}:{resolved.model}",
+                    expects_cost=True,
+                    savepoint=db.begin_nested,
+                )
+            await reconcile_reservation(db, reservation, owed, actual_tokens=0)
+        else:
+            await refund_reservation(db, reservation)
 
         missing = missing_credential(e)
         if missing is not None:

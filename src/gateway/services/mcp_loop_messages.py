@@ -32,6 +32,7 @@ from any_llm.types.messages import (
 from gateway.log_config import logger
 from gateway.services._tool_loop import (
     INVALID_ARGUMENTS_ERROR,
+    LoopRounds,
     RoundGate,
     StreamAction,
     log_tool_failure,
@@ -1178,6 +1179,7 @@ async def anthropic_tool_loop_stream(
     container: ContainerLease | None = None,
     on_first_response: Callable[[], None] | None = None,
     round_gate: RoundGate | None = None,
+    rounds: LoopRounds | None = None,
 ) -> AsyncGenerator[MessageStreamEvent, None]:
     """Streaming Anthropic Messages tool-use loop.
 
@@ -1222,6 +1224,7 @@ async def anthropic_tool_loop_stream(
             on_first_response=on_first_response,
             round_gate=round_gate,
             use_budget=use_budget,
+            rounds=rounds,
         )
     ) as inner:
         async for event in inner:

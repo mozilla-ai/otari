@@ -283,6 +283,7 @@ def test_a_streaming_request_gets_the_same_ceilings(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        rounds: Any = None,
     ) -> AsyncIterator[MessageStreamEvent]:
         seen.max_iterations = max_iterations
         yield MessageStopEvent(type="message_stop")

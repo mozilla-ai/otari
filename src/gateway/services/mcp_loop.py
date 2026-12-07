@@ -46,6 +46,7 @@ from gateway.models.usage import PLAYGROUND_USAGE_ENDPOINT
 from gateway.services._tool_loop import (
     INVALID_ARGUMENTS_ERROR,
     AnsweredRounds,
+    LoopRounds,
     MaxToolIterationsExceeded,
     RoundGate,
     StreamAction,
@@ -85,6 +86,7 @@ __all__ = [
     "PURPOSE_HINT_HEADER",
     "TOOL_ACTIVITY_FIELD",
     "AnsweredRounds",
+    "LoopRounds",
     "MaxToolIterationsExceeded",
     "RoundGate",
     "ToolBackend",
@@ -850,6 +852,7 @@ async def mcp_tool_loop_stream(
     emit_activity: bool = False,
     on_first_response: Callable[[], None] | None = None,
     round_gate: RoundGate | None = None,
+    rounds: LoopRounds | None = None,
 ) -> AsyncGenerator[ChatCompletionChunk, None]:
     """Yield chunks across multiple `acompletion(stream=True)` calls, with MCP execution between rounds.
 
@@ -885,6 +888,7 @@ async def mcp_tool_loop_stream(
             on_first_response=on_first_response,
             round_gate=round_gate,
             use_budget=use_budget,
+            rounds=rounds,
         )
     ) as inner:
         async for chunk in inner:
