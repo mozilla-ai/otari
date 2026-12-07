@@ -5,11 +5,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Never, cast
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.engine import CursorResult
 
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.inference import BatchRecord
+from gateway.models.inference import SWEPT_BATCHES, BatchRecord
 from gateway.repositories.base_repository import BaseRepository
 
 if TYPE_CHECKING:
@@ -79,18 +79,15 @@ class BatchRepository(BaseRepository[BatchRecord, Never, Never]):
         return bool(result.rowcount)
 
     async def unsettled(self, *, created_before: datetime, limit: int) -> list[BatchRecord]:
-        """Up to ``limit`` batches created before ``created_before`` that are neither accounted nor ended.
+        """Up to ``limit`` deployment-paid batches created before ``created_before``, neither accounted nor ended.
 
         The least recently tried come first, a batch never tried before any, so
-        a batch that keeps failing leaves room for the rest.
+        a batch that keeps failing leaves room for the rest. ``SWEPT_BATCHES``
+        is also the predicate of the index that serves this.
         """
         statement = (
             select(BatchRecord)
-            .where(
-                BatchRecord.results_accounted_at.is_(None),
-                BatchRecord.ended_at.is_(None),
-                BatchRecord.created_at < created_before,
-            )
+            .where(text(SWEPT_BATCHES), BatchRecord.created_at < created_before)
             .order_by(BatchRecord.settle_attempted_at.asc().nulls_first(), BatchRecord.created_at, BatchRecord.id)
             .limit(limit)
         )

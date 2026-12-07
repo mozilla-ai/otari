@@ -8,7 +8,7 @@ also keeps its estimate, which a plan-funded batch holds none of, to charge
 the finished share of one the provider stops. Each keeps whether the
 deployment paid for its credential, which existing rows leave unknown (NULL)
 and settle by the current config. The indexes and the last attempt serve the
-sweeps that settle the jobs nobody reads back.
+sweeps that settle the deployment-paid jobs nobody reads back.
 
 Revision ID: c7d2e9a4f1b8
 Revises: 3f0fa63fb6d7
@@ -30,6 +30,14 @@ UNSETTLED_BATCHES_INDEX = "ix_batches_unsettled"
 # The sweeps' order, never tried first: SQLite sorts NULLs first and refuses NULLS FIRST in an index.
 SWEEP_ORDER = ["settle_attempted_at", "created_at", "id"]
 SWEEP_ORDER_OPS = {"settle_attempted_at": "NULLS FIRST"}
+# Only what the deployment paid for is swept; an existing row is only if it holds funds or keeps an estimate.
+SWEPT_VIDEO_JOBS = (
+    "accounted_at IS NULL AND ended_at IS NULL AND (deployment_paid IS TRUE OR (deployment_paid IS NULL AND held > 0))"
+)
+SWEPT_BATCHES = (
+    "results_accounted_at IS NULL AND ended_at IS NULL"
+    " AND (deployment_paid IS TRUE OR (deployment_paid IS NULL AND (held > 0 OR estimate IS NOT NULL)))"
+)
 
 
 def upgrade() -> None:
@@ -43,8 +51,8 @@ def upgrade() -> None:
         "video_jobs",
         SWEEP_ORDER,
         postgresql_ops=SWEEP_ORDER_OPS,
-        postgresql_where=sa.text("accounted_at IS NULL AND ended_at IS NULL"),
-        sqlite_where=sa.text("accounted_at IS NULL AND ended_at IS NULL"),
+        postgresql_where=sa.text(SWEPT_VIDEO_JOBS),
+        sqlite_where=sa.text(SWEPT_VIDEO_JOBS),
     )
     op.add_column("batches", sa.Column("held", sa.Numeric(18, 6), nullable=True))
     op.add_column("batches", sa.Column("estimate", sa.Numeric(18, 6), nullable=True))
@@ -56,8 +64,8 @@ def upgrade() -> None:
         "batches",
         SWEEP_ORDER,
         postgresql_ops=SWEEP_ORDER_OPS,
-        postgresql_where=sa.text("results_accounted_at IS NULL AND ended_at IS NULL"),
-        sqlite_where=sa.text("results_accounted_at IS NULL AND ended_at IS NULL"),
+        postgresql_where=sa.text(SWEPT_BATCHES),
+        sqlite_where=sa.text(SWEPT_BATCHES),
     )
 
 

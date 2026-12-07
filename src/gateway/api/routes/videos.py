@@ -50,7 +50,7 @@ from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import country_gate_for, database_error
 from gateway.api.routes._passthrough import provider_call_failure, resolve_provider_by_name, run_passthrough
 from gateway.core.config import API_ROOT, GatewayConfig
-from gateway.core.database import DATABASE_ERRORS, release_session
+from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
 from gateway.core.error_codes import PRICING_REQUIRED, error_headers
 from gateway.inflight import track_request
 from gateway.log_config import logger
@@ -239,7 +239,14 @@ async def create_video(
         )
     except DATABASE_ERRORS as exc:
         raise database_error("Recording the video job", exc) from exc
-    if job.status == "completed":
+    if job.status == "failed":
+        charge = outcome.deployment_charge
+        try:
+            await jobs.end_uncharged(job.id, release_hold=None if charge is None else charge.release)
+        except DATABASE_ERRORS as exc:
+            # The job stays recorded with its hold, so a read or the sweep ends it.
+            logger.warning("Could not end failed video job %s: %s", job.id, describe_database_error(exc))
+    elif job.status == "completed":
         # A provider that renders inside the start call reports the length now,
         # and may have no job to read back later, so the result is kept and the
         # bill lands here.

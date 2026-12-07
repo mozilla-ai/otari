@@ -28,6 +28,16 @@ from gateway.models.money import UsdCost
 # The settlement sweeps' order, never tried first. SQLite sorts NULLs first and
 # refuses NULLS FIRST in an index; PostgreSQL sorts them last unless told.
 SWEEP_ORDER_OPS = {"settle_attempted_at": "NULLS FIRST"}
+# The jobs the sweeps settle: the deployment paid for them, or a row from before
+# that was kept holds funds or an estimate only a deployment-paid job has. A
+# locally funded job is accounted when it is read, as before.
+SWEPT_BATCHES = (
+    "results_accounted_at IS NULL AND ended_at IS NULL"
+    " AND (deployment_paid IS TRUE OR (deployment_paid IS NULL AND (held > 0 OR estimate IS NOT NULL)))"
+)
+SWEPT_VIDEO_JOBS = (
+    "accounted_at IS NULL AND ended_at IS NULL AND (deployment_paid IS TRUE OR (deployment_paid IS NULL AND held > 0))"
+)
 
 
 class BatchRecord(Base):
@@ -108,8 +118,8 @@ class BatchRecord(Base):
             "created_at",
             "id",
             postgresql_ops=SWEEP_ORDER_OPS,
-            postgresql_where=text("results_accounted_at IS NULL AND ended_at IS NULL"),
-            sqlite_where=text("results_accounted_at IS NULL AND ended_at IS NULL"),
+            postgresql_where=text(SWEPT_BATCHES),
+            sqlite_where=text(SWEPT_BATCHES),
         ),
     )
 
@@ -185,8 +195,8 @@ class VideoJobRecord(Base):
             "created_at",
             "id",
             postgresql_ops=SWEEP_ORDER_OPS,
-            postgresql_where=text("accounted_at IS NULL AND ended_at IS NULL"),
-            sqlite_where=text("accounted_at IS NULL AND ended_at IS NULL"),
+            postgresql_where=text(SWEPT_VIDEO_JOBS),
+            sqlite_where=text(SWEPT_VIDEO_JOBS),
         ),
     )
 

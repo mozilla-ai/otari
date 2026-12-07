@@ -2,27 +2,33 @@
 
 A batch is charged when someone reads its results, but the provider bills its
 lines whether or not anyone does. This sweep asks the provider about every
-batch that is neither accounted nor ended, least recently tried first: a
-completed one is accounted as a results read would, and a failed one ends with
-its hold. One the provider stopped part way (cancelled or expired) is accounted
-from its results where the provider returns them, and otherwise charged the
-share of its estimate its finished lines come to, nothing when none did, and
-asked about again when the provider does not say; once ended, results read
-later are served but never charged. A batch the sweep still cannot settle once
-it is older than ``GIVE_UP_AFTER`` ends uncharged and is logged for an operator
-to reconcile. Its hold is not released there: ``GIVE_UP_AFTER`` outlasts the
-hold, which the billing port releases once it lapses (``hold_for_call``).
+deployment-paid batch that is neither accounted nor ended, least recently
+tried first: a completed one is accounted as a results read would, and a
+failed one ends with its hold. One the provider stopped part way (cancelled or
+expired) is accounted from the lines it finished where the provider returns
+them, and otherwise charged the share of its estimate its finished lines come
+to, nothing when none did, and asked about again when the provider does not
+say or no estimate prices them; once ended, results read later are served but
+never charged. A batch the sweep still cannot settle once it is older than
+``GIVE_UP_AFTER`` ends uncharged and is logged for an operator to reconcile.
+Its hold is not released there: ``GIVE_UP_AFTER`` outlasts the hold, which the
+billing port releases once it lapses (``hold_for_call``).
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from any_llm import AnyLLM, LLMProvider
 from any_llm.api import aretrieve_batch, aretrieve_batch_results
 from any_llm.exceptions import BatchNotCompleteError
+from any_llm.providers.openai.base import BaseOpenAIProvider
+from any_llm.types.batch import Batch, BatchResult, BatchResultError, BatchResultItem
+from any_llm.types.completion import ChatCompletion
 
 from gateway.api.deps import build_batch_results_service
 from gateway.api.routes._passthrough import resolve_provider_by_name
@@ -135,18 +141,19 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Batch
             if organization_id is not None:
                 await billing.release_hold(organization_id=organization_id, amount=held)
 
+        result: BatchResult | None
         if batch.status in _STOPPED:
             try:
                 result = await aretrieve_batch_results(provider=provider, batch_id=record.id, **kwargs)
             except BatchNotCompleteError:
-                # No results to account, so the estimate stands in for the lines the provider finished.
-                result = None
+                result = await _finished_lines(provider, batch, kwargs)
             if result is None:
+                # No results to account, so the estimate stands in for the lines the provider finished.
                 stopped = None
-                if deployment_paid and organization_id is not None and record.estimate is not None:
+                if deployment_paid and organization_id is not None:
                     amount = _finished_share(record.estimate, batch.request_counts)
                     if amount is None:
-                        # Neither how many lines finished nor that none did: asked again until the give-up.
+                        # Unpriced finished lines, or no word on whether any finished: asked again until the give-up.
                         return False
                     stopped = StoppedBatchCharge(
                         charge=deferred_charge(
@@ -205,15 +212,56 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Batch
         return accounted
 
 
-def _finished_share(estimate: Decimal, counts: BatchRequestCounts | None) -> Decimal | None:
-    """The part of ``estimate`` the batch's finished lines come to; None when the provider gives no counts.
+def _finished_share(estimate: Decimal | None, counts: BatchRequestCounts | None) -> Decimal | None:
+    """The part of ``estimate`` the batch's finished lines come to; None when that cannot be told.
 
     Which lines finished is unknown without their results, so each is charged
     the batch's average line estimate rather than its own. Counts that say no
-    line finished come to nothing.
+    line finished come to nothing. None when the provider gives no counts, or
+    lines finished on a batch recorded with no estimate.
     """
     if counts is None:
         return None
     if not counts.total or not counts.completed:
         return Decimal("0")
+    if estimate is None:
+        return None
     return quantize_cost(estimate * Decimal(counts.completed) / Decimal(counts.total))
+
+
+async def _finished_lines(provider: LLMProvider, batch: Batch, kwargs: dict[str, Any]) -> BatchResult | None:
+    """The lines a stopped batch finished, read from its output file; None where the provider keeps none to read.
+
+    any-llm reads results only once a batch completes, while an OpenAI-shaped
+    provider keeps the lines a cancelled or expired batch finished in its
+    output file, which any-llm's file API downloads.
+    """
+    implementation = AnyLLM.get_provider_class(provider)
+    if (
+        not batch.output_file_id
+        or not issubclass(implementation, BaseOpenAIProvider)
+        or "download" not in implementation.SUPPORTED_FILE_OPERATIONS
+    ):
+        return None
+    llm = AnyLLM.create(
+        AnyLLM.resolve_provider_key(provider),
+        api_key=kwargs.get("api_key"),
+        api_base=kwargs.get("api_base"),
+        **kwargs.get("client_args") or {},
+    )
+    async with llm.adownload_file(batch.output_file_id) as download:
+        content = b"".join([chunk async for chunk in download])
+    return BatchResult(results=[_result_line(json.loads(line)) for line in content.splitlines() if line.strip()])
+
+
+def _result_line(entry: dict[str, Any]) -> BatchResultItem:
+    """One line of an OpenAI batch output file, read as any-llm reads a completed batch's."""
+    item = BatchResultItem(custom_id=entry["custom_id"])
+    response = entry.get("response")
+    if response and response.get("status_code") == 200:
+        item.result = ChatCompletion(**response["body"])
+    elif error := entry.get("error"):
+        item.error = BatchResultError(code=error.get("code", "unknown"), message=error.get("message", "Unknown error"))
+    else:
+        item.error = BatchResultError(code="unknown", message="Unexpected response format")
+    return item

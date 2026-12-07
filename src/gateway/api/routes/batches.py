@@ -605,8 +605,14 @@ async def create_batch(
 
     # The hold lands before the provider is called, so a batch it accepts is never left without one.
     if not await release_session(db) and held > 0:
-        # The hold went with the failed commit: nothing is released, and no batch is created without one.
-        logger.error("Could not commit a deployment-paid batch's hold: organization=%s", organization_id)
+        # A commit that raised may still have landed, so the hold is ended either way: a release
+        # of a hold that never landed lands nothing.
+        logger.error(
+            "A deployment-paid batch's hold may not have committed; it is ended and no batch is created: "
+            "organization=%s",
+            organization_id,
+        )
+        await end_hold()
         await refund_reservation(db, reservation)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
 

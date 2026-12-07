@@ -5,11 +5,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Never, cast
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.engine import CursorResult
 
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.inference import VideoJobRecord
+from gateway.models.inference import SWEPT_VIDEO_JOBS, VideoJobRecord
 from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.users_repository import live_end_user_ids_of
 
@@ -191,18 +191,15 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         return bool(result.rowcount)
 
     async def unsettled(self, *, started_before: datetime, limit: int) -> list[VideoJobRecord]:
-        """Up to ``limit`` jobs started before ``started_before`` that are neither charged nor ended.
+        """Up to ``limit`` deployment-paid jobs started before ``started_before``, neither charged nor ended.
 
         The least recently tried come first, a job never tried before any, so a
-        job that keeps failing leaves room for the rest.
+        job that keeps failing leaves room for the rest. ``SWEPT_VIDEO_JOBS`` is
+        also the predicate of the index that serves this.
         """
         statement = (
             select(VideoJobRecord)
-            .where(
-                VideoJobRecord.accounted_at.is_(None),
-                VideoJobRecord.ended_at.is_(None),
-                VideoJobRecord.created_at < started_before,
-            )
+            .where(text(SWEPT_VIDEO_JOBS), VideoJobRecord.created_at < started_before)
             .order_by(
                 VideoJobRecord.settle_attempted_at.asc().nulls_first(), VideoJobRecord.created_at, VideoJobRecord.id
             )
