@@ -2,7 +2,7 @@
 
 from fastapi import status
 
-from gateway.core.error_codes import EMAIL_ADDRESS_NOT_PERMANENT, TERMS_NOT_ACCEPTED
+from gateway.core.error_codes import DISPOSABLE_EMAIL_ADDRESS, TERMS_NOT_ACCEPTED
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyError,
@@ -725,13 +725,13 @@ class ResetTokenInvalidError(TenancyValidationError):
         super().__init__("This password reset link is invalid, expired, or already used")
 
 
-class EmailAddressNotPermanentError(TenancyValidationError):
-    """The deployment's sign-up policy requires a permanent email address."""
+class DisposableEmailAddressError(TenancyValidationError):
+    """The deployment's signup policy identified the address as disposable."""
 
-    error_code = EMAIL_ADDRESS_NOT_PERMANENT
+    error_code = DISPOSABLE_EMAIL_ADDRESS
 
     def __init__(self) -> None:
-        super().__init__("Use a permanent email address to sign up")
+        super().__init__("Try a different email address. This one appears to be temporary.")
 
 
 class TermsNotAcceptedError(TenancyValidationError):
@@ -819,7 +819,7 @@ __all__ = [
     "DeploymentAdministrationUnavailableError",
     "DeploymentUserNotFoundError",
     "DeploymentUserSelfChangeError",
-    "EmailAddressNotPermanentError",
+    "DisposableEmailAddressError",
     "EmailAlreadyInUseError",
     "EmailChangeNotSupportedError",
     "EmailNotVerifiedError",

@@ -169,8 +169,8 @@ async def signup(
 
     Refused with a 400 where the deployment publishes terms and ``terms_accepted``
     is not set, whatever the address. Also refused with a 400 and code
-    ``email_address_not_permanent`` when the deployment's address policy requires
-    a permanent email address, including for invited addresses.
+    ``disposable_email_address`` when the deployment's signup policy rejects a
+    disposable email domain, including for invited addresses.
 
     With an ``invite`` that names this address, the account is verified as it is
     created and ``verified`` says so: the invitation reached the mailbox, so a

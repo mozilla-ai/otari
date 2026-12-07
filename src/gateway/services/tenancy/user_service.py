@@ -63,7 +63,7 @@ from gateway.core.tokens import generate_token, hash_token, is_shared_token
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import (
     CurrentPasswordIncorrectError,
-    EmailAddressNotPermanentError,
+    DisposableEmailAddressError,
     EmailAlreadyInUseError,
     EmailNotVerifiedError,
     InvalidCredentialsError,
@@ -506,7 +506,7 @@ async def create_user_for_signup(
 
     address = validated_email(submission.email)
     if not await signup_addresses.allows_address(address):
-        raise EmailAddressNotPermanentError
+        raise DisposableEmailAddressError
     if await blocked_addresses.blocked_among([address]):
         await verify_absent_password_async(password)
         return None

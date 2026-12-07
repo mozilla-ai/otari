@@ -83,10 +83,10 @@ async def test_refusal_precedes_lookup_and_writes_nothing(
     )
     assert response.status_code == 400, response.text
     assert response.json() == {
-        "detail": "Use a permanent email address to sign up",
-        "code": "email_address_not_permanent",
+        "detail": "Try a different email address. This one appears to be temporary.",
+        "code": "disposable_email_address",
     }
-    assert response.headers["Otari-Error-Code"] == "email_address_not_permanent"
+    assert response.headers["Otari-Error-Code"] == "disposable_email_address"
     assert policy.seen == ["ada@example.com"]
     assert await counts() == before
     assert not invitation.asked
