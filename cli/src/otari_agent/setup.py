@@ -1031,6 +1031,14 @@ def pi(arguments: tuple[str, ...]) -> None:
     named = list((_read_manifest().get("routing") or {}).get("pi", {}).get("candidates", {}))
     if named and "OTARI_MODELS" not in env:
         env["OTARI_MODELS"] = ",".join(named)
+    pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent")
+    with contextlib.suppress(OSError, ValueError):
+        if "otari" in json.loads((pi_dir / "auth.json").read_text(encoding="utf-8")):
+            click.echo(
+                "pi has its own saved Otari login, which it uses instead of this machine's key. "
+                "Run /logout otari in pi to use this one.",
+                err=True,
+            )
     _exec("pi", ["pi", *arguments], env)
 
 

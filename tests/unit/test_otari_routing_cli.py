@@ -1,6 +1,7 @@
 """`otari routing`: checks the router answers before touching a tool, records what it adds, and removes only that."""
 
 import json
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -62,9 +63,16 @@ class Tools:
     def __init__(self, pi_dir: Path) -> None:
         self.calls: list[tuple[list[str], str | None]] = []
         self.pi_dir = pi_dir
+        self.plugins: set[str] = set()
 
     def __call__(self, argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
         self.calls.append((list(argv), options.get("input")))
+        if argv[:3] == ["claude", "plugin", "list"]:
+            return subprocess.CompletedProcess(argv, 0, json.dumps([{"id": name} for name in self.plugins]), "")
+        if argv[:3] == ["claude", "plugin", "install"]:
+            self.plugins.add(argv[3])
+        if argv[:3] == ["claude", "plugin", "uninstall"]:
+            self.plugins.discard(argv[3])
         if argv[:2] == ["pi", "--version"]:
             return subprocess.CompletedProcess(argv, 0, "1.7.0\n", "")
         if argv[:2] in (["pi", "install"], ["pi", "remove"]):
@@ -99,9 +107,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def tools(home: Path, monkeypatch: pytest.MonkeyPatch) -> Tools:
     fake = Tools(home / "pi")
     monkeypatch.setattr(otari_routing, "_run", fake)
-    monkeypatch.setattr(otari_setup.subprocess, "run", fake)
-    monkeypatch.setattr(otari_routing.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(otari_setup.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(subprocess, "run", fake)
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
     return fake
 
 
@@ -117,11 +124,13 @@ def serve(monkeypatch: pytest.MonkeyPatch) -> Callable[[Gateway], Gateway]:
 
 
 def _manifest(home: Path) -> dict[str, Any]:
-    return json.loads((home / ".config" / "otari" / "setup.json").read_text())
+    loaded: dict[str, Any] = json.loads((home / ".config" / "otari" / "setup.json").read_text())
+    return loaded
 
 
 def _pi_settings(home: Path) -> dict[str, Any]:
-    return json.loads((home / "pi" / "settings.json").read_text())
+    loaded: dict[str, Any] = json.loads((home / "pi" / "settings.json").read_text())
+    return loaded
 
 
 def test_candidates_are_the_cheapest_the_middle_and_the_dearest_served_model() -> None:
@@ -156,7 +165,7 @@ def test_claude_code_gets_the_plugin_and_its_key_through_stdin(
     assert all(KEY not in " ".join(argv) for argv in tools.argvs())
     assert KEY not in result.output
     assert "plain claude too" in result.output
-    assert _manifest(home)["routing"] == {"claude-code": {"plugin": "otari-router@otari"}}
+    assert _manifest(home)["routing"] == {"claude-code": {"plugin": "otari-router@otari", "preinstalled": False}}
 
 
 def test_nothing_is_installed_when_no_router_would_answer(
@@ -222,6 +231,39 @@ def test_off_removes_only_what_on_added(home: Path, tools: Tools, serve: Callabl
     assert "routing" not in _manifest(home)
 
 
+def test_off_keeps_a_plugin_the_user_already_had(home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]) -> None:
+    tools.plugins.add("otari-router@otari")
+    serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "claude-code"]).exit_code == 0
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert result.exit_code == 0, result.output
+    assert "otari-router@otari" in tools.plugins
+
+
+def test_a_second_on_still_lets_off_remove_what_the_first_added(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    serve(Gateway())
+    CliRunner().invoke(routing, ["on"])
+    CliRunner().invoke(routing, ["on"])
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert result.exit_code == 0, result.output
+    assert "otari-router@otari" not in tools.plugins
+    assert _pi_settings(home).get("packages") == []
+
+
+def test_every_tool_runs_with_stdin_closed(home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]) -> None:
+    serve(Gateway())
+    CliRunner().invoke(routing, ["on"])
+
+    assert tools.calls
+    assert all(stdin is not None for _, stdin in tools.calls)
+
+
 def test_a_key_without_router_access_is_replaced_after_approval(
     home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -246,7 +288,7 @@ def test_a_key_without_router_access_is_replaced_after_approval(
 
 
 def test_a_new_key_reaches_the_plugin(home: Path, tools: Tools) -> None:
-    otari_setup.update_manifest(routing={"claude-code": {"plugin": "otari-router@otari"}})
+    otari_setup.update_manifest(routing={"claude-code": {"plugin": "otari-router@otari", "preinstalled": False}})
 
     otari_setup.claude_router_key(NEW_KEY)
 

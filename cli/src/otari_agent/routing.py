@@ -34,7 +34,6 @@ from otari_agent.setup import (
     _read_manifest,
     _require_cli_app,
     _resolve_url,
-    _write_private,
     claude_router_key,
     update_manifest,
 )
@@ -78,7 +77,8 @@ def _pi_settings() -> Path:
     return _pi_dir() / "settings.json"
 
 
-def _tool(argv: list[str], *, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+def _tool(argv: list[str], *, stdin: str = "") -> subprocess.CompletedProcess[str]:
+    # An open stdin makes pi wait for input forever, so every tool gets a closed one.
     return _run(argv, input=stdin, text=True, capture_output=True, check=False)  # noqa: S603
 
 
@@ -197,7 +197,18 @@ def _key_that_may_ask(
 # --------------------------------------------------------------------------- Claude Code
 
 
-def _claude_on(base: str, key: str) -> dict[str, Any]:
+def _claude_plugin_installed() -> bool:
+    done = _tool(["claude", "plugin", "list", "--json"])
+    try:
+        listed = json.loads(done.stdout or "[]")
+    except ValueError:
+        return False
+    return any(isinstance(entry, dict) and entry.get("id") == PLUGIN for entry in listed)
+
+
+def _claude_on(base: str, key: str, previous: dict[str, Any] | None) -> dict[str, Any]:
+    # A plugin the user had before routing was on stays when it goes off; a second `on` keeps the first answer.
+    preinstalled = previous["preinstalled"] if previous and "preinstalled" in previous else _claude_plugin_installed()
     marketplace = os.environ.get("OTARI_ROUTER_MARKETPLACE") or MARKETPLACE
     done = _tool(["claude", "plugin", "marketplace", "add", marketplace, "--json"])
     if done.returncode != 0:
@@ -212,10 +223,12 @@ def _claude_on(base: str, key: str) -> dict[str, Any]:
     )
     if done.returncode != 0:
         raise _fail("Giving the otari-router plugin its key", done)
-    return {"plugin": PLUGIN}
+    return {"plugin": PLUGIN, "preinstalled": preinstalled}
 
 
-def _claude_off() -> None:
+def _claude_off(recorded: dict[str, Any]) -> None:
+    if recorded.get("preinstalled"):
+        return
     done = _tool(["claude", "plugin", "uninstall", PLUGIN, "--json"])
     if done.returncode != 0 and "not_installed" not in done.stdout:
         raise _fail("Removing the otari-router plugin", done)
@@ -248,12 +261,18 @@ def _read_json(path: Path) -> dict[str, Any]:
     return loaded if isinstance(loaded, dict) else {}
 
 
-def _pi_on(candidates: dict[str, str]) -> dict[str, Any]:
+def _write_json(path: Path, document: dict[str, Any]) -> None:
+    # pi's settings hold no secrets; writing in place keeps the file's own permissions.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+
+def _pi_on(candidates: dict[str, str], previous: dict[str, Any] | None) -> dict[str, Any]:
     version = _pi_version()
     if version is not None and version < PI_MIN_VERSION:
         raise SetupError(f"Subagent routing needs pi 0.99.0 or newer; this is {'.'.join(map(str, version))}.")
     before = _read_json(_pi_settings()).get("packages", [])
-    installed = []
+    installed = list((previous or {}).get("installed", []))
     for extension in PI_EXTENSIONS:
         if extension in before:
             continue
@@ -271,7 +290,7 @@ def _pi_on(candidates: dict[str, str]) -> dict[str, Any]:
     settings = _read_json(_pi_settings())
     otari = settings.setdefault("otari", {})
     otari["subagentRouting"] = {"enabled": True, "candidates": candidates}
-    _write_private(_pi_settings(), json.dumps(settings, indent=2) + "\n")
+    _write_json(_pi_settings(), settings)
     return {"installed": installed, "updated_pi_otari": updated, "candidates": candidates}
 
 
@@ -283,7 +302,7 @@ def _pi_off(recorded: dict[str, Any]) -> None:
         del otari["subagentRouting"]
         if not otari:
             del settings["otari"]
-        _write_private(path, json.dumps(settings, indent=2) + "\n")
+        _write_json(path, settings)
     for extension in recorded.get("installed", []):
         _tool(["pi", "remove", extension])
 
@@ -296,7 +315,7 @@ def routing_off_all(say: Any) -> list[str]:
     recorded = _read_manifest().get("routing") or {}
     for tool, entry in recorded.items():
         if tool == "claude-code" and shutil.which("claude"):
-            _claude_off()
+            _claude_off(entry)
         elif tool == "pi":
             _pi_off(entry)
     if recorded:
@@ -370,7 +389,11 @@ def routing_on(tools: tuple[str, ...], models: str | None, url: str | None, no_b
             probe = _probe(client, base, key, tool, candidates)
             if probe.status != httpx.codes.OK:
                 raise _refused(probe, base)
-            recorded[tool] = _claude_on(base, key) if tool == "claude-code" else _pi_on(candidates or {})
+            recorded[tool] = (
+                _claude_on(base, key, recorded.get(tool))
+                if tool == "claude-code"
+                else _pi_on(candidates or {}, recorded.get(tool))
+            )
             update_manifest(routing=recorded)
             results[tool] = {"check_pick": probe.model, "candidates": candidates}
             if tool == "claude-code":
@@ -400,7 +423,7 @@ def routing_off(tools: tuple[str, ...]) -> None:
         return
     for tool in targets:
         if tool == "claude-code":
-            _claude_off()
+            _claude_off(recorded[tool])
         else:
             _pi_off(recorded[tool])
         del recorded[tool]
