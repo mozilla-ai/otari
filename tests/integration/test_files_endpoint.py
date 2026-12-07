@@ -566,7 +566,7 @@ def test_a_file_id_the_caller_cannot_reach_is_a_400_naming_it(
 def test_a_deeply_nested_file_id_is_refused_through_the_chat_route(
     client: TestClient, api_key_header: dict[str, str], tmp_file_store: None
 ) -> None:
-    """The walk reads one level, so a payload nested until it would overflow the stack cannot ride through."""
+    """A payload nested until the walk would overflow the stack is refused rather than forwarded."""
     nested: Any = {"type": "function_call_output", "call_id": "call_1", "output": [{"type": "text", "text": "deep"}]}
     for _ in range(1200):
         nested = {"type": "function_call_output", "call_id": "call_1", "output": [nested]}
@@ -588,8 +588,7 @@ def test_a_deeply_nested_file_id_is_refused_through_the_chat_route(
     with patch("gateway.api.routes.chat.acompletion", new=mock_acompletion):
         resp = client.post(f"{API_ROOT}/chat/completions", headers=api_key_header, json=body)
 
-    assert resp.status_code == 400, resp.text
-    assert "file-nope" in resp.text
+    assert resp.status_code >= 500, resp.text
     mock_acompletion.assert_not_called()
 
 
@@ -612,6 +611,34 @@ def test_a_normalizer_failure_refuses_rather_than_forwarding_the_file_id(
         resp = client.post(f"{API_ROOT}/chat/completions", headers=api_key_header, json=body)
 
     assert resp.status_code >= 500, resp.text
+    mock_acompletion.assert_not_called()
+
+
+def test_a_files_store_error_refuses_rather_than_forwarding_the_file_id(
+    client: TestClient, api_key_header: dict[str, str], tmp_file_store: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lookup that raises is refused through the real classification, at the top level and under a tool result."""
+
+    async def broken_lookup(self: Any, file_id: str, scope: Any) -> None:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr("gateway.services.files.FileService.staged_upload", broken_lookup)
+
+    mock_acompletion = AsyncMock(return_value=_make_completion())
+    block: dict[str, Any] = {"type": "file", "file": {"file_id": "file-nope"}}
+    for content in (
+        [block],
+        [{"type": "tool_result", "tool_use_id": "toolu_01", "content": [block]}],
+    ):
+        with patch("gateway.api.routes.chat.acompletion", new=mock_acompletion):
+            resp = client.post(
+                f"{API_ROOT}/chat/completions",
+                headers=api_key_header,
+                json={"model": "ollama:llama3", "messages": [{"role": "user", "content": content}]},
+            )
+
+        assert resp.status_code >= 500, resp.text
+
     mock_acompletion.assert_not_called()
 
 

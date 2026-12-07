@@ -117,12 +117,13 @@ covers every turn the request carries, so a conversation that still attaches a
 deleted or expired file is refused until the client drops that block. It covers
 a file block placed inside a tool result or an output too: Anthropic's
 `tool_result.content`, and the `output` of a Responses `function_call_output`,
-`custom_tool_call_output` or `computer_call_output`, are resolved the same way,
-as are the images a `document` with a `content` source is built from. A provider
-file ID passed back from a tool cannot ride through to the provider, and neither
-does one hidden under a payload nested deeper than a tool result: the walk reads
-one level down, forwards what lies deeper as it came, and refuses the request
-rather than forward it if it cannot finish.
+`custom_tool_call_output` or `computer_call_output`, are resolved the same way.
+A `document` with a `content` source is covered wherever it stands, inside a
+tool result included: every image it is built from is resolved in place, the
+document stays a document, and one image the caller cannot see refuses the whole
+request. Any failure refuses: a file store that cannot answer, or a payload
+nested deeper than the walk reads, is refused rather than forwarded, so a
+provider file ID passed back from a tool never reaches the provider.
 
 A [service key](end-users.md) that sends `user` naming one of its end users acts
 as that end user on every verb: the upload is theirs, and the listing, the

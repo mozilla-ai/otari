@@ -59,6 +59,9 @@ _DOCUMENT = "document"
 # kind the model reads: with a sandbox in the request it is staged, without one
 # it is treated as a document.
 _CONTAINER = "container_upload"
+# The MIME type of a document built from content. Not a type anything reads: the
+# document keeps its parts, and each one is resolved on its own.
+_EMBEDDED_DOCUMENT = "application/vnd.otari.document-from-content"
 
 
 @dataclass
@@ -383,10 +386,9 @@ async def _classify(
             if not isinstance(src, dict):
                 return None
             if src.get("type") == "content":
-                # A document woven from images, which is those images: their files resolve here.
-                return await _from_document_content(
-                    src, fmt, files=files, user_id=user_id, may_read_files=may_read_files, workspace_id=workspace_id
-                )
+                # A document woven from images. Each is resolved where the document
+                # stands, so what a text-only model reads is the document itself.
+                return _Source(_DOCUMENT, None, _EMBEDDED_DOCUMENT, None, None)
             if src.get("type") == "text":
                 return _Source(_DOCUMENT, str(src.get("data", "")).encode("utf-8"), "text/plain", None, None)
             if src.get("type") == "base64":
@@ -568,6 +570,11 @@ def _is_native_document(src: _Source) -> bool:
     return not src.needs_inline or src.mime.split(";", 1)[0] == "application/pdf"
 
 
+def _is_embedded_document(src: _Source) -> bool:
+    """Whether ``src`` is a document built from content, whose bytes are the format's, not ours."""
+    return src.kind == _DOCUMENT and src.mime == _EMBEDDED_DOCUMENT
+
+
 def _is_container_block(block: dict[str, Any], fmt: WireFormat) -> bool:
     """Whether ``block`` is Anthropic's block naming a file for a code-execution container.
 
@@ -664,11 +671,15 @@ async def _normalize_block(
     except (AttachedFileUnavailableError, KeyScopeMissingError):
         # Each one is the caller's own answer rather than a block this pass could not make sense of.
         raise
-    except Exception as exc:  # noqa: BLE001 — never fail the request over a block
+    except Exception as exc:  # noqa: BLE001
         logger.warning("content normalizer: failed to classify block: %s", exc)
         if provider_container and _is_container_block(block, fmt):
             # The file may well exist. Saying it does not would blame the caller
             # for a store or database failure, so this reads as an upstream fault.
+            raise ProviderUploadFailedError from exc
+        if mentions_file_id(block):
+            # The block came back as it arrived, which would hand the provider a
+            # file ID Otari never resolved, whatever stopped the lookup.
             raise ProviderUploadFailedError from exc
         return block
     if src is None:
@@ -697,6 +708,23 @@ async def _normalize_block(
         else:
             src.kind = _DOCUMENT
 
+    if _is_embedded_document(src):
+        # Providers take no attachment URI for a part of a document, so a request
+        # the sandbox runs is the only reader that gets the document without it.
+        if staged is not None:
+            return _sandbox_file_text(fmt, staged.filename)
+        if not (provider_container and _is_container_block(block, fmt)):
+            return await _embedded_document_parts(
+                block,
+                fmt,
+                files=files,
+                user_id=user_id,
+                may_read_files=may_read_files,
+                workspace_id=workspace_id,
+                sandbox_requested=sandbox_requested,
+                provider_container=provider_container,
+            )
+
     native = caps.image if src.kind == _IMAGE else caps.pdf and _is_native_document(src)
     if native:
         if inline_limit is not None and (moved := await _within_inline_limit(block, src, inline_limit, stats)):
@@ -709,6 +737,9 @@ async def _normalize_block(
         text = await _extract_to_text(src, config, stats, upstream_user, country_gate)
     except Exception as exc:  # noqa: BLE001
         logger.warning("content normalizer: extraction failed for %s: %s", src.kind, exc)
+        if src.needs_inline:
+            # The block still names the stored file, which the provider cannot resolve.
+            raise ProviderUploadFailedError from exc
         return block
 
     if text is None:
@@ -730,28 +761,74 @@ async def _normalize_block(
 _RESPONSES_ITEM_TYPES = frozenset({"input_file", "input_image"})
 
 
-async def _from_document_content(
-    source: dict[str, Any],
+def mentions_file_id(value: Any) -> bool:
+    """Whether ``value`` names a ``file_id`` anywhere inside it, without descending forever."""
+    stack = [value]
+    seen = 0
+    while stack and seen < _FILE_ID_SCAN_LIMIT:
+        seen += 1
+        item = stack.pop()
+        if isinstance(item, dict):
+            if "file_id" in item:
+                return True
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False
+
+
+# How many values the scan above visits. A payload past it is not walked to its
+# end.
+_FILE_ID_SCAN_LIMIT = 100_000
+
+# How many documents built from content one payload may hold on the way down.
+# Nothing a client sends comes close, so a nest past it is refused rather than
+# followed until the stack runs out.
+_MAX_DOCUMENT_DEPTH = 64
+
+
+async def _embedded_document_parts(
+    block: dict[str, Any],
     fmt: WireFormat,
     *,
     files: FileService | None,
     user_id: str | None,
     may_read_files: bool,
     workspace_id: uuid.UUID | None,
-) -> _Source | None:
-    """What a document built from content is, from the first of its blocks that is an image or a document.
+    sandbox_requested: bool,
+    provider_container: bool,
+) -> Any:
+    """Rewrite each part of a document built from content in place, keeping the document around it."""
+    source = block["source"]
+    parts = [part for part in source["content"] if isinstance(part, dict)]
+    rewritten = [
+        await _normalize_block(
+            part,
+            fmt,
+            # A model that reads images natively reads a document's the same way.
+            Capabilities(image=True, pdf=False, source="embedded"),
+            GatewayConfig(),
+            NormalizationStats(),
+            files=files,
+            user_id=user_id,
+            may_read_files=may_read_files,
+            workspace_id=workspace_id,
+            upstream_user=None,
+            sandbox_requested=sandbox_requested,
+            provider_container=provider_container,
+        )
+        for part in parts
+    ]
+    return {**block, "source": {**source, "content": rewritten}}
 
-    Those blocks name their own files, so each is resolved as it is at the top
-    level, and the first that resolves stands for the document as a whole.
-    """
-    parts = source.get("content")
-    for part in parts if isinstance(parts, list) else []:
-        if isinstance(part, dict):
-            found = await _classify(
-                part, fmt, files=files, user_id=user_id, may_read_files=may_read_files, workspace_id=workspace_id
-            )
-            if found is not None:
-                return found
+
+def _embedded_document_blocks(block: Any, fmt: WireFormat) -> dict[str, Any] | None:
+    """The block if it is a document built from content, which carries images of its own."""
+    if not isinstance(block, dict) or fmt != "anthropic" or block.get("type") != "document":
+        return None
+    source = block.get("source")
+    if isinstance(source, dict) and source.get("type") == "content" and isinstance(source.get("content"), list):
+        return block
     return None
 
 
@@ -857,37 +934,41 @@ async def normalize_messages(
             inline_limit=inline_limit,
         )
 
-    nested_fields = dict(_NESTED_CONTENT_FIELDS)
-    if fmt == "anthropic":
-        nested_fields["document"] = "source"
-
-    async def _blocks(blocks: list[Any]) -> list[Any]:
+    async def _blocks(blocks: list[Any], documents: int = 0) -> list[Any]:
         """Normalize a list of blocks, descending one level into the ones that nest their own."""
-        return [await _one_level(block) for block in blocks]
+        return [await _one_level(block, documents) for block in blocks]
 
-    async def _one_level(block: Any) -> Any:
+    async def _one_level(block: Any, documents: int = 0) -> Any:
         """Normalize ``block`` and what it nests, one level down and no further.
 
         A tool result is never itself a tool result, so content nested past that
-        depth is left as it came rather than walked into again.
+        depth is left as it came rather than walked into again. A document built
+        from content is read wherever it stands, since that is the only payload
+        the walk resolves past one level; ``documents`` counts the documents on
+        the way to it so a nest of its own cannot run away.
         """
+        if _embedded_document_blocks(block, fmt) is not None:
+            documents += 1
+            if documents > _MAX_DOCUMENT_DEPTH:
+                raise ProviderUploadFailedError
         rewritten = await _block(block)
         if not isinstance(rewritten, dict):
             return rewritten
-        field = nested_fields.get(str(rewritten.get("type")))
+        if _embedded_document_blocks(rewritten, fmt) is not None:
+            source = rewritten["source"]
+            parts = [part for part in source.get("content") or [] if isinstance(part, dict)]
+            return {
+                **rewritten,
+                "source": {**source, "content": await _blocks(parts, documents)},
+            }
+        field = _NESTED_CONTENT_FIELDS.get(str(rewritten.get("type")))
         if field is None:
             return rewritten
         holder = rewritten.get(field)
-        inner = None
-        if isinstance(holder, dict) and holder.get("type") == "content":
-            # A document built from content nests its blocks one level further down.
-            inner, holder = "content", holder.get("content")
         nested = holder if isinstance(holder, list) else [holder]
-        walked = [await _block(item) for item in nested]
+        walked = [await _one_level(item, documents) for item in nested]
         # The block stays, holding what its parts became; a field that held one item
         # still holds one, as a computer screenshot's output does.
-        if inner is not None:
-            return {**rewritten, field: {**rewritten[field], inner: walked}}
         return {**rewritten, field: walked if isinstance(rewritten[field], list) else walked[0]}
 
     try:

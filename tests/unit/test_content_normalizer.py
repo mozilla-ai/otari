@@ -232,6 +232,36 @@ def _files(*staged: StagedFile, data: bytes = b"") -> Any:
     return _FakeFiles(*staged, data=data)
 
 
+class _BrokenLookup:
+    """A files service whose lookup fails the way a store outage does."""
+
+    async def staged_upload(self, file_id: str, scope: Any) -> None:
+        raise RuntimeError("database unavailable")
+
+    async def read_bytes(self, staged: StagedFile) -> bytes:
+        raise AssertionError("no bytes are read for a lookup that failed")
+
+
+def _embedded_document(*parts: dict[str, Any]) -> dict[str, Any]:
+    """An Anthropic document built from content, which is the blocks it is given."""
+    return {"type": "document", "source": {"type": "content", "content": list(parts)}}
+
+
+def _stored_image(file_id: str) -> dict[str, Any]:
+    return {"type": "image", "source": {"type": "file", "file_id": file_id}}
+
+
+def _inline_image() -> dict[str, Any]:
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": _PNG_B64}}
+
+
+async def _normalize(msgs: list[dict[str, Any]], files: Any, *, fmt: str = "anthropic") -> list[dict[str, Any]]:
+    out, _ = await normalize_messages(
+        msgs, config=GatewayConfig(), caps=_NATIVE, fmt=cast(Any, fmt), files=files, user_id="u", may_read_files=True
+    )
+    return out
+
+
 @pytest.mark.asyncio
 async def test_container_upload_staged_for_sandbox_without_reading_bytes() -> None:
     files = _files(_stored(), data=b"a,b\n1,2\n")
@@ -798,18 +828,15 @@ async def test_a_file_id_inside_a_tool_result_refuses(fmt: Any, message: dict[st
 
 
 @pytest.mark.asyncio
-async def test_a_deeply_nested_file_id_is_still_walked() -> None:
-    """A payload nested until the walk would run out of stack cannot hide the file that follows it."""
+async def test_a_payload_nested_past_the_walk_is_refused() -> None:
+    """A payload nested until it would overflow the stack is refused, never forwarded as it came."""
     block: Any = {"type": "function_call_output", "call_id": "call_1", "output": [{"type": "text", "text": "deep"}]}
     for _ in range(1200):
         block = {"type": "function_call_output", "call_id": "call_1", "output": [block]}
 
-    with pytest.raises(AttachedFileUnavailableError, match="file-nope"):
+    with pytest.raises(ProviderUploadFailedError):
         await normalize_messages(
-            [
-                {"type": "function_call_output", "call_id": "call_0", "output": [block]},
-                {"role": "user", "content": [{"type": "input_file", "file_id": "file-nope"}]},
-            ],
+            [{"type": "function_call_output", "call_id": "call_0", "output": [block]}],
             config=GatewayConfig(),
             caps=_TEXT_ONLY,
             fmt="responses",
@@ -839,31 +866,130 @@ async def test_a_computer_screenshot_naming_a_stored_file_is_resolved() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_document_built_from_a_stored_image_is_resolved() -> None:
-    """A document whose content is one image is that image, so the file it names must resolve."""
+async def test_a_document_built_from_a_stored_image_is_resolved_in_place() -> None:
+    """The image of a document built from content is resolved inside it, and the document stays one."""
     files = _files(_stored("file-pic", "pic.png", "image/png"), data=b"\x89PNG\r\n\x1a\n")
+    msgs = [{"role": "user", "content": [_embedded_document(_stored_image("file-pic"))]}]
+
+    out = await _normalize(msgs, files)
+
+    rewritten = out[0]["content"][0]
+    assert rewritten["type"] == "document"
+    assert rewritten["source"]["type"] == "content"
+    assert rewritten["source"]["content"] == [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": _PNG_B64}}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_result_document_resolves_every_image_it_is_built_from() -> None:
+    """A document inside a tool result is walked like a top-level one, each image of it resolved in place."""
+    files = _files(_stored("file-own", "own.png", "image/png"), data=b"\x89PNG\r\n\x1a\n")
     msgs = [
         {
             "role": "user",
             "content": [
                 {
-                    "type": "document",
-                    "source": {
-                        "type": "content",
-                        "content": [{"type": "image", "source": {"type": "file", "file_id": "file-pic"}}],
-                    },
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_01",
+                    "content": [_embedded_document(_inline_image(), _stored_image("file-own"))],
                 }
             ],
         }
     ]
 
-    out, _ = await normalize_messages(
-        msgs, config=GatewayConfig(), caps=_NATIVE, fmt="anthropic", files=files, user_id="u", may_read_files=True
-    )
+    out = await _normalize(msgs, files)
 
-    rewritten = out[0]["content"][0]
-    assert rewritten["type"] == "image"
-    assert rewritten["source"] == {"type": "base64", "media_type": "image/png", "data": _PNG_B64}
+    document = out[0]["content"][0]["content"][0]
+    assert document["type"] == "document"
+    parts = document["source"]["content"]
+    assert [part["type"] for part in parts] == ["image", "image"]
+    assert parts[1]["source"] == {"type": "base64", "media_type": "image/png", "data": _PNG_B64}
+
+
+@pytest.mark.asyncio
+async def test_a_tool_result_document_naming_a_foreign_file_refuses() -> None:
+    files = _files(_stored("file-own", "own.png", "image/png"), data=b"\x89PNG\r\n\x1a\n")
+    msgs = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_01",
+                    "content": [_embedded_document(_inline_image(), _stored_image("file-foreign"))],
+                }
+            ],
+        }
+    ]
+
+    with pytest.raises(AttachedFileUnavailableError, match="file-foreign"):
+        await _normalize(msgs, files)
+
+
+@pytest.mark.asyncio
+async def test_a_document_keeps_every_own_image_it_is_built_from() -> None:
+    """Both images of a document are resolved where they stand, and the document stays a document."""
+    files = _files(
+        _stored("file-one", "one.png", "image/png"),
+        _stored("file-two", "two.png", "image/png"),
+        data=b"\x89PNG\r\n\x1a\n",
+    )
+    msgs = [{"role": "user", "content": [_embedded_document(_stored_image("file-one"), _stored_image("file-two"))]}]
+
+    out = await _normalize(msgs, files)
+
+    document = out[0]["content"][0]
+    assert document["type"] == "document"
+    assert document["source"]["type"] == "content"
+    parts = document["source"]["content"]
+    assert [part["type"] for part in parts] == ["image", "image"]
+    for part in parts:
+        assert part["source"] == {"type": "base64", "media_type": "image/png", "data": _PNG_B64}
+
+
+@pytest.mark.asyncio
+async def test_a_document_with_one_foreign_image_refuses() -> None:
+    files = _files(_stored("file-one", "one.png", "image/png"), data=b"\x89PNG\r\n\x1a\n")
+    msgs = [{"role": "user", "content": [_embedded_document(_stored_image("file-one"), _stored_image("file-two"))]}]
+
+    with pytest.raises(AttachedFileUnavailableError, match="file-two"):
+        await _normalize(msgs, files)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [False, True])
+async def test_a_store_error_naming_a_file_id_refuses(nested: bool) -> None:
+    """A lookup that errors must not forward the caller's own file id, at the top level or under a tool result."""
+    block = _stored_image("file-own")
+    if nested:
+        block = {"type": "tool_result", "tool_use_id": "toolu_01", "content": [block]}
+    msgs = [{"role": "user", "content": [block]}]
+
+    with pytest.raises(ProviderUploadFailedError):
+        await _normalize(msgs, cast(Any, _BrokenLookup()))
+
+
+@pytest.mark.asyncio
+async def test_a_document_nest_too_deep_to_walk_is_refused() -> None:
+    """A document built from a document built from ... is refused past the depth the walk reads."""
+    block: Any = _inline_image()
+    for _ in range(1200):
+        block = _embedded_document(block)
+
+    with pytest.raises(ProviderUploadFailedError):
+        await _normalize([{"role": "user", "content": [block]}], _files())
+
+
+@pytest.mark.asyncio
+async def test_a_deep_document_nest_under_a_tool_result_is_refused() -> None:
+    block: Any = _stored_image("file-own")
+    for _ in range(1200):
+        block = _embedded_document(block)
+    msgs = [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_01", "content": [block]}]}]
+
+    with pytest.raises(ProviderUploadFailedError):
+        await _normalize(msgs, _files(_stored("file-own", "own.png", "image/png"), data=b"\x89PNG\r\n\x1a\n"))
 
 
 @pytest.mark.asyncio
