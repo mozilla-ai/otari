@@ -326,30 +326,52 @@ def _round_figures(usage: Any, start: Any) -> tuple[int, int, int, int]:
 
 
 def _fold_round_usage(event: Any, state: _MessagesStreamState, acc: _MessagesStreamAccumulator) -> None:
-    """Add the round that ``event`` ends to ``acc``, once, at the figure the round reports.
+    """Add the round that ``event`` ends to ``acc``, once, at the latest figure the round reports.
 
     Its server-tool calls and iterations are its own once too, which settlement
     never prices. The forwarded start settles the round's input and cache figures
     on its own, and the total on the last delta replaces them.
     """
     if state.round_settled:
-        return
-    state.round_settled = True
+        _unfold_round(state, acc)
+        start = state.round_start
+    else:
+        state.round_settled = True
+        start, state.start_usage = state.start_usage, None
+        state.round_start = start
     usage = getattr(event, "usage", None)
-    start, state.start_usage = state.start_usage, None
     input_tokens, cache_read, cache_write, one_hour = _round_figures(usage, start)
-    acc["input_tokens"] += input_tokens
-    acc["cache_read_input_tokens"] += cache_read
-    acc["cache_creation_input_tokens"] += cache_write
-    acc["cache_creation_1h_input_tokens"] += one_hour
     searches, fetches = _server_tool_requests(usage)
     start_searches, start_fetches = _server_tool_requests(start)
-    acc["web_search_requests"] += searches or start_searches
-    acc["web_fetch_requests"] += fetches or start_fetches
-    sent = (getattr(usage, "iterations", None) or []) or (getattr(start, "iterations", None) or [])
-    acc["iterations"].extend(sent)
+    sent = list((getattr(usage, "iterations", None) or []) or (getattr(start, "iterations", None) or []))
     round_output = getattr(usage, "output_tokens", 0) or 0
-    acc["rounds"].append((list(sent) or None, (input_tokens, round_output, cache_read, cache_write, one_hour)))
+    contribution = {
+        "input_tokens": input_tokens,
+        "cache_read_input_tokens": cache_read,
+        "cache_creation_input_tokens": cache_write,
+        "cache_creation_1h_input_tokens": one_hour,
+        "web_search_requests": searches or start_searches,
+        "web_fetch_requests": fetches or start_fetches,
+    }
+    for field, value in contribution.items():
+        acc[field] += value  # type: ignore[literal-required]
+    acc["iterations"].extend(sent)
+    acc["rounds"].append((sent or None, (input_tokens, round_output, cache_read, cache_write, one_hour)))
+    state.round_contribution = (contribution, len(sent))
+
+
+def _unfold_round(state: _MessagesStreamState, acc: _MessagesStreamAccumulator) -> None:
+    """Take back the contribution an earlier ``message_delta`` of this round added.
+
+    A round may send more than one ``message_delta``, each cumulative within the
+    round, so the latest one replaces what the earlier one counted.
+    """
+    contribution, sent_count = state.round_contribution
+    for field, value in contribution.items():
+        acc[field] -= value  # type: ignore[literal-required]
+    if sent_count:
+        del acc["iterations"][-sent_count:]
+    acc["rounds"].pop()
 
 
 def _settled_iterations(rounds: list[tuple[list[Any] | None, tuple[int, int, int, int, int]]]) -> list[Any]:
@@ -476,6 +498,8 @@ class _MessagesStreamState:
         self.start_usage: Any = None
         # Whether the round was added to the totals, which happens once.
         self.round_settled = False
+        self.round_start: Any = None
+        self.round_contribution: tuple[dict[str, int], int] = ({}, 0)
 
 
 def _parsed_stream_input(state: _MessagesStreamState, spec: dict[str, Any]) -> dict[str, Any]:
