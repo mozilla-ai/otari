@@ -661,6 +661,69 @@ async def test_schema_violation_message_omits_the_payload(monkeypatch: pytest.Mo
     assert "result_block.content" in str(excinfo.value)
 
 
+_CREDENTIALED_SANDBOX_URL = "https://sandbox-bearer-token@sandbox.example"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_lease_does_not_carry_the_backend_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patched_async_client({("POST", "/sessions"): httpx.Response(500)}, monkeypatch)
+
+    with pytest.raises(SandboxNotReachableError) as a_failed_lease:
+        async with ProtocolCodeExecutionAdapter(_CREDENTIALED_SANDBOX_URL).open_session(timeout_s=5, session_ttl_s=30):
+            pass
+
+    rendered = "".join(traceback.format_exception(a_failed_lease.value))
+    assert "sandbox-bearer-token" not in rendered
+    assert "500" in str(a_failed_lease.value)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_operation_does_not_carry_the_backend_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The chained traceback counts too: the log renders it beside the message."""
+    _patched_async_client(
+        {
+            ("GET", "/sessions/s1/files/list"): httpx.Response(200, json={"files": []}),
+            ("POST", "/sessions/s1/exec"): httpx.Response(500),
+            ("POST", "/sessions/s1/files"): httpx.Response(500),
+        },
+        monkeypatch,
+    )
+
+    async with ProtocolCodeExecutionAdapter(_CREDENTIALED_SANDBOX_URL).open_session(
+        timeout_s=5, session_ttl_s=30, resume="s1"
+    ) as session:
+        with pytest.raises(SandboxNotReachableError) as a_refused_exec:
+            await session.execute("1", language="python", timeout_s=5)
+        with pytest.raises(SandboxNotReachableError) as a_refused_upload:
+            await session.put_file("in.txt", b"data", mime_type="text/plain")
+
+    for raised in (a_refused_exec.value, a_refused_upload.value):
+        assert "sandbox-bearer-token" not in "".join(traceback.format_exception(raised))
+        assert "500" in str(raised)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_read_does_not_carry_the_backend_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patched_async_client(
+        {
+            ("GET", "/sessions/s1/files/list"): httpx.Response(200, json={"files": []}),
+            ("GET", "/sessions/s1/files"): httpx.Response(500),
+        },
+        monkeypatch,
+    )
+
+    async with ProtocolCodeExecutionAdapter(_CREDENTIALED_SANDBOX_URL).open_session(
+        timeout_s=5, session_ttl_s=30, resume="s1"
+    ) as session:
+        with pytest.raises(SandboxNotReachableError) as a_refused_read:
+            async for _chunk in session.read_file("out.txt", budget_bytes=1024):
+                pass
+
+    rendered = "".join(traceback.format_exception(a_refused_read.value))
+    assert "sandbox-bearer-token" not in rendered
+    assert "500" in str(a_refused_read.value)
+
+
 @pytest.mark.asyncio
 async def test_session_handle_violation_message_omits_the_payload(monkeypatch: pytest.MonkeyPatch) -> None:
     secret = "sk-live-do-not-log-this"
