@@ -69,6 +69,10 @@ Otari never guesses from content.
   first, so filtering by `harness` or `otlp` alone can miss it.
 - A session belongs to the user whose API key sent it. Two people using the same
   label get two sessions, and a session never crosses workspaces.
+- An OTLP label, `otari.user_session_label` or `otari.session_label`, is kept only
+  when it is identifier-shaped: letters, digits, and `. _ : / -`, up to 256
+  characters. A label with a space or any other character is dropped, and the
+  span's usage is still recorded.
 
 Usage groups spend by the same sessions: a request's usage row records its
 session's trace id as `source_label`, so a session in one view finds its match in
