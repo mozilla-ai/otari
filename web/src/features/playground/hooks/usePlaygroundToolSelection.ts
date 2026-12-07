@@ -57,6 +57,16 @@ export function resolveToolSelection(
   }
 }
 
+/** True when at least one raw toggle or MCP server is selected by the user. */
+export function hasRawSelectedTools(raw: RawToolSelection): boolean {
+  return (
+    raw.isWebSearchOn ||
+    raw.isWebFetchOn ||
+    raw.isCodeExecutionOn ||
+    raw.selectedMcpIds.length > 0
+  )
+}
+
 /** True when at least one tool or MCP server is active in a resolved selection. */
 export function hasSelectedTools(selection: ToolSelection): boolean {
   return (
@@ -77,6 +87,7 @@ export interface PlaygroundToolSelection {
   toggleCodeExecution: (isOn: boolean) => void
   toggleMcpServer: (id: string, isOn: boolean) => void
   selection: ToolSelection
+  rawSelection: RawToolSelection
 }
 
 /**
@@ -141,25 +152,18 @@ export function usePlaygroundToolSelection(
   // menu and the request all show it, so a choice made in another workspace is
   // neither sent nor shown while this one's read loads. The choice itself is
   // kept, and shows again once the read allows it.
-  const effectiveMcpIds = useMemo(
-    () =>
-      tools
-        ? keepAttachableMcpIds(selectedMcpIds, attachableMcpIds(tools))
-        : [],
-    [tools, selectedMcpIds],
+  const rawSelection = useMemo<RawToolSelection>(
+    () => ({
+      isWebSearchOn,
+      isWebFetchOn,
+      isCodeExecutionOn,
+      selectedMcpIds,
+    }),
+    [isWebSearchOn, isWebFetchOn, isCodeExecutionOn, selectedMcpIds],
   )
   const selection = useMemo<ToolSelection>(
-    () =>
-      resolveToolSelection(
-        {
-          isWebSearchOn,
-          isWebFetchOn,
-          isCodeExecutionOn,
-          selectedMcpIds: effectiveMcpIds,
-        },
-        tools,
-      ),
-    [isWebSearchOn, isWebFetchOn, isCodeExecutionOn, effectiveMcpIds, tools],
+    () => resolveToolSelection(rawSelection, tools),
+    [rawSelection, tools],
   )
 
   return {
@@ -172,5 +176,6 @@ export function usePlaygroundToolSelection(
     toggleCodeExecution,
     toggleMcpServer,
     selection,
+    rawSelection,
   }
 }

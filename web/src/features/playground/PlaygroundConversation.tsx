@@ -16,6 +16,7 @@ export function PlaygroundConversation({
   onTogglePin,
   onRegenerate,
   stopPanel,
+  isBusy = false,
 }: {
   isComparing: boolean
   panelA: PanelState
@@ -30,6 +31,7 @@ export function PlaygroundConversation({
     setPanel: Dispatch<SetStateAction<PanelState>>,
   ) => void
   stopPanel: (setPanel: Dispatch<SetStateAction<PanelState>>) => void
+  isBusy?: boolean
 }) {
   if (!isComparing)
     return (
@@ -37,6 +39,7 @@ export function PlaygroundConversation({
         <ChatPanel
           panel={panelA}
           onRegenerate={() => onRegenerate(panelA, setPanelA)}
+          isBusy={isBusy}
         />
       </div>
     )
@@ -123,6 +126,7 @@ export function PlaygroundConversation({
                 <ChatPanel
                   panel={panel}
                   onRegenerate={() => onRegenerate(panel, setPanel)}
+                  isBusy={isBusy}
                 />
               </div>
             )}

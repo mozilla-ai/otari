@@ -1124,6 +1124,152 @@ describe("sending a question", () => {
     )
   })
 
+  it("refreshes tools before sending when a stale cached read filtered the saved selection", async () => {
+    const bothTools: PlaygroundTools = {
+      ...NO_TOOLS,
+      web_search: { configured: true, enabled: true, reason: null },
+      code_execution: { configured: true, enabled: true, reason: null },
+    }
+    const staleSecondTools: PlaygroundTools = {
+      ...NO_TOOLS,
+      web_search: {
+        configured: true,
+        enabled: false,
+        reason: "Turned off for this workspace.",
+      },
+      code_execution: { configured: true, enabled: true, reason: null },
+    }
+    let secondReadCount = 0
+    let releaseFreshSecond!: (tools: PlaygroundTools) => void
+    const freshSecond = new Promise<PlaygroundTools>((resolve) => {
+      releaseFreshSecond = resolve
+    })
+
+    const { fetchSpy } = mockApi({ context: twoWorkspaces() })
+    const previous = fetchSpy.getMockImplementation()
+    fetchSpy.mockImplementation(async (path, init) => {
+      if (path.startsWith(`/playground/tools?workspace_id=${WORKSPACE_ID}`)) {
+        return bothTools as never
+      }
+      if (
+        path.startsWith(`/playground/tools?workspace_id=${SECOND_WORKSPACE_ID}`)
+      ) {
+        secondReadCount += 1
+        // Seed Second with stale cached tools (only code_execution), then stall
+        // the background refetch on returning to Second so rawSelection stays intact.
+        if (secondReadCount === 1) {
+          return staleSecondTools as never
+        }
+        return freshSecond as never
+      }
+      return previous?.(path, init) as never
+    })
+
+    const stream = mockStream([delta("ok"), "[DONE]"])
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+
+    // Prime Second's cache first (only code execution), then move to Default.
+    await user.click(screen.getByRole("button", { name: "Select Second" }))
+    await user.click(await screen.findByRole("button", { name: "Add tools" }))
+    expect(
+      await screen.findByRole("checkbox", { name: "Web search" }),
+    ).toBeDisabled()
+    await user.keyboard("{Escape}")
+
+    await user.click(screen.getByRole("button", { name: "Select Default" }))
+    await user.click(await screen.findByRole("button", { name: "Add tools" }))
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Web search" }),
+    )
+    await user.keyboard("{Escape}")
+    expect(
+      screen.getByRole("button", { name: "Remove Web search" }),
+    ).toBeVisible()
+
+    // Switch back to Second: stale cache disables Web search while background refetch is in flight.
+    await user.click(screen.getByRole("button", { name: "Select Second" }))
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Remove Web search" }),
+      ).not.toBeInTheDocument(),
+    )
+
+    // Send before Second's refetch finishes, then resolve the fresh tools enabling Web search.
+    await user.type(await screen.findByLabelText("Message"), "hi")
+    await user.click(screen.getByRole("button", { name: "Send message" }))
+    releaseFreshSecond(bothTools)
+
+    await screen.findByText("ok")
+    const [, init] = stream.mock.calls[0] ?? []
+    expect(JSON.parse(String(init?.body)).tools).toEqual([
+      { type: "otari_web_search" },
+    ])
+  })
+
+  it("shows busy state during pre-send tool resolution and cancels pending dispatch on Stop", async () => {
+    const enabledTools: PlaygroundTools = {
+      ...NO_TOOLS,
+      web_search: { configured: true, enabled: true, reason: null },
+    }
+    const { fetchSpy } = mockApi({ tools: enabledTools })
+    const previous = fetchSpy.getMockImplementation()
+
+    const stream = mockStream([delta("first reply"), "[DONE]"])
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+
+    await user.click(await screen.findByRole("button", { name: "Add tools" }))
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Web search" }),
+    )
+    await user.keyboard("{Escape}")
+
+    await user.type(await screen.findByLabelText("Message"), "first")
+    await user.click(screen.getByRole("button", { name: "Send message" }))
+    await screen.findByText("first reply")
+    expect(
+      screen.getByRole("button", { name: "Regenerate response" }),
+    ).toBeInTheDocument()
+
+    // Pause the next pre-send tool refetch.
+    let resolvePendingTools!: (tools: PlaygroundTools) => void
+    const pendingToolsPromise = new Promise<PlaygroundTools>((resolve) => {
+      resolvePendingTools = resolve
+    })
+    fetchSpy.mockImplementation(async (path, init) => {
+      if (path.startsWith("/playground/tools")) {
+        return pendingToolsPromise as never
+      }
+      return previous?.(path, init) as never
+    })
+
+    const callsBefore = stream.mock.calls.length
+    await user.type(screen.getByLabelText("Message"), "second")
+    await user.click(screen.getByRole("button", { name: "Send message" }))
+
+    // While tool resolution is pending, Stop is shown and Regenerate is hidden.
+    const stopButton = await screen.findByRole("button", {
+      name: "Stop generating",
+    })
+    expect(
+      screen.queryByRole("button", { name: "Regenerate response" }),
+    ).not.toBeInTheDocument()
+
+    await user.click(stopButton)
+    expect(
+      await screen.findByRole("button", { name: "Send message" }),
+    ).toBeInTheDocument()
+
+    resolvePendingTools(enabledTools)
+    await act(async () => {
+      await pendingToolsPromise
+    })
+    expect(stream.mock.calls.length).toBe(callsBefore)
+  })
+
   it("stops on request, keeping what had arrived and reporting no failure", async () => {
     // Somebody pressing Stop already knows why it stopped, so the partial reply
     // stays as it is and nothing is reported as an error.

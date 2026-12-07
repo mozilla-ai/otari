@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest"
 import type { PlaygroundTools } from "@/client"
 
 import {
+  hasRawSelectedTools,
   hasSelectedTools,
   keepAttachableMcpIds,
   resolveToolSelection,
@@ -319,7 +320,7 @@ describe("usePlaygroundToolSelection", () => {
     })
 
     // While a background refetch is in flight, a stale cached read says disabled:
-    // excluded from `selection` now, yet preserved so returning enabled restores it.
+    // excluded from `selection` now, yet preserved in `rawSelection` so returning enabled restores it.
     rerender({ available: staleDisabled, pause: true })
     expect(result.current.selection).toEqual({
       isWebSearchOn: false,
@@ -327,6 +328,13 @@ describe("usePlaygroundToolSelection", () => {
       isCodeExecutionOn: false,
       mcpServerIds: [],
     })
+    expect(result.current.rawSelection).toEqual({
+      isWebSearchOn: true,
+      isWebFetchOn: true,
+      isCodeExecutionOn: true,
+      selectedMcpIds: ["srv-1"],
+    })
+    expect(hasRawSelectedTools(result.current.rawSelection)).toBe(true)
 
     rerender({ available: tools(), pause: false })
     expect(result.current.isWebSearchOn).toBe(true)
@@ -368,6 +376,14 @@ describe("resolveToolSelection and hasSelectedTools", () => {
         isWebFetchOn: false,
         isCodeExecutionOn: false,
         mcpServerIds: [],
+      }),
+    ).toBe(false)
+    expect(
+      hasRawSelectedTools({
+        isWebSearchOn: false,
+        isWebFetchOn: false,
+        isCodeExecutionOn: false,
+        selectedMcpIds: [],
       }),
     ).toBe(false)
   })

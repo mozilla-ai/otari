@@ -53,6 +53,7 @@ import {
 import { readRememberedModel, rememberModel } from "../helpers/rememberedModel"
 import { usePlaygroundStream } from "./usePlaygroundStream"
 import {
+  hasRawSelectedTools,
   hasSelectedTools,
   resolveToolSelection,
   usePlaygroundToolSelection,
@@ -202,50 +203,63 @@ export function usePlayground() {
     string | undefined
   >(undefined)
 
+  const [isResolvingTools, setIsResolvingTools] = useState(false)
   const isResolvingToolsRef = useRef(false)
+  const dispatchVersionRef = useRef(0)
+
+  const invalidatePendingDispatch = useCallback(() => {
+    dispatchVersionRef.current += 1
+    isResolvingToolsRef.current = false
+    setIsResolvingTools(false)
+  }, [])
+
+  useEffect(() => invalidatePendingDispatch, [invalidatePendingDispatch])
 
   const handleStreamError = useCallback(() => {
     if (
       workspaceId !== undefined &&
-      hasSelectedTools(toolSelection.selection)
+      (hasSelectedTools(toolSelection.selection) ||
+        hasRawSelectedTools(toolSelection.rawSelection))
     ) {
       void tools.refetch({ cancelRefetch: false })
     }
-  }, [workspaceId, toolSelection.selection, tools])
+  }, [workspaceId, toolSelection.selection, toolSelection.rawSelection, tools])
 
-  const { streamReply, stop, stopPanel } = usePlaygroundStream({
+  const {
+    streamReply,
+    stop: stopStream,
+    stopPanel: stopStreamPanel,
+  } = usePlaygroundStream({
     workspaceId: workspaceId ?? "",
     tools: toolSelection.selection,
     capturePrompts: canCapturePrompts && capturePrompts,
     onError: handleStreamError,
   })
 
+  const stop = useCallback(() => {
+    invalidatePendingDispatch()
+    stopStream()
+  }, [invalidatePendingDispatch, stopStream])
+
+  const stopPanel = useCallback(
+    (setPanel: typeof setPanelA) => {
+      invalidatePendingDispatch()
+      stopStreamPanel(setPanel)
+    },
+    [invalidatePendingDispatch, stopStreamPanel],
+  )
+
   const resolveFreshToolsForSend =
     useCallback(async (): Promise<ToolSelection> => {
-      if (!hasSelectedTools(toolSelection.selection)) {
+      if (!hasRawSelectedTools(toolSelection.rawSelection)) {
         return toolSelection.selection
       }
       const refreshed = await tools.refetch({ cancelRefetch: false })
       if (!refreshed.data) {
         return toolSelection.selection
       }
-      return resolveToolSelection(
-        {
-          isWebSearchOn: toolSelection.isWebSearchOn,
-          isWebFetchOn: toolSelection.isWebFetchOn,
-          isCodeExecutionOn: toolSelection.isCodeExecutionOn,
-          selectedMcpIds: toolSelection.selectedMcpIds,
-        },
-        refreshed.data,
-      )
-    }, [
-      tools,
-      toolSelection.selection,
-      toolSelection.isWebSearchOn,
-      toolSelection.isWebFetchOn,
-      toolSelection.isCodeExecutionOn,
-      toolSelection.selectedMcpIds,
-    ])
+      return resolveToolSelection(toolSelection.rawSelection, refreshed.data)
+    }, [tools, toolSelection.selection, toolSelection.rawSelection])
 
   /** Anything that makes the on-screen exchange different from the saved one. */
   const invalidateSavedState = useCallback(() => {
@@ -305,7 +319,7 @@ export function usePlayground() {
     if (panelA.model && workspaceId) rememberModel(workspaceId, panelA.model)
   }, [panelA.model, workspaceId])
 
-  const isBusy = isAnyPanelBusy(panelA, panelB)
+  const isBusy = isAnyPanelBusy(panelA, panelB) || isResolvingTools
   const isUploading = attachments.some(
     (attachment) => attachment.status === "uploading",
   )
@@ -445,12 +459,20 @@ export function usePlayground() {
       setUploadError(undefined)
       invalidateSavedState()
 
+      const dispatchVersion = dispatchVersionRef.current
       isResolvingToolsRef.current = true
+      setIsResolvingTools(true)
       let freshTools: ToolSelection
       try {
         freshTools = await resolveFreshToolsForSend()
       } finally {
-        isResolvingToolsRef.current = false
+        if (dispatchVersionRef.current === dispatchVersion) {
+          isResolvingToolsRef.current = false
+          setIsResolvingTools(false)
+        }
+      }
+      if (dispatchVersionRef.current !== dispatchVersion) {
+        return
       }
 
       // Both comparison panels receive the same question and stream independently.
@@ -492,18 +514,31 @@ export function usePlayground() {
 
   const regenerate = useCallback(
     async (panel: PanelState, setPanel: typeof setPanelA) => {
-      if (!panel.model || panel.isStreaming || isResolvingToolsRef.current) {
+      if (
+        !panel.model ||
+        panel.isStreaming ||
+        isBusy ||
+        isResolvingToolsRef.current
+      ) {
         return
       }
       const base = turnsForRegenerate(panel.turns)
       if (base[base.length - 1]?.role !== "user") return
       invalidateSavedState()
+      const dispatchVersion = dispatchVersionRef.current
       isResolvingToolsRef.current = true
+      setIsResolvingTools(true)
       let freshTools: ToolSelection
       try {
         freshTools = await resolveFreshToolsForSend()
       } finally {
-        isResolvingToolsRef.current = false
+        if (dispatchVersionRef.current === dispatchVersion) {
+          isResolvingToolsRef.current = false
+          setIsResolvingTools(false)
+        }
+      }
+      if (dispatchVersionRef.current !== dispatchVersion) {
+        return
       }
       await streamReply(
         setPanel,
@@ -513,7 +548,7 @@ export function usePlayground() {
         freshTools,
       )
     },
-    [resolveFreshToolsForSend, streamReply, invalidateSavedState],
+    [isBusy, resolveFreshToolsForSend, streamReply, invalidateSavedState],
   )
 
   const submit = (event: FormEvent) => {
@@ -716,6 +751,7 @@ export function usePlayground() {
    */
   const selectPanelAModel = (modelKey: string) => {
     if (panelA.turns.length === 0) {
+      invalidatePendingDispatch()
       setPanelA((prev) => ({ ...prev, model: modelKey }))
       return
     }
