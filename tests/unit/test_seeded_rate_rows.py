@@ -96,3 +96,20 @@ def test_a_block_of_decimals_matches_the_default_s_floats() -> None:
 
     assert DeploymentPricingService.rates_match(row, _default(rates=as_read_back))
     assert _same_rates(row, _default(rates=as_read_back))
+
+
+def test_a_price_whose_unit_is_left_out_matches_the_same_price_per_token() -> None:
+    """A unit left out means per token, and an absent cache is the same as one set to nothing."""
+    row = _seeded_row(uuid.uuid4(), "openai:gpt-4o", _default(rates=_BLOCK), _AT)
+    with_units = {
+        "text": {
+            "input": {"price": 2.5, "unit": "token", "cache": {"read": 1.25}},
+            "output": {"price": 10, "unit": "token", "cache": None},
+        },
+        "web_search": {"price": 10, "unit": "token"},
+    }
+
+    assert DeploymentPricingService.rates_match(row, _default(rates=with_units))
+    assert not DeploymentPricingService.rates_match(
+        row, _default(rates={**with_units, "web_search": {"price": 10, "unit": "request"}})
+    )

@@ -75,7 +75,25 @@ def _same_rates_block(stored: PriceRow, default: ModelPricing) -> bool:
     The columns cannot tell apart two blocks that differ only where no column
     reaches, such as a rate on another modality.
     """
-    return load_rates(dump_rates(rates_of(stored))) == load_rates(dump_rates(rates_of(default)))
+    stored_block = _canonical_block(load_rates(dump_rates(rates_of(stored))))
+    return bool(stored_block == _canonical_block(load_rates(dump_rates(rates_of(default)))))
+
+
+def _canonical_block(value: Any) -> Any:
+    """``value`` with what an omitted key already means written out: no ``None`` entries, and ``token`` on a price.
+
+    A block written from the columns names each price's unit, while a listing's
+    default may leave it out, which also means per token. Comparing them raw
+    would report a price change where there is none.
+    """
+    if isinstance(value, dict):
+        canonical = {key: _canonical_block(item) for key, item in value.items() if item is not None}
+        if "price" in canonical:
+            canonical.setdefault("unit", "token")
+        return canonical
+    if isinstance(value, list):
+        return [_canonical_block(item) for item in value]
+    return value
 
 
 class DeploymentPricingService:
