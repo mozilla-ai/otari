@@ -11,6 +11,7 @@ import httpx
 import httpx2
 import openai
 import pytest
+from any_llm.exceptions import InvalidRequestError
 from any_llm.types.video import VideoError, VideoJob, VideoOutput
 from any_llm.utils.exception_handler import convert_exception
 from fastapi.testclient import TestClient
@@ -706,6 +707,34 @@ def test_a_provider_failure_on_retrieval_is_a_502(client: TestClient, master_key
         response = client.get(f"{API_ROOT}/videos/video_abc", headers=headers)
 
     assert response.status_code == 502, response.text
+
+
+def test_a_job_returned_inline_once_the_provider_forgot_it_reads_from_its_record(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    _per_second(client, master_key_header)
+    headers = _user_key(client, master_key_header)
+    inline = _job(status="completed", seconds=3, outputs=[VideoOutput(b64_data="AAAA")])
+    assert _start(client, headers, inline).status_code == 200
+    forgotten = AsyncMock(side_effect=InvalidRequestError("only the newest jobs in this process are retrievable"))
+
+    with patch("gateway.api.routes.videos.aretrieve_video", new=forgotten):
+        read = client.get(f"{API_ROOT}/videos/video_abc", headers=headers)
+    with (
+        patch("gateway.api.routes.videos.aretrieve_video", new=forgotten),
+        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock()) as fetched,
+    ):
+        content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert read.status_code == 200, read.text
+    assert (read.json()["status"], read.json()["seconds"]) == ("completed", 3)
+    assert content.status_code == 409, content.text
+    assert "no longer available" in content.json()["detail"]
+    fetched.assert_not_awaited()
+    (row,) = _rows(db_session_factory, "/v1/videos/completed", expected=1)
+    assert row.cost == Decimal("0.3")
+    assert forgotten.await_count == 2
+    assert _spend(client, master_key_header) == (0.3, 0.0)
 
 
 # ---------------------------------------------------------------------------

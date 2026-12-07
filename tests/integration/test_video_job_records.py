@@ -11,13 +11,14 @@ from unittest.mock import AsyncMock
 import pytest
 from any_llm.types.video import VideoJob, VideoOutput
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.log_config import logger as gateway_logger
 from gateway.models.pricing import ModelPricing
 from gateway.models.users import User
 from gateway.repositories.inference import InferenceRepositories
+from gateway.repositories.inference.video_job_repository import VideoJobRepository
 from gateway.services.inference import CompletedVideoUsage, VideoJobService
 from gateway.services.pricing import UsageCharge
 from gateway.services.pricing_service import ResolvedPricing
@@ -564,3 +565,87 @@ async def test_a_completed_job_with_only_inline_data_keeps_its_length_and_charge
     assert (completed.completed_seconds, completed.completed_cost) == (5, Decimal("0.25"))
     assert (completed.output_url, completed.output_mime_type) == (None, None)
     assert service.remembered(completed) is None
+
+
+@pytest.mark.asyncio
+async def test_a_job_asked_for_again_is_remembered_with_the_first_completion_time(async_db: AsyncSession) -> None:
+    service = await _service(async_db)
+    await _record(service, "video_done")
+    record = await service.find("video_done")
+    assert record is not None
+    await service.remember_completed(
+        record,
+        VideoJob(
+            id="video_done",
+            model="veo",
+            status="completed",
+            seconds=5,
+            outputs=[VideoOutput(b64_data="AAAA")],
+        ),
+    )
+    first = await service.find("video_done")
+    assert first is not None and first.completed_at is not None
+    # A later request opens its own session, so a second one reads the record as a
+    # fresh row: what it was first given is not what this session already had.
+    other = async_sessionmaker(async_db.bind, expire_on_commit=False)()
+    later = UnitOfWork(other)
+    try:
+        jobs = VideoJobRepository(later)
+        async with later:
+            again = await jobs.find("video_done")
+        assert again is not None and again is not first
+
+        await service.remember_completed(
+            again,
+            VideoJob(
+                id="video_done",
+                model="veo",
+                status="completed",
+                seconds=6,
+                cost=0.5,
+                outputs=[VideoOutput(url="https://cdn.example/v.mp4")],
+            ),
+        )
+
+        # That session still holds the row as it first read it, so the stored one is read once more.
+        async with later:
+            reread = await jobs.find("video_done")
+    finally:
+        await other.close()
+
+    assert reread is not None
+    assert reread.completed_at == first.completed_at
+    assert (reread.completed_seconds, reread.completed_cost) == (6, Decimal("0.5"))
+    assert reread.output_url == "https://cdn.example/v.mp4"
+
+
+@pytest.mark.asyncio
+async def test_a_record_of_a_job_the_provider_forgot_states_its_completion_without_a_video(
+    async_db: AsyncSession,
+) -> None:
+    service = await _service(async_db)
+    await _record(service, "video_done")
+    record = await service.find("video_done")
+    assert record is not None
+    assert service.as_recorded(record) is None
+    await service.remember_completed(
+        record,
+        VideoJob(
+            id="video_done",
+            model="veo",
+            status="completed",
+            seconds=5,
+            cost=0.25,
+            outputs=[VideoOutput(b64_data="AAAA")],
+        ),
+    )
+    completed = await service.find("video_done")
+    assert completed is not None
+
+    recorded = service.as_recorded(completed)
+
+    assert recorded is not None
+    assert (recorded.id, recorded.status, recorded.seconds) == ("video_done", "completed", 5)
+    assert recorded.cost == pytest.approx(0.25)
+    assert recorded.outputs == []
+    assert recorded.completed_at is not None

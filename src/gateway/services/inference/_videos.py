@@ -282,6 +282,26 @@ class VideoJobService:
             cost=None if record.completed_cost is None else float(record.completed_cost),
         )
 
+    @staticmethod
+    def as_recorded(record: VideoJobRecord) -> VideoJob | None:
+        """The completion the record alone states, for a provider that no longer knows the job.
+
+        A job whose video the provider returned inline, and that has since
+        forgotten the job, reads as completed with its stored length and
+        charge. It has no output address, so the bytes cannot be downloaded.
+        """
+        if record.completed_at is None:
+            return None
+        return VideoJob(
+            id=record.id,
+            model=record.model,
+            status="completed",
+            created_at=int(record.created_at.timestamp()),
+            completed_at=int(record.completed_at.timestamp()),
+            seconds=record.completed_seconds,
+            cost=None if record.completed_cost is None else float(record.completed_cost),
+        )
+
     async def settle_completed(
         self,
         record: VideoJobRecord,

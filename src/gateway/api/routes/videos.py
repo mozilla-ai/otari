@@ -353,8 +353,14 @@ async def _retrieve(
         try:
             job = await aretrieve_video(provider, video_id, **kwargs)
         except Exception as exc:
-            logger.error("Video retrieve failed for %s (%s)", record.provider, type(exc).__name__)
-            raise provider_call_failure(exc) from exc
+            # A provider that keeps no job to look up, as DeepInfra does, has
+            # forgotten a job whose video it returned inline. The record still
+            # states how it ended, and the bytes are no longer reachable.
+            job = jobs.as_recorded(record)
+            if job is None:
+                logger.error("Video retrieve failed for %s (%s)", record.provider, type(exc).__name__)
+                raise provider_call_failure(exc) from exc
+            logger.info("Video %s is no longer held by %s; it reads from its record", video_id, record.provider)
         if job.status == "completed":
             await jobs.remember_completed(record, job)
     if job.status == "completed" and record.accounted_at is None:
@@ -443,7 +449,11 @@ async def retrieve_video_content(
         )
     if not job.outputs:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY, detail="The provider reported the video complete and returned none"
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Video '{video_id}' completed, but the bytes are no longer available: the provider kept them "
+                f"inline only and no longer holds the job."
+            ),
         )
     output = job.outputs[0]
     provider_name = record.provider  # read before a write that can expire the record
