@@ -66621,7 +66621,7 @@
     },
     "/api/v1/videos/{video_id}/content": {
       "get": {
-        "description": "The finished video's bytes, in the provider's media type.\n\nReads the job first, so a completed job is billed here as it would be on\n``GET /api/v1/videos/{video_id}``. A job still running, or one that failed,\nis a 409 naming its status. A job whose provider returned the video inline\nis asked of the provider on each read. A completion with no downloadable\noutput is a 409 whether the provider still holds the job or has forgotten\nit: Otari keeps no video bytes of its own.",
+        "description": "The finished video's bytes, in the provider's media type.\n\nReads the job first, so a completed job is billed here as it would be on\n``GET /api/v1/videos/{video_id}``. A job still running, or one that failed,\nis a 409 naming its status. A job whose provider returned the video inline,\nwith no URL saved from a later response, is asked of the provider on each\nread. A completion with no downloadable output is a 409 whether the provider\nstill holds the job or has forgotten it: Otari keeps no video bytes of its own.",
         "operationId": "videos-retrieve_video_content",
         "parameters": [
           {
