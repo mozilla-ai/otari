@@ -244,13 +244,19 @@ class VideoJobService:
 
         A provider's address can expire (Together's links do), so the one a
         record kept may no longer serve the video while the provider still has
-        it. None when the report holds no address other than the one kept.
+        it. None when the report holds no address other than the one kept. An
+        address that cannot be kept is still returned, since it serves this
+        download; a later one asks the provider again.
         """
+        video_id = record.id
         output = next((item for item in job.outputs if item.url is not None), None)
         if output is None or output.url is None or output.url == record.output_url:
             return None
-        async with self._uow:
-            await self._jobs.remember_output(record.id, output_url=output.url, output_mime_type=output.mime_type)
+        try:
+            async with self._uow:
+                await self._jobs.remember_output(video_id, output_url=output.url, output_mime_type=output.mime_type)
+        except DATABASE_ERRORS as exc:
+            logger.warning("Could not keep a fresh address for video %s: %s", video_id, describe_database_error(exc))
         return output
 
     @staticmethod
