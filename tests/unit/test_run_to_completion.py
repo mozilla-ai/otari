@@ -5,7 +5,8 @@ lands while it is still running, and reports whether it reached its end.
 """
 
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Coroutine
+from typing import Any
 
 import anyio
 import pytest
@@ -20,7 +21,7 @@ async def _held_work(hold: asyncio.Event, release: asyncio.Event, settled: list[
     return "the result"
 
 
-def _request(work: Awaitable[str], failures: list[BaseException]) -> Awaitable[None]:
+def _request(work: Awaitable[str], failures: list[BaseException]) -> Coroutine[Any, Any, None]:
     """Await ``work`` through the shield, recording what the caller is left with."""
 
     async def request() -> None:
@@ -41,7 +42,9 @@ async def test_it_returns_what_the_work_returned_when_nothing_cancels_it() -> No
 @pytest.mark.asyncio
 async def test_a_canceled_request_still_finishes_the_work_and_raises_its_cancellation() -> None:
     """A plain ``task.cancel()`` goes through an anyio shield, so the work is on a task of its own."""
-    hold, release, settled, failures = asyncio.Event(), asyncio.Event(), [], []
+    settled: list[str] = []
+    failures: list[BaseException] = []
+    hold, release = asyncio.Event(), asyncio.Event()
 
     task = asyncio.create_task(_request(_held_work(hold, release, settled), failures))
     with anyio.fail_after(5):
@@ -58,7 +61,8 @@ async def test_a_canceled_request_still_finishes_the_work_and_raises_its_cancell
 @pytest.mark.asyncio
 async def test_repeated_cancellations_finish_the_work_once_and_leave_one_cancellation() -> None:
     """Every cancellation after the first is swallowed too, so a server that hangs up twice bills once."""
-    hold, release, settled = asyncio.Event(), asyncio.Event(), []
+    settled: list[str] = []
+    hold, release = asyncio.Event(), asyncio.Event()
     running = 0
 
     async def work() -> str:
@@ -93,7 +97,8 @@ async def test_a_timeout_does_not_swallow_a_cancellation_the_caller_also_made() 
     during it. The work still finishes, and the caller sees the cancellation, so nothing answers a request
     whose client has already gone. Uncancelling here would eat the outside cancel and leave the task running.
     """
-    hold, release, settled = asyncio.Event(), asyncio.Event(), []
+    settled: list[str] = []
+    hold, release = asyncio.Event(), asyncio.Event()
     running = 0
 
     async def work() -> str:
@@ -121,7 +126,8 @@ async def test_a_timeout_does_not_swallow_a_cancellation_the_caller_also_made() 
 @pytest.mark.asyncio
 async def test_a_cancel_scope_that_asked_for_the_cancellation_still_absorbs_it() -> None:
     """The work finishes, and the scope that cancelled the request catches the cancellation it made."""
-    hold, release, settled = asyncio.Event(), asyncio.Event(), []
+    settled: list[str] = []
+    hold, release = asyncio.Event(), asyncio.Event()
     scopes: list[anyio.CancelScope] = []
 
     async def request() -> None:
