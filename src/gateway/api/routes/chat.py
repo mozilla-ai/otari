@@ -708,6 +708,8 @@ async def run_chat_completion(
         )
     except IdempotentReplay as replay:
         return replay.response()
+    if ctx.settled_vision is not None:
+        await ctx.settled_vision()
     ctx.request_extras = request.extra_fields
 
     tool_ctx = await prepare_gateway_tools(

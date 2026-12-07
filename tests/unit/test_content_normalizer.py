@@ -7,10 +7,12 @@ no optional deps and no database.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from typing import Any, cast
 
 import pytest
+from any_llm import AnyLLM
 from any_llm.types.completion import CompletionUsage
 
 from gateway.core.config import GatewayConfig
@@ -26,6 +28,7 @@ from gateway.services.file_extractors import ExtractionResult
 from gateway.services.files import FileScope, StagedFile
 from gateway.services.model_capabilities import Capabilities
 from gateway.services.providers import CountryNotServedError
+from gateway.types.normalization_target import VisionSpend
 
 _NATIVE = Capabilities(image=True, pdf=True, source="test")
 # The normalizer's own bounds, copied so a test of one is still a test on the
@@ -1307,6 +1310,86 @@ async def test_an_attachment_that_cannot_be_moved_refuses_the_request(upload: An
 
     with pytest.raises(InlineAttachmentsTooLargeError):
         await _normalize_within(msgs, cn.InlineLimit(max_bytes=100, upload=upload))
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_carries_the_describe_usage_it_already_ran(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A describe call is paid for before a later block refuses, so the refusal names its usage."""
+    usage = CompletionUsage(prompt_tokens=11, completion_tokens=7, total_tokens=18)
+
+    async def fake_describe(config: GatewayConfig, data_url: str, **_: Any) -> tuple[str | None, CompletionUsage]:
+        return "a red circle", usage
+
+    monkeypatch.setattr(cn, "describe_image", fake_describe)
+    spend = VisionSpend()
+    # Images are captioned (text-only) while PDFs go to the provider natively, so this one is refused on upload.
+    caps = Capabilities(image=False, pdf=True, source="test")
+
+    with pytest.raises(InlineAttachmentsTooLargeError) as refused:
+        await normalize_messages(
+            [*_image_msg(), _document_msg(200)],
+            config=GatewayConfig(vision_strategy="describe"),
+            caps=caps,
+            fmt="openai",
+            files=None,
+            user_id="u",
+            may_read_files=True,
+            inline_limit=cn.InlineLimit(max_bytes=100),
+            vision_spend=spend,
+        )
+
+    assert refused.value.vision_usage == usage
+    assert spend.usage() == usage
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_pass_carries_the_describe_usage_it_already_ran(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A client that drops during a slow upload cancels the pass, and its describe call is still named."""
+    from gateway.api.routes._normalize import normalize_request_messages
+
+    usage = CompletionUsage(prompt_tokens=11, completion_tokens=7, total_tokens=18)
+    uploads: list[tuple[bytes, str, str]] = []
+    cancelled = asyncio.Event()
+
+    async def fake_describe(config: GatewayConfig, data_url: str, **_: Any) -> tuple[str | None, CompletionUsage]:
+        return "a red circle", usage
+
+    async def stalling_upload(data: bytes, mime: str, filename: str) -> str:
+        uploads.append((data, mime, filename))
+        cancelled.set()
+        await asyncio.Event().wait()
+        raise AssertionError("the upload should have been cancelled")
+
+    monkeypatch.setattr(cn, "describe_image", fake_describe)
+    monkeypatch.setattr(
+        "gateway.api.routes._normalize.resolve_capabilities",
+        lambda *_args, **_kwargs: Capabilities(image=False, pdf=True, source="test"),
+    )
+    monkeypatch.setattr(
+        "gateway.api.routes._normalize.inline_limit_for",
+        lambda *_args, **_kwargs: cn.InlineLimit(max_bytes=100, upload=stalling_upload),
+    )
+    task = asyncio.create_task(
+        normalize_request_messages(
+            [*_image_msg(), _document_msg(200)],
+            fmt="openai",
+            config=GatewayConfig(vision_strategy="describe"),
+            provider=cast(Any, AnyLLM.create("gemini", api_key="g-key")),
+            model="gemini-2.5-flash",
+            files=None,
+            user_id="u",
+            may_read_files=True,
+        )
+    )
+    await cancelled.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError) as dropped:
+        await task
+    # The same instance the request was already unwinding, so a caller holding it
+    # still sees the usage; raising a fresh one would lose what was paid for.
+    assert uploads
+    assert cn.vision_usage_of(dropped.value) == usage
 
 
 @pytest.mark.asyncio

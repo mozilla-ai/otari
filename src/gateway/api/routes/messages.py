@@ -1109,6 +1109,8 @@ async def create_message(
         )
     except IdempotentReplay as replay:
         return replay.response()
+    if ctx.settled_vision is not None:
+        await ctx.settled_vision()
 
     tool_ctx = await prepare_gateway_tools(
         adapter=adapter,

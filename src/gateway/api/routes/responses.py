@@ -594,6 +594,8 @@ async def create_response(
         )
     except IdempotentReplay as replay:
         return replay.response()
+    if ctx.settled_vision is not None:
+        await ctx.settled_vision()
 
     # Provider-support guard: an unsupported provider would just fail
     # downstream, so surface a clearer 400 upfront.

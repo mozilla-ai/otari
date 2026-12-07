@@ -16,6 +16,7 @@ provider carrying a file ID of the caller's choosing.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
@@ -40,10 +41,12 @@ from gateway.models.tools import CodeExecutor
 from gateway.services.content_normalizer import (
     NormalizationStats,
     WireFormat,
+    attach_vision_usage,
     has_container_blocks,
     inline_limit_for,
     name_container_copies,
     normalize_messages,
+    vision_usage_of,
 )
 from gateway.services.files import FileScope, FileService, StagedFile
 from gateway.services.model_capabilities import resolve_capabilities
@@ -273,7 +276,16 @@ async def normalize_request_messages(
             inline_limit=inline_limit,
             vision_spend=spend,
         )
-    except (KeyScopeMissingError, ProviderAttachmentError, InlineAttachmentsTooLargeError):
+    except (KeyScopeMissingError, ProviderAttachmentError, InlineAttachmentsTooLargeError) as exc:
+        # Describe calls already ran and were paid for; this refusal still bills them.
+        if vision_usage_of(exc) is None:
+            attach_vision_usage(exc, spend.usage())
+        raise
+    except asyncio.CancelledError as exc:
+        # A client that drops the connection during a slow upload cancels the pass.
+        # It is the same case as a refusal, so the usage rides out on the instance
+        # the request is already unwinding and it is raised again, not replaced.
+        attach_vision_usage(exc, spend.usage())
         raise
     except Exception as exc:  # noqa: BLE001 - never fail the request or leak the reservation
         if provider_container:
@@ -281,7 +293,9 @@ async def normalize_request_messages(
             # and all, so forwarding it would hand the provider the caller's own
             # file ids. That is what this path exists to stop.
             logger.warning("content normalization failed for a provider container: %s", exc)
-            raise ProviderUploadFailedError from exc
+            refusal = ProviderUploadFailedError()
+            attach_vision_usage(refusal, spend.usage())
+            raise refusal from exc
         logger.warning("content normalization failed; forwarding messages unchanged: %s", exc)
         return messages, NormalizationStats(vision_spend=spend)
     return normalized, stats

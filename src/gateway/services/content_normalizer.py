@@ -33,6 +33,7 @@ from any_llm import LLMProvider
 from any_llm.types.completion import CompletionUsage
 
 from gateway.core.config import GatewayConfig
+from gateway.exceptions import TenancyError
 from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
 from gateway.exceptions.files_exceptions import (
     AttachedFileUnavailableError,
@@ -117,6 +118,29 @@ class NormalizationStats:
     def vision_usage(self) -> CompletionUsage | None:
         """The summed describe-call usage, or ``None`` if no describe call ran."""
         return self.vision_spend.usage()
+
+
+_VISION_USAGE = "_otari_vision_usage"
+
+
+def attach_vision_usage(exc: BaseException, usage: CompletionUsage | None) -> None:
+    """Leave the describe usage a pass already ran on ``exc``, for the handler that ends the request.
+
+    A refusal carries it on its ``vision_usage`` attribute; a cancellation carries it on the
+    ``CancelledError`` instance the request is already unwinding, which has no such attribute of its own.
+    """
+    if isinstance(exc, TenancyError):
+        exc.vision_usage = usage
+        return
+    setattr(exc, _VISION_USAGE, usage)
+
+
+def vision_usage_of(exc: BaseException) -> CompletionUsage | None:
+    """The describe usage ``exc`` carries, or None when a pass ran none before it ended."""
+    if isinstance(exc, TenancyError):
+        return exc.vision_usage
+    usage: CompletionUsage | None = getattr(exc, _VISION_USAGE, None)
+    return usage
 
 
 # Uploads ``(data, mime, filename)`` to the provider's own file storage and
@@ -975,5 +999,8 @@ async def normalize_messages(
         )
     if inline_limit is not None and stats.oversized:
         # The provider would refuse the request anyway; refusing it here names the cause.
-        raise InlineAttachmentsTooLargeError(inline_limit.max_bytes)
+        refusal = InlineAttachmentsTooLargeError(inline_limit.max_bytes)
+        # Describe calls already ran and were paid for; the caller bills them as it refuses.
+        refusal.vision_usage = stats.vision_usage()
+        raise refusal
     return out, stats

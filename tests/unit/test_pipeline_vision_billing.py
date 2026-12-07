@@ -2,12 +2,15 @@
 
 The vision describe call happens inside ``normalize_messages``, so by the time
 the reservation top-up runs its cost is already incurred. These tests pin the
-guarantee documented on ``_bill_vision_side_call``: the side-call is billed
+guarantee documented on ``_log_vision_side_call``: the side-call is billed
 even when the top-up rejects with 402, while the main reservation is still
-refunded.
+refunded. The row and the spend commit are settled apart, so a retry after
+either fails never writes the row a second time.
 """
 
+import asyncio
 import uuid
+from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
@@ -25,10 +28,12 @@ from gateway.api.routes import chat
 from gateway.container import build_container
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.files_exceptions import ProviderAttachmentRefusedError
 from gateway.log_config import logger as gateway_logger
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.services import pricing_service
 from gateway.services.budgets import ReservationHandle, estimate_tokens
+from gateway.services.content_normalizer import attach_vision_usage
 from gateway.services.tools import WorkspaceCodeExecutionPolicies
 from gateway.types.key_scope import KeyScopeSet
 from gateway.types.normalization_target import NormalizationTarget
@@ -122,6 +127,9 @@ async def _normalize_with_vision(target: NormalizationTarget) -> tuple[int, Comp
     return 5000, _VISION_USAGE
 
 
+Normalizer = Callable[[NormalizationTarget], Awaitable[tuple[int, CompletionUsage | None]]]
+
+
 async def _normalize_then_fail(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
     """Captions an image, then fails on a later attachment, as a file the caller cannot read does."""
     target.vision_spend.add(_VISION_USAGE)
@@ -130,7 +138,7 @@ async def _normalize_then_fail(target: NormalizationTarget) -> tuple[int, Comple
 
 async def _resolve(
     config: GatewayConfig,
-    normalize: Any = _normalize_with_vision,
+    normalize: Normalizer = _normalize_with_vision,
     db: Any = None,
 ) -> pipeline.RequestContext:
     app = SimpleNamespace(
@@ -264,21 +272,298 @@ async def test_reservation_uses_the_resolved_provider_for_pricing(monkeypatch: p
     assert scope.api_key is not None and scope.api_key.id == "key-1"
 
 
+def _refusing_after_a_describe() -> Normalizer:
+    """A pass that captioned the image and then refused the request for a later block."""
+
+    async def normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
+        refusal = ProviderAttachmentRefusedError("the later block cannot be served")
+        refusal.vision_usage = _VISION_USAGE
+        raise refusal
+
+    return normalize
+
+
+def _dropping_mid_upload(claimed: asyncio.Event) -> Normalizer:
+    """A pass that captioned the image, then is cancelled while an upload is in flight."""
+
+    async def normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
+        claimed.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError as exc:
+            # What ``normalize_request_messages`` does: the upload had already been
+            # paid for, so the usage rides out on the instance and is raised again.
+            attach_vision_usage(exc, _VISION_USAGE)
+            raise
+        raise AssertionError("the pass should have been cancelled")
+
+    return normalize
+
+
 @pytest.mark.asyncio
-async def test_vision_side_calls_are_billed_when_normalization_fails_after_them(
+async def test_a_refusal_is_returned_and_refunded_when_billing_the_describe_call_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A describe call that ran is owed even when the attachment after it refuses the request."""
+    """Billing runs before the refund, so its failure must not skip the refund or replace the refusal."""
     recorder = _Recorder()
     recorder.install(monkeypatch, topup_status=None)
 
-    with pytest.raises(HTTPException) as exc_info:
-        await _resolve(_config(), _normalize_then_fail)
+    async def failing_log_usage(**kwargs: Any) -> float:
+        raise RuntimeError("the usage row could not be written")
 
-    assert exc_info.value.status_code == 404
+    monkeypatch.setattr(pipeline, "log_usage", failing_log_usage)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _resolve(_config(), _refusing_after_a_describe())
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "the later block cannot be served"
+    assert recorder.refunded == 1
+    assert recorder.reconciled == []
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_request_bills_the_describe_call_before_it_refunds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A client that disconnects during the upload cancels the pass, and its describe call stays billed."""
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+    order: list[str] = []
+
+    async def fake_reconcile(db: Any, handle: Any, actual_cost: float) -> None:
+        recorder.reconciled.append(actual_cost)
+        order.append("billed")
+
+    async def fake_refund(db: Any, handle: Any) -> None:
+        recorder.refunded += 1
+        order.append("refunded")
+
+    monkeypatch.setattr(pipeline, "reconcile_reservation", fake_reconcile)
+    monkeypatch.setattr(pipeline, "refund_reservation", fake_refund)
+
+    claimed = asyncio.Event()
+    task = asyncio.create_task(_resolve(_config(), _dropping_mid_upload(claimed)))
+    await claimed.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert order == ["billed", "refunded"]
     assert len(recorder.usage_logged) == 1
-    assert recorder.usage_logged[0]["usage_override"] == _VISION_USAGE
+    assert recorder.usage_logged[0]["usage_override"] is _VISION_USAGE
+
+
+@pytest.mark.asyncio
+async def test_a_failed_describe_row_is_retried_as_a_402_refusal_ends_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed describe row is retried as the request ends, so its spend lands before the refund."""
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=402)
+    calls: list[str] = []
+
+    async def flaky_log_usage(**kwargs: Any) -> float:
+        calls.append(kwargs["model"])
+        if len(calls) == 1:
+            raise RuntimeError("the usage row could not be written")
+        recorder.usage_logged.append(kwargs)
+        return 0.01
+
+    monkeypatch.setattr(pipeline, "log_usage", flaky_log_usage)
+
+    # A 402 from the top-up then ends the request through the refusal handler.
+    with pytest.raises(HTTPException) as exc_info:
+        await _resolve(_config())
+
+    assert exc_info.value.status_code == 402
+    assert calls == ["gpt-4o-mini", "gpt-4o-mini"]
+    assert len(recorder.usage_logged) == 1
     assert recorder.reconciled == [0.01]
+    assert recorder.refunded == 1
+
+
+def _counting_reconcile(
+    monkeypatch: pytest.MonkeyPatch, on_first: Callable[[], Awaitable[None]] | None = None
+) -> list[float]:
+    """Count a describe spend commit, optionally doing something on the first one before it raises."""
+    calls: list[float] = []
+
+    async def reconcile(db: Any, handle: Any, actual_cost: float) -> None:
+        calls.append(actual_cost)
+        if on_first is not None and len(calls) == 1:
+            await on_first()
+        return None
+
+    monkeypatch.setattr(pipeline, "reconcile_reservation", reconcile)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_describe_spend_commit_bills_one_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A drop that lands inside the spend commit waits for the bill rather than starting a second one."""
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+    inside = asyncio.Event()
+    commits: list[float] = []
+
+    async def slow_commit(db: Any, handle: Any, actual_cost: float) -> None:
+        commits.append(actual_cost)
+        inside.set()
+        # The commit is in flight when the drop lands, as an UPDATE on the wire is.
+        await asyncio.sleep(0.05)
+        recorder.reconciled.append(actual_cost)
+
+    monkeypatch.setattr(pipeline, "reconcile_reservation", slow_commit)
+
+    task = asyncio.create_task(_resolve(_config()))
+    await inside.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(recorder.usage_logged) == 1
+    assert commits == [0.01]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_describe_spend_commit_is_retried_without_a_second_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row is already written when the commit fails, so the retry commits the spend alone."""
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=402)
+    calls: list[float] = []
+
+    async def reconcile(db: Any, handle: Any, actual_cost: float) -> None:
+        calls.append(actual_cost)
+        if len(calls) == 1:
+            raise RuntimeError("the spend update could not be committed")
+        recorder.reconciled.append(actual_cost)
+
+    monkeypatch.setattr(pipeline, "reconcile_reservation", reconcile)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _resolve(_config())
+
+    assert exc_info.value.status_code == 402
+    # One row for the describe call, and the spend it priced committed once by the retry.
+    assert len(recorder.usage_logged) == 1
+    assert calls == [0.01, 0.01]
+    assert recorder.reconciled == [0.01]
+
+
+@pytest.mark.asyncio
+async def test_a_served_request_retries_a_describe_spend_that_failed_to_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request that is served still owes the describe spend its failed commit dropped."""
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+    calls: list[float] = []
+
+    async def reconcile(db: Any, handle: Any, actual_cost: float) -> None:
+        calls.append(actual_cost)
+        if len(calls) == 1:
+            raise RuntimeError("the spend update could not be committed")
+        recorder.reconciled.append(actual_cost)
+
+    monkeypatch.setattr(pipeline, "reconcile_reservation", reconcile)
+
+    ctx = await _resolve(_config())
+
+    assert ctx.settled_vision is not None
+    await ctx.settled_vision()
+    assert len(recorder.usage_logged) == 1
+    assert calls == [0.01, 0.01]
+    assert recorder.reconciled == [0.01]
+    # The retry ends the request's setup, so the hold it was holding is released
+    # there too, as the failure handler at setup would have released it.
+    assert recorder.refunded == 1
+
+
+@pytest.mark.asyncio
+async def test_a_served_request_whose_retry_keeps_failing_releases_the_hold_and_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A served retry that keeps failing settles the request: the hold is released and nothing is served."""
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+
+    async def always_failing_log_usage(**kwargs: Any) -> float:
+        raise RuntimeError("the usage row could not be written")
+
+    monkeypatch.setattr(pipeline, "log_usage", always_failing_log_usage)
+
+    ctx = await _resolve(_config())
+
+    assert ctx.settled_vision is not None
+    with pytest.raises(HTTPException) as refused:
+        await ctx.settled_vision()
+    assert refused.value.status_code == 503
+    assert recorder.refunded == 1
+
+
+@pytest.mark.asyncio
+async def test_a_drop_during_the_served_retry_still_releases_the_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The served retry is shielded, so a client that drops inside it waits for the release it owes."""
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+    releasing = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def failing_log_usage(**kwargs: Any) -> float:
+        raise RuntimeError("the usage row could not be written")
+
+    async def refund(db: Any, handle: Any) -> None:
+        # The release is on the wire when the cancel lands, and must still finish.
+        releasing.set()
+        await asyncio.sleep(0.05)
+        recorder.refunded += 1
+        finished.set()
+
+    monkeypatch.setattr(pipeline, "log_usage", failing_log_usage)
+    monkeypatch.setattr(pipeline, "refund_reservation", refund)
+
+    ctx = await _resolve(_config())
+    settle = ctx.settled_vision
+    assert settle is not None
+
+    async def retry() -> None:
+        await settle()
+
+    task: asyncio.Task[None] = asyncio.create_task(retry())
+    await releasing.wait()
+    task.cancel()
+
+    with pytest.raises(HTTPException) as refused:
+        await task
+    assert refused.value.status_code == 503
+    assert finished.is_set()
+    assert recorder.refunded == 1
+
+
+@pytest.mark.asyncio
+async def test_a_drop_during_a_failing_bill_is_not_served(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bill's own failure is raised before the cancel it caught, so the drop still ends the request."""
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+    inside = asyncio.Event()
+
+    async def failing_log_usage(**kwargs: Any) -> float:
+        inside.set()
+        await asyncio.sleep(0.05)
+        raise RuntimeError("the usage row could not be written")
+
+    monkeypatch.setattr(pipeline, "log_usage", failing_log_usage)
+
+    task = asyncio.create_task(_resolve(_config()))
+    await inside.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
     assert recorder.refunded == 1
 
 
