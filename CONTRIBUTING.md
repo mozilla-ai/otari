@@ -102,7 +102,7 @@ and overlays. If no row fits, open an issue and ask.
 
 ## Dev setup
 
-**Prerequisites:** Python 3.13+, `uv` within the `required-version` range in `pyproject.toml` (uv refuses every command outside it; `uv self update <version>` moves an installer-managed uv), Docker (for integration tests).
+**Prerequisites:** Python 3.13+, `uv` 0.13.7, the floor of `required-version` in `pyproject.toml` and the release CI and the Docker images install (uv refuses every command outside that range, and `make check-uv`, also a pre-commit hook, refuses any other release inside it; `uv self update <version>` moves an installer-managed uv), Docker (for integration tests).
 
 ```bash
 git clone https://github.com/mozilla-ai/otari

@@ -224,12 +224,14 @@ loadtest = [
 # with no difference to what installs, in a diff that explains none of it. This
 # is the one place that version is decided.
 #
-# `astral-sh/setup-uv` reads this field, so no workflow names a version of its
-# own. A container that installs uv itself cannot read it, and uv refuses every
-# command when the two disagree, so `Dockerfile` and
-# `loadtest/uv-tools.Dockerfile` each pin an exact version and
-# `tests/unit/test_uv_version_pin.py` holds both of them to this range.
-required-version = ">=0.13.0,<0.14.0"
+# The floor is the pinned release: every `astral-sh/setup-uv` step reads this
+# field with `resolution-strategy: lowest`, and both Dockerfiles mirror the floor
+# in `ARG UV_VERSION`, so CI and the images install exactly it. The ceiling keeps
+# a contributor off the next minor, and `make check-uv` names the floor. Dependabot
+# runs the uv it bundles and gives up when this refuses it, so the floor can only
+# rise to that release until dependabot/dependabot-core#16847 ships; the range
+# then becomes `==`. `tests/unit/test_uv_version_pin.py` holds all of this.
+required-version = ">=0.13.7,<0.14.0"
 
 # A release is not a candidate until it is 7 days old, so a hijacked upload is
 # usually yanked before a resolution can pick it up. The lock records the span,

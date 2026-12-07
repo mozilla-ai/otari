@@ -54,8 +54,13 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: git reset --soft "$(git merge-base "$BASE_SHA" HEAD)"
 
+      # The base commit's uv, because the CLI this job runs is synced from it. So
+      # the floor of the base's `required-version` installs here, which for a
+      # base older than the pull request can be an older uv than the rest of CI.
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
+          version-file: base/pyproject.toml
+          resolution-strategy: lowest
           python-version: 3.14
           enable-cache: false
 
@@ -96,11 +101,18 @@ jobs:
 
       # --base names the base commit even though HEAD is already the merge
       # base, so the range stays right if the staging step changes.
+      #
+      # UV_NO_CONFIG: a verifier runs the base commit's uv in the pull request's
+      # tree, so a pull request that raises `required-version` would fail every
+      # verifier before it checks anything. check-architecture.sh passes
+      # --no-config itself, but verifiers come from the base commit; drop this
+      # once every open pull request's base carries that flag.
       - name: Run the path and verifier gates
         if: steps.cli.outputs.ready == 'true' && steps.release.outputs.only_changelog != 'true'
         working-directory: pr
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          UV_NO_CONFIG: "1"
         run: |
           "$GITHUB_WORKSPACE/base/.venv/bin/otari" guardrails check \
             --base "$BASE_SHA" --type path --type verifier \
