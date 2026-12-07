@@ -36,6 +36,7 @@ from gateway.models.tenancy import DashboardSession, Organization, OrganizationM
 from gateway.models.tenancy import User as TenancyUser
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
+from gateway.repositories.users_repository import DEFAULT_USER_ID
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 
 # The request-plane ids this suite reasons about. Each names the join that puts
@@ -140,7 +141,8 @@ def world(client: TestClient, master_key_header: dict[str, str], db_session_fact
         )
         session.commit()
 
-        # Reach by key.
+        # Reach by key, and the two keys here are service keys because an end
+        # user is in reach through its owner's service key alone.
         session.add_all(
             [
                 APIKey(
@@ -149,6 +151,7 @@ def world(client: TestClient, master_key_header: dict[str, str], db_session_fact
                     key_hash=f"hash-{ALPHA_KEYED}",
                     key_prefix="gw-alpha",
                     user_id=ALPHA_KEYED,
+                    is_service_key=True,
                 ),
                 APIKey(
                     id=str(uuid.uuid4()),
@@ -156,6 +159,7 @@ def world(client: TestClient, master_key_header: dict[str, str], db_session_fact
                     key_hash=f"hash-{BETA_KEYED}",
                     key_prefix="gw-beta",
                     user_id=BETA_KEYED,
+                    is_service_key=True,
                 ),
             ]
         )
@@ -288,6 +292,50 @@ def test_a_count_of_an_owners_end_users_counts_only_in_the_owners_organization(
     assert total("beta_operator", BETA_KEYED) == "1"
     assert total("beta_operator", ALPHA_KEYED) == "0"
     assert total("alpha_operator", BETA_KEYED) == "0"
+
+
+def test_an_end_user_of_the_shared_default_owner_stays_in_one_organization(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """An end user belongs to its owner's organization, and only a service key creates one.
+
+    Keys minted with no owner bill the shared ``default`` user, so that user
+    holds a key in every organization that has minted one. Membership follows
+    the key that creates end users, not every key its owner happens to hold, or
+    beta's end users would be listed in alpha because alpha also keys ``default``.
+    """
+    session = db_session_factory()
+    try:
+        session.add(
+            APIKey(
+                id=str(uuid.uuid4()),
+                workspace_id=world.workspaces["alpha_one"],
+                key_hash="hash-alpha-default",
+                key_prefix="gw-alpha-def",
+                user_id=DEFAULT_USER_ID,
+            )
+        )
+        session.add(
+            APIKey(
+                id=str(uuid.uuid4()),
+                workspace_id=world.workspaces["beta_one"],
+                key_hash="hash-beta-default",
+                key_prefix="gw-beta-def",
+                user_id=DEFAULT_USER_ID,
+                is_service_key=True,
+            )
+        )
+        session.add(User(user_id="eu_beta_customer", parent_user_id=DEFAULT_USER_ID, external_id="customer"))
+        session.commit()
+    finally:
+        session.close()
+
+    assert "eu_beta_customer" in _listed(client, world, "beta_operator")
+    assert "eu_beta_customer" not in _listed(client, world, "alpha_operator")
+    assert (
+        _request(client, world, "alpha_operator", "GET", f"{API_ROOT}/users/eu_beta_customer")
+        == status.HTTP_404_NOT_FOUND
+    )
 
 
 def test_one_identity_is_listed_in_every_organization_it_belongs_to(client: TestClient, world: _World) -> None:
