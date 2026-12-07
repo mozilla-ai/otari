@@ -783,7 +783,8 @@ class _MessagesAdapter:
                 with_retry_hint(exc, mapping.status_code, failure.headers),
             )
         # Anthropic's own answer to an overload, so its clients back off as they would from Anthropic.
-        if _upstream_stream_error_type(exc) == _ERR_OVERLOADED:
+        # The status decides, so another 5xx whose body says overloaded keeps the generic answer.
+        if upstream_exception_shape(exc)[1] == 529:
             return _anthropic_error(
                 _ERR_OVERLOADED, _STREAM_ERROR_MESSAGES[_ERR_OVERLOADED], 529, with_retry_hint(exc, 529, None)
             )

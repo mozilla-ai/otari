@@ -268,3 +268,14 @@ def test_an_upstream_overload_before_the_stream_commits_is_answered_as_anthropic
     assert refused.body["error"]["type"] == "overloaded_error"
     assert "req_x" not in json.dumps(refused.body)
     assert "raw" not in json.dumps(refused.body)
+
+
+def test_another_5xx_whose_body_says_overloaded_keeps_the_generic_answer() -> None:
+    body = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+    response = httpx2.Response(503, request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
+    exc = anthropic.InternalServerError(str(body), response=response, body=body)
+
+    refused = _ensure_anthropic_error(_ADAPTER.provider_error(exc, "claude"))
+
+    assert refused.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+    assert refused.body["error"]["type"] == "api_error"
