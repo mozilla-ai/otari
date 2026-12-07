@@ -314,9 +314,13 @@ definition is refused when:
 - an argument is a live object rather than configuration (Bedrock's
   `boto3_session` and watsonx's `api_client`; the message names the arguments
   to use instead);
-- a required argument that no environment variable can supply is missing.
-  Whether the variable is *set* is never consulted, because the process that
-  writes the row is not always the one that builds the guardrail.
+- a required argument that no environment variable can supply is missing;
+- a credential an environment variable could supply is missing (`api_key`, and
+  for watsonx a `project_id` or `space_id`), whether or not the definition
+  names its own address.
+
+Whether a variable is *set* is never consulted, because the process that
+writes the row is not always the one that builds the guardrail.
 
 Any argument whose value carries a scheme (an `endpoint`, `base_url` or `url`,
 including inside a nested argument such as Alinia's `detection_config`) is
@@ -337,12 +341,15 @@ vendor's own hosts:
 | `azure_content_safety`, `azure_prompt_shields` | a subdomain of `cognitiveservices.azure.com` (your resource's endpoint) |
 | `alinia` | none: Alinia publishes no API host, so leave the endpoint out to use the operator's `ALINIA_ENDPOINT` |
 
-A definition that names its own address must carry its own credentials too
-(`api_key`, and for watsonx a `project_id` or `space_id`), each as non-empty
-text. Otherwise the guardrail would read the operator's environment variable
-and send the operator's key to that address, so such a definition is refused.
-A credential sent as anything but text (`false`, `0`, a list) is refused on any
-definition.
+Every definition must carry its own credentials (`api_key`, and for watsonx a
+`project_id` or `space_id`), each as non-empty text. Otherwise the guardrail
+would read the operator's environment variable, and every check the
+organization runs would be billed to the operator; a definition that names its
+own address would also send the operator's key there. Such a definition is
+refused whether or not it names an address, which changes only the refusal's
+message, and a stored one without its own credential is refused when it is
+built. A credential sent as anything but text (`false`, `0`, a list) is refused
+on any definition.
 
 An address's host must be an IP address or plain letters, digits, dots and
 hyphens, and the URL may hold no user information, backslash, whitespace or
