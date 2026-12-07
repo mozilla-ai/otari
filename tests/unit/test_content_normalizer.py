@@ -25,6 +25,7 @@ from gateway.services.content_normalizer import name_container_copies, normalize
 from gateway.services.file_extractors import ExtractionResult
 from gateway.services.files import FileScope, StagedFile
 from gateway.services.model_capabilities import Capabilities
+from gateway.services.providers import CountryNotServedError
 
 _NATIVE = Capabilities(image=True, pdf=True, source="test")
 # The normalizer's own bounds, copied so a test of one is still a test on the
@@ -1284,6 +1285,19 @@ async def test_an_anthropic_attachment_is_uploaded_as_a_file_part_the_bridge_for
     assert out[0]["content"][0]["type"] == "file"
     assert out[0]["content"][0]["file"]["filename"] == "attachment.pdf"
     assert stats.uploaded == 1
+
+
+@pytest.mark.asyncio
+async def test_an_upload_refused_for_the_country_keeps_its_refusal() -> None:
+    """A country refusal answers the caller with its own detail, so it is not turned into an upload failure."""
+    refusal = CountryNotServedError.__new__(CountryNotServedError)
+
+    async def upload(data: bytes, mime: str, filename: str) -> str:
+        raise refusal
+
+    with pytest.raises(CountryNotServedError) as raised:
+        await _normalize_within([_document_msg(200)], cn.InlineLimit(max_bytes=100, upload=upload))
+    assert raised.value is refusal
 
 
 @pytest.mark.asyncio

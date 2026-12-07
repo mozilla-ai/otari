@@ -961,6 +961,7 @@ async def normalize_messages(
         KeyScopeMissingError,
         InlineAttachmentsTooLargeError,
         ProviderUploadFailedError,
+        CountryNotServedError,
     ):
         raise
     except Exception as exc:
