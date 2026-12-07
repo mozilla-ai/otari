@@ -1805,6 +1805,32 @@ async def test_streamed_tool_round_settles_its_latest_delta(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
+async def test_streamed_tool_round_keeps_a_figure_its_latest_delta_leaves_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later delta that omits a figure keeps what an earlier delta of the round reported."""
+    start = _round_start(100, cache_read=0, cache_write=0)
+    first = _delta_with_input("end_turn", output_tokens=10, input_tokens=180, cache_read=30, cache_write=0)
+    last = _msg_delta_event("end_turn", output_tokens=25)
+
+    async def fake_amessages(**kwargs: Any) -> AsyncIterator[MessageStreamEvent]:
+        return _async_iter(
+            start, _text_block_start(0), _text_delta(0, "done"), _content_block_stop(0), first, last, _msg_stop_event()
+        )
+
+    monkeypatch.setattr(messages_loop_module, "amessages", fake_amessages)
+    events = [
+        event
+        async for event in anthropic_tool_loop_stream(
+            completion_kwargs={"model": "fake", "messages": [{"role": "user", "content": "go"}], "max_tokens": 100},
+            pool=cast(Any, _FakePool(tool_names=["fetch_url"], results={"fetch_url": "ok"})),
+            max_iterations=5,
+        )
+    ]
+
+    assert _settled_prompt_cache(events) == (180, 30, 0)
+    assert _settled_stream_usage(events).completion_tokens == 25
+
+
+@pytest.mark.asyncio
 async def test_streamed_tool_rounds_settle_a_hidden_rounds_latest_delta_output(monkeypatch: pytest.MonkeyPatch) -> None:
     """A hidden round's deltas are cumulative, so its output counts once, at its latest delta."""
     iter_streams = iter(

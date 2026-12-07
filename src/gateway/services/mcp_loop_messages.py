@@ -332,7 +332,11 @@ def _fold_round_usage(event: Any, state: _MessagesStreamState, acc: _MessagesStr
     never prices. The forwarded start settles the round's input and cache figures
     on its own, and the total on the last delta replaces them.
     """
+    earlier: dict[str, int] = {}
+    earlier_sent: list[Any] = []
     if state.round_settled:
+        earlier, earlier_count = state.round_contribution
+        earlier_sent = acc["iterations"][len(acc["iterations"]) - earlier_count :]
         _unfold_round(state, acc)
         start = state.round_start
     else:
@@ -343,20 +347,32 @@ def _fold_round_usage(event: Any, state: _MessagesStreamState, acc: _MessagesStr
     input_tokens, cache_read, cache_write, one_hour = _round_figures(usage, start)
     searches, fetches = _server_tool_requests(usage)
     start_searches, start_fetches = _server_tool_requests(start)
-    sent = list((getattr(usage, "iterations", None) or []) or (getattr(start, "iterations", None) or []))
+    sent = list(getattr(usage, "iterations", None) or earlier_sent or getattr(start, "iterations", None) or [])
     round_output = getattr(usage, "output_tokens", 0) or 0
+    # A later delta's figures are cumulative, so one it leaves out keeps the
+    # figure an earlier delta of the round reported.
     contribution = {
-        "input_tokens": input_tokens,
-        "cache_read_input_tokens": cache_read,
-        "cache_creation_input_tokens": cache_write,
-        "cache_creation_1h_input_tokens": one_hour,
-        "web_search_requests": searches or start_searches,
-        "web_fetch_requests": fetches or start_fetches,
+        field: max(value, earlier.get(field, 0))
+        for field, value in (
+            ("input_tokens", input_tokens),
+            ("cache_read_input_tokens", cache_read),
+            ("cache_creation_input_tokens", cache_write),
+            ("cache_creation_1h_input_tokens", one_hour),
+            ("web_search_requests", searches or start_searches),
+            ("web_fetch_requests", fetches or start_fetches),
+        )
     }
     for field, value in contribution.items():
         acc[field] += value  # type: ignore[literal-required]
     acc["iterations"].extend(sent)
-    acc["rounds"].append((sent or None, (input_tokens, round_output, cache_read, cache_write, one_hour)))
+    figures = (
+        contribution["input_tokens"],
+        round_output,
+        contribution["cache_read_input_tokens"],
+        contribution["cache_creation_input_tokens"],
+        contribution["cache_creation_1h_input_tokens"],
+    )
+    acc["rounds"].append((sent or None, figures))
     state.round_contribution = (contribution, len(sent))
 
 
