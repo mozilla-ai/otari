@@ -217,41 +217,37 @@ def test_refuses_a_required_argument_no_environment_variable_can_supply() -> Non
         assert parameter_name in str(refused.value)
 
 
-def test_accepts_a_required_credential_an_environment_variable_can_supply() -> None:
-    """The carve-out, and the reason rule 4 cannot read `required` alone.
+def test_refuses_a_required_credential_left_to_the_environment() -> None:
+    """Lakera's key reads from `LAKERA_API_KEY` when the arguments omit it.
 
-    `required` folds in upstream's effectively-required flag, so Lakera's key
-    reads required although `LAKERA_API_KEY` supplies it. Demanding it would
-    refuse a deployment that keeps the credential in its environment, which is
-    five of the eight definable guardrails.
+    That variable is the operator's, so an organization's check would run on the
+    operator's account. The organization brings its own key.
     """
     key_from_the_environment = _spec("lakera_guard").create_parameters[0]
     assert key_from_the_environment.name == "api_key"
-    assert key_from_the_environment.required
     assert key_from_the_environment.env_var == "LAKERA_API_KEY"
 
-    _validate_arguments(_spec("lakera_guard"), {})
+    with pytest.raises(OrganizationGuardrailDefinitionArgumentsError) as refused:
+        _validate_arguments(_spec("lakera_guard"), {})
+    assert "api_key" in str(refused.value)
+
+    _validate_arguments(_spec("lakera_guard"), {"api_key": "the-organizations-own"})
 
 
 def test_never_asks_whether_an_environment_variable_is_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """The process that writes a row is not the one that builds the guardrail.
 
     The row may outlive both, so an answer that moved with this process's
-    environment would be a rule about the wrong host. The catalog withholds the
-    same fact for the same reason.
+    environment would be a rule about the wrong host.
     """
     monkeypatch.delenv("LAKERA_API_KEY", raising=False)
-    _validate_arguments(_spec("lakera_guard"), {})
+    with pytest.raises(OrganizationGuardrailDefinitionArgumentsError):
+        _validate_arguments(_spec("lakera_guard"), {})
 
     monkeypatch.setenv("LAKERA_API_KEY", "set-on-this-host")
-    _validate_arguments(_spec("lakera_guard"), {})
-
-    monkeypatch.delenv("ALINIA_API_KEY", raising=False)
     with pytest.raises(OrganizationGuardrailDefinitionArgumentsError):
-        _validate_arguments(_spec("alinia"), {})
+        _validate_arguments(_spec("lakera_guard"), {})
 
-    # Still refused, and for `detection_config`, which no variable supplies
-    # either way. Setting the key changes nothing about the answer.
     monkeypatch.setenv("ALINIA_API_KEY", "set-on-this-host")
     with pytest.raises(OrganizationGuardrailDefinitionArgumentsError) as refused:
         _validate_arguments(_spec("alinia"), {})
@@ -272,12 +268,12 @@ def test_refuses_a_requirement_group_nothing_satisfies() -> None:
     _validate_arguments(spec, {"secondary": "value"})
 
 
-def test_leaves_a_requirement_group_an_environment_variable_can_satisfy() -> None:
+def test_refuses_a_requirement_group_left_to_the_environment() -> None:
     """Watsonx, whose three groups are the only ones that exist.
 
     Each offers the unstorable `api_client` as its alternative, so the path that
-    works is the other members. Whether the variables are set is not this
-    process's business, which is what makes the row acceptable with nothing sent.
+    works is the other members, sent in the definition rather than read from the
+    operator's environment.
     """
     spec = _spec("watsonx_guardian")
     assert [sorted(group.parameters) for group in spec.requirement_groups] == [
@@ -287,7 +283,8 @@ def test_leaves_a_requirement_group_an_environment_variable_can_satisfy() -> Non
     ]
     assert all(group.env_vars for group in spec.requirement_groups)
 
-    _validate_arguments(spec, {})
+    with pytest.raises(OrganizationGuardrailDefinitionArgumentsError):
+        _validate_arguments(spec, {})
     _validate_arguments(spec, {"api_key": "k", "url": "https://eu-de.ml.cloud.ibm.com", "project_id": "p"})
 
 

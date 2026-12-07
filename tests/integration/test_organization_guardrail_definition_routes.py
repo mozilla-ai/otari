@@ -168,7 +168,7 @@ def test_storing_a_credential_without_a_secret_key_blames_the_deployment(
     The caller sent a well-formed definition and cannot configure
     ``OTARI_SECRET_KEY``. Blaming them would also keep the condition out of the
     5xx alerting that reaches the people who can fix it. A definition with no
-    secret in it still saves, because nothing needed encrypting.
+    secret is the caller's mistake, because it would run on the operator's key.
     """
     monkeypatch.delenv("OTARI_SECRET_KEY", raising=False)
 
@@ -193,8 +193,8 @@ def test_storing_a_credential_without_a_secret_key_blames_the_deployment(
         },
         headers=master_key_header,
     )
-    assert without_secret.status_code == 201, without_secret.text
-    assert without_secret.json()["create_secrets"] == {}
+    assert without_secret.status_code == 400, without_secret.text
+    assert "api_key" in without_secret.json()["detail"]
 
 
 def test_a_definition_says_whether_it_is_running(
@@ -258,7 +258,7 @@ def test_a_disabled_definition_says_so_rather_than_waiting_to_be_built(
         json={
             "name": "prod-lakera",
             "guardrail_name": "lakera_guard",
-            "create_kwargs": {},
+            "create_kwargs": {"api_key": "lakera-key"},
         },
         headers=master_key_header,
     )

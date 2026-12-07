@@ -67,6 +67,7 @@ from gateway.models.routing import RoutingConfig
 from gateway.models.usage import UsageLog
 from gateway.ports.billing_port import BilledModel, ToolUse
 from gateway.ports.rate_limit_store_port import RateLimitStorePort
+from gateway.services.inference import DecisionProviderError
 from gateway.services.secret_box import generate_secret_key
 
 from .conftest import ALL_KEY_SCOPES, FAKE_SEARCH, build_test_client, price_fake_search
@@ -132,7 +133,10 @@ class ProbeBilling:
         return LIMIT["concurrency"]
 
     async def hold(self, *, organization_id, amount):
-        raise AssertionError("no quoted holds on the completion path")
+        if FUNDS["available"] - HELD["amount"] < amount:
+            raise InsufficientFundsError(FUNDS["available"] - HELD["amount"])
+        HELD["amount"] += amount
+        HOLDS.append(("hold", amount))
 
     async def hold_for_call(self, *, organization_id, amount, billed, actor_user_id, api_key_id, lasts):
         if FUNDS["available"] - HELD["amount"] < amount:
@@ -206,6 +210,14 @@ def billed(
     postgres_url: str, clean_database: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[tuple[TestClient, ModuleType]]:
     yield from _billed(postgres_url, tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def billed_decisions(
+    postgres_url: str, clean_database: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Generator[tuple[TestClient, ModuleType]]:
+    """``billed``, with a decisions provider on the deployment's own key."""
+    yield from _billed(postgres_url, tmp_path, monkeypatch, decision_providers={"typesafe": {"api_key": "ts-ours"}})
 
 
 @pytest.fixture
@@ -1442,3 +1454,79 @@ def test_a_direct_search_whose_admission_does_not_commit_is_not_served(
     searched.assert_not_called()
     assert probe.LEDGER == []
     assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
+DECISION = {
+    "model": "typesafe:jev-latest",
+    "state": "I have been trying to connect Stripe for 3 days.",
+    "questions": {"urgency": {"type": "noul", "instructions": "Does this message express urgency?"}},
+}
+DECISION_ANSWER = {
+    "model": "jev-1.13.0",
+    "answers": {"urgency": {"type": "noul", "noul": 0.97}},
+    "usage": {"input_tokens": 1000, "output_tokens": 10},
+}
+
+
+def _price_decisions(client: TestClient) -> None:
+    response = client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": "typesafe:jev-latest", "input_price_per_million": 2.0, "output_price_per_million": 10.0},
+        headers=MASTER,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+
+
+def _decide(client: TestClient, key: dict[str, Any], **mock: Any) -> tuple[Any, AsyncMock]:
+    upstream = AsyncMock(**({"return_value": DECISION_ANSWER} | mock))
+    with patch("gateway.api.routes._passthrough.request_decision", upstream):
+        return client.post(f"{API_ROOT}/decisions", json=DECISION, headers=_auth(key)), upstream
+
+
+def test_a_decision_on_the_deployments_key_holds_its_estimate_then_is_charged_what_it_cost(
+    billed_decisions: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed_decisions
+    _price_decisions(client)
+    key = _key(client)
+
+    response, _ = _decide(client, key)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert [gate for gate, _ in probe.GATES] == ["apply_due_credit", "require_funds_on_deposit"]
+    assert [entry[0] for entry in probe.HOLDS] == ["hold", "release"]
+    assert probe.HELD["amount"] == 0
+    # 1000 input tokens at $2/M and 10 output tokens at $10/M, not capped by the estimate held.
+    assert [(entry[0], entry[2], entry[3]) for entry in probe.LEDGER] == [
+        ("charge", Decimal("0.0021"), "typesafe:jev-latest")
+    ]
+
+
+def test_a_decision_is_refused_without_funds_before_the_provider_is_called(
+    billed_decisions: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed_decisions
+    _price_decisions(client)
+    key = _key(client)
+    probe.FUNDS["available"] = Decimal("0")
+
+    response, upstream = _decide(client, key)
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    assert response.headers[ERROR_CODE_HEADER] == INSUFFICIENT_FUNDS
+    upstream.assert_not_called()
+    assert probe.LEDGER == []
+    assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
+def test_a_failed_decision_gives_its_hold_back_uncharged(billed_decisions: tuple[TestClient, ModuleType]) -> None:
+    client, probe = billed_decisions
+    _price_decisions(client)
+    key = _key(client)
+
+    response, _ = _decide(client, key, side_effect=DecisionProviderError("typesafe failed", status_code=503))
+
+    assert response.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR, response.text
+    assert [entry[0] for entry in probe.HOLDS] == ["hold", "release"]
+    assert probe.HELD["amount"] == 0
+    assert probe.LEDGER == []

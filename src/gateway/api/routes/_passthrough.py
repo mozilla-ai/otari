@@ -125,6 +125,7 @@ from gateway.services.inference import (
     ReportedUsage,
     UnknownDecisionProviderError,
     UpstreamFailure,
+    actor_user_id_for,
     admit_deployment_paid,
     billed_model,
     decision_body,
@@ -1389,10 +1390,15 @@ class DecisionCall(Protocol[ResultT]):
 
 @dataclass(frozen=True)
 class _Funding:
-    """A deployment-paid call's hold on the billing port, and whose funds it is on."""
+    """A deployment-paid call's hold on the billing port, and whose funds it is on.
+
+    ``hold`` is zero when nothing could be estimated, and nothing is held.
+    ``bounded`` caps the charge at the hold, for a price quoted before the call.
+    """
 
     organization_id: uuid.UUID
     hold: Decimal
+    bounded: bool = True
 
 
 def decision_status_error(status_code: int | None) -> HTTPException:
@@ -1497,6 +1503,9 @@ async def run_decision(
     is configured, otherwise from the charge the call reports, which only OpenRouter does.
     A call whose quote names a price of its own is deployment-paid instead: that price is
     held and charged through ``billing`` as well as the budgets, and no rate is looked up.
+    A ``decision_providers`` entry runs on the deployment's own key, so a call on one
+    made for an organization is deployment-paid too: it must find funds, its estimate
+    is held, and its priced cost is charged through ``billing``.
     """
     started_at = time.monotonic()
     request_id = str(uuid.uuid4())
@@ -1599,18 +1608,21 @@ async def run_decision(
         no_organization_detail = _DECISION_NO_ORGANIZATION_DETAIL
         await log_rejection(no_organization_detail, row_model=model, row_provider=provider_name, status_code=402)
         raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=no_organization_detail)
+    estimated = (
+        quote.charge
+        if quote.charge is not None
+        else estimate_cost(
+            pricing,
+            prompt_chars=prompt_chars,
+            max_output_tokens=None,
+            default_output_tokens=default_output_tokens,
+        )
+    )
     try:
         reservation = await reserve_budget(
             db,
             user_id,
-            quote.charge
-            if quote.charge is not None
-            else estimate_cost(
-                pricing,
-                prompt_chars=prompt_chars,
-                max_output_tokens=None,
-                default_output_tokens=default_output_tokens,
-            ),
+            estimated,
             estimated_tokens=estimate_tokens(
                 prompt_chars=prompt_chars,
                 max_output_tokens=None,
@@ -1657,6 +1669,38 @@ async def run_decision(
             await refund_reservation(db, reservation)
             await log_rejection(exc.public_message, row_model=model, row_provider=provider_name, status_code=402)
             raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=exc.public_message) from exc
+    elif organization_id is not None:
+        funding = _Funding(organization_id=organization_id, hold=max(estimated, ZERO), bounded=False)
+        try:
+            await billing.apply_due_credit(organization_id=organization_id)
+            await billing.require_funds_on_deposit(
+                organization_id=organization_id,
+                billed=None,
+                tools=frozenset(),
+                actor_user_id=actor_user_id_for(user_id),
+                api_key_id=api_key_id,
+            )
+            if funding.hold > 0:
+                await billing.hold(organization_id=organization_id, amount=funding.hold)
+        except InsufficientFundsError as exc:
+            await refund_reservation(db, reservation)
+            await log_rejection(exc.public_message, row_model=model, row_provider=provider_name, status_code=402)
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail=exc.public_message,
+                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+            ) from exc
+        except Exception as exc:
+            logger.error(
+                "BillingPort failed to admit a decision: organization=%s: %s",
+                organization_id,
+                describe_port_error(exc),
+            )
+            await db.rollback()
+            await refund_reservation(db, reservation)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL
+            ) from exc
 
     async def undo() -> None:
         """Give back what the request holds: the billing hold, then the budget reservation.
@@ -1670,7 +1714,7 @@ async def run_decision(
         """
         await db.rollback()
         try:
-            if funding is not None:
+            if funding is not None and funding.hold > 0:
                 try:
                     await billing.release_hold(organization_id=funding.organization_id, amount=funding.hold)
                 except BaseException:
@@ -1735,7 +1779,7 @@ async def run_decision(
         elif quote.charge is not None:
             cost = quote.charge
         row.cost = cost
-        if funding is not None:
+        if funding is not None and funding.bounded:
             # The port bounds a charge by its hold, so a figure past the quote is charged as the quote.
             if cost is not None and cost > funding.hold:
                 logger.warning(
@@ -1743,17 +1787,27 @@ async def run_decision(
                 )
             cost = funding.hold if cost is None else min(cost, funding.hold)
             row.cost = cost
+        if funding is not None:
             # The hold ends before the charge, and both before the budget settles,
             # whose commit is what lands them: the request session is closed
             # without one. A failure at any step leaves the earlier steps
             # uncommitted for ``undo`` to roll back, and the reservation active
             # for its refund, where a charge that failed after settlement would
             # find nothing to undo and go uncharged.
-            await billing.release_hold(organization_id=funding.organization_id, amount=funding.hold)
+            if funding.hold > 0:
+                await billing.release_hold(organization_id=funding.organization_id, amount=funding.hold)
+            if cost is None:
+                logger.warning(
+                    "Decision on %s:%s settled with no price; organization %s is not charged (request_id=%s)",
+                    provider_name,
+                    model,
+                    funding.organization_id,
+                    request_id,
+                )
             try:
                 await billing.charge(
                     organization_id=funding.organization_id,
-                    amount=cost,
+                    amount=cost if cost is not None else ZERO,
                     # A decision is priced by the service that answers it, not by a model's rates.
                     billed=None,
                     tools=NO_TOOLS,

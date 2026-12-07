@@ -562,7 +562,7 @@ def _validate_arguments(spec: BuiltInGuardrailSpec, arguments: dict[str, Any]) -
     _refuse_mistyped_strings(spec, arguments)
     _refuse_ambiguous_addresses(arguments)
     _refuse_off_vendor_addresses(spec.guardrail_name, arguments)
-    _refuse_operator_values_beside_a_tenant_address(spec, arguments)
+    _refuse_operator_values(spec, arguments)
 
 
 def _refuse_mistyped_strings(spec: BuiltInGuardrailSpec, arguments: dict[str, Any]) -> None:
@@ -626,19 +626,17 @@ def _refuse_ambiguous_addresses(arguments: dict[str, Any]) -> None:
             raise OrganizationGuardrailDefinitionUnsafeUrlError(argument, problem)
 
 
-def _refuse_operator_values_beside_a_tenant_address(spec: BuiltInGuardrailSpec, arguments: dict[str, Any]) -> None:
-    """Refuse a definition that names its own address and leaves a credential to the environment.
+def _refuse_operator_values(spec: BuiltInGuardrailSpec, arguments: dict[str, Any]) -> None:
+    """Refuse a definition that leaves a credential to the environment.
 
     The guardrail would fill the gap from the operator's variable
-    (``LAKERA_API_KEY``, ``OPENAI_API_KEY``, ``WATSONX_APIKEY``) and send it to the
-    address the organization wrote. So once a definition names one, every secret
-    an environment variable could supply, and every requirement group one could
-    satisfy (watsonx's project or space), has to be in the definition itself. A
-    definition that names no address reaches the vendor the operator configured,
-    with the operator's key, as before.
+    (``LAKERA_API_KEY``, ``OPENAI_API_KEY``, ``WATSONX_APIKEY``): every check the
+    organization runs would then be billed to the operator, who meters none of
+    it, and one that names its own address would also send the operator's key
+    there. So every secret an environment variable could supply, and every
+    requirement group one could satisfy (watsonx's project or space), has to be
+    in the definition itself.
     """
-    if not any(True for _ in _dialable_urls(arguments)):
-        return
     # Only text counts: a vendor reads ``api_key or os.getenv(...)``, so any falsy or blank value
     # would be replaced by the operator's.
     supplied = {name for name, value in arguments.items() if isinstance(value, str) and value.strip()}
@@ -652,11 +650,15 @@ def _refuse_operator_values_beside_a_tenant_address(spec: BuiltInGuardrailSpec, 
         for group in spec.requirement_groups
         if group.env_vars and not set(group.parameters) & supplied
     )
-    if missing:
-        raise OrganizationGuardrailDefinitionArgumentsError(
-            f"'{spec.guardrail_name}' names its own endpoint, so it needs {_names(missing)} in the definition: "
-            "the environment's values are the operator's and would be sent to that endpoint"
-        )
+    if not missing:
+        return
+    if any(True for _ in _dialable_urls(arguments)):
+        reason = "it names its own endpoint, and the environment's values are the operator's and would be sent there"
+    else:
+        reason = "the environment's values are the operator's, and an organization's checks do not run on them"
+    raise OrganizationGuardrailDefinitionArgumentsError(
+        f"'{spec.guardrail_name}' needs {_names(missing)} in the definition: {reason}"
+    )
 
 
 def _refuse_off_vendor_addresses(guardrail_name: str, arguments: dict[str, Any]) -> None:
@@ -697,7 +699,7 @@ async def stored_arguments_problem(guardrail_name: str, arguments: dict[str, Any
         _refuse_off_vendor_addresses(guardrail_name, arguments)
         if spec is not None:
             _refuse_bedrock_without_keys(spec, arguments)
-            _refuse_operator_values_beside_a_tenant_address(spec, arguments)
+            _refuse_operator_values(spec, arguments)
         for argument, url in _dialable_urls(arguments):
             validate_public_https_url_shape(url, label=argument)
         for argument, url in _dialable_urls(arguments):

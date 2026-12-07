@@ -1340,3 +1340,38 @@ async def test_a_caller_that_may_not_read_files_is_refused_only_for_one_it_named
             await call
     else:
         await call
+
+
+@pytest.mark.asyncio
+async def test_a_normalization_given_up_keeps_what_its_describe_calls_spent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The messages are forwarded unchanged, but the caption that ran before the failure is still reported."""
+    from any_llm import LLMProvider
+
+    from gateway.api.routes import _normalize
+    from gateway.types.normalization_target import VisionSpend
+
+    async def describe_then_fail(*_: Any, vision_spend: VisionSpend, **__: Any) -> Any:
+        vision_spend.add(CompletionUsage(prompt_tokens=11, completion_tokens=7, total_tokens=18))
+        raise RuntimeError("the second attachment could not be read")
+
+    monkeypatch.setattr(_normalize, "normalize_messages", describe_then_fail)
+    spend = VisionSpend()
+    messages = _image_msg()
+
+    out, stats = await _normalize.normalize_request_messages(
+        messages,
+        fmt="openai",
+        config=GatewayConfig(vision_strategy="describe"),
+        provider=LLMProvider.OPENAI,
+        model="gpt-4",
+        files=None,
+        user_id="u",
+        may_read_files=True,
+        vision_spend=spend,
+    )
+
+    assert out is messages
+    usage = stats.vision_usage()
+    assert usage is not None
+    assert (usage.prompt_tokens, usage.completion_tokens) == (11, 7)
+    assert spend.usage() == usage

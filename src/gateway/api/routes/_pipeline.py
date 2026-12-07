@@ -3210,6 +3210,28 @@ async def resolve_request_context(
                 api_key=hosted.api_key, api_base=hosted.api_base, client_args=dict(hosted.client_args or {})
             )
 
+        vision_user_id: str = user_id
+
+        async def _bill_vision_spent(usage: CompletionUsage | None) -> None:
+            """Bill the describe side-calls normalization made, which ran and are owed whatever follows."""
+            if usage is None:
+                return
+            await _bill_vision_side_call(
+                db=db,
+                log_writer=log_writer,
+                config=config,
+                api_key_id=api_key_id,
+                user_id=vision_user_id,
+                endpoint=adapter.endpoint,
+                usage=usage,
+                counts_toward_budget=not budget_exempt,
+                request_id=request_id,
+                tags=tags,
+                source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
+                safety_identifier=upstream_user,
+                started=price_facts.at,
+            )
+
         try:
             # The caller's own workspace, not the resolved one: the key's for
             # a keyed request, the session's for a Playground one, and None
@@ -3217,45 +3239,33 @@ async def resolve_request_context(
             # default workspace, where narrowing would hide an operator's own
             # file references. The files service reads None as "every
             # workspace", matching the /api/v1/files routes.
-            post_chars, vision_usage = await normalize_messages(
-                NormalizationTarget(
-                    file_user_id=user_id,
-                    may_read_files=may_read_files(api_key),
-                    provider=gate_impl,
-                    model=gate_model,
-                    instance=gate_instance,
-                    file_workspace_id=_caller_workspace_id(api_key, session_principal),
-                    credential_workspace_id=workspace_id,
-                    workspace_executor=(code_execution_policy.executor if code_execution_policy is not None else None),
-                    candidate_providers=(
-                        tuple(attempt.provider for attempt in plan.attempts) if plan is not None else (gate_impl,)
-                    ),
-                    upstream_user=upstream_user,
-                    hosted_credential=_hosted_credential,
-                    country_gate=country_gate,
-                )
+            target = NormalizationTarget(
+                file_user_id=user_id,
+                may_read_files=may_read_files(api_key),
+                provider=gate_impl,
+                model=gate_model,
+                instance=gate_instance,
+                file_workspace_id=_caller_workspace_id(api_key, session_principal),
+                credential_workspace_id=workspace_id,
+                workspace_executor=(code_execution_policy.executor if code_execution_policy is not None else None),
+                candidate_providers=(
+                    tuple(attempt.provider for attempt in plan.attempts) if plan is not None else (gate_impl,)
+                ),
+                upstream_user=upstream_user,
+                hosted_credential=_hosted_credential,
+                country_gate=country_gate,
             )
-            # Bill the vision describe side-call before the reservation
-            # top-up: its cost is already incurred by normalize_messages,
-            # so a 402 from the top-up below must not skip it (the refund
-            # in the except path releases only the main reservation; the
-            # vision spend is committed independently and stays billed).
-            if vision_usage is not None:
-                await _bill_vision_side_call(
-                    db=db,
-                    log_writer=log_writer,
-                    config=config,
-                    api_key_id=api_key_id,
-                    user_id=user_id,
-                    endpoint=adapter.endpoint,
-                    usage=vision_usage,
-                    counts_toward_budget=not budget_exempt,
-                    request_id=request_id,
-                    tags=tags,
-                    source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
-                    safety_identifier=upstream_user,
-                    started=price_facts.at,
-                )
+            try:
+                post_chars, vision_usage = await normalize_messages(target)
+            except BaseException:
+                # The describe calls that ran are owed whatever failed after them.
+                try:
+                    await _bill_vision_spent(target.vision_spend.usage())
+                except Exception:
+                    logger.exception("Could not bill the vision describe calls of a request whose normalization failed")
+                raise
+            # Before the reservation top-up, whose 402 refunds only the main reservation.
+            await _bill_vision_spent(vision_usage)
             # Attachments expanded the payload, so the stored inputs must
             # follow or a later fallover would reprice against the pre-
             # normalization size.

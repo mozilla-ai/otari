@@ -9,8 +9,8 @@ beside it shows that price held before the call and the final figure charged
 after it. The probe's ledger holds what landed: it writes on the request
 session as a port does, and an entry reaches the ledger when that session
 commits and is dropped when it rolls back or closes. A decisions call on the
-same app never reaches the billing probe, because a pass-through call quotes no
-price.
+same app runs on the deployment's decision provider, so it holds its estimate
+and is charged its priced usage.
 """
 
 import itertools
@@ -390,7 +390,7 @@ def test_a_failed_recommendation_commits_the_release_with_the_refund(rebound: tu
     assert steps[steps.index("hold") :] == ["hold", "commit", "release", "commit"]
 
 
-def test_a_pass_through_decision_never_reaches_the_billing_port(rebound: tuple[TestClient, ModuleType]) -> None:
+def test_a_decision_on_the_deployments_provider_is_held_and_charged(rebound: tuple[TestClient, ModuleType]) -> None:
     client, probe = rebound
     key = _key(client)
     priced = client.post(
@@ -404,8 +404,13 @@ def test_a_pass_through_decision_never_reaches_the_billing_port(rebound: tuple[T
         response = client.post(f"{API_ROOT}/decisions", json=DECISION, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
 
     assert response.status_code == status.HTTP_200_OK, response.text
-    assert probe.LEDGER == []
     (row,) = _usage_rows(client, key["user_id"])
+    kinds = [entry[0] for entry in probe.LEDGER]
+    assert kinds == ["hold", "release", "charge"]
+    hold, release = probe.LEDGER[0][2], probe.LEDGER[1][2]
+    assert hold == release
+    # 100 input tokens at $2 a million and 1 output token at $10 a million.
+    assert probe.LEDGER[2][2] == Decimal("0.00021")
     assert (row["status"], row["provider"], row["model"]) == ("success", "typesafe", "jev-latest")
 
 

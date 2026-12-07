@@ -48,6 +48,7 @@ from gateway.services.providers import CountryNotServedError
 from gateway.services.vision import describe_image
 from gateway.types.country_gate import CountryGate
 from gateway.types.key_scope import KeyScope
+from gateway.types.normalization_target import VisionSpend
 from gateway.types.provider_account import ResolvedCredential
 
 WireFormat = Literal["openai", "anthropic", "responses"]
@@ -72,11 +73,9 @@ class NormalizationStats:
     images_described: int = 0
     dropped: int = 0
     chars_added: int = 0
-    # Token usage of any vision describe side-calls made while extracting images
-    # for a text-only model. Accumulated across every describe call (including
-    # per-page calls for a scanned PDF) so the caller can meter and bill them.
-    vision_prompt_tokens: int = 0
-    vision_completion_tokens: int = 0
+    # Token usage of every vision describe side-call (a scanned PDF makes one per
+    # page), shared with the caller so it is billed even if normalization fails.
+    vision_spend: VisionSpend = field(default_factory=VisionSpend)
     details: list[str] = field(default_factory=list)
     # Uploads the request referenced for the code-execution sandbox, in message
     # order and without repeats. Only filled when the caller said a sandbox runs.
@@ -117,13 +116,7 @@ class NormalizationStats:
 
     def vision_usage(self) -> CompletionUsage | None:
         """The summed describe-call usage, or ``None`` if no describe call ran."""
-        if not (self.vision_prompt_tokens or self.vision_completion_tokens):
-            return None
-        return CompletionUsage(
-            prompt_tokens=self.vision_prompt_tokens,
-            completion_tokens=self.vision_completion_tokens,
-            total_tokens=self.vision_prompt_tokens + self.vision_completion_tokens,
-        )
+        return self.vision_spend.usage()
 
 
 # Uploads ``(data, mime, filename)`` to the provider's own file storage and
@@ -522,8 +515,7 @@ async def _render_image(
             country_gate=country_gate,
         )
         if usage is not None:
-            stats.vision_prompt_tokens += usage.prompt_tokens or 0
-            stats.vision_completion_tokens += usage.completion_tokens or 0
+            stats.vision_spend.add(usage)
         if described:
             return f"[Attached image description]\n{described}"
         # Fall through to OCR as a cheaper recovery, then give up.
@@ -840,8 +832,12 @@ async def normalize_messages(
     sandbox_requested: bool = False,
     provider_container: bool = False,
     inline_limit: InlineLimit | None = None,
+    vision_spend: VisionSpend | None = None,
 ) -> tuple[list[dict[str, Any]], NormalizationStats]:
     """Return (possibly-rewritten messages, stats).
+
+    ``vision_spend``, when given, is where the describe side-calls' usage is
+    counted, so a caller still has it if this raises.
 
     ``workspace_id`` confines ``file_id`` resolution to one workspace, and is the
     workspace of the API key that authenticated the request. ``None`` means "any",
@@ -886,7 +882,7 @@ async def normalize_messages(
         InlineAttachmentsTooLargeError: attachments pass ``inline_limit`` and could not be moved.
         ProviderUploadFailedError: a block past the depth bound, or one that could not be resolved.
     """
-    stats = NormalizationStats()
+    stats = NormalizationStats(vision_spend=vision_spend if vision_spend is not None else VisionSpend())
     if not isinstance(messages, list):
         return messages, stats
 

@@ -520,6 +520,7 @@ async def create_response(
             workspace_id=target.file_workspace_id,
             upstream_user=target.upstream_user,
             country_gate=target.country_gate,
+            vision_spend=target.vision_spend,
             sandbox_requested=sandbox_requested(
                 request_body.tools,
                 config=config,

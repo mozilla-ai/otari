@@ -5,8 +5,9 @@ existed is refused by the runner rather than dialed:
 
 - a guardrail whose vendor library dials its own connection, and follows
   redirects, is reached only on the vendor's own hosts;
-- a definition that names its own address carries its own credentials, since
-  the operator's environment would otherwise fill the gap and send its key there;
+- a definition carries its own credentials, since the operator's environment
+  would otherwise fill the gap, so the operator would pay for every check and,
+  where the definition names its own address, send its key there;
 - every address is public, as it always was at save.
 """
 
@@ -101,9 +102,30 @@ def test_an_address_nested_in_an_argument_is_held_to_the_vendors_hosts_too() -> 
         _save("alinia", {"api_key": "k", "detection_config": {"callback": "https://their-server.example/"}})
 
 
-def test_a_definition_naming_no_endpoint_reaches_the_vendor_the_operator_configured() -> None:
+def test_a_definition_naming_no_endpoint_reaches_the_vendor_with_its_own_key() -> None:
     _save("alinia", {"api_key": "k"})
-    _save("lakera_guard", {})
+    _save("lakera_guard", {"api_key": "k"})
+
+
+@pytest.mark.parametrize(
+    ("guardrail_name", "arguments", "needed"),
+    [
+        ("lakera_guard", {}, "api_key"),
+        ("openai_moderation", {}, "api_key"),
+        ("azure_content_safety", {"endpoint": "https://acme.cognitiveservices.azure.com", "api_key": " "}, "api_key"),
+        ("watsonx_guardian", {"api_key": "k"}, "project_id or space_id"),
+    ],
+)
+def test_a_definition_leaving_a_credential_to_the_operators_environment_is_refused(
+    monkeypatch: pytest.MonkeyPatch, guardrail_name: str, arguments: dict[str, Any], needed: str
+) -> None:
+    """Even on the vendor's own address: the operator would pay for every check, and meters none of them."""
+    for variable in ("LAKERA_API_KEY", "OPENAI_API_KEY", "CONTENT_SAFETY_KEY", "WATSONX_APIKEY"):
+        monkeypatch.setenv(variable, "the-operators-key")
+    monkeypatch.setenv("WATSONX_PROJECT_ID", "the-operators-project")
+
+    with pytest.raises(OrganizationGuardrailDefinitionArgumentsError, match=needed):
+        _save(guardrail_name, arguments)
 
 
 # --------------------------------------------------------------------------- #
@@ -231,7 +253,15 @@ async def test_a_stored_row_within_the_rules_passes_the_check() -> None:
         )
         is None
     )
-    assert await stored_arguments_problem("lakera_guard", {}) is None
+    assert await stored_arguments_problem("lakera_guard", {"api_key": "k"}) is None
+
+
+@pytest.mark.asyncio
+async def test_a_stored_row_running_on_the_operators_key_is_refused_when_built() -> None:
+    problem = await stored_arguments_problem("lakera_guard", {})
+
+    assert problem is not None
+    assert "api_key" in problem
 
 
 # --------------------------------------------------------------------------- #

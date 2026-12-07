@@ -119,7 +119,16 @@ async def _normalize_with_vision(target: NormalizationTarget) -> tuple[int, Comp
     return 5000, _VISION_USAGE
 
 
-async def _resolve(config: GatewayConfig) -> pipeline.RequestContext:
+async def _normalize_then_fail(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
+    """Captions an image, then fails on a later attachment, as a file the caller cannot read does."""
+    target.vision_spend.add(_VISION_USAGE)
+    raise HTTPException(status_code=404, detail="file not found")
+
+
+async def _resolve(
+    config: GatewayConfig,
+    normalize: Any = _normalize_with_vision,
+) -> pipeline.RequestContext:
     app = SimpleNamespace(
         state=SimpleNamespace(
             container=build_container(config=GatewayConfig()), unavailable_model_reporter=reporter_with_null_listener()
@@ -150,7 +159,7 @@ async def _resolve(config: GatewayConfig) -> pipeline.RequestContext:
         user_forbidden_detail="forbidden",
         code_execution_policies=cast(WorkspaceCodeExecutionPolicies, object()),
         model_provider=cast(ModelProviderPort, object()),
-        normalize_messages=_normalize_with_vision,
+        normalize_messages=normalize,
         declared=pipeline.DeclaredTools(
             guardrails=None,
             guardrail_targets=tuple,
@@ -249,3 +258,21 @@ async def test_reservation_uses_the_resolved_provider_for_pricing(monkeypatch: p
     # and bill to the key that authenticated the request.
     assert scope.provider_instance == "openai"
     assert scope.api_key is not None and scope.api_key.id == "key-1"
+
+
+@pytest.mark.asyncio
+async def test_vision_side_calls_are_billed_when_normalization_fails_after_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A describe call that ran is owed even when the attachment after it refuses the request."""
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _resolve(_config(), _normalize_then_fail)
+
+    assert exc_info.value.status_code == 404
+    assert len(recorder.usage_logged) == 1
+    assert recorder.usage_logged[0]["usage_override"] == _VISION_USAGE
+    assert recorder.reconciled == [0.01]
+    assert recorder.refunded == 1
