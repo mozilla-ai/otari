@@ -979,14 +979,14 @@ class _MessagesToolLoopStrategy:
         return acc["output_tokens"]
 
     def accumulate_stream_usage(self, acc: _MessagesStreamAccumulator, state: _MessagesStreamState) -> None:
-        for term in state.deferred_terminal:
-            if getattr(term, "type", None) != "message_delta":
-                continue
-            # The round's usage was settled at its delta; this adds the output and
-            # the context-management telemetry only the delta carries.
-            usage = getattr(term, "usage", None)
-            if usage is not None:
-                acc["output_tokens"] += getattr(usage, "output_tokens", 0) or 0
+        deltas = [term for term in state.deferred_terminal if getattr(term, "type", None) == "message_delta"]
+        # The round's usage was settled at its delta; this adds the output and the
+        # context-management telemetry only the delta carries. A round's deltas are
+        # cumulative, so its output is the latest one's.
+        usage = getattr(deltas[-1], "usage", None) if deltas else None
+        if usage is not None:
+            acc["output_tokens"] += getattr(usage, "output_tokens", 0) or 0
+        for term in deltas:
             context_management = getattr(term, "context_management", None)
             if context_management is not None:
                 acc["applied_edits"].extend(getattr(context_management, "applied_edits", None) or [])

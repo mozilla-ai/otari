@@ -1805,6 +1805,48 @@ async def test_streamed_tool_round_settles_its_latest_delta(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
+async def test_streamed_tool_rounds_settle_a_hidden_rounds_latest_delta_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hidden round's deltas are cumulative, so its output counts once, at its latest delta."""
+    iter_streams = iter(
+        [
+            _async_iter(
+                _round_start(100, cache_read=0, cache_write=0),
+                _tool_use_block_start(0, "tu_1", "fetch_url"),
+                _input_json_delta(0, "{}"),
+                _content_block_stop(0),
+                _msg_delta_event("tool_use", output_tokens=10),
+                _msg_delta_event("tool_use", output_tokens=15),
+                _msg_stop_event(),
+            ),
+            _async_iter(
+                _round_start(200, cache_read=0, cache_write=0),
+                _text_block_start(0),
+                _text_delta(0, "done"),
+                _content_block_stop(0),
+                _msg_delta_event("end_turn", output_tokens=25),
+                _msg_stop_event(),
+            ),
+        ]
+    )
+
+    async def fake_amessages(**kwargs: Any) -> AsyncIterator[MessageStreamEvent]:
+        return next(iter_streams)
+
+    monkeypatch.setattr(messages_loop_module, "amessages", fake_amessages)
+    events = [
+        event
+        async for event in anthropic_tool_loop_stream(
+            completion_kwargs={"model": "fake", "messages": [{"role": "user", "content": "go"}], "max_tokens": 100},
+            pool=cast(Any, _FakePool(tool_names=["fetch_url"], results={"fetch_url": "ok"})),
+            max_iterations=5,
+        )
+    ]
+
+    assert _settled_stream_usage(events).completion_tokens == 40
+    assert _settled_prompt_cache(events)[0] == 300
+
+
+@pytest.mark.asyncio
 async def test_streamed_tool_rounds_settle_the_sum_of_each_rounds_delta(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each round settles at its own delta figure where it reports one, and the rounds add up."""
     events = await _stream_two_fetch_rounds(
