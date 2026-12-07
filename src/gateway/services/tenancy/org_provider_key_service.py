@@ -946,12 +946,15 @@ class OrgProviderKeyService:
             update_data["encrypted_api_key"] = encrypted_api_key
             update_data["last4"] = last4
 
+        # Read before the write, because the rollback expires the row.
+        provider = key.provider
+        conflict_name = str(update_data.get("name", key.name))
         try:
             updated = await self.keys.update_key(key, update_data)
             await self.db.commit()
         except IntegrityError:
             await self.db.rollback()
-            raise OrgProviderKeyAlreadyExistsError(key.provider, str(update_data.get("name", key.name))) from None
+            raise OrgProviderKeyAlreadyExistsError(provider, conflict_name) from None
 
         await refresh_org_provider_cache(self.db)
         return await self._public_row(updated)
@@ -1022,12 +1025,13 @@ class OrgProviderKeyService:
                 f"'{key.slug}' names this key alone, so it is not a default for {key.provider}"
             )
 
+        provider = key.provider
         try:
             updated = await self.keys.set_org_default(key)
             await self.db.commit()
         except IntegrityError:
             await self.db.rollback()
-            raise OrgDefaultProviderKeyConflictError(key.provider) from None
+            raise OrgDefaultProviderKeyConflictError(provider) from None
 
         await refresh_org_provider_cache(self.db)
         return await self._public_row(updated)
