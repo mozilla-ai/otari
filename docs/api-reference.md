@@ -1261,8 +1261,14 @@ moderations, rerank) classify a provider failure the same way:
 | Rate limit | 429 | `upstream_rate_limited`; the provider's `Retry-After` when it sent one | | After waiting |
 | Refuses the gateway's own credential (its 401, or a 403 that is not a rejection of the request) | 424 | `provider_credential_rejected` | | No |
 | Timeout | 504 | | | Yes |
+| Overloaded (Anthropic's 529 `overloaded_error`), on Messages | 529 `overloaded_error` | | `The upstream provider is overloaded. Retry the request.` | Yes |
 | A non-streamed Chat Completions response with no choices | 502 | `provider_error` | `The provider returned a completion with no choices` | |
 | Any other failure | 502 (500 on Messages) | | What happened upstream and nothing more: `The provider failed the request with HTTP 500` (the provider's own status), `The provider closed the connection before answering`, or `The gateway could not connect to the provider`. A failure Otari cannot place keeps the fixed `LLM provider error` | Yes, unless `x-should-retry: false` (below) |
+
+Anthropic can also open a stream and fail it with an `error` event before any
+output. That counts as the status its `error.type` stands for (an
+`overloaded_error` is a 529), so it is classified like the same failure
+answered as an HTTP error.
 
 An OpenAI-compatible client does not retry a 400 or a 404 on its own. On Chat
 Completions, Messages and Responses, a timeout, a dropped connection or a
