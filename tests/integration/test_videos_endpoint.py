@@ -737,6 +737,47 @@ def test_a_job_returned_inline_once_the_provider_forgot_it_reads_from_its_record
     assert _spend(client, master_key_header) == (0.3, 0.0)
 
 
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (openai.InternalServerError, 502),
+        (openai.RateLimitError, 429),
+    ],
+)
+def test_a_provider_failure_after_an_inline_completion_is_not_read_as_the_record(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    failure: type[openai.APIStatusError],
+    expected: int,
+) -> None:
+    _per_second(client, master_key_header)
+    headers = _user_key(client, master_key_header)
+    inline = _job(status="completed", seconds=3, outputs=[VideoOutput(b64_data="AAAA")])
+    assert _start(client, headers, inline).status_code == 200
+    request = httpx2.Request("GET", "https://api.deepinfra.com/v1/inference/video_abc")
+    code = 503 if failure is openai.InternalServerError else 429
+    failed = convert_exception(
+        failure(f"Error code: {code} - busy", response=httpx2.Response(code, request=request), body=None), "deepinfra"
+    )
+
+    with patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(side_effect=failed)):
+        read = client.get(f"{API_ROOT}/videos/video_abc", headers=headers)
+    with (
+        patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(side_effect=failed)),
+        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock()) as fetched,
+    ):
+        content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert read.status_code == expected, read.text
+    assert content.status_code == expected, content.text
+    fetched.assert_not_awaited()
+    # The completion was billed in the start call, and a failed read neither bills it again nor reads as the record.
+    (row,) = _rows(db_session_factory, "/v1/videos/completed", expected=1, timeout=0.5)
+    assert row.cost == Decimal("0.3")
+    assert _spend(client, master_key_header) == (0.3, 0.0)
+
+
 # ---------------------------------------------------------------------------
 # The video itself
 # ---------------------------------------------------------------------------
