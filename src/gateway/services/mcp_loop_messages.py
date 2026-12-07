@@ -234,7 +234,9 @@ class _MessagesUsageAccumulator(TypedDict):
     # The provider's own server-tool calls over every round, which a round's usage counts for that round only.
     web_search_requests: int
     web_fetch_requests: int
+    # Every round's iterated usage, in order, as ``_settled_iterations`` takes it.
     iterations: list[Any]
+    rounds: list[tuple[list[Any] | None, tuple[int, int, int, int, int]]]
     # Native server-tool blocks for the searches this loop ran, prepended to the
     # final content by ``fold_usage``. Always present, only filled when the
     # strategy was built with native emission on.
@@ -391,15 +393,15 @@ def _unfold_round(state: _MessagesStreamState, acc: _MessagesStreamAccumulator) 
 
 
 def _settled_iterations(rounds: list[tuple[list[Any] | None, tuple[int, int, int, int, int]]]) -> list[Any]:
-    """The iterations settlement prices the delta from, one contribution per round.
+    """The iterations settlement prices usage from, one contribution per round.
 
     Settlement prices a usage's iterations in place of its totals, so the list has
     to add up to what the rounds spent. A round that sent iterations of its own is
     priced from those, at its own output. Every other round is written out at its
-    own figures, which the delta cannot carry for it once an earlier round sent
-    iterations, or once a round writes one-hour cache that the delta aggregates.
+    own figures, which the usage cannot carry for it once an earlier round sent
+    iterations, or once a round writes one-hour cache that the usage aggregates.
     When no round sends any and none writes one-hour cache, the list is empty and
-    settlement prices the delta's totals, as without the loop.
+    settlement prices the usage's totals, as without the loop.
     """
     if all(sent is None and not one_hour for sent, (_, _, _, _, one_hour) in rounds):
         return []
@@ -699,6 +701,7 @@ class _MessagesToolLoopStrategy:
             "web_search_requests": 0,
             "web_fetch_requests": 0,
             "iterations": [],
+            "rounds": [],
             "native_blocks": [],
         }
 
@@ -707,19 +710,29 @@ class _MessagesToolLoopStrategy:
 
     def accumulate_usage(self, acc: _MessagesUsageAccumulator, result: MessageResponse) -> None:
         if result.usage:
-            acc["input"] += result.usage.input_tokens or 0
-            acc["output"] += result.usage.output_tokens or 0
-            acc["cache_read"] += result.usage.cache_read_input_tokens or 0
-            acc["cache_creation"] += result.usage.cache_creation_input_tokens or 0
+            input_tokens = result.usage.input_tokens or 0
+            output_tokens = result.usage.output_tokens or 0
+            cache_read = result.usage.cache_read_input_tokens or 0
+            cache_creation = result.usage.cache_creation_input_tokens or 0
+            one_hour = _cache_creation_1h_input_tokens(result.usage)
+            acc["input"] += input_tokens
+            acc["output"] += output_tokens
+            acc["cache_read"] += cache_read
+            acc["cache_creation"] += cache_creation
             searches, fetches = _server_tool_requests(result.usage)
             acc["web_search_requests"] += searches
             acc["web_fetch_requests"] += fetches
-            acc["iterations"].extend(result.usage.iterations or [])
+            sent = list(result.usage.iterations or [])
+            acc["iterations"].extend(sent)
+            acc["rounds"].append((sent or None, (input_tokens, output_tokens, cache_read, cache_creation, one_hour)))
 
     def fold_usage(self, result: MessageResponse, acc: _MessagesUsageAccumulator) -> None:
         _fold_usage(result, acc)
-        if result.usage is not None and acc["iterations"]:
-            result.usage.iterations = acc["iterations"]
+        iterations = _settled_iterations(acc["rounds"])
+        if result.usage is not None and iterations:
+            # Validated, so each written-out round is the usage model settlement
+            # reads its figures from rather than a dict it sees no tokens on.
+            result.usage = type(result.usage).model_validate({**result.usage.model_dump(), "iterations": iterations})
         if self._container is not None:
             result.container = _beta_container(self._container)
         # Prepend the native blocks for the searches this loop ran. The loop consumed
