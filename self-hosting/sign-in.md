@@ -230,6 +230,14 @@ can sign up with an address they do not hold:
 With `terms_url` set, signup is refused unless the terms are accepted, with the
 form or with a provider (see [OAuth sign-in](#oauth-sign-in-google-and-github)).
 
+A deployment can reject addresses from known disposable email domains during
+email signup, including for invited addresses. The API returns HTTP 400 with
+code `disposable_email_address`. The signup page displays “Try a different
+email address. This one appears to be temporary.” On otari.ai, contact support
+if you think your address was blocked by mistake. Existing accounts and Google
+or GitHub sign-in are unaffected. Standalone Otari imposes no additional
+address restriction by default.
+
 What an unknown address does depends on `open_signup`:
 
 - `false` (default), for a single-tenant deployment: signup only completes an
