@@ -1090,9 +1090,8 @@ class OrganizationService:
                 user_id=identity.id,
                 role=default_role,
             )
-            # The request-plane owner every other membership path mints beside the membership,
-            # without which this account carries no attribution id and could never be offered as
-            # the owner of a key.
+            # The request-plane owner, without which this account carries no attribution id and
+            # could never be offered as the owner of a key.
             await ensure_attribution_user(self.db, user_id=str(identity.id), alias=full_name)
             await self.grant_default_workspace(user_id=identity.id, organization_id=organization_id, role=default_role)
             return identity
