@@ -341,6 +341,13 @@ def classify_local_attempt_error(exc: BaseException) -> tuple[bool, str]:
             return True, f"http_{status_code}_billing"
         return True, f"http_{status_code}"
 
+    # A refusal any-llm raises before the provider assigns a status (a parameter the
+    # provider cannot express, a request shape it rejects) is the provider's answer,
+    # not an unplaced fault, so it does not raise the exhaustion log to an error.
+    failure = UpstreamFailure(exc)
+    if failure.mapping is not None:
+        return True, error_code_of(failure.headers) or "invalid_request"
+
     return True, "unknown"
 
 

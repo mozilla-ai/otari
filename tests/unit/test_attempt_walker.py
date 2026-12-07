@@ -1216,6 +1216,7 @@ async def test_a_failed_attempt_never_logs_echoed_request_text(
         ([_http_error(402), _http_error(402)], logging.WARNING),
         ([_http_error(503), httpx.ConnectError("refused")], logging.WARNING),
         ([_http_error(503), RuntimeError("unclassified")], logging.ERROR),
+        ([UnsupportedParameterError("reasoning_effort", "bedrock"), _http_error(429)], logging.WARNING),
     ],
 )
 async def test_exhaustion_is_logged_as_an_error_only_when_a_failure_is_unclassified(

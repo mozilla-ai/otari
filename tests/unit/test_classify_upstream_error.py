@@ -10,6 +10,7 @@ import pytest
 from anthropic import APIConnectionError as AnthropicAPIConnectionError
 from anthropic import APIStatusError as AnthropicAPIStatusError
 from anthropic import APITimeoutError as AnthropicAPITimeoutError
+from any_llm.exceptions import InvalidRequestError, UnsupportedParameterError
 from botocore.exceptions import ClientError
 from openai import APIConnectionError as OpenAIAPIConnectionError
 from openai import APIStatusError as OpenAIAPIStatusError
@@ -70,6 +71,18 @@ def test_error_without_status_is_unknown_and_falls_through() -> None:
     retryable, error_class = classify_local_attempt_error(ValueError("no status here"))
     assert retryable is True
     assert error_class == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_class"),
+    [
+        (UnsupportedParameterError("reasoning_effort", "bedrock"), "unsupported_parameter"),
+        (InvalidRequestError("The model does not support this input", provider_name="bedrock"), "invalid_request"),
+    ],
+)
+def test_a_statusless_any_llm_refusal_is_placed_rather_than_unknown(exc: Exception, expected_class: str) -> None:
+    """Bedrock refuses these with no HTTP status; ``unknown`` made an exhausted plan an error (OTARI-AI-BACKEND-45)."""
+    assert classify_local_attempt_error(exc) == (True, expected_class)
 
 
 @pytest.mark.parametrize(
