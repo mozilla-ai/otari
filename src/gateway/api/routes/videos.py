@@ -26,7 +26,7 @@ from decimal import Decimal
 from typing import Annotated, Any
 
 from any_llm import AnyLLM, LLMProvider, adownload_video, aretrieve_video, avideo_generation
-from any_llm.types.video import VideoJob, VideoOutput
+from any_llm.types.video import VideoJob
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from gateway.api.deps import (
@@ -444,36 +444,12 @@ async def retrieve_video_content(
             status_code=status.HTTP_502_BAD_GATEWAY, detail="The provider reported the video complete and returned none"
         )
     output = job.outputs[0]
-    provider_name = record.provider  # read before a write that can expire the record
     try:
         content = await adownload_video(provider, output, **kwargs)
     except Exception as exc:
-        # A record answered from memory may hold an address that has since expired.
-        fresh = await _fresh_output(record, provider, kwargs, jobs) if record.completed_at is not None else None
-        if fresh is None:
-            logger.error("Video download failed for %s (%s)", provider_name, type(exc).__name__)
-            raise provider_call_failure(exc) from exc
-        output = fresh
-        try:
-            content = await adownload_video(provider, output, **kwargs)
-        except Exception as retry_exc:
-            logger.error("Video download failed for %s (%s)", provider_name, type(retry_exc).__name__)
-            raise provider_call_failure(retry_exc) from retry_exc
+        logger.error("Video download failed for %s (%s)", record.provider, type(exc).__name__)
+        raise provider_call_failure(exc) from exc
     return Response(content=content, media_type=output.mime_type)
-
-
-async def _fresh_output(
-    record: VideoJobRecord, provider: LLMProvider, kwargs: dict[str, Any], jobs: VideoJobService
-) -> VideoOutput | None:
-    """The video's address as the provider reports it now, or None when it gives no new one."""
-    try:
-        job = await aretrieve_video(provider, record.id, **kwargs)
-    except Exception as exc:
-        logger.warning("Video retrieve for a fresh address failed for %s (%s)", provider, type(exc).__name__)
-        return None
-    if job.status != "completed":
-        return None
-    return await jobs.remember_output(record, job)
 
 
 @router.get("", response_model=VideoJobList, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))

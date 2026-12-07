@@ -497,38 +497,3 @@ async def test_a_completed_job_with_only_inline_data_is_remembered_without_an_ou
 
     assert remembered is not None and remembered.outputs == [] and remembered.seconds is None
     assert remembered.cost is None
-
-
-@pytest.mark.asyncio
-async def test_a_new_address_for_a_remembered_video_replaces_the_one_kept(async_db: AsyncSession) -> None:
-    service = await _service(async_db)
-    await _record(service, "video_done")
-    record = await service.find("video_done")
-    assert record is not None
-    stale = VideoJob(id="video_done", model="m", status="completed", outputs=[VideoOutput(url="https://cdn.example/a")])
-    await service.remember_completed(record, stale)
-    record = await service.find("video_done")
-    assert record is not None
-    fresh = VideoOutput(url="https://cdn.example/b", mime_type="video/webm")
-
-    unchanged = await service.remember_output(record, stale)
-    replaced = await service.remember_output(record, stale.model_copy(update={"outputs": [fresh]}))
-    remembered = service.remembered(await service.find("video_done"))  # type: ignore[arg-type]
-
-    assert unchanged is None
-    assert replaced == fresh
-    assert remembered is not None
-    assert [(o.url, o.mime_type) for o in remembered.outputs] == [("https://cdn.example/b", "video/webm")]
-
-
-@pytest.mark.asyncio
-async def test_a_new_address_that_cannot_be_kept_still_serves_the_download(async_db: AsyncSession) -> None:
-    service = await _service(async_db)
-    await _record(service, "video_done")
-    record = await service.find("video_done")
-    assert record is not None
-    fresh = VideoOutput(url="https://cdn.example/b")
-    job = VideoJob(id="video_done", model="m", status="completed", outputs=[fresh])
-    service._jobs.remember_output = AsyncMock(side_effect=SQLAlchemyError("down"))  # type: ignore[method-assign]
-
-    assert await service.remember_output(record, job) == fresh

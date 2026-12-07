@@ -239,26 +239,6 @@ class VideoJobService:
                 completed_at=datetime.now(UTC),
             )
 
-    async def remember_output(self, record: VideoJobRecord, job: VideoJob) -> VideoOutput | None:
-        """Keep the address a fresh report of a completed job gives its video, and return that output.
-
-        A provider's address can expire (Together's links do), so the one a
-        record kept may no longer serve the video while the provider still has
-        it. None when the report holds no address other than the one kept. An
-        address that cannot be kept is still returned, since it serves this
-        download; a later one asks the provider again.
-        """
-        video_id = record.id
-        output = next((item for item in job.outputs if item.url is not None), None)
-        if output is None or output.url is None or output.url == record.output_url:
-            return None
-        try:
-            async with self._uow:
-                await self._jobs.remember_output(video_id, output_url=output.url, output_mime_type=output.mime_type)
-        except DATABASE_ERRORS as exc:
-            logger.warning("Could not keep a fresh address for video %s: %s", video_id, describe_database_error(exc))
-        return output
-
     @staticmethod
     def remembered(record: VideoJobRecord) -> VideoJob | None:
         """The completed job the record remembers, or None when the provider has to be asked."""
