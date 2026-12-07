@@ -26,6 +26,7 @@ cannot be confused at a call site.
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Protocol
@@ -159,6 +160,36 @@ class BillingPort(Protocol):
         briefly for a slot before it is refused.
         """
         ...
+
+    async def hold_for_call(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        amount: Decimal,
+        billed: BilledModel,
+        actor_user_id: uuid.UUID | None,
+        api_key_id: str | None,
+        lasts: timedelta,
+    ) -> Decimal:
+        """Claim what a model's call admitted by :meth:`require_funds_on_deposit` is estimated to charge.
+
+        Returns the amount held, which the caller ends with :meth:`release_hold`
+        once the call is charged or fails, and zero when nothing was held: funds
+        that pay for the call without the organization's money (a plan, say)
+        need no hold. Without one, every concurrent call passes the deposit gate
+        on the same funds, so a call whose charge lands long after it is
+        admitted (a video, a batch) could run up any amount before the first is
+        charged. ``lasts`` is how long the hold may stay claimed before an
+        adapter may release it as abandoned. ``billed``, ``actor_user_id`` and
+        ``api_key_id`` are as at :meth:`require_funds_on_deposit`.
+
+        An adapter that does not override it holds nothing.
+
+        Raises:
+            InsufficientFundsError: If the unheld funds cannot cover ``amount``.
+
+        """
+        return Decimal("0")
 
     async def hold(self, *, organization_id: uuid.UUID, amount: Decimal) -> None:
         """Claim ``amount`` against the organization's unheld funds.

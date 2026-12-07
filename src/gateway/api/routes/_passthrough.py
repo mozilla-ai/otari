@@ -32,7 +32,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Generic, Protocol, TypeVar
 
@@ -219,7 +219,7 @@ async def resolve_provider_by_name(
     *,
     port: ModelProviderPort,
     organization_id: uuid.UUID | None,
-    country_gate: CountryGate,
+    country_gate: CountryGate | None,
     workspace_id: uuid.UUID | None = None,
 ) -> tuple[LLMProvider, dict[str, Any], bool]:
     """Resolve a provider named on its own into (implementation, kwargs, deployment-paid).
@@ -235,7 +235,8 @@ async def resolve_provider_by_name(
     a master-key or cross-workspace call. A provider nothing declared is served
     on the deployment's own credential where one serves it, as the creation
     was. ``country_gate`` holds the call to the countries the provider serves,
-    as it held the creation.
+    as it held the creation; ``None`` holds nothing, for a worker settling a job
+    its creation already gated.
     """
     try:
         ensure_provider_country(config, country_gate, provider)
@@ -373,6 +374,12 @@ class PassthroughOutcome(Generic[ResultT]):
     """What the request settled at, its meters and charge lines included, or ``None`` when it was not priced."""
     deployment_charge: DeploymentCharge | None = None
     """How a deployment-paid request is charged, for work the route settles after this call, or ``None``."""
+    held: Decimal = Decimal("0")
+    """What ``keep_hold`` left held on the organization's funds, which the caller now ends."""
+
+
+# How long a deployment-paid call's hold may stay claimed: past any call this scaffold makes.
+CALL_HOLD = timedelta(minutes=15)
 
 
 async def run_passthrough(
@@ -400,6 +407,7 @@ async def run_passthrough(
     reserve_before_resolve: bool = False,
     relabel: bool = True,
     price_facts: PriceFacts = NO_FACTS,
+    keep_hold: timedelta | None = None,
 ) -> PassthroughOutcome[ResultT]:
     """Run the shared pass-through scaffold around a single provider call.
 
@@ -464,6 +472,11 @@ async def run_passthrough(
             pricing resolve first (the pricing key is the resolved instance).
         relabel: Rewrite the result's ``model`` field to the configured alias
             the caller used, so responses do not echo the aliased target.
+        keep_hold: For a call whose cost is charged after it returns (a video
+            job): how long the deployment-paid hold on its estimate lasts. The
+            hold then outlives a successful call, in ``PassthroughOutcome.held``,
+            for the caller to end when it charges the job. Otherwise the hold
+            ends with the call.
 
     Returns:
         The provider result plus the resolved selector and rate-limit headers.
@@ -999,6 +1012,48 @@ async def run_passthrough(
             reservation, resolved, refused_rate.status_code, str(refused_rate.detail), **(refused_rate.headers or {})
         )
 
+    # The estimate is held on the organization's funds, so concurrent calls
+    # cannot all pass the deposit gate on the same money.
+    held = ZERO
+    if deployment_charge is not None and estimate is not None:
+        try:
+            held = await deployment_charge.hold(estimate(pricing), lasts=keep_hold or CALL_HOLD)
+        except InsufficientFundsError as exc:
+            raise await _refuse(
+                reservation,
+                resolved,
+                status.HTTP_402_PAYMENT_REQUIRED,
+                exc.public_message,
+                **error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+            ) from exc
+        except Exception as exc:
+            logger.error(
+                "BillingPort failed to hold a deployment-paid request's estimate: organization=%s: %s",
+                deployment_charge.organization_id,
+                describe_port_error(exc),
+            )
+            await db.rollback()
+            raise await _refuse(
+                reservation, resolved, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL
+            ) from exc
+
+    async def _end_hold() -> None:
+        """End the call's hold before the commit that settles it. One that cannot be ended lapses."""
+        nonlocal held
+        if deployment_charge is None or held <= 0:
+            return
+        amount, held = held, ZERO
+        try:
+            async with db.begin_nested():
+                await deployment_charge.release(amount)
+        except Exception as exc:
+            logger.error(
+                "Could not end a hold of %s on organization %s; it stays claimed until it lapses: %s",
+                amount,
+                deployment_charge.organization_id,
+                describe_port_error(exc),
+            )
+
     # Already resolved above (needed there for organization-scoped provider
     # credentials); reused here rather than re-derived, since it is fixed for
     # the whole request either way.
@@ -1088,6 +1143,8 @@ async def run_passthrough(
             if charge.meters:
                 usage_log.billing_meters, usage_log.pricing_breakdown = dict(charge.meters), charge.lines
 
+        if keep_hold is None:
+            await _end_hold()
         if deployment_charge is not None:
             await deployment_charge.settle(
                 cost,
@@ -1120,6 +1177,7 @@ async def run_passthrough(
         )
 
     except (HTTPException, TenancyError):
+        await _end_hold()
         await refund_reservation(db, reservation)
         raise
     except Exception as e:
@@ -1146,6 +1204,7 @@ async def run_passthrough(
                 completion_tokens=None,
             )
         await log_writer.put(failed_row)
+        await _end_hold()
         await refund_reservation(db, reservation)
 
         missing = missing_credential(e)
@@ -1203,6 +1262,7 @@ async def run_passthrough(
         cost=cost,
         charge=charge,
         deployment_charge=deployment_charge,
+        held=held,
     )
 
 

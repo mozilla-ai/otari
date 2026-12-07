@@ -11,11 +11,13 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     String,
     Text,
     Uuid,
+    text,
     true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -125,6 +127,21 @@ class VideoJobRecord(Base):
     completed_cost: Mapped[Decimal | None] = mapped_column(UsdCost())
     output_url: Mapped[str | None] = mapped_column(Text)
     output_mime_type: Mapped[str | None] = mapped_column(String(255))
+    # The hold a deployment-paid job claims on its organization's funds from its
+    # start, ended when the job is charged or ends uncharged; NULL once ended,
+    # and for a job nobody holds for.
+    held: Mapped[Decimal | None] = mapped_column(UsdCost())
+    # When the job ended without a charge (it failed, or the sweep gave up on it), so the sweep stops asking.
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index(
+            "ix_video_jobs_unsettled_created_at",
+            "created_at",
+            postgresql_where=text("accounted_at IS NULL AND ended_at IS NULL"),
+            sqlite_where=text("accounted_at IS NULL AND ended_at IS NULL"),
+        ),
+    )
 
 
 IDEMPOTENCY_TABLE = "idempotency_keys"

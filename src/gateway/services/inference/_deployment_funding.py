@@ -1,15 +1,17 @@
 """The funding rule for a completion served on a credential the deployment pays for.
 
 Such a request is admitted only when its organization has funds paid in, and
-its settled cost is charged to the organization afterwards. No hold is placed:
-concurrent requests can pass on the same funds, the charge allows the overdraft
-that leaves, and the next request is refused.
+its settled cost is charged to the organization afterwards. A call with an
+estimate holds it (:meth:`DeploymentCharge.hold`), so concurrent calls cannot
+all pass on the same funds; the charge still allows the overdraft a call that
+outruns its estimate leaves, and the next request is refused.
 """
 
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -115,6 +117,29 @@ class DeploymentCharge:
         if cost <= 0:
             return None
         return cost
+
+    async def hold(self, amount: Decimal, *, lasts: timedelta) -> Decimal:
+        """Hold ``amount``, the call's estimate, on the organization's funds; returns what was held.
+
+        Zero, and nothing held, for a call with no estimate or no model, or one
+        the port funds without a hold. Raises ``InsufficientFundsError`` when
+        the unheld funds cannot cover it.
+        """
+        if amount <= 0 or self.billed is None:
+            return Decimal("0")
+        return await self.billing.hold_for_call(
+            organization_id=self.organization_id,
+            amount=amount,
+            billed=self.billed,
+            actor_user_id=self.actor_user_id,
+            api_key_id=self.api_key_id,
+            lasts=lasts,
+        )
+
+    async def release(self, held: Decimal) -> None:
+        """End a hold :meth:`hold` placed, on the session whose commit lands it."""
+        if held > 0:
+            await self.billing.release_hold(organization_id=self.organization_id, amount=held)
 
     async def charge(self, amount: Decimal, *, tools: Mapping[str, ToolUse], description: str) -> None:
         """Charge ``amount`` to the organization, attributed to the request's key and user.

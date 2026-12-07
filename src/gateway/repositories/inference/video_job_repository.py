@@ -40,6 +40,7 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         input_video: bool | None,
         generate_audio: bool | None,
         created_at: datetime,
+        held: Decimal | None = None,
     ) -> VideoJobRecord:
         """Stage the record of a job the provider accepted."""
         record = VideoJobRecord(
@@ -56,6 +57,7 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
             input_video=input_video,
             generate_audio=generate_audio,
             created_at=created_at,
+            held=held,
         )
         self.db.add(record)
         await self.db.flush()
@@ -139,3 +141,49 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         )
         result = cast("CursorResult[Any]", await self.db.execute(statement))
         return bool(result.rowcount)
+
+    async def take_hold(self, video_id: str) -> Decimal | None:
+        """Clear the job's hold, returning it to the one caller that clears it; None when none is left.
+
+        The read locks the row, so a concurrent caller waits and then finds it cleared.
+        """
+        held = (
+            await self.db.execute(
+                select(VideoJobRecord.held)
+                .where(VideoJobRecord.id == video_id, VideoJobRecord.held.is_not(None))
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if held is None:
+            return None
+        await self.db.execute(
+            update(VideoJobRecord)
+            .where(VideoJobRecord.id == video_id)
+            .values(held=None)
+            .execution_options(synchronize_session=False)
+        )
+        return held
+
+    async def end(self, video_id: str) -> None:
+        """Mark a job that will not be charged as ended, so the sweep stops asking about it."""
+        await self.db.execute(
+            update(VideoJobRecord)
+            .where(VideoJobRecord.id == video_id, VideoJobRecord.ended_at.is_(None))
+            .values(ended_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False)
+        )
+
+    async def unsettled(self, *, started_before: datetime, started_after: datetime, limit: int) -> list[VideoJobRecord]:
+        """The oldest ``limit`` jobs started in the window that are neither charged nor ended."""
+        statement = (
+            select(VideoJobRecord)
+            .where(
+                VideoJobRecord.accounted_at.is_(None),
+                VideoJobRecord.ended_at.is_(None),
+                VideoJobRecord.created_at < started_before,
+                VideoJobRecord.created_at > started_after,
+            )
+            .order_by(VideoJobRecord.created_at, VideoJobRecord.id)
+            .limit(limit)
+        )
+        return list((await self.db.execute(statement)).scalars().all())

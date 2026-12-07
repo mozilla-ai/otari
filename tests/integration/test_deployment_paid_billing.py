@@ -17,7 +17,9 @@ import logging
 import sys
 from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
@@ -26,6 +28,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from any_llm.types.batch import Batch
+from any_llm.types.video import VideoJob
 from any_llm.types.completion import (
     ChatCompletion,
     ChatCompletionChunk,
@@ -48,6 +51,7 @@ from sqlalchemy.orm import Session
 
 from gateway.api.deps import get_web_provider_client
 from gateway.api.routes import _pipeline as pipeline
+from gateway.api.routes._video_settlement import SETTLE_AFTER, sweep_unsettled_videos
 from gateway.core.config import API_KEY_HEADER, API_ROOT, COST_USD_HEADER, PRICING_SOURCE_HEADER, GatewayConfig
 from gateway.core.error_codes import (
     BILLING_URL_HEADER,
@@ -83,6 +87,8 @@ SESSIONS = []
 FUNDS = {"available": Decimal("10")}
 FAULTS = set()
 LIMIT = {"concurrency": None}
+HELD = {"amount": Decimal("0")}  # What is held on the organization's funds now.
+HOLDS = []  # Every hold placed and ended, in order.
 
 
 class Fleet:
@@ -124,10 +130,18 @@ class ProbeBilling:
         return LIMIT["concurrency"]
 
     async def hold(self, *, organization_id, amount):
-        raise AssertionError("no holds on the completion path")
+        raise AssertionError("no quoted holds on the completion path")
+
+    async def hold_for_call(self, *, organization_id, amount, billed, actor_user_id, api_key_id, lasts):
+        if FUNDS["available"] - HELD["amount"] < amount:
+            raise InsufficientFundsError(FUNDS["available"] - HELD["amount"])
+        HELD["amount"] += amount
+        HOLDS.append(("hold", amount, lasts))
+        return amount
 
     async def release_hold(self, *, organization_id, amount):
-        raise AssertionError("no holds on the completion path")
+        HELD["amount"] -= amount
+        HOLDS.append(("release", amount))
 
     async def charge(
         self, *, organization_id, amount, billed, tools, description=None, actor_user_id=None, api_key_id=None
@@ -764,6 +778,9 @@ def test_embeddings_on_a_deployment_paid_credential_are_gated_then_charged(
     assert [gate for gate, _ in probe.GATES] == ["apply_due_credit", "require_funds_on_deposit"]
     assert [(entry[0], entry[3]) for entry in probe.LEDGER] == [("charge", "openai:text-embedding-3-small")]
     assert _deployment_paid_flags(db_session_factory) == [True]
+    # The estimate was held for the call and given back before its charge.
+    assert [entry[0] for entry in probe.HOLDS] == ["hold", "release"]
+    assert probe.HELD["amount"] == 0
 
     probe.FUNDS["available"] = Decimal("0")
     with patch("gateway.api.routes.embeddings.aembedding", new=AsyncMock(return_value=embedded)) as refused_call:
@@ -775,6 +792,135 @@ def test_embeddings_on_a_deployment_paid_credential_are_gated_then_charged(
     assert refused.headers[ERROR_CODE_HEADER] == INSUFFICIENT_FUNDS
     refused_call.assert_not_called()
     assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
+class _ServesVideo:
+    SUPPORTS_VIDEO_GENERATION = True
+
+
+VIDEO_MODEL = "openai:sora-2"
+# $0.10 a second, so the eight seconds every start below asks for are held as $0.80.
+VIDEO_ESTIMATE = Decimal("0.8")
+
+
+def _price_video(client: TestClient) -> None:
+    rates = {"video": {"output": {"price": 0.1, "unit": "second"}}}
+    response = client.post(f"{API_ROOT}/pricing", json={"model_key": VIDEO_MODEL, "rates": rates}, headers=MASTER)
+    assert response.status_code == status.HTTP_200_OK, response.text
+
+
+def _video(video_id: str, video_status: str = "queued", **fields: Any) -> VideoJob:
+    return VideoJob(id=video_id, model="sora-2", status=video_status, created_at=1_700_000_000, **fields)
+
+
+def _start_video(client: TestClient, key: dict[str, Any], video_id: str) -> tuple[Any, AsyncMock]:
+    provider = AsyncMock(return_value=_video(video_id))
+    with (
+        patch("gateway.api.routes.videos.avideo_generation", new=provider),
+        patch("gateway.api.routes.videos.AnyLLM.get_provider_class", return_value=_ServesVideo),
+    ):
+        response = client.post(
+            f"{API_ROOT}/videos", json={"model": VIDEO_MODEL, "prompt": "a cat", "seconds": 8}, headers=_auth(key)
+        )
+    return response, provider
+
+
+def _read_video(client: TestClient, key: dict[str, Any], job: VideoJob) -> Any:
+    with patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=job)):
+        return client.get(f"{API_ROOT}/videos/{job.id}", headers=_auth(key))
+
+
+def _charges(probe: ModuleType) -> list[Decimal]:
+    return [entry[2] for entry in probe.LEDGER if entry[0] == "charge"]
+
+
+def test_a_deployment_paid_video_holds_its_estimate_until_it_is_charged(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed
+    _price_video(client)
+    key = _key(client)
+
+    started, _ = _start_video(client, key, "video_held")
+
+    assert started.status_code == status.HTTP_200_OK, started.text
+    assert [entry[:2] for entry in probe.HOLDS] == [("hold", VIDEO_ESTIMATE)]
+    assert probe.HELD["amount"] == VIDEO_ESTIMATE
+    assert _charges(probe) == []
+
+    read = _read_video(client, key, _video("video_held", "completed", seconds=8))
+
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert probe.HOLDS[-1] == ("release", VIDEO_ESTIMATE)
+    assert probe.HELD["amount"] == 0
+    assert _charges(probe) == [VIDEO_ESTIMATE]
+
+    # A second read neither charges nor releases again.
+    _read_video(client, key, _video("video_held", "completed", seconds=8))
+    assert _charges(probe) == [VIDEO_ESTIMATE]
+    assert len(probe.HOLDS) == 2
+
+
+def test_videos_started_together_cannot_all_pass_on_the_same_funds(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    """The deposit gate alone lets every concurrent start pass on $1; the hold lets one through."""
+    client, probe = billed
+    _price_video(client)
+    key = _key(client)
+    probe.FUNDS["available"] = Decimal("1")
+
+    first, _ = _start_video(client, key, "video_first")
+    second, provider = _start_video(client, key, "video_second")
+
+    assert first.status_code == status.HTTP_200_OK, first.text
+    assert second.status_code == status.HTTP_402_PAYMENT_REQUIRED, second.text
+    assert second.headers[ERROR_CODE_HEADER] == INSUFFICIENT_FUNDS
+    provider.assert_not_called()
+    assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
+def test_a_failed_video_gives_its_hold_back_uncharged(billed: tuple[TestClient, ModuleType]) -> None:
+    client, probe = billed
+    _price_video(client)
+    key = _key(client)
+    _start_video(client, key, "video_failed")
+
+    read = _read_video(client, key, _video("video_failed", "failed"))
+
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert probe.HOLDS[-1] == ("release", VIDEO_ESTIMATE)
+    assert probe.HELD["amount"] == 0
+    assert _charges(probe) == []
+
+
+def test_a_video_nobody_reads_back_is_charged_by_the_settlement_sweep(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed
+    _price_video(client)
+    key = _key(client)
+    _start_video(client, key, "video_unread")
+    app = cast(FastAPI, client.app)
+    later = datetime.now(UTC) + SETTLE_AFTER + timedelta(seconds=1)
+    sweep = partial(sweep_unsettled_videos, app.state.config, app.state.container, now=later)
+    portal = client.portal
+    assert portal is not None
+
+    with patch(
+        "gateway.api.routes._video_settlement.aretrieve_video", new=AsyncMock(return_value=_video("video_unread"))
+    ):
+        still_running = portal.call(sweep)
+    with patch(
+        "gateway.api.routes._video_settlement.aretrieve_video",
+        new=AsyncMock(return_value=_video("video_unread", "completed", seconds=8)),
+    ):
+        settled = portal.call(sweep)
+        settled_again = portal.call(sweep)
+
+    assert (still_running, settled, settled_again) == (0, 1, 0)
+    assert _charges(probe) == [VIDEO_ESTIMATE]
+    assert probe.HELD["amount"] == 0
 
 
 class _SupportsBatch:

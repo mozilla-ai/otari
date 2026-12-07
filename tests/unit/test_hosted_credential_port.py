@@ -25,6 +25,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -886,6 +887,18 @@ class RecordingBilling:
         raise AssertionError("the completion path places no holds")
 
     async def release_hold(self, *, organization_id: uuid.UUID, amount: Decimal) -> None:
+        raise AssertionError("the completion path places no holds")
+
+    async def hold_for_call(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        amount: Decimal,
+        billed: BilledModel,
+        actor_user_id: uuid.UUID | None,
+        api_key_id: str | None,
+        lasts: timedelta,
+    ) -> Decimal:
         raise AssertionError("the completion path places no holds")
 
     async def charge(

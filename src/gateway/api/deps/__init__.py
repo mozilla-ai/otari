@@ -227,6 +227,7 @@ from gateway.api.deps.usage_and_telemetry import (
     get_usage_row_builder,
     get_usage_service,
 )
+from gateway.api.deps.videos import VideoJobServiceDep, build_video_job_service, get_video_job_service
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import get_db
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
@@ -238,7 +239,6 @@ from gateway.ports.entitlement_port import EntitlementPort
 from gateway.ports.file_storage_port import FileStoragePort
 from gateway.ports.model_provider_port import HostedModels
 from gateway.ports.provider_file_port import ProviderFilePort
-from gateway.ports.usage_signal_port import UsageSignalPort
 from gateway.repositories.catalog import ModelMetadataOverrideRepository
 from gateway.repositories.files import FileRepositories
 from gateway.repositories.health_checks import (
@@ -300,8 +300,6 @@ from gateway.services.inference import (
     BatchResultsService,
     InferenceService,
     UnavailableModelReporter,
-    VideoJobService,
-    VideoRateLookup,
     WorkspaceFunding,
 )
 from gateway.services.mail import Mailer
@@ -313,7 +311,7 @@ from gateway.services.organizations import AccountRelease
 from gateway.services.overview import OverviewService
 from gateway.services.pricing import DeploymentPricingService
 from gateway.services.pricing_refresh_service import ModelsDevPriceUpdates
-from gateway.services.pricing_service import RequestPrices, ResolvedPricing, resolve_model_pricing
+from gateway.services.pricing_service import RequestPrices
 from gateway.services.providers import (
     HostedCatalogUpdate,
     HostedProviderService,
@@ -355,7 +353,6 @@ from gateway.services.tools import (
     McpWorkspaceServers,
 )
 from gateway.services.update_check import UpdateCheckService
-from gateway.services.usage_and_telemetry import VideoUsageWriter
 from gateway.services.workspace_scope import default_workspace_id, organization_for_workspace_id
 from gateway.types.traces import (
     ContentReader,
@@ -1072,37 +1069,6 @@ def require_capability(capability: str) -> Callable[[EntitlementPort], Awaitable
     return _require
 
 
-def _video_rate_lookup(db: AsyncSession) -> VideoRateLookup:
-    """The rate a video job settles at, read on the request's session."""
-
-    async def rate(
-        provider: str, model: str, *, organization_id: uuid.UUID | None, deployment_paid: bool
-    ) -> ResolvedPricing | None:
-        return await resolve_model_pricing(
-            db, provider, model, organization_id=organization_id, deployment_paid=deployment_paid
-        )
-
-    return rate
-
-
-def get_video_job_service(request: Request, uow: UnitOfWorkDep, db: PortSessionDep) -> VideoJobService:
-    """Build the video job service on the request's Unit of Work.
-
-    Its settlement row and the spend it folds land on the request's session, in
-    the commit that claims the job.
-    """
-    return VideoJobService(
-        uow,
-        InferenceRepositories.on(uow).video_jobs,
-        usage=VideoUsageWriter(uow, get_container(request).resolve(UsageSignalPort, db)),
-        fold_spend=partial(record_external_spend, db),
-        rate=_video_rate_lookup(db),
-    )
-
-
-VideoJobServiceDep = Annotated[VideoJobService, Depends(get_video_job_service)]
-
-
 def get_file_store(request: Request) -> FileStoragePort:
     """Return the configured blob store for uploaded files."""
     store: FileStoragePort = request.app.state.file_store
@@ -1212,6 +1178,7 @@ def get_feedback_service() -> FeedbackService:
 
 
 __all__ = [
+    "VideoJobServiceDep",
     "AUTH_FAILURES",
     "AccountDeletionServiceDep",
     "AgentModelRecommenderPortDep",
@@ -1326,6 +1293,7 @@ __all__ = [
     "build_search_tool_refresh",
     "build_search_tool_service",
     "build_trace_service",
+    "build_video_job_service",
     "build_unavailable_model_reporter",
     "build_update_check_service",
     "build_mcp_server_fold",
@@ -1396,6 +1364,7 @@ __all__ = [
     "get_unavailable_model_reporter",
     "get_unit_of_work",
     "get_usage_row_builder",
+    "get_video_job_service",
     "get_user_access",
     "get_visible_workspaces",
     "get_mcp_tool_listings",

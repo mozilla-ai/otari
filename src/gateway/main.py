@@ -41,7 +41,7 @@ from gateway.api.deps import (
     set_config,
 )
 from gateway.api.error_body import BodyHTTPException
-from gateway.api.main import register_routers
+from gateway.api.main import register_routers, run_video_settlement_sweeper
 from gateway.api.mcp_server import McpEndpoint, mount_mcp_server
 from gateway.api.request_id import with_request_id
 from gateway.api.trace_capture import TraceCaptureMiddleware
@@ -449,6 +449,11 @@ def _start_idempotency_sweeper(config: GatewayConfig, _container: Container) -> 
     )
 
 
+def _start_video_settlement_sweeper(config: GatewayConfig, container: Container) -> Coroutine[Any, Any, None]:
+    """Return the sweep that bills the video jobs nobody reads back, which always runs."""
+    return run_video_settlement_sweeper(config.video_settlement_sweep_interval_sec, config, container)
+
+
 def _records_traces(enabled_features: tuple[CoreFeature, ...]) -> bool:
     """Whether this deployment records agent traces: where the traces feature is on."""
     return any(feature.name == "traces" for feature in enabled_features)
@@ -725,6 +730,8 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
     _LifespanWorker("sandbox container sweep", _start_container_sweeper),
     # Stored responses hold generated content, so they go once their retention passes.
     _LifespanWorker("idempotency sweep", _start_idempotency_sweeper),
+    # A provider charges for a video whether or not anyone fetches it, so this bills the ones nobody does.
+    _LifespanWorker("video settlement sweep", _start_video_settlement_sweeper),
     _LifespanWorker(
         "invitation email",
         lambda config, _container: InvitationDelivery.poll(lambda uow: build_invitation_delivery(uow, config)),

@@ -203,6 +203,7 @@ _SETTING_NAMES = frozenset(
         "ui_base_url",
         "update_check",
         "update_check_url",
+        "video_settlement_sweep_interval_sec",
         "vision_describe_max_tokens",
         "vision_describe_model",
         "vision_strategy",
