@@ -1972,7 +1972,7 @@
                 "type": "null"
               }
             ],
-            "description": "Workspace this alias belongs to. Omit for the deployment's default workspace. The alias resolves only for requests in that workspace, so two workspaces can each point the same name at a different model.",
+            "description": "Workspace this alias belongs to, in your organization. Omit for your organization's default workspace. The alias resolves only for requests in that workspace, so two workspaces can each point the same name at a different model.",
             "title": "Workspace Id"
           }
         },
@@ -9749,7 +9749,7 @@
                 "type": "null"
               }
             ],
-            "description": "Resolve `name` and the policy's candidate selectors in this workspace. Omit for the deployment's default workspace.",
+            "description": "Resolve `name` and the policy's candidate selectors in this workspace. Omit for your organization's default workspace.",
             "title": "Workspace Id"
           }
         },
@@ -23447,7 +23447,7 @@
                 "type": "null"
               }
             ],
-            "description": "Workspace this policy belongs to. Omit for the deployment's default workspace. The policy resolves only for requests in that workspace, so two workspaces can each define their own 'fast'.",
+            "description": "Workspace this policy belongs to, in your organization. Omit for your organization's default workspace. The policy resolves only for requests in that workspace, so two workspaces can each define their own 'fast'.",
             "title": "Workspace Id"
           }
         },
@@ -37902,7 +37902,7 @@
         ]
       },
       "post": {
-        "description": "Create or update a stored alias in one workspace, optionally for one user.",
+        "description": "Create or update a stored alias in one workspace of your organization, optionally for one user.",
         "operationId": "aliases-set_alias",
         "requestBody": {
           "content": {
@@ -37983,7 +37983,7 @@
             }
           },
           {
-            "description": "Delete the alias in this workspace. Omit for the deployment's default workspace.",
+            "description": "Delete the alias in this workspace. Omit for your organization's default workspace.",
             "in": "query",
             "name": "workspace_id",
             "required": false,
@@ -37997,7 +37997,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Delete the alias in this workspace. Omit for the deployment's default workspace.",
+              "description": "Delete the alias in this workspace. Omit for your organization's default workspace.",
               "title": "Workspace Id"
             }
           }
@@ -60724,7 +60724,7 @@
         ]
       },
       "post": {
-        "description": "Create or update a stored policy in one workspace, optionally for one user.\n\nOmitting ``workspace_id`` means the deployment's default workspace, which is\nwhere an operator acting deployment-wide writes.",
+        "description": "Create or update a stored policy in one workspace of your organization, optionally for one user.\n\nOmitting ``workspace_id`` means your organization's default workspace, which\nis where an operator acting deployment-wide writes.",
         "operationId": "routing-set_policy",
         "requestBody": {
           "content": {
@@ -60855,7 +60855,7 @@
             }
           },
           {
-            "description": "Delete the policy in this workspace. Omit for the deployment's default workspace.",
+            "description": "Delete the policy in this workspace. Omit for your organization's default workspace.",
             "in": "query",
             "name": "workspace_id",
             "required": false,
@@ -60869,7 +60869,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Delete the policy in this workspace. Omit for the deployment's default workspace.",
+              "description": "Delete the policy in this workspace. Omit for your organization's default workspace.",
               "title": "Workspace Id"
             }
           }

@@ -12,10 +12,11 @@ workspace that resolves it. A ``config.yml`` alias has no workspace and is in
 force in all of them. See ``services/alias_service`` for the precedence between
 the layers.
 
-Every verb here takes an optional ``workspace_id``; omitting it means the
-deployment's default workspace, which is where an operator acting deployment-wide
-writes and where every row predating workspace scoping was backfilled. A
-single-workspace deployment therefore never has to name one.
+Every verb here takes an optional ``workspace_id``, and it names a workspace of
+the operator's own organization or answers 404; omitting it means that
+organization's default workspace, so a single-workspace deployment never has to
+name one. Rows predating workspace scoping were backfilled into the deployment's
+own default workspace.
 """
 
 import uuid
@@ -27,7 +28,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.api.deps import CallerWorkspaceQuery, get_config, get_db, require_deployment_operator
+from gateway.api.deps import (
+    CallerOrganization,
+    CallerWorkspaceQuery,
+    get_config,
+    get_db,
+    require_deployment_operator,
+)
 from gateway.api.routes._helpers import database_error, resolve_managed_workspace_id
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
@@ -62,7 +69,8 @@ class AliasRequest(BaseModel):
     workspace_id: uuid.UUID | None = Field(
         default=None,
         description=(
-            "Workspace this alias belongs to. Omit for the deployment's default workspace. "
+            "Workspace this alias belongs to, in your organization. Omit for your organization's "
+            "default workspace. "
             "The alias resolves only for requests in that workspace, so two workspaces can each "
             "point the same name at a different model."
         ),
@@ -273,13 +281,14 @@ async def set_alias(
     request: AliasRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    organization_id: CallerOrganization,
 ) -> AliasResponse:
-    """Create or update a stored alias in one workspace, optionally for one user."""
+    """Create or update a stored alias in one workspace of your organization, optionally for one user."""
     return await upsert_alias_in_workspace(
         request,
         db,
         config,
-        workspace_id=await resolve_managed_workspace_id(db, request.workspace_id),
+        workspace_id=await resolve_managed_workspace_id(db, organization_id, request.workspace_id),
     )
 
 
@@ -333,6 +342,7 @@ async def delete_alias(
     name: str,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    organization_id: CallerOrganization,
     user_id: Annotated[
         str | None,
         Query(
@@ -341,7 +351,7 @@ async def delete_alias(
     ] = None,
     workspace_id: Annotated[
         uuid.UUID | None,
-        Query(description="Delete the alias in this workspace. Omit for the deployment's default workspace."),
+        Query(description="Delete the alias in this workspace. Omit for your organization's default workspace."),
     ] = None,
 ) -> None:
     """Delete a stored alias in one scope."""
@@ -349,6 +359,6 @@ async def delete_alias(
         name,
         db,
         config,
-        workspace_id=await resolve_managed_workspace_id(db, workspace_id),
+        workspace_id=await resolve_managed_workspace_id(db, organization_id, workspace_id),
         user_id=user_id,
     )

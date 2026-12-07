@@ -92,7 +92,11 @@ export function CreatePolicyDialog({
    * the tenant-scoped one, which refuses a user scope, for an admin.
    */
   isDeploymentWide: boolean
-  /** The workspace the write lands in; null only for a caller in none. */
+  /**
+   * The workspace the write lands in; null for a caller in none. Empty is an
+   * operator with no selected workspace, whose write the route lands in the
+   * organization's default one.
+   */
   workspaceId: string | null
   onClose: () => void
 }) {
@@ -163,7 +167,7 @@ export function CreatePolicyDialog({
           name: name.trim(),
           spec,
           user_id: scope,
-          workspace_id: workspaceId,
+          workspace_id: workspaceId || null,
         })
         done.push(scope)
       } catch (caught) {
@@ -189,7 +193,7 @@ export function CreatePolicyDialog({
     if (!canSubmit) return
     // Cleared on every path, or it would outrank a fresh refusal below.
     setPartialFailure(undefined)
-    if (isTenantScoped && workspaceId !== null) {
+    if (isTenantScoped && workspaceId) {
       saveOrgPolicy.mutate(
         { name: name.trim(), spec, workspace_id: workspaceId },
         { onSuccess: onClose },
@@ -201,7 +205,12 @@ export function CreatePolicyDialog({
       return
     }
     save.mutate(
-      { name: name.trim(), spec, user_id: null, workspace_id: workspaceId },
+      {
+        name: name.trim(),
+        spec,
+        user_id: null,
+        workspace_id: workspaceId || null,
+      },
       { onSuccess: onClose },
     )
   }

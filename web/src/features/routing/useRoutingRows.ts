@@ -27,7 +27,14 @@ export function useRoutingRows() {
   const aliases = useAliases(workspaceId)
   // Where a create lands. A write to an existing row uses the row's own
   // workspace instead, so a list refetched mid-switch cannot move a row.
-  const writeWorkspaceId = workspaceId ?? null
+  //
+  // A deployment-wide write is confined to the organization the operator acts
+  // in, and a membership is not a workspace: a caller who operates the
+  // deployment without belonging to any workspace still writes into the
+  // organization's default one, which is where the route lands a write that
+  // names none, so their create names none and is null as before. Only a
+  // manager without a workspace has nowhere to write.
+  const writeWorkspaceId = workspaceId ?? (isOperator ? "" : null)
   const canEdit =
     isOperator || (canManage(organization.data) && writeWorkspaceId !== null)
 
