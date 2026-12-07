@@ -16,8 +16,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import text, update
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
@@ -58,7 +58,7 @@ from gateway.schemas.providers import (
 )
 from gateway.services.provider_kwargs import resolve_provider_selector, settle_configured_providers
 from gateway.services.secret_box import encrypt_secret, generate_secret_key
-from gateway.services.tenancy import OrgProviderKeyService
+from gateway.services.tenancy import OrgProviderKeyService, org_provider_key_service
 from gateway.services.tenancy.org_provider_key_service import (
     cached_org_model_restriction,
     refresh_org_provider_cache,
@@ -173,6 +173,78 @@ async def test_moving_a_key_to_another_host_needs_its_credentials_again(async_db
     with pytest.raises(OrgProviderKeyInvalidSlugError):
         # A key named by its own prefix keeps an endpoint for that prefix to name.
         await update(api_base=None)
+
+
+async def test_a_credential_saved_while_the_address_resolves_still_blocks_the_move(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The carry-over check reads the key as it is when the move is admitted, not as it was loaded."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrgProviderKeyService(async_db)
+    created = await service.create_key_for_user(
+        user=owner,
+        request=OrgProviderKeyCreateRequest(
+            provider="openai", name="primary", api_key=None, api_base="https://proxy/v1"
+        ),
+    )
+
+    async def credential_lands_during_the_lookup(provider: str, api_base: str | None) -> None:
+        await async_db.execute(
+            text("update org_provider_keys set encrypted_api_key = :secret, last4 = '1234' where id = :id"),
+            {"secret": encrypt_secret("sk-live-1234"), "id": created.id},
+        )
+
+    monkeypatch.setattr(org_provider_key_service, "_gate_api_base", credential_lands_during_the_lookup)
+
+    with pytest.raises(OrgProviderKeyCredentialRequiredError):
+        await service.update_key_for_user(
+            user=owner, key_id=created.id, request=OrgProviderKeyUpdateRequest(api_base="https://elsewhere/v1")
+        )
+
+    row = await async_db.get(OrgProviderKey, created.id)
+    assert row is not None
+    assert row.api_base == "https://proxy/v1"
+
+
+async def test_a_move_holds_the_key_row_from_the_carry_over_check_to_the_write(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrgProviderKeyService(async_db)
+    created = await service.create_key_for_user(
+        user=owner,
+        request=OrgProviderKeyCreateRequest(
+            provider="openai", name="primary", api_key="sk-live-1234", api_base="https://proxy/v1"
+        ),
+    )
+    write = OrgProviderKeyRepository.update_key
+    row_was_locked = False
+
+    async def update_while_another_session_tries_the_row(
+        self: OrgProviderKeyRepository, key: OrgProviderKey, data: dict[str, object]
+    ) -> OrgProviderKey:
+        nonlocal row_was_locked
+        assert async_db.bind is not None
+        async with AsyncSession(async_db.bind) as other:
+            try:
+                await other.execute(
+                    text("select id from org_provider_keys where id = :id for update nowait"), {"id": created.id}
+                )
+            except DBAPIError:
+                row_was_locked = True
+        return await write(self, key, data)
+
+    monkeypatch.setattr(OrgProviderKeyRepository, "update_key", update_while_another_session_tries_the_row)
+
+    await service.update_key_for_user(
+        user=owner,
+        key_id=created.id,
+        request=OrgProviderKeyUpdateRequest(api_base="https://elsewhere/v1", api_key="sk-live-5678"),
+    )
+
+    assert row_was_locked
 
 
 async def _key_with_endpoint_auth(service: OrgProviderKeyService, owner: User) -> OrgProviderKeyPublic:
