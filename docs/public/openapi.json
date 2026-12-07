@@ -27905,6 +27905,19 @@
       "SignupRequest": {
         "description": "Set a password for an address, claiming or registering it.",
         "properties": {
+          "challenge_token": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Proof from the deployment's signup challenge, such as a CAPTCHA token. Ignored where the deployment asks for none.",
+            "title": "Challenge Token"
+          },
           "email": {
             "description": "The address to sign in with. An address an admin added or invited where this deployment keeps signup closed; any address where the bootstrap reports open_signup.",
             "maxLength": 255,
@@ -38928,7 +38941,7 @@
     },
     "/api/v1/auth/signup": {
       "post": {
-        "description": "Claim a roster identity, register a new one, or do nothing: the response never says which.\n\nWhich of the three this deployment will do is ``open_signup``, published in\nthe bootstrap so the page can say so before anyone types an address.\n\nNo session is minted. A newly claimed or registered identity is hard-blocked\nfrom signing in until it verifies, so there is nothing yet to sign it into.\n\nRefused with a 400 where the deployment publishes terms and ``terms_accepted``\nis not set, whatever the address. Also refused with a 400 and code\n``disposable_email_address`` when the deployment's signup policy rejects a\ndisposable email domain, including for invited addresses.\n\nWith an ``invite`` that names this address, the account is verified as it is\ncreated and ``verified`` says so: the invitation reached the mailbox, so a\nverification email would prove nothing more. Only the token's holder learns that.",
+        "description": "Claim a roster identity, register a new one, or do nothing: the response never says which.\n\nWhich of the three this deployment will do is ``open_signup``, published in\nthe bootstrap so the page can say so before anyone types an address.\n\nNo session is minted. A newly claimed or registered identity is hard-blocked\nfrom signing in until it verifies, so there is nothing yet to sign it into.\n\nRefused with a 400 where the deployment publishes terms and ``terms_accepted``\nis not set, whatever the address. Also refused with a 400 and code\n``disposable_email_address`` when the deployment's signup policy rejects a\ndisposable email domain, including for invited addresses. Refused with a 403\nand code ``signup_verification_required`` when the deployment's signup\nchallenge (a CAPTCHA) does not admit ``challenge_token``, before any of that.\n\nWith an ``invite`` that names this address, the account is verified as it is\ncreated and ``verified`` says so: the invitation reached the mailbox, so a\nverification email would prove nothing more. Only the token's holder learns that.",
         "operationId": "auth-signup",
         "requestBody": {
           "content": {

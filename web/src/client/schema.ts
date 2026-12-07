@@ -835,7 +835,9 @@ export interface paths {
          *     Refused with a 400 where the deployment publishes terms and ``terms_accepted``
          *     is not set, whatever the address. Also refused with a 400 and code
          *     ``disposable_email_address`` when the deployment's signup policy rejects a
-         *     disposable email domain, including for invited addresses.
+         *     disposable email domain, including for invited addresses. Refused with a 403
+         *     and code ``signup_verification_required`` when the deployment's signup
+         *     challenge (a CAPTCHA) does not admit ``challenge_token``, before any of that.
          *
          *     With an ``invite`` that names this address, the account is verified as it is
          *     created and ``verified`` says so: the invitation reached the mailbox, so a
@@ -23396,6 +23398,11 @@ export interface components {
          * @description Set a password for an address, claiming or registering it.
          */
         SignupRequest: {
+            /**
+             * Challenge Token
+             * @description Proof from the deployment's signup challenge, such as a CAPTCHA token. Ignored where the deployment asks for none.
+             */
+            challenge_token?: string | null;
             /**
              * Email
              * @description The address to sign in with. An address an admin added or invited where this deployment keeps signup closed; any address where the bootstrap reports open_signup.
