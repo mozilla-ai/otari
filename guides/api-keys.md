@@ -88,10 +88,18 @@ Through the API, this is the key's `reject_user_mismatch` field (`null`,
 The **API keys** page lists the keys you can manage in the selected workspace,
 with each key’s state, when it was last used, when it expires, and what it spent
 this month. Switch workspaces in the top-left corner to see another workspace’s
-keys. The page opens on active keys; the **State** filter above the list shows
-disabled or expired keys, or every key. A deployment operator sees every key
-in the selected workspace, with an **Owner** column. If no workspace is selected,
-the page lists all keys available to you.
+keys. If no workspace is selected, the page lists all keys available to you.
+
+The page opens on your own active keys. Above the list:
+
+- **My keys** and **All keys** switch between your own keys and every key you
+  can read. A deployment operator's **All keys** holds every key in the
+  workspace, with an **Owner** column; an organization owner's or admin's adds
+  the organization's service keys. A member sees only their own keys, so the
+  switch is not shown to them.
+- **Search API keys** narrows the list to the keys whose name holds what you
+  type.
+- The **State** filter shows disabled or expired keys, or every key.
 
 Each key's row has an actions menu, the three dots at its end. The menu first
 names the key: its whole fingerprint, where it was made, and the models it may
@@ -168,7 +176,7 @@ Membership changes switch keys off:
 
 Overlapping role updates apply these rules to the member's latest committed role.
 
-The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/16f66189a6c0726264c11a5c41e023c650034f26/docs/public/openapi.json).
+The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/51222e387ad3d01fb7e291709045a91134f6b2b5/docs/public/openapi.json).
 
 ### Model and search tool access
 
@@ -282,7 +290,7 @@ answer rather than the caller's. A call that attaches a stored file by its
 container, because the container still holds what earlier runs staged into it.
 A key without `files:read` can still open a fresh container; only resuming an
 existing one is refused. The master key holds
-every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/16f66189a6c0726264c11a5c41e023c650034f26/docs/public/openapi.json)
+every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/51222e387ad3d01fb7e291709045a91134f6b2b5/docs/public/openapi.json)
 lists the scope it asks of every caller in `x-otari-key-scopes`, empty where
 every key may call it. A scope a request needs only for something it asked for,
 such as `files:read` for a `file_id` or a container, is named in this page
