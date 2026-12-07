@@ -36,6 +36,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Generic, Protocol, TypeVar
 
+import anyio
 from any_llm import LLMProvider
 from any_llm.exceptions import AnyLLMError, MissingApiKeyError, UnsupportedProviderError
 from fastapi import Depends, HTTPException, Request, Response, status
@@ -1922,27 +1923,45 @@ async def run_decision(
             model,
             type(exc).__name__,
         )
-        await db.rollback()
-        # A failure at the budget's commit may have landed the charge with it: the
-        # ledger row says whether it did, and a landed one is not charged again. A
-        # request holding no budget has no row; a commit that raised almost always
-        # rolled back, so it is settled again.
-        landed = await budgets.reservation_settled(reservation) if committing else False
-        if not landed:
-            committing = False
+        # Shielded, so a cancellation cannot stop the request between its two
+        # settlements with its hold claimed and nothing charged.
+        with anyio.CancelScope(shield=True):
+            # A failure at the budget's commit may have landed the charge with it:
+            # the ledger row says whether it did, and a landed one is not charged
+            # again. A request holding no budget has no row; a commit that raised
+            # almost always rolled back, so it is settled again.
             try:
-                await settle(row, cost)
-            except BaseException as retry_error:
+                await db.rollback()
+                landed = await budgets.reservation_settled(reservation) if committing else False
+            except Exception as check_error:
+                # Charging again or releasing could each be wrong, so neither is done.
                 logger.error(
-                    "Charge for %s:%s failed after the call was served; it goes unanswered: %s",
+                    "Could not tell whether a served decision on %s:%s settled (%s); "
+                    "reconcile request_id=%s organization=%s by hand",
                     provider_name,
                     model,
-                    describe_database_error(retry_error)
-                    if isinstance(retry_error, DATABASE_ERRORS)
-                    else type(retry_error).__name__,
+                    describe_database_error(check_error)
+                    if isinstance(check_error, DATABASE_ERRORS)
+                    else type(check_error).__name__,
+                    request_id,
+                    funding.organization_id if funding is not None else None,
                 )
-                await undo()
                 raise
+            if not landed:
+                committing = False
+                try:
+                    await settle(row, cost)
+                except BaseException as retry_error:
+                    logger.error(
+                        "Charge for %s:%s failed after the call was served; it goes unanswered: %s",
+                        provider_name,
+                        model,
+                        describe_database_error(retry_error)
+                        if isinstance(retry_error, DATABASE_ERRORS)
+                        else type(retry_error).__name__,
+                    )
+                    await undo()
+                    raise
     except BaseException:
         await undo()
         raise

@@ -787,8 +787,10 @@ through `BillingPort` (a build may also rebind `ModelProviderPort` through
   and refused with `402` (`insufficient_funds`) when it has no funds paid in.
 - When the request settles, its cost, including the cost an abandoned or failed
   request still owes, is charged to the organization.
-- No funds are held while the request runs, so concurrent requests can take an
-  organization below zero.
+- A call with an estimate (a pass-through call, a video or a batch) holds that
+  estimate while it runs, so calls started together cannot all pass on the same
+  funds. Other requests, and calls a subscription plan covers, hold nothing, so
+  concurrent ones can still take an organization below zero.
 
 In the open-source build the billing adapter does nothing: a hosted-provider
 request is served and recorded as deployment-paid on its usage row, and no
@@ -826,11 +828,11 @@ Playground, the pass-through endpoints (embeddings, images, audio, rerank,
 moderations) and batches. Each routing or fallback candidate is checked as it
 is reached, so one the organization cannot fund is skipped.
 
-A call with an estimate (a pass-through call, a video or a batch) also holds
-that estimate on the organization's funds while it runs, so calls started
-together cannot all pass on the same funds: one the remaining funds cannot
-cover is refused with `402` before the provider is called. A video job or a
-batch keeps its hold until it is charged, when a read finds it finished or,
+A call with an estimate (a pass-through call, a video or a batch) holds that
+estimate on the organization's funds while it runs, unless a subscription plan
+covers it, in which case it holds nothing: one the remaining funds cannot cover
+is refused with `402` before the provider is called. A video job or a batch
+that holds funds keeps its hold until it is charged, when a read finds it finished or,
 for one nobody reads back, when the gateway's settlement sweep does. The sweep
 runs every minute by default (`job_settlement_sweep_interval_sec`). A hold
 lapses on its own after 26 hours for a video and 50 hours for a batch, so funds
@@ -842,8 +844,8 @@ is charged from the results the provider returns for it, or, where it returns
 none, the share of its estimate its finished lines come to. One whose provider
 reports that no line finished ends uncharged, and one whose provider says
 neither is asked about again until the seven days run out. Results read after
-a stopped batch ends are not charged again. A read whose charge fails answers `503` and leaves
-the job to be charged by a later read or the sweep.
+a stopped batch ends are not charged again. A read whose charge fails answers
+`503` and leaves the job to be charged by a later read or the sweep.
 
 ## Upgrading
 

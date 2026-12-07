@@ -33,8 +33,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.routes import _passthrough
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
+from gateway.core.database import create_session
 from gateway.log_config import logger as gateway_logger
-from gateway.services.budgets import reconcile_reservation
+from gateway.models.budgets import RESERVATION_EXPIRED
+from gateway.services.budgets import BudgetService, reconcile_reservation
+from gateway.services.budgets import _ledger as ledger
 
 from .conftest import ALL_KEY_SCOPES, build_test_client
 
@@ -397,6 +400,71 @@ def test_a_settlement_whose_commit_landed_before_it_raised_is_not_charged_again(
     assert len(_usage_rows(client, key["user_id"])) == 1
     user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
     assert user["spend"] == pytest.approx(0.0015)
+
+
+def test_a_settlement_the_sweep_reclaimed_before_its_retry_is_charged_once(
+    rebound: tuple[TestClient, ModuleType],
+) -> None:
+    """A reclaimed reservation was not settled, so the retry settles it and records the spend it still owes."""
+    client, probe = rebound
+    key = _key(client)
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=MASTER)
+    assert budget.status_code == status.HTTP_200_OK, budget.text
+    assigned = client.patch(
+        f"{API_ROOT}/users/{key['user_id']}", json={"budget_id": budget.json()["budget_id"]}, headers=MASTER
+    )
+    assert assigned.status_code == status.HTTP_200_OK, assigned.text
+    real = reconcile_reservation
+    raised: list[bool] = []
+
+    async def reclaimed_then_raise(db: AsyncSession, handle: Any, *args: Any, **kwargs: Any) -> None:
+        if not raised:
+            raised.append(True)
+            # The TTL sweep reclaims the row on a session of its own while this one fails.
+            async with create_session() as sweep:
+                assert await ledger.try_terminate(sweep, handle.reservation_id, RESERVATION_EXPIRED)
+                await sweep.commit()
+            raise OperationalError("COMMIT", {}, Exception("connection lost"))
+        await real(db, handle, *args, **kwargs)
+
+    with patch.object(_passthrough, "reconcile_reservation", reclaimed_then_raise):
+        response = client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert [entry[0] for entry in probe.LEDGER] == ["hold", "release", "charge"]
+    assert len(_usage_rows(client, key["user_id"])) == 1
+    user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
+    assert user["spend"] == pytest.approx(0.0015)
+
+
+def test_a_settlement_whose_outcome_cannot_be_read_is_neither_charged_again_nor_released(
+    rebound: tuple[TestClient, ModuleType], gateway_logs: pytest.LogCaptureFixture
+) -> None:
+    """Charging again or releasing could each be wrong, so the request is left for reconciling by hand."""
+    client, probe = rebound
+    key = _key(client)
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=MASTER)
+    assigned = client.patch(
+        f"{API_ROOT}/users/{key['user_id']}", json={"budget_id": budget.json()["budget_id"]}, headers=MASTER
+    )
+    assert assigned.status_code == status.HTTP_200_OK, assigned.text
+
+    async def failing_reconcile(*args: Any, **kwargs: Any) -> None:
+        raise OperationalError("COMMIT", {}, Exception("connection lost"))
+
+    unreadable = AsyncMock(side_effect=OperationalError("SELECT", {"secret": "sk-leak"}, Exception("sk-leak")))
+    with (
+        patch.object(_passthrough, "reconcile_reservation", failing_reconcile),
+        patch.object(BudgetService, "reservation_settled", unreadable),
+        pytest.raises(OperationalError),
+    ):
+        client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
+
+    assert len(probe.RELEASES) == 1
+    assert [entry[0] for entry in probe.LEDGER] == ["hold"]
+    (logged,) = [record for record in gateway_logs.records if "by hand" in record.getMessage()]
+    assert logged.exc_info is None
+    assert "sk-leak" not in gateway_logs.text
 
 
 @contextmanager

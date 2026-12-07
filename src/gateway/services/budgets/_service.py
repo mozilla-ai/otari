@@ -118,12 +118,13 @@ class BudgetService:
         """Whether a settlement of ``handle`` has committed, or None when it has no ledger row to tell by.
 
         A caller whose settlement raised at its commit cannot tell from the error
-        whether the commit landed; the ledger row can.
+        whether the commit landed; the ledger row can. Only a settled row landed:
+        one the sweep reclaimed still owes the spend a second settlement records.
         """
         if handle.reservation_id is None:
             return None
         async with self._uow:
-            return not await self._repositories.reservations.lock_active(handle.reservation_id)
+            return await self._repositories.reservations.lock_settled(handle.reservation_id)
 
     async def list_deployment_budgets(self, organization_id: uuid.UUID, *, skip: int, limit: int) -> list[Budget]:
         """A page of the budgets the deployment owns and the operator's organization owns."""

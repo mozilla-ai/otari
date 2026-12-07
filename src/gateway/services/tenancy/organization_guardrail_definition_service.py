@@ -721,7 +721,11 @@ def _refuse_bedrock_without_keys(spec: BuiltInGuardrailSpec, arguments: dict[str
     """
     if spec.guardrail_name != GuardrailName.BEDROCK_GUARDRAILS.value:
         return
-    missing = [name for name in _BEDROCK_KEY_PAIR if not arguments.get(name)]
+    missing = [
+        name
+        for name in _BEDROCK_KEY_PAIR
+        if not (isinstance(arguments.get(name), str) and str(arguments.get(name)).strip())
+    ]
     if missing:
         raise OrganizationGuardrailDefinitionArgumentsError(
             f"'{spec.guardrail_name}' needs {_names(list(_BEDROCK_KEY_PAIR))}; without both it would "

@@ -305,6 +305,8 @@ def test_refuses_a_bedrock_definition_without_both_aws_keys() -> None:
         {"guardrail_identifier": "gr-1", "aws_access_key_id": "AKIA"},
         {"guardrail_identifier": "gr-1", "aws_secret_access_key": "secret"},
         {"guardrail_identifier": "gr-1", "aws_access_key_id": "", "aws_secret_access_key": "secret"},
+        {"guardrail_identifier": "gr-1", "aws_access_key_id": "   ", "aws_secret_access_key": "secret"},
+        {"guardrail_identifier": "gr-1", "aws_access_key_id": "AKIA", "aws_secret_access_key": "\t"},
     ):
         with pytest.raises(OrganizationGuardrailDefinitionArgumentsError) as refused:
             _validate_arguments(spec, arguments)

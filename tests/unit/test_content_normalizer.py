@@ -1375,3 +1375,39 @@ async def test_a_normalization_given_up_keeps_what_its_describe_calls_spent(monk
     assert usage is not None
     assert (usage.prompt_tokens, usage.completion_tokens) == (11, 7)
     assert spend.usage() == usage
+
+
+@pytest.mark.asyncio
+async def test_a_description_that_ran_stays_counted_when_a_later_file_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller's tracker keeps the first caption's tokens through the refusal, so they are still billed."""
+    from gateway.types.normalization_target import VisionSpend
+
+    async def fake_describe(
+        config: GatewayConfig, data_url: str, **_: Any
+    ) -> tuple[str | None, CompletionUsage | None]:
+        return "a red circle", CompletionUsage(prompt_tokens=11, completion_tokens=7, total_tokens=18)
+
+    monkeypatch.setattr(cn, "describe_image", fake_describe)
+    spend = VisionSpend()
+    content = [
+        {"type": "image_url", "image_url": {"url": _PNG_DATA_URL}},
+        {"type": "file", "file": {"file_id": "file-nope"}},
+    ]
+
+    with pytest.raises(AttachedFileUnavailableError, match="file-nope"):
+        await normalize_messages(
+            [{"role": "user", "content": content}],
+            config=GatewayConfig(vision_strategy="describe"),
+            caps=_TEXT_ONLY,
+            fmt="openai",
+            files=_files(),
+            user_id="u",
+            may_read_files=True,
+            vision_spend=spend,
+        )
+
+    usage = spend.usage()
+    assert usage is not None
+    assert (usage.prompt_tokens, usage.completion_tokens) == (11, 7)
