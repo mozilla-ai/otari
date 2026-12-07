@@ -425,7 +425,8 @@ async def retrieve_video(
         status.HTTP_200_OK: {"content": {"video/*": {}}, "description": "The video, in the provider's media type"},
         status.HTTP_409_CONFLICT: {
             "description": (
-                "The job has not completed, or it completed with only inline data and the provider no longer holds it"
+                "The job has not completed, or it completed with no downloadable output: the provider returned the "
+                "video inline only, and may or may not still hold the job"
             )
         },
         status.HTTP_502_BAD_GATEWAY: {"description": "LLM provider error"},
@@ -446,9 +447,9 @@ async def retrieve_video_content(
     Reads the job first, so a completed job is billed here as it would be on
     ``GET /api/v1/videos/{video_id}``. A job still running, or one that failed,
     is a 409 naming its status. A job whose provider returned the video inline
-    is asked of the provider on each read. When the provider no longer holds
-    that job, the job still reads as completed from its record, but its bytes
-    are a 409: Otari keeps no video bytes of its own.
+    is asked of the provider on each read. A completion with no downloadable
+    output is a 409 whether the provider still holds the job or has forgotten
+    it: Otari keeps no video bytes of its own.
     """
     record, job, provider, kwargs = await _retrieve(
         video_id, raw_request=raw_request, auth_result=auth_result, db=db, config=config, jobs=jobs, budgets=budgets
@@ -465,8 +466,8 @@ async def retrieve_video_content(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                f"Video '{video_id}' completed, but the bytes are no longer available: the provider kept them "
-                f"inline only and no longer holds the job."
+                f"Video '{video_id}' completed, but the provider returned no downloadable output: Otari keeps no "
+                f"video bytes of its own."
             ),
         )
     output = job.outputs[0]

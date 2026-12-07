@@ -8623,9 +8623,9 @@ export interface paths {
          *     Reads the job first, so a completed job is billed here as it would be on
          *     ``GET /api/v1/videos/{video_id}``. A job still running, or one that failed,
          *     is a 409 naming its status. A job whose provider returned the video inline
-         *     is asked of the provider on each read. When the provider no longer holds
-         *     that job, the job still reads as completed from its record, but its bytes
-         *     are a 409: Otari keeps no video bytes of its own.
+         *     is asked of the provider on each read. A completion with no downloadable
+         *     output is a 409 whether the provider still holds the job or has forgotten
+         *     it: Otari keeps no video bytes of its own.
          */
         get: operations["videos-retrieve_video_content"];
         put?: never;
@@ -41478,7 +41478,7 @@ export interface operations {
                     "video/*": unknown;
                 };
             };
-            /** @description The job has not completed, or it completed with only inline data and the provider no longer holds it */
+            /** @description The job has not completed, or it completed with no downloadable output: the provider returned the video inline only, and may or may not still hold the job */
             409: {
                 headers: {
                     [name: string]: unknown;
