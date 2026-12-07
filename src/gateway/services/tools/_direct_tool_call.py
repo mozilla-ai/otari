@@ -47,6 +47,7 @@ from gateway.log_config import logger
 from gateway.models.pricing import REPORTED_SOURCE, PriceSource, SettledSource
 from gateway.models.tools import WebTool
 from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, InsufficientFundsError, ToolUse
+from gateway.services.tools._run_to_completion import run_to_completion
 from gateway.services.tools._tool_prices import unfunded_tool_detail
 from gateway.services.tools._web_access import web_access_disabled_refusal
 from gateway.services.tools._web_search import (
@@ -323,61 +324,50 @@ async def _settle_after_the_answer(
 ) -> None:
     """Record the served call and settle what it owes, even when the request was dropped mid-way.
 
-    The provider already charged for this call, so the steps run to the end however the
-    request ends, as a stream's settlement does in ``gateway.streaming``. The usage write
-    failing still settles the organization's funding and releases the hold: the provider
-    was paid either way, and the error is raised once both have.
+    The provider already charged for this call, so each step runs to the end however the request ends, as a
+    stream's settlement does in ``gateway.streaming``. The usage write failing still settles the
+    organization's funding and releases the hold: the provider was paid either way, and the error is raised
+    once both have.
 
-    Call this with the request's session still open, since every step writes on it. Raises
-    the caught :class:`asyncio.CancelledError` itself, as a new one escapes a shield.
+    Call this with the request's session still open, since every step writes on it. A cancellation caught on
+    the way is raised once every step is done, as the instance caught.
     """
-    cancelled: asyncio.CancelledError | None = None
-    with anyio.CancelScope(shield=True):
+    dropped: asyncio.CancelledError | None = None
+
+    async def settle(work: Callable[[], Awaitable[Any]]) -> None:
+        nonlocal dropped
         try:
-            await gates.record(row)
+            await run_to_completion(work())
         except asyncio.CancelledError as exc:
-            cancelled = exc
-        except Exception:
-            await _settle_what_it_owes(ledger, hold, funding=funding, cost=cost, call=call, tool=tool, end=cancelled)
-            raise
-        # The hold always settles; only a call nothing admitted is not funded.
-        await _settle_what_it_owes(ledger, hold, funding=funding, cost=cost, call=call, tool=tool, end=cancelled)
-    if cancelled is not None:
-        raise cancelled
-    # A cancellation that arrived while the steps were shielded is redelivered here, so a
-    # dropped request reports the disconnect its client made instead of answering into it.
-    await anyio.lowlevel.checkpoint()
+            if dropped is None:
+                dropped = exc
 
-
-async def _settle_what_it_owes(
-    ledger: DirectToolLedger,
-    hold: object,
-    *,
-    funding: object | None,
-    cost: Decimal,
-    call: DirectToolCall[Any],
-    tool: ToolInstance,
-    end: asyncio.CancelledError | None = None,
-) -> None:
-    """Charge the organization's funds what the call owes, then settle its hold at that cost.
-
-    A disconnect caught during the funding charge, leaving ``end`` set, does not take the
-    hold with it: the hold settles first, then ``end`` is raised as the caught instance.
-    """
-    try:
+    async def what_it_owes() -> None:
+        # Only a call nothing admitted has no funding to charge; every call's hold settles.
         if funding is not None:
-            await ledger.settle_funding(
-                funding,
-                cost,
-                tools={call.pricing_key: ToolUse(calls=1, amount=cost)},
-                model=tool.name,
-                description=f"{tool.provider}:{tool.name}",
+            await settle(
+                lambda: ledger.settle_funding(
+                    funding,
+                    cost,
+                    tools={call.pricing_key: ToolUse(calls=1, amount=cost)},
+                    model=tool.name,
+                    description=f"{tool.provider}:{tool.name}",
+                )
             )
-    except asyncio.CancelledError as exc:
-        end = exc
-    await ledger.settle(hold, cost)
-    if end is not None:
-        raise end
+        await settle(lambda: ledger.settle(hold, cost))
+
+    try:
+        await settle(lambda: gates.record(row))
+    except Exception:
+        # The provider was paid either way, so a sick writer does not leave the funding and the hold open.
+        await what_it_owes()
+        raise
+    await what_it_owes()
+    if dropped is not None:
+        raise dropped
+    # A cancellation that arrived while the steps were shielded is redelivered here, so a dropped request
+    # reports the disconnect its client made instead of answering into it.
+    await anyio.lowlevel.checkpoint()
 
 
 class DirectToolService:
