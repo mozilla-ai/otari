@@ -17,7 +17,9 @@ The invariants worth defending, and why:
 
 import asyncio
 import json
+import uuid
 from collections.abc import Callable, Generator, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
@@ -35,9 +37,11 @@ from any_llm.types.completion import (
     Function,
     Usage,
 )
-from fastapi import FastAPI
+from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import Session
+from sqlmodel import col
 
 from gateway.api.routes._attempts import LOCKED_IN_DETAIL
 from gateway.core.config import (
@@ -61,8 +65,13 @@ from gateway.core.error_codes import (
     PROVIDER_ERROR,
     UPSTREAM_RATE_LIMITED,
 )
-from gateway.models.routing import RoutingConfig
+from gateway.models.api_keys import APIKey
+from gateway.models.providers import ModelAlias
+from gateway.models.routing import RoutingConfig, RoutingPolicy
+from gateway.models.tenancy import Organization, Workspace
+from gateway.models.users import User
 from gateway.services import catalog as selectors
+from gateway.services.tenancy.provisioning_service import DEFAULT_ORGANIZATION_SLUG
 
 from .conftest import build_test_client, price_fake_search
 from .test_scoped_budgets import _a_budget_id, _a_workspace_id
@@ -1069,6 +1078,227 @@ def _spec(default: str, on_failure: list[str] | None = None, **extra: Any) -> di
         body["on_failure"] = on_failure
     body.update(extra)
     return body
+
+
+@dataclass(frozen=True)
+class _OtherTenant:
+    """Another tenant's workspace, owned by a member of that organization."""
+
+    workspace: str
+
+
+def _a_second_organization(client: TestClient, db_session_factory: Callable[[], Session]) -> _OtherTenant:
+    """Another tenant, provisioned through the API, with the deployment operator on its roster.
+
+    Created through the API, because that is what makes the deployment operator
+    a member of it, and a deployment-wide write is confined to the organization
+    the caller acts in. Provisioning writes that membership as it is asked.
+    """
+    created = client.post(f"{API_ROOT}/organizations", json={"name": "Beta"}, headers=HEADERS)
+    assert created.status_code == status.HTTP_201_CREATED, created.text
+    session = db_session_factory()
+    try:
+        workspace = session.scalar(
+            select(Workspace).where(col(Workspace.organization_id) == uuid.UUID(created.json()["id"]))
+        )
+        assert workspace is not None, "a new organization is provisioned with a workspace"
+        return _OtherTenant(workspace=str(workspace.id))
+    finally:
+        session.close()
+
+
+def test_an_operator_cannot_write_a_policy_into_another_organizations_workspace(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """Every policy route is operator-only, and the operator acts in one organization.
+
+    ``GET /routing/policies`` lists the caller's organization's rows and no
+    other's, so naming a bare workspace id in a write must not reach past that:
+    overwriting a name that workspace already serves would change which model its
+    callers hit and what they are billed, and deleting or explaining there would
+    be the same reach through the other two verbs.
+    """
+    # Provision the deployment's own tenancy first, or a foreign organization
+    # present on the first tenancy request is refused outright.
+    assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == status.HTTP_200_OK
+
+    # Beta, its workspace, and a policy already stored there. Seeded through the
+    # table because the only API that writes one in another organization is the
+    # one under test. The stored row is what makes the refused POST an overwrite
+    # rather than a create, and the refused DELETE and explain more than a miss.
+    beta = _a_second_organization(client, db_session_factory)
+    session = db_session_factory()
+    try:
+        session.add(
+            RoutingPolicy(
+                id=str(uuid.uuid4()), name="beta-fast", spec=_spec("openai:gpt-5-mini"), workspace_id=beta.workspace
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    listed = client.get(f"{API_ROOT}/routing/policies", headers=master_key_header)
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    assert beta.workspace not in {row["workspace_id"] for row in listed.json()}
+
+    overwritten = client.post(
+        f"{API_ROOT}/routing/policies",
+        json={"name": "beta-fast", "spec": _spec("anthropic:claude-haiku-4-5"), "workspace_id": beta.workspace},
+        headers=master_key_header,
+    )
+    assert overwritten.status_code == status.HTTP_404_NOT_FOUND, overwritten.text
+
+    deleted = client.delete(
+        f"{API_ROOT}/routing/policies/beta-fast", params={"workspace_id": beta.workspace}, headers=master_key_header
+    )
+    assert deleted.status_code == status.HTTP_404_NOT_FOUND, deleted.text
+
+    explained = client.post(
+        f"{API_ROOT}/routing/policies/explain",
+        json={"name": "beta-fast", "workspace_id": beta.workspace},
+        headers=master_key_header,
+    )
+    assert explained.status_code == status.HTTP_404_NOT_FOUND, explained.text
+
+    session = db_session_factory()
+    try:
+        stored = [
+            (row.name, row.user_id, row.spec)
+            for row in session.scalars(
+                select(RoutingPolicy).where(RoutingPolicy.workspace_id == uuid.UUID(beta.workspace))
+            )
+        ]
+    finally:
+        session.close()
+    assert [(name, user_id) for name, user_id, _ in stored] == [("beta-fast", None)]
+    assert stored[0][2]["select"] == [{"default": "openai:gpt-5-mini"}], "neither retargeted nor deleted"
+
+
+def test_an_operator_cannot_write_an_alias_into_another_organizations_workspace(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The alias sibling of the policy test above, over the same two verbs and the same 404.
+
+    An alias resolves before a policy, so overwriting one here would change what
+    callers get served just as surely, and deleting another organization's alias
+    breaks their callers outright.
+    """
+    assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == status.HTTP_200_OK
+
+    beta = _a_second_organization(client, db_session_factory)
+    session = db_session_factory()
+    try:
+        session.add(
+            ModelAlias(id=str(uuid.uuid4()), name="beta-cheap", target="openai:gpt-5-mini", workspace_id=beta.workspace)
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    listed = client.get(f"{API_ROOT}/aliases", headers=master_key_header)
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    assert beta.workspace not in {row["workspace_id"] for row in listed.json()}
+
+    overwritten = client.post(
+        f"{API_ROOT}/aliases",
+        json={"name": "beta-cheap", "target": "anthropic:claude-haiku-4-5", "workspace_id": beta.workspace},
+        headers=master_key_header,
+    )
+    assert overwritten.status_code == status.HTTP_404_NOT_FOUND, overwritten.text
+
+    deleted = client.delete(
+        f"{API_ROOT}/aliases/beta-cheap", params={"workspace_id": beta.workspace}, headers=master_key_header
+    )
+    assert deleted.status_code == status.HTTP_404_NOT_FOUND, deleted.text
+
+    session = db_session_factory()
+    try:
+        stored = [
+            (row.name, row.target)
+            for row in session.scalars(select(ModelAlias).where(ModelAlias.workspace_id == uuid.UUID(beta.workspace)))
+        ]
+    finally:
+        session.close()
+    assert stored == [("beta-cheap", "openai:gpt-5-mini")], "neither retargeted nor deleted"
+
+
+def test_an_operator_cannot_scope_a_policy_or_alias_to_another_organizations_user(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The user scope is a deployment-wide id, and naming a foreign one answers the unknown-id 404.
+
+    A 403 here, or a 200, would tell the operator which ids another organization
+    holds, so both answers are the 404 an id naming nobody gets. The user in
+    question holds a key in Beta, which is what puts it in Beta's reach alone.
+    """
+    assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == status.HTTP_200_OK
+    beta = _a_second_organization(client, db_session_factory)
+    session = db_session_factory()
+    try:
+        session.add(User(user_id="beta-person", alias="Beta person"))
+        session.add(
+            APIKey(
+                id=str(uuid.uuid4()),
+                workspace_id=uuid.UUID(beta.workspace),
+                key_hash="hash-beta-person",
+                key_prefix="gw-beta",
+                user_id="beta-person",
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    workspace = f"{API_ROOT}/workspaces"
+    default_workspace = client.get(workspace, headers=master_key_header).json()["data"][0]["id"]
+    for path, body in (
+        (
+            f"{API_ROOT}/routing/policies",
+            {"name": "borrowed", "spec": _spec("openai:gpt-5-mini")},
+        ),
+        (f"{API_ROOT}/aliases", {"name": "borrowed-alias", "target": "openai:gpt-5-mini"}),
+    ):
+        foreign = client.post(
+            path, json={**body, "user_id": "beta-person", "workspace_id": default_workspace}, headers=master_key_header
+        )
+        assert foreign.status_code == status.HTTP_404_NOT_FOUND, foreign.text
+        unknown = client.post(
+            path,
+            json={**body, "user_id": "nobody-at-all", "workspace_id": default_workspace},
+            headers=master_key_header,
+        )
+        assert unknown.status_code == status.HTTP_404_NOT_FOUND, unknown.text
+        assert unknown.json() == {"detail": "User 'nobody-at-all' not found"}, "the same answer either way"
+
+
+def test_the_operators_own_organization_is_still_writable(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The control: 404 has to mean out of scope, not that workspace ids stopped working."""
+    session = db_session_factory()
+    try:
+        default_org = session.scalar(select(Organization).where(col(Organization.slug) == DEFAULT_ORGANIZATION_SLUG))
+        assert default_org is not None
+        own = Workspace(name="Default two", organization_id=default_org.id)
+        session.add(own)
+        session.commit()
+        session.refresh(own)
+        own_workspace = str(own.id)
+    finally:
+        session.close()
+
+    for method, path, body in (
+        ("POST", f"{API_ROOT}/routing/policies", {"name": "own", "spec": _spec("openai:gpt-5-mini")}),
+        ("POST", f"{API_ROOT}/routing/policies/explain", {"name": "own"}),
+    ):
+        written = client.request(method, path, json={**body, "workspace_id": own_workspace}, headers=master_key_header)
+        assert written.status_code == status.HTTP_200_OK, written.text
+
+    deleted = client.delete(
+        f"{API_ROOT}/routing/policies/own", params={"workspace_id": own_workspace}, headers=master_key_header
+    )
+    assert deleted.status_code == status.HTTP_204_NO_CONTENT, deleted.text
 
 
 def test_stored_policy_takes_effect_without_a_restart(client: TestClient) -> None:

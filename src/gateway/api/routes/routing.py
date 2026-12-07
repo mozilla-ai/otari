@@ -8,9 +8,10 @@ table, which means the same thing to a request but can change without a restart.
 
 Scoping matches ``/api/v1/aliases``: a stored policy belongs to one workspace and,
 within it, is either workspace-wide (``user_id`` omitted) or scoped to one user,
-who is then the only caller that resolves it. Omitting ``workspace_id`` means the
-deployment's default workspace, so a single-workspace deployment never names one.
-See ``services/policy_store`` for precedence between the layers.
+who is then the only caller that resolves it. A policy is written into a
+workspace of the operator's own organization only, and omitting ``workspace_id``
+means that organization's default workspace, so a single-workspace deployment
+never names one. See ``services/policy_store`` for precedence between the layers.
 
 Operator-gated on every verb, like alias management. That is what makes a policy
 safe as a unit of access: only an operator can decide which models a name reaches,
@@ -26,14 +27,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.api.deps import CallerWorkspaceQuery, get_config, get_db, require_deployment_operator
+from gateway.api.deps import CallerOrganization, CallerWorkspaceQuery, get_config, get_db, require_deployment_operator
 from gateway.api.routes._helpers import database_error, resolve_managed_workspace_id
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.core.surface import Surface
 from gateway.log_config import logger
 from gateway.models.routing import PolicySpec, RoutingPolicy
-from gateway.repositories.users_repository import get_active_user
 from gateway.services.alias_service import all_alias_names
 from gateway.services.catalog import resolve_catalog_selector
 from gateway.services.policy_store import (
@@ -49,7 +49,7 @@ from gateway.services.routing import (
     compile_policy,
     explain_router_ordering,
 )
-from gateway.services.tenancy import OrgProviderKeyService
+from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
 
 router = APIRouter(
     prefix="/routing/policies",
@@ -82,7 +82,8 @@ class PolicyRequest(BaseModel):
     workspace_id: uuid.UUID | None = Field(
         default=None,
         description=(
-            "Workspace this policy belongs to. Omit for the deployment's default workspace. "
+            "Workspace this policy belongs to, in your organization. Omit for your organization's "
+            "default workspace. "
             "The policy resolves only for requests in that workspace, so two workspaces can each "
             "define their own 'fast'."
         ),
@@ -168,7 +169,7 @@ class ExplainRequest(BaseModel):
         default=None,
         description=(
             "Resolve `name` and the policy's candidate selectors in this workspace. "
-            "Omit for the deployment's default workspace."
+            "Omit for your organization's default workspace."
         ),
     )
     key_id: str | None = Field(default=None, description="Evaluate conditions as this API key id.")
@@ -304,19 +305,6 @@ def _validate_write(
         )
 
 
-async def _require_user(db: AsyncSession, user_id: str) -> None:
-    """404 unless ``user_id`` names a live user.
-
-    Unknown ids have to be caught here: the column is a foreign key, so one would
-    otherwise surface as an opaque 500 from the commit. Soft-deleted users are
-    rejected for the same reason every other user-scoped route uses
-    ``get_active_user``: they cannot authenticate, so the policy would be dead on
-    arrival.
-    """
-    if await get_active_user(db, user_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
-
-
 def _missing_policy_detail(
     config: GatewayConfig, name: str, user_id: str | None, verb: str, workspace_id: uuid.UUID
 ) -> str:
@@ -421,6 +409,7 @@ async def upsert_policy_in_workspace(
     db: AsyncSession,
     config: GatewayConfig,
     *,
+    organization_id: uuid.UUID,
     workspace_id: uuid.UUID,
 ) -> tuple[PolicyResponse, bool]:
     """Create or update a stored policy in an already-resolved workspace, and say whether it created one.
@@ -448,7 +437,9 @@ async def upsert_policy_in_workspace(
     is refused with 409 here rather than reported as an edit.
     """
     if request.user_id is not None:
-        await _require_user(db, request.user_id)
+        await OrganizationService(db, membership_listener=None).require_user_in_organization(
+            request.user_id, organization_id
+        )
     spec = validated_spec(request.name, request.spec)
     await refresh_policy_cache(db)
     own_prefixes = await OrgProviderKeyService(db, config).get_workspace_byo_providers(workspace_id=workspace_id)
@@ -541,17 +532,19 @@ async def set_policy(
     request: PolicyRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    organization_id: CallerOrganization,
 ) -> PolicyResponse:
-    """Create or update a stored policy in one workspace, optionally for one user.
+    """Create or update a stored policy in one workspace of your organization, optionally for one user.
 
-    Omitting ``workspace_id`` means the deployment's default workspace, which is
-    where an operator acting deployment-wide writes.
+    Omitting ``workspace_id`` means your organization's default workspace, which
+    is where an operator acting deployment-wide writes.
     """
     policy, _ = await upsert_policy_in_workspace(
         request,
         db,
         config,
-        workspace_id=await resolve_managed_workspace_id(db, request.workspace_id),
+        organization_id=organization_id,
+        workspace_id=await resolve_managed_workspace_id(db, organization_id, request.workspace_id),
     )
     return policy
 
@@ -601,13 +594,14 @@ async def delete_policy(
     name: str,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    organization_id: CallerOrganization,
     user_id: Annotated[
         str | None,
         Query(description="Delete the policy scoped to this user. Omit to delete the workspace-wide one."),
     ] = None,
     workspace_id: Annotated[
         uuid.UUID | None,
-        Query(description="Delete the policy in this workspace. Omit for the deployment's default workspace."),
+        Query(description="Delete the policy in this workspace. Omit for your organization's default workspace."),
     ] = None,
 ) -> None:
     """Delete a stored policy in one scope."""
@@ -615,7 +609,7 @@ async def delete_policy(
         name,
         db,
         config,
-        workspace_id=await resolve_managed_workspace_id(db, workspace_id),
+        workspace_id=await resolve_managed_workspace_id(db, organization_id, workspace_id),
         user_id=user_id,
     )
 
@@ -625,6 +619,7 @@ async def explain_policy(
     request: ExplainRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    organization_id: CallerOrganization,
 ) -> ExplainResponse:
     """Compile a policy and return the plan, without dispatching anything.
 
@@ -637,7 +632,11 @@ async def explain_policy(
     with reasons, which is the part that catches a "failover" policy that has
     quietly compiled down to a single attempt.
     """
-    return explain_in_workspace(request, config, workspace_id=request.workspace_id)
+    return explain_in_workspace(
+        request,
+        config,
+        workspace_id=await resolve_managed_workspace_id(db, organization_id, request.workspace_id),
+    )
 
 
 def explain_in_workspace(

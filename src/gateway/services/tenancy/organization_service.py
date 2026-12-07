@@ -119,9 +119,11 @@ from gateway.repositories.tenancy.organization_repository import SsoSettings
 from gateway.repositories.users_repository import (
     attribution_spend,
     ensure_attribution_user,
+    get_active_user,
     get_or_create_attribution_user,
     get_or_create_default_user,
     live_attribution_user_ids,
+    owned_by_organization,
 )
 from gateway.services.mail import Mailer
 
@@ -523,6 +525,20 @@ class OrganizationService:
         The plural form, for deciding over several accounts without a lookup each.
         """
         return await self._deployment_access().administration_access_ids(users)
+
+    async def require_user_in_organization(self, user_id: str, organization_id: uuid.UUID) -> None:
+        """Refuse a write naming ``user_id`` unless it is a live user ``organization_id`` can name.
+
+        Unknown ids are caught before the write: the column is a foreign key, so one
+        would otherwise surface as an opaque 500 from the commit. Soft-deleted users
+        cannot authenticate, so a row naming one would be dead on arrival. Another
+        organization's user gets the same 404, so the write does not report which ids
+        another organization holds.
+        """
+        if await get_active_user(self.db, user_id) is None or not await owned_by_organization(
+            self.db, user_id, organization_id
+        ):
+            raise TenancyNotFoundError(f"User '{user_id}' not found")
 
     async def get_active_organization_for_user(self, user: User) -> Organization:
         """Return the organization the caller acts in, or a live membership where the pointer is stale.
