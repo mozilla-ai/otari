@@ -1841,10 +1841,12 @@ async def run_decision(
 
     # Set once the writer has the row, so settling again never publishes a second priced one.
     published = False
+    # Set once the budget's settlement starts, whose commit may land even when it raises.
+    committing = False
 
     async def settle(row: UsageLog, cost: Decimal | None) -> None:
         """End the hold, charge, record and settle the budget, whose commit lands them all."""
-        nonlocal published
+        nonlocal published, committing
         if funding is not None:
             if funding.hold > 0:
                 await billing.release_hold(organization_id=funding.organization_id, amount=funding.hold)
@@ -1867,6 +1869,7 @@ async def run_decision(
             )
         if not published:
             published = await log_writer.put(row)
+        committing = True
         await reconcile_reservation(
             db,
             reservation,
@@ -1920,14 +1923,26 @@ async def run_decision(
             type(exc).__name__,
         )
         await db.rollback()
-        try:
-            await settle(row, cost)
-        except BaseException:
-            logger.exception(
-                "Charge for %s:%s failed after the call was served; it goes unanswered", provider_name, model
-            )
-            await undo()
-            raise
+        # A failure at the budget's commit may have landed the charge with it: the
+        # ledger row says whether it did, and a landed one is not charged again. A
+        # request holding no budget has no row; a commit that raised almost always
+        # rolled back, so it is settled again.
+        landed = await budgets.reservation_settled(reservation) if committing else False
+        if not landed:
+            committing = False
+            try:
+                await settle(row, cost)
+            except BaseException as retry_error:
+                logger.error(
+                    "Charge for %s:%s failed after the call was served; it goes unanswered: %s",
+                    provider_name,
+                    model,
+                    describe_database_error(retry_error)
+                    if isinstance(retry_error, DATABASE_ERRORS)
+                    else type(retry_error).__name__,
+                )
+                await undo()
+                raise
     except BaseException:
         await undo()
         raise

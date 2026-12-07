@@ -28,10 +28,13 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gateway.api.routes import _passthrough
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.log_config import logger as gateway_logger
+from gateway.services.budgets import reconcile_reservation
 
 from .conftest import ALL_KEY_SCOPES, build_test_client
 
@@ -273,7 +276,9 @@ def test_no_funds_is_refused_before_the_recommender_is_asked(rebound: tuple[Test
     assert user["reserved"] == pytest.approx(0.0)
 
 
-def test_a_charge_that_keeps_failing_settles_nothing(rebound: tuple[TestClient, ModuleType]) -> None:
+def test_a_charge_that_keeps_failing_settles_nothing(
+    rebound: tuple[TestClient, ModuleType], gateway_logs: pytest.LogCaptureFixture
+) -> None:
     """A served call is settled again once; when that charge fails too, the hold is released and the budget refunded."""
     client, probe = rebound
     key = _key(client)
@@ -285,6 +290,8 @@ def test_a_charge_that_keeps_failing_settles_nothing(rebound: tuple[TestClient, 
     assert len(probe.ASKED) == 1
     # Each attempt's release went with its rollback; the undo's landed.
     assert len(probe.RELEASES) == 3
+    (failed,) = [record for record in gateway_logs.records if "goes unanswered" in record.getMessage()]
+    assert failed.exc_info is None
     assert [(entry[0], entry[2]) for entry in probe.LEDGER] == [
         ("hold", Decimal("0.002")),
         ("release", Decimal("0.002")),
@@ -354,6 +361,42 @@ def test_a_charge_past_the_quote_is_charged_as_the_quote(rebound: tuple[TestClie
     assert float(row["cost"]) == pytest.approx(0.002)
     user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
     assert user["spend"] == pytest.approx(0.002)
+
+
+def test_a_settlement_whose_commit_landed_before_it_raised_is_not_charged_again(
+    rebound: tuple[TestClient, ModuleType],
+) -> None:
+    """A lost commit acknowledgement leaves a settled reservation, which the retry reads instead of charging twice."""
+    client, probe = rebound
+    key = _key(client)
+    # A budget gives the reservation the ledger row that says whether its settlement committed.
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=MASTER)
+    assert budget.status_code == status.HTTP_200_OK, budget.text
+    assigned = client.patch(
+        f"{API_ROOT}/users/{key['user_id']}", json={"budget_id": budget.json()["budget_id"]}, headers=MASTER
+    )
+    assert assigned.status_code == status.HTTP_200_OK, assigned.text
+    real = reconcile_reservation
+    raised: list[bool] = []
+
+    async def commit_then_raise(*args: Any, **kwargs: Any) -> None:
+        await real(*args, **kwargs)
+        if not raised:
+            raised.append(True)
+            raise OperationalError("COMMIT", {}, Exception("connection lost"))
+
+    with patch.object(_passthrough, "reconcile_reservation", commit_then_raise):
+        response = client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert [(entry[0], entry[2]) for entry in probe.LEDGER] == [
+        ("hold", Decimal("0.002")),
+        ("release", Decimal("0.002")),
+        ("charge", Decimal("0.0015")),
+    ]
+    assert len(_usage_rows(client, key["user_id"])) == 1
+    user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
+    assert user["spend"] == pytest.approx(0.0015)
 
 
 @contextmanager

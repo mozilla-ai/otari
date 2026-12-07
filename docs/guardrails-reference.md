@@ -341,7 +341,7 @@ vendor's own hosts:
 | `azure_content_safety`, `azure_prompt_shields` | a subdomain of `cognitiveservices.azure.com` (your resource's endpoint) |
 | `alinia` | none: Alinia publishes no API host, so leave the endpoint out to use the operator's `ALINIA_ENDPOINT` |
 
-Every definition must carry its own credentials, each as non-empty text: an
+Every definition must carry its own credentials, each as text with at least one non-whitespace character: an
 `api_key` for the guardrails that take one, a `project_id` or `space_id` too for
 watsonx, and for `bedrock_guardrails` the `aws_access_key_id` and
 `aws_secret_access_key` pair instead of an `api_key`. Otherwise the guardrail
