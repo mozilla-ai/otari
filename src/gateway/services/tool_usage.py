@@ -134,12 +134,10 @@ class ToolUsageTally:
         """
         if self.spend_gate is None:
             return True
-        name = (tool or OVERFLOW_TOOL_NAME)[:MAX_TOOL_NAME_CHARS]
-        fills_no_meter = name not in self._counts and len(self._counts) >= MAX_TOOL_NAMES
         call = LabelCalls(
-            tool=name,
+            tool=(tool or OVERFLOW_TOOL_NAME)[:MAX_TOOL_NAME_CHARS],
             label=label,
-            rate_keys=_rate_keys_for(tool, rate_keys, folded_in=fills_no_meter),
+            rate_keys=_rate_keys_for(tool, rate_keys),
             calls=calls,
             unreported_calls=calls,
             reported_cost=Decimal(0),

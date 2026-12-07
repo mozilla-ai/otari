@@ -219,7 +219,7 @@ async def test_the_spend_gate_prices_a_long_tool_name_under_its_full_name() -> N
 
 @pytest.mark.asyncio
 async def test_the_spend_gate_prices_a_tool_past_the_name_cap_under_its_own_row() -> None:
-    """The hold must match what settlement later prices, which is ``otari:<tool>`` and not ``otari:_other``."""
+    """The hold prices a tool past the cap under ``otari:<tool>``, the row settlement prices it under."""
     tally = ToolUsageTally()
     for index in range(MAX_TOOL_NAMES):
         tally.record_success(f"filler_{index}")
