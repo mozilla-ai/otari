@@ -672,7 +672,8 @@ async def _normalize_block(
         # Each one is the caller's own answer rather than a block this pass could not make sense of.
         raise
     except Exception as exc:  # noqa: BLE001
-        logger.warning("content normalizer: failed to classify block: %s", exc)
+        # Named, never printed: what the scan below reads is this request's own payload.
+        logger.warning("content normalizer: failed to classify a block: %s", type(exc).__name__)
         if provider_container and _is_container_block(block, fmt):
             # The file may well exist. Saying it does not would blame the caller
             # for a store or database failure, so this reads as an upstream fault.
@@ -713,17 +714,9 @@ async def _normalize_block(
         # the sandbox runs is the only reader that gets the document without it.
         if staged is not None:
             return _sandbox_file_text(fmt, staged.filename)
-        if not (provider_container and _is_container_block(block, fmt)):
-            return await _embedded_document_parts(
-                block,
-                fmt,
-                files=files,
-                user_id=user_id,
-                may_read_files=may_read_files,
-                workspace_id=workspace_id,
-                sandbox_requested=sandbox_requested,
-                provider_container=provider_container,
-            )
+        # The parts are normalized by the walk that called this, which is the one
+        # place they are: what comes back here is the document itself.
+        return block
 
     native = caps.image if src.kind == _IMAGE else caps.pdf and _is_native_document(src)
     if native:
@@ -762,7 +755,12 @@ _RESPONSES_ITEM_TYPES = frozenset({"input_file", "input_image"})
 
 
 def mentions_file_id(value: Any) -> bool:
-    """Whether ``value`` names a ``file_id`` anywhere inside it, without descending forever."""
+    """Whether ``value`` names a ``file_id`` anywhere inside it, without reading a padded payload to its end.
+
+    A payload read to its end is one no part of which names a ``file_id``. A
+    payload the scan stops short of counts as naming one, because a file id may
+    lie past where it stopped.
+    """
     stack = [value]
     seen = 0
     while stack and seen < _FILE_ID_SCAN_LIMIT:
@@ -774,56 +772,25 @@ def mentions_file_id(value: Any) -> bool:
             stack.extend(item.values())
         elif isinstance(item, list):
             stack.extend(item)
-    return False
+    return bool(stack)
 
 
-# How many values the scan above visits. A payload past it is not walked to its
-# end.
+# How many values the scan above visits.
 _FILE_ID_SCAN_LIMIT = 100_000
 
-# How many documents built from content one payload may hold on the way down.
-# Nothing a client sends comes close, so a nest past it is refused rather than
-# followed until the stack runs out.
-_MAX_DOCUMENT_DEPTH = 64
-
-
-async def _embedded_document_parts(
-    block: dict[str, Any],
-    fmt: WireFormat,
-    *,
-    files: FileService | None,
-    user_id: str | None,
-    may_read_files: bool,
-    workspace_id: uuid.UUID | None,
-    sandbox_requested: bool,
-    provider_container: bool,
-) -> Any:
-    """Rewrite each part of a document built from content in place, keeping the document around it."""
-    source = block["source"]
-    parts = [part for part in source["content"] if isinstance(part, dict)]
-    rewritten = [
-        await _normalize_block(
-            part,
-            fmt,
-            # A model that reads images natively reads a document's the same way.
-            Capabilities(image=True, pdf=False, source="embedded"),
-            GatewayConfig(),
-            NormalizationStats(),
-            files=files,
-            user_id=user_id,
-            may_read_files=may_read_files,
-            workspace_id=workspace_id,
-            upstream_user=None,
-            sandbox_requested=sandbox_requested,
-            provider_container=provider_container,
-        )
-        for part in parts
-    ]
-    return {**block, "source": {**source, "content": rewritten}}
+# How deep one payload may nest what the walk reads: the content field of a tool
+# result, the output of a Responses item, and the parts of a document built from
+# content all count. Nothing a client sends comes close, so a nest past it is
+# refused rather than followed until the stack runs out.
+_MAX_NEST_DEPTH = 64
 
 
 def _embedded_document_blocks(block: Any, fmt: WireFormat) -> dict[str, Any] | None:
-    """The block if it is a document built from content, which carries images of its own."""
+    """The block if it is a document built from content, whose source holds a list of parts.
+
+    A source whose content is a string is the caller's text rather than parts, and
+    is not one of these.
+    """
     if not isinstance(block, dict) or fmt != "anthropic" or block.get("type") != "document":
         return None
     source = block.get("source")
@@ -903,14 +870,21 @@ async def normalize_messages(
     Messages whose ``content`` is a plain string are returned untouched (the
     common, zero-overhead path). Only list-content messages are walked, plus, on
     the Responses format, a file or image item placed directly in ``input``
-    rather than inside a message. A tool result or an output nests content one
-    level down, and what lies deeper is forwarded as it came.
+    rather than inside a message.
+
+    The walk follows every field that nests blocks: the ``content`` of an
+    Anthropic ``tool_result``, the ``output`` of a Responses output item, and the
+    parts of a document built from content, wherever each of those stands. Each
+    block is normalized once, with the request's own config and capabilities.
+    Nesting past ``_MAX_NEST_DEPTH`` is refused: the request fails rather than a
+    payload too deep to walk being forwarded as it came.
 
     The Responses endpoint accepts a bare-string ``input``; iterating that would
     walk it character-by-character, so non-list ``messages`` are returned as-is.
 
     Raises:
         InlineAttachmentsTooLargeError: attachments pass ``inline_limit`` and could not be moved.
+        ProviderUploadFailedError: a block past the depth bound, or one that could not be resolved.
     """
     stats = NormalizationStats()
     if not isinstance(messages, list):
@@ -934,39 +908,38 @@ async def normalize_messages(
             inline_limit=inline_limit,
         )
 
-    async def _blocks(blocks: list[Any], documents: int = 0) -> list[Any]:
-        """Normalize a list of blocks, descending one level into the ones that nest their own."""
-        return [await _one_level(block, documents) for block in blocks]
+    async def _blocks(blocks: list[Any], depth: int = 0) -> list[Any]:
+        """Normalize every block of ``blocks``, each walked through what it nests."""
+        return [await _one_nest(block, depth) for block in blocks]
 
-    async def _one_level(block: Any, documents: int = 0) -> Any:
-        """Normalize ``block`` and what it nests, one level down and no further.
+    async def _one_nest(block: Any, depth: int) -> Any:
+        """Normalize ``block`` and everything it nests, refusing a nest past ``_MAX_NEST_DEPTH``.
 
-        A tool result is never itself a tool result, so content nested past that
-        depth is left as it came rather than walked into again. A document built
-        from content is read wherever it stands, since that is the only payload
-        the walk resolves past one level; ``documents`` counts the documents on
-        the way to it so a nest of its own cannot run away.
+        ``depth`` counts the nests already read on the way here. All of them count
+        against that one bound: the ``content`` of a tool result or an output, and
+        the parts of a document built from content. Past it the request is refused
+        rather than followed until the stack runs out, so a payload too deep to
+        walk can never be forwarded unresolved.
         """
-        if _embedded_document_blocks(block, fmt) is not None:
-            documents += 1
-            if documents > _MAX_DOCUMENT_DEPTH:
-                raise ProviderUploadFailedError
+        if depth > _MAX_NEST_DEPTH:
+            raise ProviderUploadFailedError
         rewritten = await _block(block)
+        document = _embedded_document_blocks(rewritten, fmt)
+        if document is not None:
+            source = document["source"]
+            # Parts that are not blocks are passed on as they came.
+            return {
+                **document,
+                "source": {**source, "content": await _blocks(list(source["content"]), depth + 1)},
+            }
         if not isinstance(rewritten, dict):
             return rewritten
-        if _embedded_document_blocks(rewritten, fmt) is not None:
-            source = rewritten["source"]
-            parts = [part for part in source.get("content") or [] if isinstance(part, dict)]
-            return {
-                **rewritten,
-                "source": {**source, "content": await _blocks(parts, documents)},
-            }
         field = _NESTED_CONTENT_FIELDS.get(str(rewritten.get("type")))
         if field is None:
             return rewritten
         holder = rewritten.get(field)
         nested = holder if isinstance(holder, list) else [holder]
-        walked = [await _one_level(item, documents) for item in nested]
+        walked = [await _one_nest(item, depth + 1) for item in nested]
         # The block stays, holding what its parts became; a field that held one item
         # still holds one, as a computer screenshot's output does.
         return {**rewritten, field: walked if isinstance(rewritten[field], list) else walked[0]}
@@ -976,11 +949,8 @@ async def normalize_messages(
         for message in messages:
             content = message.get("content") if isinstance(message, dict) else None
             if not isinstance(content, list):
-                if (
-                    fmt == "responses"
-                    and isinstance(message, dict)
-                    and str(message.get("type")) in _RESPONSES_WALKED_ITEM_TYPES
-                ):
+                item_type = str(message.get("type")) if isinstance(message, dict) else ""
+                if fmt == "responses" and item_type in _RESPONSES_WALKED_ITEM_TYPES:
                     out.append(_wrap_bare_responses_item((await _blocks([message]))[0]))
                 else:
                     out.append(message)

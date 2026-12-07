@@ -27,6 +27,10 @@ from gateway.services.files import FileScope, StagedFile
 from gateway.services.model_capabilities import Capabilities
 
 _NATIVE = Capabilities(image=True, pdf=True, source="test")
+# The normalizer's own bounds, copied so a test of one is still a test on the
+# commit before it: the scan's visit count and the walk's nest depth.
+_FILE_ID_SCAN_LIMIT = 100_000
+_MAX_NEST_DEPTH = 64
 _TEXT_ONLY = Capabilities(image=False, pdf=False, source="test")
 
 _PNG_B64 = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
@@ -801,13 +805,33 @@ async def test_nested_text_is_rendered_in_the_format_of_the_block_that_holds_it(
             {
                 "role": "user",
                 "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_01", "content": [{"type": "text", "text": "ok"}]},
                     {
                         "type": "document",
                         "source": {
                             "type": "content",
                             "content": [{"type": "image", "source": {"type": "file", "file_id": "file-nope"}}],
                         },
-                    }
+                    },
+                ],
+            },
+        ),
+        (
+            "anthropic",
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_01", "content": [{"type": "text", "text": "ok"}]},
+                    {
+                        "type": "document",
+                        "source": {
+                            "type": "content",
+                            "content": [
+                                {"type": "text", "text": "one"},
+                                {"type": "image", "source": {"type": "file", "file_id": "file-gone"}},
+                            ],
+                        },
+                    },
                 ],
             },
         ),
@@ -815,7 +839,7 @@ async def test_nested_text_is_rendered_in_the_format_of_the_block_that_holds_it(
 )
 async def test_a_file_id_inside_a_tool_result_refuses(fmt: Any, message: dict[str, Any]) -> None:
     """A block nested under a tool result names a provider file the same way a top-level block does."""
-    with pytest.raises(AttachedFileUnavailableError, match="file-nope"):
+    with pytest.raises(AttachedFileUnavailableError, match="file-nope|file-gone"):
         await normalize_messages(
             [message],
             config=GatewayConfig(),
@@ -825,6 +849,51 @@ async def test_a_file_id_inside_a_tool_result_refuses(fmt: Any, message: dict[st
             user_id="u",
             may_read_files=True,
         )
+
+
+@pytest.mark.parametrize("strategy", ["describe", "off"])
+@pytest.mark.asyncio
+async def test_a_document_part_is_judged_by_the_requests_own_vision_strategy(
+    monkeypatch: pytest.MonkeyPatch, strategy: str
+) -> None:
+    """Every part is normalized with the request's config, so the reader of one is the reader of the whole."""
+    files = _files(_stored("file-pic", "pic.png", "image/png"), data=b"\x89PNG\r\n\x1a\n")
+
+    async def fake_describe(
+        config: GatewayConfig, data_url: str, **_: Any
+    ) -> tuple[str | None, CompletionUsage | None]:
+        return "an image of a chart", None
+
+    monkeypatch.setattr(cn, "describe_image", fake_describe)
+    document = {
+        "type": "document",
+        "source": {
+            "type": "content",
+            "content": [
+                {"type": "text", "text": "one"},
+                {"type": "image", "source": {"type": "file", "file_id": "file-pic"}},
+            ],
+        },
+    }
+    out, stats = await normalize_messages(
+        [{"role": "user", "content": [document]}],
+        config=GatewayConfig(vision_strategy=strategy),
+        caps=_TEXT_ONLY,
+        fmt="anthropic",
+        files=files,
+        user_id="u",
+        may_read_files=True,
+    )
+
+    parts = out[0]["content"][0]["source"]["content"]
+    assert parts[0] == {"type": "text", "text": "one"}
+    assert parts[1]["type"] == "text"
+    if strategy == "describe":
+        assert "an image of a chart" in parts[1]["text"]
+        assert (stats.images_described, stats.dropped) == (1, 0)
+    else:
+        assert "omitted" in parts[1]["text"]
+        assert (stats.images_described, stats.dropped) == (0, 1)
 
 
 @pytest.mark.asyncio
@@ -990,6 +1059,91 @@ async def test_a_deep_document_nest_under_a_tool_result_is_refused() -> None:
 
     with pytest.raises(ProviderUploadFailedError):
         await _normalize(msgs, _files(_stored("file-own", "own.png", "image/png"), data=b"\x89PNG\r\n\x1a\n"))
+
+
+def _text_document(text: str) -> dict[str, Any]:
+    """A document built from content whose content is a string, which Anthropic allows."""
+    return {"type": "document", "source": {"type": "content", "content": text}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [False, True])
+async def test_a_document_whose_content_is_a_string_is_forwarded_intact(nested: bool) -> None:
+    """A string content is the caller's text, not a list of parts, so it is forwarded as it stands."""
+    document = _text_document("The report says the quarter closed flat.")
+    block: Any = document
+    if nested:
+        block = {"type": "tool_result", "tool_use_id": "toolu_01", "content": [document]}
+    msgs = [{"role": "user", "content": [block]}]
+
+    out = await _normalize(msgs, _files())
+
+    forwarded = out[0]["content"][0]["content"][0] if nested else out[0]["content"][0]
+    assert forwarded == document
+
+
+@pytest.mark.asyncio
+async def test_a_document_keeps_a_part_that_is_not_a_block() -> None:
+    """A part the normalizer does not know is passed through, not dropped from the document."""
+    files = _files(_stored("file-pic", "pic.png", "image/png"), data=b"\x89PNG\r\n\x1a\n")
+    document: dict[str, Any] = {
+        "type": "document",
+        "source": {"type": "content", "content": ["a note", _stored_image("file-pic")]},
+    }
+    msgs = [{"role": "user", "content": [document]}]
+
+    out = await _normalize(msgs, files)
+
+    parts = out[0]["content"][0]["source"]["content"]
+    assert parts[0] == "a note"
+    assert parts[1]["source"] == {"type": "base64", "media_type": "image/png", "data": _PNG_B64}
+
+
+@pytest.mark.asyncio
+async def test_a_file_id_past_the_scan_limit_is_refused_rather_than_forwarded() -> None:
+    """A scan that stops at its limit refuses, because a file id may lie past where it stopped."""
+    # The lookup fails on the block's own file id, so this reaches the scan. The scan
+    # reads the block, its one list, then that list's items from the end, and the
+    # target at the front is read last, after the limit is spent.
+    items: list[Any] = [{"type": "image", "source": {"type": "file", "file_id": "file-past"}}]
+    items.extend({"type": "text", "text": "filler"} for _ in range(_FILE_ID_SCAN_LIMIT))
+    block: dict[str, Any] = {"type": "image", "source": {"type": "file", "file_id": "file-own"}, "items": items}
+
+    with pytest.raises(ProviderUploadFailedError):
+        await normalize_messages(
+            [{"role": "user", "content": [block]}],
+            config=GatewayConfig(),
+            caps=_TEXT_ONLY,
+            fmt="anthropic",
+            files=cast(Any, _BrokenLookup()),
+            user_id="u",
+            may_read_files=True,
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_payload_nested_past_the_depth_bound_is_refused_without_overflowing_the_stack() -> None:
+    """The walk refuses past its own depth bound, well before a nest deep enough to exhaust the stack."""
+    block: Any = {"type": "text", "text": "deep"}
+    for _ in range(_MAX_NEST_DEPTH + 2):
+        block = {"type": "tool_result", "tool_use_id": "toolu_01", "content": [block]}
+
+    with pytest.raises(ProviderUploadFailedError):
+        await _normalize([{"role": "user", "content": [block]}], _files())
+
+
+@pytest.mark.asyncio
+async def test_a_nest_within_the_depth_bound_is_walked() -> None:
+    block: Any = _inline_image()
+    for _ in range(_MAX_NEST_DEPTH - 1):
+        block = {"type": "tool_result", "tool_use_id": "toolu_01", "content": [block]}
+
+    out = await _normalize([{"role": "user", "content": [block]}], _files())
+
+    walked: Any = out[0]["content"][0]
+    for _ in range(_MAX_NEST_DEPTH - 1):
+        walked = walked["content"][0]
+    assert walked == _inline_image()
 
 
 @pytest.mark.asyncio
