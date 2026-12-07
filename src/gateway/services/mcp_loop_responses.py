@@ -221,6 +221,9 @@ def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
     if counts["cache_write_tokens"] != (getattr(input_details, "cache_write_tokens", 0) or 0):
         writes_details = None
     output_details = usage.output_tokens_details or OutputTokensDetails(reasoning_tokens=0)
+    # The SDK declares no field for ``tool_usage``, so it is an extra; rebuilding without
+    # the rest of the extras is what dropped the provider's own search count.
+    extras = dict(getattr(usage, "model_extra", None) or {})
     return usage.model_copy(
         update={
             "input_tokens": counts["input_tokens"],
@@ -234,6 +237,7 @@ def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
             "output_tokens": counts["output_tokens"],
             "output_tokens_details": output_details.model_copy(update={"reasoning_tokens": counts["reasoning_tokens"]}),
             "total_tokens": counts["total_tokens"],
+            **extras,
         }
     )
 
