@@ -665,7 +665,15 @@ How a video is billed:
 - A provider that renders inside the start call, as DeepInfra does, returns
   the job already `completed`: it is billed then, and what it reported is
   kept on Otari's record, so a later read of the job or its content answers
-  from the record without asking the provider.
+  from the record without asking the provider. A provider may return the
+  video inline, as base64 with no address, and Otari keeps no video bytes.
+  A completion with no video address is recorded with its length and charge
+  but not served from the record: each read asks the provider again, which
+  keeps the bytes it returned inline. A provider that keeps no job to look up
+  may forget one before it is read, and then the read answers from the record
+  with the completion, its length and its charge. Either way, a completion
+  with no downloadable output answers `409` on the content endpoint, whether
+  the provider still holds the job or has forgotten it.
 - The first `GET` that finds the job `completed`, on the job or on its content,
   prices the seconds the provider reports, else the seconds asked for, and
   writes one usage row under the `/v1/videos/completed` label with the cost,

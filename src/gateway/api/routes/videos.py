@@ -17,7 +17,9 @@ charged, else the length the estimate assumed. A model with no per-second video
 rate is refused before the job starts.
 
 A completed job is remembered on its record, so a later read answers from it
-even where the provider keeps no job to look up, as DeepInfra does.
+even where the provider keeps no job to look up, as DeepInfra does. A record
+that kept no output address, because the provider returned the video inline,
+does not answer a read: the provider is asked again.
 """
 
 import uuid
@@ -26,6 +28,7 @@ from decimal import Decimal
 from typing import Annotated, Any
 
 from any_llm import AnyLLM, LLMProvider, adownload_video, aretrieve_video, avideo_generation
+from any_llm.exceptions import InvalidRequestError
 from any_llm.types.video import VideoJob, VideoOutput
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
@@ -350,6 +353,18 @@ async def _retrieve(
     if job is None:
         try:
             job = await aretrieve_video(provider, video_id, **kwargs)
+        except InvalidRequestError:
+            # A provider that keeps no job to look up, as DeepInfra does, raises
+            # this for a job it has forgotten, which it does for one whose video
+            # it returned inline. The record still states how it ended, and the
+            # bytes are no longer reachable. Any other failure says nothing about
+            # the job, so it stays a provider failure rather than reading as the
+            # record.
+            job = jobs.as_recorded(record)
+            if job is None:
+                logger.error("Video retrieve failed for %s (%s)", record.provider, InvalidRequestError.__name__)
+                raise provider_call_failure(InvalidRequestError("the provider does not hold this video job")) from None
+            logger.info("Video %s is no longer held by %s; it reads from its record", video_id, record.provider)
         except Exception as exc:
             logger.error("Video retrieve failed for %s (%s)", record.provider, type(exc).__name__)
             raise provider_call_failure(exc) from exc
@@ -408,7 +423,12 @@ async def retrieve_video(
     response_class=Response,
     responses={
         status.HTTP_200_OK: {"content": {"video/*": {}}, "description": "The video, in the provider's media type"},
-        status.HTTP_409_CONFLICT: {"description": "The job has not completed"},
+        status.HTTP_409_CONFLICT: {
+            "description": (
+                "The job has not completed, or it completed with no downloadable output: the provider returned the "
+                "video inline only, and may or may not still hold the job"
+            )
+        },
         status.HTTP_502_BAD_GATEWAY: {"description": "LLM provider error"},
     },
     openapi_extra=key_scope(KeyScope.INFERENCE_RUN),
@@ -426,7 +446,10 @@ async def retrieve_video_content(
 
     Reads the job first, so a completed job is billed here as it would be on
     ``GET /api/v1/videos/{video_id}``. A job still running, or one that failed,
-    is a 409 naming its status.
+    is a 409 naming its status. A job whose provider returned the video inline,
+    with no URL saved from a later response, is asked of the provider on each
+    read. A completion with no downloadable output is a 409 whether the provider
+    still holds the job or has forgotten it: Otari keeps no video bytes of its own.
     """
     record, job, provider, kwargs = await _retrieve(
         video_id, raw_request=raw_request, auth_result=auth_result, db=db, config=config, jobs=jobs, budgets=budgets
@@ -441,7 +464,11 @@ async def retrieve_video_content(
         )
     if not job.outputs:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY, detail="The provider reported the video complete and returned none"
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Video '{video_id}' completed, but the provider returned no downloadable output: Otari keeps no "
+                f"video bytes of its own."
+            ),
         )
     output = job.outputs[0]
     provider_name = record.provider  # read before a write that can expire the record

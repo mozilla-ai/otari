@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Never, cast
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.engine import CursorResult
 
 from gateway.core.unit_of_work import UnitOfWork
@@ -102,12 +102,12 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         output_mime_type: str | None,
         completed_at: datetime,
     ) -> None:
-        """Keep what the completed job reported on its record."""
+        """Keep what the completed job reported on its record, with the first completion time it was given."""
         await self.db.execute(
             update(VideoJobRecord)
             .where(VideoJobRecord.id == video_id)
             .values(
-                completed_at=completed_at,
+                completed_at=func.coalesce(VideoJobRecord.completed_at, completed_at),
                 completed_seconds=seconds,
                 completed_cost=cost,
                 output_url=output_url,

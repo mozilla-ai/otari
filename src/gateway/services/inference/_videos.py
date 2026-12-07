@@ -221,12 +221,12 @@ class VideoJobService:
             )
 
     async def remember_completed(self, record: VideoJobRecord, job: VideoJob) -> None:
-        """Keep what a completed job reported, so a later read needs no provider that may have forgotten it.
+        """Keep what a completed job reported, with its length, the charge, and the first output's address.
 
-        Its length, the provider's charge, and the first output's address and
-        media type are kept; inline data is not, since a provider that returns
-        it also keeps the job. The record then answers every later read of the
-        job and serves its content.
+        Inline data is not kept, and a job with no output address is not
+        remembered as final: the record still bills it and knows its length,
+        but each read asks the provider, which keeps the bytes it returned
+        inline.
         """
         output = next((item for item in job.outputs if item.url is not None), None)
         async with self._uow:
@@ -261,12 +261,16 @@ class VideoJobService:
 
     @staticmethod
     def remembered(record: VideoJobRecord) -> VideoJob | None:
-        """The completed job the record remembers, or None when the provider has to be asked."""
-        if record.completed_at is None:
+        """The completed job the record remembers, or None when the provider has to be asked.
+
+        A record whose completion carried no output address remembers only
+        that the job completed, which a provider that returned the video
+        inline, or returned none at all, can do, so the provider is asked for
+        the job itself.
+        """
+        if record.completed_at is None or record.output_url is None:
             return None
-        outputs = []
-        if record.output_url is not None:
-            outputs.append(VideoOutput(url=record.output_url, mime_type=record.output_mime_type or "video/mp4"))
+        outputs = [VideoOutput(url=record.output_url, mime_type=record.output_mime_type or "video/mp4")]
         return VideoJob(
             id=record.id,
             model=record.model,
@@ -275,6 +279,26 @@ class VideoJobService:
             completed_at=int(record.completed_at.timestamp()),
             seconds=record.completed_seconds,
             outputs=outputs,
+            cost=None if record.completed_cost is None else float(record.completed_cost),
+        )
+
+    @staticmethod
+    def as_recorded(record: VideoJobRecord) -> VideoJob | None:
+        """The completion the record alone states, for a provider that no longer knows the job.
+
+        A job whose video the provider returned inline, and that has since
+        forgotten the job, reads as completed with its stored length and
+        charge. It has no output address, so the bytes cannot be downloaded.
+        """
+        if record.completed_at is None:
+            return None
+        return VideoJob(
+            id=record.id,
+            model=record.model,
+            status="completed",
+            created_at=int(record.created_at.timestamp()),
+            completed_at=int(record.completed_at.timestamp()),
+            seconds=record.completed_seconds,
             cost=None if record.completed_cost is None else float(record.completed_cost),
         )
 
