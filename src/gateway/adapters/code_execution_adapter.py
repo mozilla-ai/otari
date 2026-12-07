@@ -67,16 +67,31 @@ def _contract_violation(exc: ValidationError) -> str:
     return f"response does not match the code-execution contract ({fields})"
 
 
+def _request_url(exc: httpx.RequestError) -> str | None:
+    """The redacted request URL a transport error names, when it has one.
+
+    ``RequestError.request`` raises ``RuntimeError`` when the error was built
+    without one, so the attribute is not safe to test for ``None``.
+    """
+    try:
+        request = exc.request
+    except RuntimeError:
+        return None
+    return redact_url_secrets(str(request.url))
+
+
 def _failure_detail(exc: Exception) -> str:
-    """Describe a transport failure without its text, which renders the request URL.
+    """Describe a failure without its text, which can render the request URL.
 
     httpx writes the URL into an HTTP status error, and that URL can carry the
-    backend credential, so the summary is built from the response and the host.
+    backend credential, so the summary is built from the response, the exception
+    type and a redacted URL.
     """
     if isinstance(exc, httpx.HTTPStatusError):
         return f"HTTP {exc.response.status_code}"
-    if isinstance(exc, httpx.RequestError) and exc.request is not None:
-        return f"{type(exc).__name__} to {redact_url_secrets(str(exc.request.url))}"
+    if isinstance(exc, httpx.RequestError):
+        url = _request_url(exc)
+        return type(exc).__name__ if url is None else f"{type(exc).__name__} to {url}"
     return type(exc).__name__
 
 
@@ -296,8 +311,10 @@ class _ProtocolSession(CodeExecutionSession):
             entries = response.json().get("files")
         except (httpx.HTTPError, ValueError, AttributeError) as exc:
             # ``ListFiles`` is optional in the contract, so a backend without it
-            # simply reports nothing rather than failing the run.
-            logger.debug("sandbox session %s workspace not listable: %s", self._session_id, exc)
+            # simply reports nothing rather than failing the run. The detail is
+            # built rather than rendered for the same reason the callers' is: a
+            # 404 here is routine and its text names the credentialed URL.
+            logger.debug("sandbox session %s workspace not listable: %s", self._session_id, _failure_detail(exc))
             return []
         listed: list[SandboxFileEntry] = []
         for entry in entries if isinstance(entries, list) else []:
