@@ -26,6 +26,8 @@ from gateway.services.tools._web_declarations import (
 
 ANTHROPIC_DATED = {"type": "web_search_20250305", "name": "web_search"}
 OPENAI_BARE = {"type": "web_search"}
+# A search tool the deployment runs, so Otari can run a search itself.
+SEARCH_TOOLS = {"searxng": {"provider": "searxng", "api_base": "http://search.invalid"}}
 
 
 @pytest.mark.parametrize(
@@ -74,7 +76,7 @@ def test_deepseek_runs_both_keywords_on_the_matching_api_and_responses_on_v4_pro
 
 
 def test_auto_decides_each_deepseek_candidate_by_its_model() -> None:
-    config = GatewayConfig(web_search_url="http://search.invalid")
+    config = GatewayConfig(search_tools=SEARCH_TOOLS)
     declarations = asyncio.run(
         read_web_declarations([OPENAI_BARE], web_search_header="auto", config=config, uniform=False)
     )
@@ -89,7 +91,7 @@ def test_auto_decides_each_deepseek_candidate_by_its_model() -> None:
 
 
 def test_without_models_no_candidate_runs_a_search_only_some_models_run() -> None:
-    config = GatewayConfig(web_search_url="http://search.invalid")
+    config = GatewayConfig(search_tools=SEARCH_TOOLS)
     declarations = asyncio.run(
         read_web_declarations([OPENAI_BARE], web_search_header="auto", config=config, uniform=False)
     )
@@ -99,8 +101,7 @@ def test_without_models_no_candidate_runs_a_search_only_some_models_run() -> Non
 
 @pytest.fixture(autouse=True)
 def _no_search_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("OTARI_WEB_SEARCH_URL", "OTARI_WEB_SEARCH_INTERCEPT", "OTARI_WEB_SEARCH_PROVIDER"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("OTARI_WEB_SEARCH_INTERCEPT", raising=False)
 
 
 def _claimed(
@@ -113,9 +114,7 @@ def _claimed(
     uniform: bool = False,
 ) -> list[bool]:
     """Whether Otari runs the search on each candidate in ``providers``, head first."""
-    config = GatewayConfig(
-        web_search_url="http://search.invalid" if backend_configured else None, web_search_intercept=intercept
-    )
+    config = GatewayConfig(search_tools=SEARCH_TOOLS if backend_configured else {}, web_search_intercept=intercept)
     declarations = asyncio.run(
         read_web_declarations(
             [entry] if entry is not None else [],
@@ -241,9 +240,7 @@ def _pinned_claims(
     async def executors() -> tuple[CodeExecutor | None, CodeExecutor | None]:
         return search_pin, fetch_pin
 
-    config = GatewayConfig(
-        web_search_url="http://search.invalid", web_search_intercept=intercept, web_fetch_enabled=True
-    )
+    config = GatewayConfig(search_tools=SEARCH_TOOLS, web_search_intercept=intercept, web_fetch_enabled=True)
     declarations = asyncio.run(
         read_web_declarations(
             tools,
@@ -312,8 +309,8 @@ def test_the_pins_are_read_only_for_a_provider_keyword_the_deployment_could_run(
         return CodeExecutor.OTARI, CodeExecutor.OTARI
 
     for tools, config in (
-        ([{"type": "otari_web_search"}], GatewayConfig(web_search_url="http://search.invalid")),
-        ([ANTHROPIC_DATED], GatewayConfig(web_search_url=None)),
+        ([{"type": "otari_web_search"}], GatewayConfig(search_tools=SEARCH_TOOLS)),
+        ([ANTHROPIC_DATED], GatewayConfig()),
     ):
         asyncio.run(
             read_web_declarations(

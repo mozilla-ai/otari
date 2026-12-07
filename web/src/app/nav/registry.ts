@@ -1,19 +1,20 @@
 import {
   FiActivity,
   FiAtSign,
+  FiBarChart2,
   FiBox,
   FiCode,
   FiCpu,
   FiDollarSign,
   FiGlobe,
   FiGrid,
-  FiHome,
   FiKey,
   FiLayers,
   FiList,
   FiLogIn,
   FiMessageSquare,
   FiRepeat,
+  FiServer,
   FiShield,
   FiShuffle,
   FiSliders,
@@ -40,12 +41,12 @@ import type {
  * The workspace rail, and the only place its destinations are declared.
  *
  * One section, headingless: every row is a place in the selected workspace,
- * and none of them is a category. Three destinations are registered without a
- * row (`OFF_RAIL_ITEMS`): Routing and the workspace's Guardrails, which open
- * from Rules, and `/members`, the workspace roster, which opens from People.
+ * and none of them is a category. One destination is registered without a
+ * row (`OFF_RAIL_ITEMS`): `/members`, the workspace roster, which opens from
+ * People.
  *
  * Each thing exists once: Billing, Providers and Email domains are
- * organization pages, reached from the footer's Organization row.
+ * organization pages, reached from the account menu's Organization settings row.
  *
  * Each entry declares its own gating, and the two axes are independent:
  * `surface` (does this deployment host it) and `capability` (is it entitled).
@@ -62,18 +63,29 @@ const BASE_NAV_SECTIONS = [
       // organization keeps, since it is where they are told how to get in.
       {
         to: "/",
-        label: "Home",
-        icon: FiHome,
+        label: "Activity",
+        icon: FiBarChart2,
         reachableWithoutOrganization: true,
       },
       {
-        to: "/sessions",
-        label: "Sessions",
+        to: "/traces",
+        label: "Traces",
         icon: FiList,
         views: ["/requests"],
       },
       { to: "/people", label: "People", icon: FiUsers },
-      { to: "/rules", label: "Rules", icon: FiShield },
+      { to: "/guardrails", label: "Guardrails", icon: FiShield },
+      // Not tagged `capability: "routing"`: ARCHITECTURE.md marks the routing
+      // split provisional. `/aliases` redirects onto `/routing`.
+      {
+        to: "/routing",
+        label: "Routing",
+        surface: "routing",
+        icon: FiRepeat,
+        // Gated inside the page on `subagent_savings`, which every deployment
+        // that serves `routing` also publishes.
+        views: ["/router-savings"],
+      },
       // No `operatorOnly` on Models, per the rule the axis carries: a row
       // leaves the list by its page ceasing to refuse anyone (otari-ai#1942).
       // Models reads the catalog any session may read.
@@ -92,6 +104,14 @@ const BASE_NAV_SECTIONS = [
         // whether it is on; each one's settings open from it, and the row
         // stays selected there (the prefix match below).
       },
+      // Servers are connectors rather than tools, so they are a row of their
+      // own, with their pages under `/mcp-servers`.
+      {
+        to: "/mcp-servers",
+        label: "MCP servers",
+        surface: "tools",
+        icon: FiServer,
+      },
       // Create API key above the rail starts one; this lists and edits them.
       { to: "/keys", label: "API keys", surface: "keys", icon: FiKey },
     ],
@@ -102,7 +122,7 @@ const BASE_NAV_SECTIONS = [
  * The organization context: what belongs to the tenant rather than to one
  * workspace inside it.
  *
- * Reached from the sidebar footer and left by the "Back to" link at its top,
+ * Reached from the account menu and left by the "Back to" link at its top,
  * so the two contexts never render together. Gated on the caller managing the
  * organization, which today is always true: there is one session, the local
  * operator, and it owns the organization the gateway provisioned for itself.
@@ -165,7 +185,7 @@ const ORGANIZATION_NAV_SECTIONS = [
       {
         to: "/organization/sso",
         label: "Single sign-on",
-        surface: "organizations",
+        surface: "organization_sso",
         icon: FiLogIn,
       },
     ],
@@ -174,21 +194,18 @@ const ORGANIZATION_NAV_SECTIONS = [
     id: "org-money",
     label: "Cost & billing",
     items: [
-      // No `operatorOnly`, because the destination is two pages now: an
-      // operator gets the deployment's budgets and an organization owner or
-      // admin gets their own organization's (otari-ai#1943). The roles matrix
-      // has this row at Edit for an admin, and `/organizations/me/budgets`
-      // plus `/organizations/me/spend-ceilings` are what it edits. A plain
-      // member is not offered it, because the organization rail opens only to a
-      // caller who manages the organization.
+      // The organization's own budgets and spend ceilings (otari-ai#1943),
+      // for whoever opens it, operator or not: the deployment's budgets are
+      // Deployment budgets on the deployment rail (otari#2099). The roles
+      // matrix has this row at Edit for an admin, and
+      // `/organizations/me/budgets` plus `/organizations/me/spend-ceilings` are
+      // what it edits. A plain member is not offered it, because the
+      // organization rail opens only to a caller who manages the organization.
       {
         to: "/budgets",
         label: "Spend & budgets",
         surface: "budgets",
         icon: FiDollarSign,
-        // The operator opens it for the deployment's budgets whatever their
-        // role in the organization (`BudgetsPage`).
-        requires: "manager-or-operator",
       },
     ],
   },
@@ -218,9 +235,19 @@ const ORGANIZATION_NAV_SECTIONS = [
           },
         ],
       },
-      // The organization's own guardrails and where each one runs. Not the
-      // workspace rail's `/tools/guardrails`, which sets the deployment's own
-      // guardrails service.
+      // The organization's own MCP servers, which every workspace of it
+      // reaches. Beside Providers and gated as they are: like the provider
+      // keys, these are the organization's own connections to an outside
+      // service, which its workspaces use. Not the workspace rail's
+      // `/mcp-servers`, which lists one workspace's own.
+      {
+        to: "/organization/mcp-servers",
+        label: "MCP servers",
+        surface: "organization_providers",
+        icon: FiServer,
+      },
+      // The organization's own guardrails and where each one runs. The
+      // workspace rail's Guardrails lists the ones running in that workspace.
       {
         to: "/organization/guardrails",
         label: "Guardrails",
@@ -293,6 +320,16 @@ const DEPLOYMENT_SECTIONS = [
         operatorOnly: "unlisted",
         icon: FiShuffle,
       },
+      // Every budget on the deployment, a tenant's included, and who is on
+      // each. Not the organization rail's Spend & budgets, which is the
+      // organization's own whoever opens it (otari#2099).
+      {
+        to: "/admin/budgets",
+        label: "Deployment budgets",
+        surface: "budgets",
+        operatorOnly: "refused",
+        icon: FiDollarSign,
+      },
       // The search and fetch tools the deployment runs for every workspace, and
       // their prices.
       {
@@ -353,7 +390,7 @@ export function applyNavLabelOverrides(
           const label = disclosureLabels[item.to]
           // Groups only, which is what the platform's single `NavDisclosure`
           // label maps to. A group is a destination here as well as a heading,
-          // so renaming one also renames what the breadcrumbs and the shell's
+          // so renaming one also renames what the tab title and the shell's
           // gated-off panel call that page; the group and the page sharing a
           // name is why that reads correctly rather than as a bug.
           // A plain link's label and a `NavChild`'s are outside the seam, as
@@ -501,30 +538,6 @@ export const PLAYGROUND_NAV_ITEM = {
 export const DRAWER_NAV_SECTIONS: readonly NavSection[] = NAV_SECTIONS
 
 /**
- * The Routing pages, registered without a row. Routing is a tab of Rules
- * (`features/rules/RulesFrame.tsx`), and the workspace's guardrails open from
- * its Data tab, so both select Rules in the rail (`railPathForPath`). Not
- * tagged `capability: "routing"`: ARCHITECTURE.md marks the routing split
- * provisional. `/aliases` redirects onto `/routing`.
- */
-const ROUTING_NAV_ITEM = {
-  to: "/routing",
-  label: "Routing",
-  surface: "routing",
-  icon: FiRepeat,
-} as const satisfies NavItem
-
-// An owner or admin sets the workspace's guardrails; the page has nothing for
-// anyone else to do.
-const WORKSPACE_GUARDRAILS_NAV_ITEM = {
-  to: "/tools/guardrails",
-  label: "Guardrails",
-  surface: "tools",
-  icon: FiShield,
-  requires: "manager",
-} as const satisfies NavItem
-
-/**
  * The workspace roster, registered without a row. People lists the workspace
  * and links here for what only the roster does (add someone to the workspace,
  * change or drop their workspace role), so People stays selected on it.
@@ -539,8 +552,6 @@ const WORKSPACE_MEMBERS_NAV_ITEM = {
 /** Destinations with no rail row, by the rail row that stands for them. */
 const OFF_RAIL_ITEMS: readonly { item: NavItem; railPath?: NavPath }[] = [
   { item: WORKSPACE_MEMBERS_NAV_ITEM, railPath: "/people" },
-  { item: ROUTING_NAV_ITEM, railPath: "/rules" },
-  { item: WORKSPACE_GUARDRAILS_NAV_ITEM, railPath: "/rules" },
 ]
 
 const RAIL_ITEMS: readonly NavItem[] = [
@@ -561,26 +572,14 @@ export const NAV_ITEMS: readonly NavItem[] = [
 
 /**
  * The rail row to mark selected at this pathname: for a destination with no
- * row, the row that stands for it (Rules for Routing), and otherwise the
- * destination's own entry.
+ * row, the row that stands for it (People for the workspace roster), and
+ * otherwise the destination's own entry.
  */
 export function railPathForPath(pathname: string): NavPath | undefined {
   const item = navItemForPath(pathname)
   if (!item) return undefined
   const offRail = OFF_RAIL_ITEMS.find((one) => one.item.to === item.to)
   return offRail ? offRail.railPath : item.to
-}
-
-/**
- * The rail row a destination with no row of its own sits under, by name, for
- * the breadcrumb ("Rules" for Routing), or nothing.
- */
-export function railLabelForPath(pathname: string): string | undefined {
-  const item = navItemForPath(pathname)
-  const railPath = OFF_RAIL_ITEMS.find(
-    (one) => one.item.to === item?.to,
-  )?.railPath
-  return railPath ? navItemForPath(railPath)?.label : undefined
 }
 
 /**
@@ -622,11 +621,11 @@ const DEPLOYMENT_PATHS: readonly string[] = DEPLOYMENT_NAV_SECTIONS.flatMap(
 )
 
 /**
- * What to call the destination at this pathname, as a breadcrumb would.
+ * What to call the destination at this pathname.
  *
  * Distinct from `navItemForPath`, which answers with the entry that *gates* a
  * path: for a nested destination that is the parent, so it would name
- * `/tools/web-search` "Tools". A breadcrumb wants the leaf.
+ * `/tools/web-search` "Tools". A page's name is the leaf's.
  */
 export function navLabelForPath(pathname: string): string | undefined {
   return navPageForPath(pathname)?.label
@@ -636,7 +635,8 @@ export function navLabelForPath(pathname: string): string | undefined {
  * The rail destination a pathname is, or sits under, as `{ to, label }`.
  *
  * A child wins over its parent for its own subpages too, so a server's page at
- * `/tools/mcp-servers/<id>` is under "MCP servers" rather than "Tools".
+ * `/organization/web-search-keys/<id>` is under "Web search" rather than
+ * "Providers".
  */
 export function navPageForPath(
   pathname: string,
@@ -656,7 +656,7 @@ const CHROME_PAGE_LABELS: Readonly<Record<string, string | undefined>> = {
 
 /**
  * What to call the page at this pathname, rail or chrome, for the tab title
- * and the breadcrumb alike, so the two cannot name one page differently.
+ * and the gated-off panel alike, so the two cannot name one page differently.
  */
 export function pageLabelForPath(pathname: string): string | undefined {
   return navLabelForPath(pathname) ?? CHROME_PAGE_LABELS[pathname]

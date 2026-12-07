@@ -1,5 +1,8 @@
 """Errors the provider-key and hosted-provider surfaces raise, and the HTTP status each carries."""
 
+from collections.abc import Sequence
+
+from gateway.core.provider_params import tenant_client_arg_shape
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyError,
@@ -68,6 +71,20 @@ class OrgProviderKeyClientArgsRefusedError(TenancyValidationError):
         )
 
 
+class OrgProviderKeyClientArgsUnshapedError(TenancyValidationError):
+    """A ``client_args`` place name the provider's SDK would put somewhere other than a name.
+
+    Vertex builds its request host from the place, so a value holding a
+    separator reaches an address the tenant chose with the deployment's own
+    credential. Refused rather than dropped, because the key would silently call
+    another place than the one it names.
+    """
+
+    def __init__(self, provider: str, refused: list[str]) -> None:
+        shapes = "; ".join(f"{name} is {tenant_client_arg_shape(provider, name)}" for name in refused)
+        super().__init__(f"A {provider} key's client_args place names must be shaped like a place: {shapes}")
+
+
 class OrgProviderKeyClientArgsUnreadableError(TenancyValidationError):
     """A masked client argument was echoed back with nothing stored to keep under it.
 
@@ -83,18 +100,29 @@ class OrgProviderKeyClientArgsUnreadableError(TenancyValidationError):
         )
 
 
+class OrgProviderKeyEndpointAuthRefusedError(TenancyValidationError):
+    """An endpoint credential a key may not carry, named by what is wrong with it."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"This key cannot carry {reason}")
+
+
 class OrgProviderKeyCredentialRequiredError(TenancyValidationError):
     """A new ``api_base`` on a key that holds a credential, sent without the credential.
 
     The next call would send the stored credential to the new host, and whoever
     can edit a key only ever reads its ``last4``, so the move has to come from
     someone who holds the credential.
+
+    NOTE: Callers must name at least one credential. An empty sequence has
+    nothing to report and raises rather than refusing the move.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, credentials: Sequence[str]) -> None:
+        named = " and ".join(filter(None, (", ".join(credentials[:-1]), credentials[-1])))
         super().__init__(
-            "Changing a key's API base URL sends its credentials to the new host: "
-            "send api_key, and any hidden client_args credential, again in the same request"
+            f"Changing a key's API base URL sends its credentials to the new host: send {named} "
+            "again in the same request"
         )
 
 
@@ -514,7 +542,9 @@ __all__ = [
     "OrgProviderKeyArchivedError",
     "OrgProviderKeyClientArgsRefusedError",
     "OrgProviderKeyClientArgsUnreadableError",
+    "OrgProviderKeyClientArgsUnshapedError",
     "OrgProviderKeyDisabledForWorkspaceError",
+    "OrgProviderKeyEndpointAuthRefusedError",
     "OrgProviderKeyNameRequiredError",
     "OrgProviderKeyNotArchivedError",
     "OrgProviderKeyNotFoundError",

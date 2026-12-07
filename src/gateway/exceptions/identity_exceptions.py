@@ -10,6 +10,7 @@ from gateway.exceptions import (
     TenancyNotFoundError,
     TenancyValidationError,
 )
+from gateway.models.identity import ProviderSignInRefusal
 
 
 class DeploymentAdministrationUnavailableError(TenancyNotFoundError):
@@ -261,21 +262,6 @@ class OAuthNotConfiguredError(TenancyValidationError):
         )
 
     @classmethod
-    def address_carries_credentials(cls, provider: str) -> "OAuthNotConfiguredError":
-        """This deployment's own address embeds a user and password, which a redirect URI may not.
-
-        NOTE: The reason names the condition and never the address, so neither the response nor the
-        log repeats the credential it is refusing.
-        """
-        return cls(
-            provider,
-            reason=(
-                f"{provider} sign-in needs public_base_url to carry no user or password. "
-                "Remove the credentials from it, then restart."
-            ),
-        )
-
-    @classmethod
     def insecure_address(cls, provider: str) -> "OAuthNotConfiguredError":
         """This deployment's own address cannot build a redirect URI for ``provider``."""
         return cls(
@@ -406,6 +392,27 @@ class OAuthIdentityUnknownError(TenancyError):
             f"That {provider} account is not registered on this gateway. "
             "Ask whoever administers it to add your email address, then sign in again."
         )
+
+
+class OAuthAccountSignsInAnotherWayError(TenancyError):
+    """The account holding the address does not sign in through the provider presenting it.
+
+    401, and named, for the reason ``OAuthEmailNotVerifiedError`` gives: the provider has confirmed
+    that the person at the browser holds the address, so the reason tells them about their own
+    account and nobody else's.
+
+    ``OAuthIdentityUnknownError`` cannot stand in for it. That message says the address is not
+    registered and asks an administrator to add it, and neither half is true here: the account
+    exists, and adding the address restores nothing.
+
+    The advice comes from ``refusal`` rather than being one sentence for every case, because the three
+    reasons have three remedies and only one of them needs a deployment operator.
+    """
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+
+    def __init__(self, provider: str, refusal: ProviderSignInRefusal) -> None:
+        super().__init__(f"The account for that address does not sign in with {provider}. {refusal.advice}")
 
 
 class SsoIdentityNotAdmittedError(TenancyError):
@@ -810,6 +817,7 @@ __all__ = [
     "InvalidCredentialsError",
     "InvalidEmailError",
     "OAuthAccountLinkedElsewhereError",
+    "OAuthAccountSignsInAnotherWayError",
     "OAuthEmailMissingError",
     "OAuthEmailNotVerifiedError",
     "OAuthExchangeError",
@@ -836,6 +844,11 @@ __all__ = [
     "PasswordLinkUnavailableError",
     "PasswordNotSetError",
     "PasswordPolicyError",
+    "PersonalAccessTokenBlockedError",
+    "PersonalAccessTokenLimitReachedError",
+    "PersonalAccessTokenNoOrganizationError",
+    "PersonalAccessTokenNotFoundError",
+    "PersonalAccessTokenSessionEndedError",
     "ResetTokenInvalidError",
     "InvalidBlockedEmailEntryError",
     "SignInAddressRequiredError",
@@ -857,3 +870,43 @@ class OAuthAppGrantError(TenancyValidationError):
     def __init__(self, error: str, description: str) -> None:
         super().__init__(description)
         self.error, self.description = error, description
+
+
+class PersonalAccessTokenNotFoundError(TenancyNotFoundError):
+    def __init__(self, token_id: object):
+        super().__init__(f"Access token {token_id} not found")
+
+
+class PersonalAccessTokenLimitReachedError(TenancyValidationError):
+    """This identity already holds as many access tokens as it may, for the reason passkeys have a ceiling."""
+
+    def __init__(self, limit: int):
+        super().__init__(
+            f"You already have {limit} access tokens, which is the most one account may hold. Delete one first."
+        )
+
+
+class PersonalAccessTokenNoOrganizationError(TenancyValidationError):
+    """The account is acting in no organization, and a token reads exactly one."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "An access token reads one organization, and your account is not acting in one. "
+            "Sign in again to pick one, then create the token."
+        )
+
+
+class PersonalAccessTokenBlockedError(TenancyForbiddenError):
+    """The account's address is on the deployment's blocklist, so no token is made for it."""
+
+    def __init__(self) -> None:
+        super().__init__("Your email address is blocked, so no access token can be made for this account.")
+
+
+class PersonalAccessTokenSessionEndedError(TenancyError):
+    """The dashboard session that asked for the token, or its account, ended while it was being made."""
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+
+    def __init__(self) -> None:
+        super().__init__("Your dashboard session has ended. Sign in again.")

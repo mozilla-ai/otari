@@ -38,7 +38,14 @@ Leaving `/api` off is the most common mistake:
   the same path under `/api/v1`.
 
 An otari.ai key belongs to one region. Sent to the other region's URL, it
-answers `421` naming the host it belongs to.
+answers `421` naming the host it belongs to, before the request reaches a model.
+Each region is a separate account, so signing up on both hosts gives two accounts
+with separate keys and separate wallets: a key from one region never spends the
+other region's balance.
+
+A client that can log in should choose the region there rather than setting the
+URL by hand, so the region travels with the stored key. [pi](pi.md) asks for it
+at `/login otari`, and [oh-my-pi](oh-my-pi.md) from omp 19.2.0.
 
 OTLP ingest is a sibling of the API at `/otlp`: point
 `OTEL_EXPORTER_OTLP_ENDPOINT` at `http://localhost:8000/otlp` and the exporter
@@ -69,9 +76,9 @@ with a fixed `forbidden` error that names none):
 - the inference routes (`inference:run`), files, batches, search, fetch, code
   execution, MCP, OpenTelemetry ingest and the coding-agent hooks, each under a
   scope of its own;
-- `GET /api/v1/usage/requests/{request_id}` and
-  [`/api/v1/key`](#a-keys-own-budget-and-usage) for its own requests, budget and
-  usage (`usage:read`);
+- `GET /api/v1/usage/requests/{request_id}` for its own requests, and
+  `GET /api/v1/key/budget`, `/key/usage/summary` and `/key/usage/series` for its
+  own [budget and usage](#a-keys-own-budget-and-usage) (`usage:read`);
 - for a [service key](end-users.md), the end-user routes (the `end-users`
   scopes).
 
@@ -166,8 +173,8 @@ refusals as well, and records it on the request's usage rows, so
 finds the request's cost by it.
 
 The `Otari-Provider`, `Otari-Model`, `Otari-Attempt-Count`, `Otari-Fallback`,
-`Otari-Response-Duration-Ms` and `Server-Timing` headers say what served the
-request and how long it took; see
+`Otari-Deployment-Paid`, `Otari-Response-Duration-Ms` and `Server-Timing` headers
+say what served the request, who paid for it and how long it took; see
 [What is billed and what the caller sees](routing.md#what-is-billed-and-what-the-caller-sees).
 
 A priced response also carries its cost on the usage object it already returns,
@@ -388,8 +395,8 @@ GET /api/v1/usage/summary?group_by_tag=purpose&dimensions=none
 OpenAI's `user` field is a free-form end-user identifier, and OpenAI examples
 often fill it with one. In Otari it names the user a request is billed to, so it
 is not free-form. A request made with an API key may name only that key's own
-user: any other value is refused with
-`403 'user' field does not match the authenticated API key's user`. A key's
+user: any other value is refused with `403` and code `user_mismatch`, whose detail
+begins `'user' field does not match the authenticated API key's user`. A key's
 `reject_user_mismatch` (see [Mismatched `user` fields](api-keys.md#mismatched-user-fields)), or the
 deployment-wide setting of the same name, can accept other values instead, in
 which case the value is ignored and spend stays with the key's user. A
@@ -720,7 +727,7 @@ for it works against Otari with its base URL changed. `include_raw` and
   a call that names it runs on it in any case; any other name is a 400 listing
   it. The deployment pays: it is priced under `otari:web_search`, and an
   `allowed_tools` grants it by that name. Once any search tool exists, the
-  legacy backend is neither served nor listed here.
+  search the legacy settings describe is neither served nor listed here.
 - The access check reads the key's `allowed_tools`, else its user's, for the
   tool's name or `*`. With neither set, it follows the key's model access, or
   its user's when the key has none: unrestricted model access runs every search
@@ -734,7 +741,7 @@ for it works against Otari with its base URL changed. `include_raw` and
 |---|---|---|
 | `query` | string, required | What to search for. |
 | `search_tool_name` | string | The tool, when the path does not name one. |
-| `max_results` | integer, at least 1 | How many results. 10 when unset. No upper bound of Otari's own: lowered to the workspace's ceiling when its web-access policy sets one, and to the provider's own maximum (100 for Exa). |
+| `max_results` | integer, at least 1 | How many results. When unset, the `max_results` of the tool, or of the organization key when it serves the call, else an Exa tool's `numResults`, else 10. Lowered to that `max_results` when set, to the workspace's ceiling when its web-access policy sets one, and to the provider's own maximum (100 for Exa). |
 | `search_domain_filter` | up to 20 domains | Only results from these domains and their subdomains; a leading `-` excludes a domain instead. Exa filters natively; for other providers the results are filtered after the search. |
 | `country` | two-letter ISO code | Localizes results where the provider can (Exa's `userLocation`); ignored where it cannot. |
 | `max_tokens_per_page` | integer, at least 1 | The page budget, at four characters a token: it cuts every result's `snippet`, and bounds the page text Exa returns, at most 10,000 characters. Unset, a budget of 1,024 tokens cuts every provider's snippet but Exa's, whose page text that budget already bounds. |
@@ -789,7 +796,6 @@ A served search carries what it settled at in `Otari-Cost-USD` and
 | The tool named is not configured, or the call names none and there is no tool to pick (none configured, or several with no default) nor an organization search key to stand in | 400 | |
 | The tool cannot run as configured, such as a `searxng` tool with no address | 400 | |
 | A `provider_options` key the provider does not take from a request | 400 | |
-| `include_raw` or `provider_options` on a call that does not run on any-search yet | 400 | |
 | The master key without a `user` | 400 | |
 | The body fails schema validation, such as an `include_raw` that is not a boolean | 422 | `invalid_request` |
 | The workspace turned web search off | 403 | `web_access_disabled` |
@@ -863,7 +869,9 @@ completion; both are described in [Built-in tools](tools.md#direct-fetch).
 
 `web_fetch_enabled` governs this endpoint as it governs the `otari_web_fetch`
 tool, read on every request: while it is off, a call is refused with `400`.
-Search result enrichment follows `web_search_extract` instead.
+Search result enrichment follows `web_search_extract` and the `fetch_tool` of the
+search tool or [organization search key](tools.md#organization-search-keys)
+instead.
 
 **Which tool.** The path names the tool. On `POST /api/v1/fetch`, the body's
 `fetch_tool_name` does, else the deployment's `web_fetch_default_tool`, else
@@ -1157,7 +1165,8 @@ Anthropic itself and resolves the alias on its side; it may not send
 {
   "model": "haiku",
   "reason": "haiku with 81%",
-  "probabilities": { "haiku": 0.81, "sonnet": 0.16, "opus": 0.03 }
+  "probabilities": { "haiku": 0.81, "sonnet": 0.16, "opus": 0.03 },
+  "decision_id": "0b0e8a52-6d0e-4c0f-9a57-0c7f6a4f3a11"
 }
 ```
 
@@ -1166,12 +1175,50 @@ Anthropic itself and resolves the alias on its side; it may not send
 | `model` | One of the candidates: a model alias or id the harness can start the subagent on. |
 | `reason` | One short sentence the harness may show, or `null`. |
 | `probabilities` | The decision model's probability for each candidate, or `null` when it reports none. |
+| `decision_id` | The gateway's record of this recommendation, or `null` where the record could not be kept. The record holds the subagent type and the model names, never the task. |
 
 **Errors.** No [subagent router](routing.md#subagent-routers) stored, or every
 stored one switched off, is a `400`. The decision model's refusal of the request (400, 422, or 501) is a
 `400`, its rate limit a `429`, its refusal of the gateway's credential (401 or
 403) a `424` with `provider_credential_rejected`, and any other failure, or an
 answer that names no candidate, a `502`.
+
+### Report what the subagent consumed
+
+`PUT /api/v1/routing/decisions/{decision_id}/outcome` tells Otari what the
+subagent a recommendation started has consumed, with a key holding the
+`agents` scope. Send it when the subagent finishes, or more than once as it
+runs: each report holds running totals and replaces the one before it.
+
+```bash
+curl -X PUT "$OTARI_URL/api/v1/routing/decisions/$DECISION_ID/outcome" \
+  -H "Authorization: Bearer $OTARI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "usage": [
+      {
+        "model": "claude-haiku-5-5",
+        "input_tokens": 1200,
+        "output_tokens": 800,
+        "cache_read_tokens": 42000,
+        "cache_write_tokens": 9000
+      }
+    ]
+  }'
+```
+
+| Field | Meaning |
+|---|---|
+| `usage` | One to 16 lines, one per model the subagent ran on. |
+| `usage[].model` | The model, as the harness names it. |
+| `usage[].input_tokens` | Input tokens that were neither read from nor written to a cache. |
+| `usage[].output_tokens` | Output tokens. |
+| `usage[].cache_read_tokens`, `usage[].cache_write_tokens` | Cache tokens, counted beside `input_tokens`. Zero when left out. |
+
+The answer is a `204` with no body. Nothing is charged and no usage row is
+written. An id that is not a decision of the caller's own is a `404`: an API
+key reaches the decisions made for its user in its workspace, and the master
+key reaches any.
 
 ## Provider error details
 
@@ -1269,12 +1316,15 @@ at the top level of the body.
 |---|---|---|---|
 | `budget_exceeded` | 403 | A budget refused the request | `Otari-Budget-Scope`: `user` for the billed user's own budget, otherwise the ceiling's scope: `organization`, `workspace`, `workspace_member`, `org_member` or `api_token`; `Retry-After`: seconds until the refusing budget's window ends, when it resets and the request would fit a fresh one; `end_user` in the body and `Otari-End-User-Budget` naming its budget, when the scope is `user` and the billed user is a service key's [end user](end-users.md#how-end-users-are-billed-and-capped) |
 | `user_blocked` | 403 | The billed user is blocked | `end_user` in the body, when the billed user is a service key's end user |
+| `user_mismatch` | 403 | A key's request named another user than the key's own in `user` (`metadata.user_id` on Messages), and the key's [mismatched `user` field](api-keys.md#mismatched-user-fields) choice rejects that. Set the key's `reject_user_mismatch` to `false` to accept the value and bill the key's own user. On chat completions, Responses, Messages, file uploads and direct tool calls, a [service key](end-users.md) bills each end user it names instead, and chat completions and Responses take a free-form ID in `metadata`. The message names the ways the route offers | |
 | `web_access_disabled` | 403 | The workspace turned web access off, refusing a web search or web fetch. The message says where an owner or admin of the workspace allows it: Tools > Web search in the dashboard | |
+| `request_mcp_servers_disallowed` | 400 | The request named an MCP server by URL (`mcp_servers`, or a provider MCP tool), and the workspace's `request_mcp_servers_allowed` is off. Register the server and name it in `mcp_server_ids`, or have a workspace admin turn the switch on; see [Servers named in a request](mcp.md#servers-named-in-a-request) | |
 | `user_not_found` | 404 | The billed user does not exist | |
 | `rate_limited` | 429 | A gateway rate limit is full | `Otari-Rate-Limit-Rule` for a `rate_limits` rule, or `organization_concurrency` for an organization's concurrency limit; `Retry-After` when waiting helps |
 | `upstream_rate_limited` | 429 | The provider rate limited the gateway | `Retry-After` when the provider sent one |
 | `invalid_model` | 400 | The model selector names no configured provider, alias, policy or catalog model id, and the message points to `GET /api/v1/models`, which lists the caller's aliases and policies. A routing policy that chooses its model per request is refused with this code on every route but chat completions, Messages and Responses, and the message says so. Checked before the key's allow-list, so a restricted key gets it too, and before `require_pricing`, so it is never answered as `pricing_required`. A `provider:model` selector whose provider resolves is not judged here, since only the provider knows its models | |
 | `model_not_allowed` | 403 | The key may not use the model | |
+| `private_inference_not_allowed` | 403 | A request to the [Tinfoil relay](private-inference-with-tinfoil.md) from an organization that keeps private inference off, or that mandates guardrails (which cannot run on a request Otari cannot read) and has not allowed it anyway. An owner or admin decides with `PUT /api/v1/organizations/me/private-inference` | |
 | `model_not_serving` | 403 | The organization offers the model on a provider key, with its serving switch off | |
 | `model_not_found` | 404 | A provider key of the organization serves the provider, and none offers the model; or no credential serves the provider and neither the caller's catalog nor models.dev knows the model (a misspelled catalog id), when `detail` names up to two of the nearest catalog ids | |
 | `country_not_supported` | 403 | `provider_supported_countries` closes the model's provider to the country the request comes from, or the country is unknown. See [Supported countries](configuration.md#supported-countries) | |

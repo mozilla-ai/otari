@@ -45,7 +45,7 @@ from gateway.api.deps import (
 from gateway.core.config import GatewayConfig
 from gateway.core.surface import Surface
 from gateway.models.tenancy import (
-    AcceptInvitationResultPublic,
+    AcceptedMembershipPublic,
     ActiveOrganizationMemberCreateRequest,
     ActiveOrganizationMemberCreateResultPublic,
     ActiveOrganizationMemberPublic,
@@ -66,6 +66,7 @@ from gateway.models.tenancy import (
     OrganizationMembershipContextPublic,
     OrganizationPublic,
     PendingOrganizationInvitationsPublic,
+    PrivateInferenceUpdateRequest,
     SwitchActiveOrganizationRequest,
 )
 from gateway.schemas.organizations import OrganizationRefusal
@@ -154,6 +155,22 @@ async def update_active_organization(
         user=current_identity,
         organization_name=body.name,
     )
+
+
+@router.put("/me/private-inference")
+async def set_private_inference(
+    service: MembershipOrganizationServiceDep,
+    current_identity: CurrentIdentity,
+    body: PrivateInferenceUpdateRequest,
+) -> OrganizationMembershipContextPublic:
+    """Choose whether the caller's organization lets its members use private inference.
+
+    Owners and admins only. Private inference relays requests Otari cannot read,
+    so the organization's mandated guardrails cannot run on them: it is allowed
+    by default unless the organization mandates guardrails, and ``enabled``
+    overrides that either way. ``null`` returns to the default.
+    """
+    return await service.set_private_inference_for_user(user=current_identity, enabled=body.enabled)
 
 
 @router.delete(
@@ -373,13 +390,15 @@ async def accept_caller_pending_membership(
     current_identity: CurrentIdentity,
     organization_member_id: uuid.UUID,
     identities: IdentityServiceDep,
-) -> AcceptInvitationResultPublic:
+) -> AcceptedMembershipPublic:
     """Accept an invitation addressed to the caller, resolving it to an active membership.
 
     Does the same work as ``POST /api/v1/invitations/accept``, including the
-    workspace assignments parked at invite time, and answers the same shape.
-    Addressed by membership id rather than by token: the caller is already the
-    addressee, so a token would add nothing their session does not carry.
+    workspace assignments parked at invite time. Addressed by membership id
+    rather than by token: the caller is already the addressee, so a token would
+    add nothing their session does not carry. It answers the membership alone,
+    because the next step that route carries is for a visitor whose only
+    credential is a link.
 
     Idempotent for any membership the caller already holds ``active``, which is
     what two clicks before the list refreshes produces: it answers that

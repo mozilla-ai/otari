@@ -48,6 +48,8 @@ export interface Observation {
   cost?: number
   /** A gateway LLM call's request group: every attempt the request made. */
   requestGroupId?: string
+  /** A gateway request served inside an attested enclave, encrypted for it by the client. */
+  isPrivate?: boolean
   input?: unknown
   output?: unknown
   /** Why there is no input, for a span or turn that has none. */
@@ -104,6 +106,13 @@ export interface Trace {
   clientVersion?: string | null
   timestamp: string
   observations: Observation[]
+  /** The list row's own totals, which the panel shows until the spans arrive. */
+  listed?: {
+    latencyMs: number
+    cost: number
+    promptTokens: number
+    completionTokens: number
+  }
   /** Absent until the session's spans have loaded. */
   gateway?: {
     events: GatewayEvent[]

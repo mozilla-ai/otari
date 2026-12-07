@@ -243,9 +243,11 @@ async def _release_holds(db: AsyncSession, reservation: BudgetReservation) -> No
                 User.reserved_requests, reservation.request_estimate
             )
         if values:
+            # A soft-deleted user is written too, as at settlement: its hold is a
+            # counter revival keeps, and the sweep is the only thing that gives a leaked one back.
             await db.execute(
                 update(User)
-                .where(User.user_id == reservation.user_id, User.deleted_at.is_(None))
+                .where(User.user_id == reservation.user_id)
                 .values(**values)
                 .execution_options(synchronize_session=False)
             )

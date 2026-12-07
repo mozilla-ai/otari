@@ -3,7 +3,7 @@ import { expect, type Page, test } from "@playwright/test"
 import type { OrganizationSso, OrganizationSsoPreflight } from "@/client"
 import { API_ROOT } from "@/shared/api/client"
 
-import { login, nav } from "../helpers"
+import { login, nav, openAccountMenu } from "../helpers"
 import { docScreenshot } from "./fixtures"
 
 const OWNER_ID = "00000000-0000-4000-8000-000000000001"
@@ -75,7 +75,8 @@ async function fakeSso(
 
 async function openSingleSignOn(page: Page): Promise<void> {
   await login(page)
-  await page.getByRole("link", { name: "Organization", exact: true }).click()
+  const menu = await openAccountMenu(page)
+  await menu.getByRole("link", { name: "Organization settings" }).click()
   await nav(page).getByRole("link", { name: "Single sign-on" }).click()
 }
 

@@ -262,8 +262,9 @@ anything outside it. `playwright.config.ts` carries the rest.
 
 Two mechanical rules come with adding any spec here:
 a file collected by no project's `testMatch`/`testIgnore` is dropped from the run with a green
-exit, and `package.json`'s `e2e` script names each project it runs, so a project missing from
-that list never runs in CI (`src/e2eProjects.test.ts` fails on that half). The gate is
+exit, and `package.json`'s `e2e:flows` and `e2e:docs` scripts name each project they run, so a
+project missing from both never runs in CI (`src/e2eProjects.test.ts` fails on that half). `e2e`
+runs the two in turn; CI runs them as parallel jobs. The gate is
 `otari-dashboard-parity.yml`, triggered by `src/gateway/**` as well as `web/**`: these flows
 are gateway-served end to end, so a backend change can break one with no file under `web/`
 touched.

@@ -17,11 +17,7 @@ import {
   pricingResponse,
 } from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
-import {
-  findRowMenuItem,
-  getRowMenuItem,
-  pressRowAction,
-} from "@/tests/rowMenu"
+import { findRowMenuItem, pressRowAction } from "@/tests/rowMenu"
 import { pickOption, selectTrigger } from "@/tests/select"
 
 import { WebSearchPage } from "./WebSearchPage"
@@ -133,8 +129,8 @@ const SEARCH_CATALOG: SearchProviderInfo[] = [
     requires_api_key: false,
     requires_api_base: true,
     reports_cost: false,
-    tier: null,
-    options: null,
+    tier: "production",
+    options: [],
   },
 ]
 
@@ -392,7 +388,6 @@ describe("WebSearchPage", () => {
     expect(await within(local).findByText("Unpriced")).toBeInTheDocument()
     expect(within(local).queryByText("$0.01")).not.toBeInTheDocument()
     expect(within(local).getByText("config.yml")).toBeInTheDocument()
-    expect(within(local).getByText(/Search API only/)).toBeInTheDocument()
 
     // The kind's otari: rate prices only a call on an organization's own key.
     const organization = await findRow(
@@ -443,14 +438,6 @@ describe("WebSearchPage", () => {
     expect(writes(requests, "PATCH", "/tool-settings")[0].body).toEqual({
       web_search_default_tool: null,
     })
-
-    // The model cannot search with searxng, so it cannot be the default.
-    const local = await findRow("Search tools", "local")
-    expect(await getRowMenuItem(user, /^Make default/, local)).toHaveAttribute(
-      "aria-disabled",
-      "true",
-    )
-    await user.keyboard("{Escape}")
 
     await pressRowAction(user, "Make tabstack the default")
     await waitFor(() =>
@@ -687,6 +674,31 @@ describe("WebSearchPage", () => {
     })
     // The price did not change, so nothing was written for it.
     expect(writes(requests, "POST", "/pricing")).toHaveLength(0)
+  })
+
+  it("lets a search tool read no pages through Enrich with", async () => {
+    const user = userEvent.setup()
+    const requests = mockApi()
+    await renderPage()
+
+    await pressRowAction(user, "Edit exa")
+    const dialog = await screen.findByRole("dialog", { name: "Configure exa" })
+    await user.click(
+      within(dialog).getByRole("button", { name: "More settings for exa" }),
+    )
+    await pickOption(user, "Enrich with", "None: read no pages", dialog)
+    expect(
+      within(dialog).getByText(/Reads no page: a result without page text/),
+    ).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: "Save" }))
+
+    await waitFor(() =>
+      expect(writes(requests, "PATCH", "/search-tools/exa")).toHaveLength(1),
+    )
+    expect(writes(requests, "PATCH", "/search-tools/exa")[0].body).toEqual({
+      expected_updated_at: "2026-10-20T10:00:00",
+      fetch_tool: "none",
+    })
   })
 
   it("shows the legacy SearXNG backend only while it is set", async () => {

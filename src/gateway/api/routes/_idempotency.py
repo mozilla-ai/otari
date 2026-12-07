@@ -32,6 +32,7 @@ from gateway.core.config import (
     REQUEST_ID_HEADER,
     ROUTER_HEADER,
     TAGS_HEADER,
+    UNAVAILABLE_FILES_HEADER,
     GatewayConfig,
 )
 from gateway.core.unit_of_work import UnitOfWork
@@ -61,6 +62,7 @@ _REPLAYED_HEADERS = (
     MODEL_HEADER,
     ATTEMPT_COUNT_HEADER,
     FALLBACK_HEADER,
+    UNAVAILABLE_FILES_HEADER,
 )
 # The request headers that change what a request does, so they count toward
 # whether a retry is the same request.

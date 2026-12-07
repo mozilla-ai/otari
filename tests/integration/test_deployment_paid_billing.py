@@ -106,7 +106,7 @@ class ProbeBilling:
     async def apply_due_credit(self, *, organization_id):
         GATES.append(("apply_due_credit", str(organization_id)))
 
-    async def require_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id):
+    async def require_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id, api_key_id=None):
         GATES.append(("require_funds_on_deposit", str(organization_id)))
         BILLED.append(("gate", billed))
         GATE_TOOLS.append(tools)
@@ -122,9 +122,6 @@ class ProbeBilling:
 
     async def concurrency_limit(self, *, organization_id, billed, actor_user_id):
         return LIMIT["concurrency"]
-
-    async def require_unheld_funds(self, *, organization_id):
-        raise AssertionError("no holds on the completion path")
 
     async def hold(self, *, organization_id, amount):
         raise AssertionError("no holds on the completion path")

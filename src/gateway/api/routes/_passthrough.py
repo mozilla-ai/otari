@@ -43,6 +43,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
+    BudgetServiceDep,
     ContainerDep,
     billing_port_on,
     get_config,
@@ -68,13 +69,14 @@ from gateway.api.routes._pipeline import (
     request_started,
     throttle_early_rejection,
 )
-from gateway.core.config import REQUEST_ID_HEADER, GatewayConfig
+from gateway.core.config import END_USER_BUDGET_HEADER, REQUEST_ID_HEADER, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
 from gateway.core.error_codes import (
     INSUFFICIENT_FUNDS,
     MODEL_NOT_ALLOWED,
     PRICING_REQUIRED,
     PROVIDER_CREDENTIAL_REJECTED,
+    USER_MISMATCH,
     RefusalException,
     body_fields_of,
     error_headers,
@@ -83,12 +85,13 @@ from gateway.core.error_details import ProviderDetail
 from gateway.core.metered_pricing import BillableUsage, billable_usage, price_billable_usage
 from gateway.core.provider_params import SENSITIVE_PARAM_FIELDS
 from gateway.exceptions import TenancyError
+from gateway.exceptions.budget_exceptions import EndUserBudgetWithoutEndUserError
 from gateway.inflight import track_request
 from gateway.log_config import logger
 from gateway.model_labeling import relabel_model
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
-from gateway.models.usage import UsageLog
+from gateway.models.usage import DECISIONS_ENDPOINT, UsageLog
 from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, NO_TOOLS, BillingPort, InsufficientFundsError
 from gateway.ports.model_provider_port import HostedAccessDeniedError, ModelProviderPort
 from gateway.rate_limit import check_rate_limit, rate_limit_headers
@@ -98,11 +101,13 @@ from gateway.services.api_keys import (
     API_KEY_VALIDATION_FAILED_DETAIL,
     MASTER_KEY_USER_REQUIRED_DETAIL,
     USER_MISMATCH_DETAIL,
+    names_end_user,
     resolve_user_id,
 )
 from gateway.services.budgets import (
     ZERO,
     BudgetScopeRequest,
+    BudgetService,
     ReservationHandle,
     estimate_cost,
     estimate_tokens,
@@ -287,6 +292,32 @@ def hosted_credential_unusable(provider: str, exc: Exception) -> HTTPException:
     return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=HOSTED_CREDENTIAL_UNUSABLE_DETAIL)
 
 
+async def resolve_passthrough_end_user(
+    raw_request: Request,
+    api_key: APIKey | None,
+    user: str | None,
+    *,
+    budgets: BudgetService,
+) -> tuple[str | None, str | None]:
+    """The billed end user and its budget for a request a service key sent naming one, else ``(None, None)``.
+
+    A service key is not governed by ``reject_user_mismatch``: anyone but its own
+    user names one of its owner's end users, which is found or created here on the
+    budget ``Otari-End-User-Budget`` names when it is new, as a completion request
+    does. A request naming that budget without naming an end user is refused.
+    """
+    if api_key is not None and user is not None and names_end_user(api_key, user):
+        end_user = await budgets.resolve_end_user(
+            api_key=api_key,
+            external_id=user,
+            requested_budget_id=raw_request.headers.get(END_USER_BUDGET_HEADER) or None,
+        )
+        return end_user.user_id, end_user.budget_id
+    if raw_request.headers.get(END_USER_BUDGET_HEADER):
+        raise EndUserBudgetWithoutEndUserError()
+    return None, None
+
+
 def resolve_passthrough_user_id(
     auth_result: tuple[APIKey | None, bool],
     user: str | None,
@@ -314,6 +345,7 @@ def resolve_passthrough_user_id(
         forbidden_user_error=HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=USER_MISMATCH_DETAIL,
+            headers=error_headers(USER_MISMATCH),
         ),
         reject_mismatch=reject_mismatch,
     )
@@ -354,6 +386,7 @@ async def run_passthrough(
     log_writer: LogWriter,
     model: str,
     user: str | None,
+    budgets: BudgetService,
     call_provider: Callable[[ResolvedProvider], Awaitable[ResultT]],
     lookup_pricing: bool = True,
     pricing_use_defaults: bool = True,
@@ -388,6 +421,8 @@ async def run_passthrough(
         model: The raw request selector; used for the reservation and error
             text, while the resolved short name reaches the provider and logs.
         user: The request's ``user`` field, if any.
+        budgets: The request's budget service, which finds or creates the end
+            user a service key named.
         call_provider: Awaits the provider call for the resolved selector. An
             ``HTTPException`` or a domain error (a ``TenancyError``, which
             carries its own status) raised here, such as an upload size check,
@@ -459,8 +494,19 @@ async def run_passthrough(
     # the spend write) and stamped on the usage row.
     budget_exempt = api_key is not None and api_key.exclude_from_budget
 
+    # A service key's limit is its owner's, shared by every end user it names, so
+    # the bucket is charged before the end user is resolved, as a completion
+    # request charges it (`_pipeline.py`), and never the end user's in its place.
+    end_user_named = names_end_user(api_key, user)
+    if end_user_named and api_key is not None:
+        rate_limit_info = await check_rate_limit(raw_request, str(api_key.user_id))
     try:
-        user_id = resolve_passthrough_user_id(auth_result, user, reject_mismatch=config.reject_user_mismatch)
+        end_user_id, end_user_budget_id = await resolve_passthrough_end_user(
+            raw_request, api_key, user, budgets=budgets
+        )
+        user_id = end_user_id or resolve_passthrough_user_id(
+            auth_result, user, reject_mismatch=config.reject_user_mismatch
+        )
     except HTTPException as exc:
         # Only the user/key mismatch (403) has a user to attribute the drop to;
         # see log_gateway_rejection for the rejections that deliberately do not
@@ -481,6 +527,7 @@ async def run_passthrough(
                 api_key_id=api_key_id,
                 user_id=api_key.user_id,
                 model=model,
+                requested_model=model,
                 provider=None,
                 endpoint=endpoint,
                 detail=str(exc.detail),
@@ -490,7 +537,10 @@ async def run_passthrough(
             )
         raise
 
-    rate_limit_info = await check_rate_limit(raw_request, user_id)
+    if not end_user_named:
+        rate_limit_info = await check_rate_limit(raw_request, user_id)
+    if response is not None and end_user_budget_id is not None:
+        response.headers[END_USER_BUDGET_HEADER] = end_user_budget_id
     # After the user and rate-limit checks, so a refused or throttled request
     # pays no adapter read, and before anything is reserved, so a failure or
     # cancellation in that read leaves no hold behind.
@@ -510,6 +560,7 @@ async def run_passthrough(
             api_key_id=api_key_id,
             user_id=user_id,
             model=row_model,
+            requested_model=model,
             provider=row_provider,
             endpoint=endpoint,
             detail=detail,
@@ -967,6 +1018,7 @@ async def run_passthrough(
             user_id=user_id,
             timestamp=datetime.now(UTC),
             model=resolved.model,
+            requested_model=model,
             provider=resolved.instance,
             endpoint=endpoint,
             status=row_status,
@@ -1131,6 +1183,8 @@ async def run_passthrough(
         ) from e
 
     headers = rate_limit_headers(rate_limit_info) if rate_limit_info else {}
+    if end_user_budget_id is not None:
+        headers[END_USER_BUDGET_HEADER] = end_user_budget_id
     if response is not None:
         for key, value in headers.items():
             response.headers[key] = value
@@ -1173,9 +1227,6 @@ def _billable_tokens(reported: ReportedUsage) -> BillableUsage | None:
         cache_tokens_included=True,
     )
 
-
-DECISIONS_ENDPOINT = "/v1/decisions"
-"""The usage-log label for every decisions path. See chat.USAGE_ENDPOINT."""
 
 # An answer is a handful of tokens (one label, or a number), so the reservation
 # holds this many output tokens per question rather than a completion's default.
@@ -1221,6 +1272,19 @@ class DecisionOutcome(Generic[ResultT]):
     output_tokens: int
     charge: Decimal | None = None
     """The final price where the call names one. ``None`` prices the tokens, or settles the quote."""
+
+
+@dataclass(frozen=True)
+class DecisionSettled(Generic[ResultT]):
+    """A decision call that was answered and settled, and whom it was settled against."""
+
+    result: ResultT
+    request_id: str
+    """The id the call's usage row carries as ``request_group_id``."""
+    workspace_id: uuid.UUID
+    user_id: str
+    cost: Decimal | None
+    """What the caller was charged. ``None`` where the call had no price."""
 
 
 class DecisionUnavailableError(Exception):
@@ -1358,12 +1422,13 @@ async def run_decision(
     config: GatewayConfig,
     log_writer: LogWriter,
     billing: BillingPort,
+    budgets: BudgetService,
     selector: str,
     user: str | None,
     prompt_chars: int,
     default_output_tokens: int,
     call: DecisionCall[ResultT],
-) -> ResultT:
+) -> DecisionSettled[ResultT]:
     """Run the decisions scaffold around ``call``: resolve, gate, reserve, call, log, settle.
 
     The same steps as :func:`run_passthrough`, which cannot run them: it resolves the model
@@ -1382,8 +1447,18 @@ async def run_decision(
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
 
+    # A service key's limit is its owner's, shared by every end user it names, so
+    # the bucket is charged before the end user is resolved, as ``run_passthrough`` does.
+    end_user_named = names_end_user(api_key, user)
+    if end_user_named and api_key is not None:
+        rate_limit_info = await check_rate_limit(raw_request, str(api_key.user_id))
     try:
-        user_id = resolve_passthrough_user_id(auth_result, user, reject_mismatch=config.reject_user_mismatch)
+        end_user_id, end_user_budget_id = await resolve_passthrough_end_user(
+            raw_request, api_key, user, budgets=budgets
+        )
+        user_id = end_user_id or resolve_passthrough_user_id(
+            auth_result, user, reject_mismatch=config.reject_user_mismatch
+        )
     except HTTPException as exc:
         # As in run_passthrough: only the mismatch has a user to attribute the refusal to.
         if (
@@ -1397,6 +1472,7 @@ async def run_decision(
                 api_key_id=api_key_id,
                 user_id=api_key.user_id,
                 model=selector,
+                requested_model=selector,
                 provider=None,
                 endpoint=DECISIONS_ENDPOINT,
                 detail=str(exc.detail),
@@ -1406,7 +1482,10 @@ async def run_decision(
             )
         raise
 
-    rate_limit_info = await check_rate_limit(raw_request, user_id)
+    if not end_user_named:
+        rate_limit_info = await check_rate_limit(raw_request, user_id)
+    if end_user_budget_id is not None:
+        response.headers[END_USER_BUDGET_HEADER] = end_user_budget_id
 
     async def log_rejection(detail: str, *, row_model: str, row_provider: str | None, status_code: int) -> None:
         await log_gateway_rejection(
@@ -1415,6 +1494,7 @@ async def run_decision(
             api_key_id=api_key_id,
             user_id=user_id,
             model=row_model,
+            requested_model=selector,
             provider=row_provider,
             endpoint=DECISIONS_ENDPOINT,
             detail=detail,
@@ -1552,6 +1632,7 @@ async def run_decision(
             user_id=user_id,
             timestamp=datetime.now(UTC),
             model=model,
+            requested_model=selector,
             provider=provider_name,
             endpoint=DECISIONS_ENDPOINT,
             latency_ms=_elapsed_ms(started_at),
@@ -1646,7 +1727,9 @@ async def run_decision(
     if rate_limit_info:
         for header, value in rate_limit_headers(rate_limit_info).items():
             response.headers[header] = value
-    return outcome.result
+    return DecisionSettled(
+        result=outcome.result, request_id=request_id, workspace_id=workspace_id, user_id=user_id, cost=cost
+    )
 
 
 @dataclass(frozen=True)
@@ -1657,6 +1740,7 @@ class DecisionScaffold:
     config: GatewayConfig
     log_writer: LogWriter
     billing: BillingPort
+    budgets: BudgetService
 
     async def run(
         self,
@@ -1668,7 +1752,7 @@ class DecisionScaffold:
     ) -> DecisionResponse:
         """Run the scaffold for one decisions request, against the provider its selector names."""
         call = SelectorDecision(self.config, request)
-        return await self.run_call(
+        settled = await self.run_call(
             raw_request=raw_request,
             response=response,
             auth_result=auth_result,
@@ -1678,6 +1762,7 @@ class DecisionScaffold:
             default_output_tokens=call.default_output_tokens,
             call=call,
         )
+        return settled.result
 
     async def run_call(
         self,
@@ -1690,7 +1775,7 @@ class DecisionScaffold:
         prompt_chars: int,
         default_output_tokens: int,
         call: DecisionCall[ResultT],
-    ) -> ResultT:
+    ) -> DecisionSettled[ResultT]:
         """Run the scaffold around ``call``, with ``selector`` as the name a refusal reports."""
         return await run_decision(
             raw_request=raw_request,
@@ -1700,6 +1785,7 @@ class DecisionScaffold:
             config=self.config,
             log_writer=self.log_writer,
             billing=self.billing,
+            budgets=self.budgets,
             selector=selector,
             user=user,
             prompt_chars=prompt_chars,
@@ -1713,6 +1799,7 @@ def get_decision_scaffold(
     config: Annotated[GatewayConfig, Depends(get_config)],
     log_writer: Annotated[LogWriter, Depends(get_log_writer)],
     container: ContainerDep,
+    budgets: BudgetServiceDep,
 ) -> DecisionScaffold:
     """Build the decisions scaffold on the request's session.
 
@@ -1721,4 +1808,10 @@ def get_decision_scaffold(
     call's wallet entries have to land in the transaction its usage row and
     budget settlement do.
     """
-    return DecisionScaffold(db=db, config=config, log_writer=log_writer, billing=container.resolve(BillingPort, db))
+    return DecisionScaffold(
+        db=db,
+        config=config,
+        log_writer=log_writer,
+        billing=container.resolve(BillingPort, db),
+        budgets=budgets,
+    )

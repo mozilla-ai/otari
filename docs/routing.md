@@ -231,6 +231,12 @@ check.
 Organization-mandated and request-provided guardrails compose with policy
 guardrails. See [How the layers compose](guardrails-reference.md#how-the-layers-compose).
 
+A policy guardrail with no `url` of its own goes to the deployment's guardrails
+service, and, because an organization can write policies too, its
+`validate_kwargs` are held to that service's catalog like a mandate's: only the
+parameters it declares for the profile are sent, never `model_id` or
+`system_prompt`. Set those on the profile in the guardrails service itself.
+
 ## Explain a policy
 
 Inspect a policy without calling a provider:
@@ -270,17 +276,59 @@ recommendation. The model the caller asked for is left out of the question, and
 only the task's first 32,000 characters are sent. The call is charged at the
 router's own rates.
 
+Otari keeps a record of each recommendation it answers: the harness, the
+subagent type, the parent's model, the model the caller asked for, the model
+recommended and what the call cost. The task and its description are not kept.
+The answer names the record in `decision_id`.
+
+A harness can then say what the subagent consumed, through
+`PUT /api/v1/routing/decisions/{decision_id}/outcome`: the token counts it
+holds, one line per model. The Claude Code plugin and pi-otari both do,
+pi-otari in releases newer than 0.8.0. Otari prices those tokens twice from its own rates,
+at the models the subagent ran on and at the model it would have started on
+without the recommendation (the model the caller asked for, else the
+parent's), and keeps both amounts with the record. They are an estimate: the
+counts are the harness's own, a long-context price tier is not applied, and a
+different model would not have used exactly the same tokens.
+
+The **Savings** tab of the dashboard's Routing page adds these up for a
+window: what the routed subagents would have cost, what they did cost, and the
+difference less what the recommendations themselves cost. The saving rate
+leads: the difference as a share of the baseline, beside what was spent and
+what the baseline would have cost. It reads the workspace selected in the
+dashboard, or the one Activity showed when opened from Activity's **See router
+savings**, which for an owner or admin is any workspace of the organization
+and for anyone else one they belong to, and **Just me** narrows it to the
+reader's own subagents. The breakdown of it is one list of subagent types and
+one of model switches, and the switches leave out a subagent that ran on the
+model it would have started on: its saving is the part of its work that ran on
+a cheaper model, not a change of model. Three things keep the figure honest.
+Every recommendation's cost comes off, also one whose subagent never reported
+or could not be priced, so a saving can be negative. An outcome with no price
+on either side is shown as not priced and left out of the money. And the
+baseline assumes a subagent with no model asked for would have run on the
+parent's, which reads high for a subagent type that sets a model of its own
+unless the harness names that model as the one asked for. pi-otari does, in
+releases newer than 0.8.0, where pi-subagents can say which model the subagent
+type is set to; where it cannot, the baseline is the parent's model again.
+
 The harness that asks picks the candidates: Claude Code chooses among
 `agent_recommender_candidates`, its own `haiku`, `sonnet` and `opus` aliases by
 default, and pi, through [pi-otari](https://github.com/mozilla-ai/pi-otari),
-among the Otari model ids it sends with the request. Either way the
+among the models it sends with the request. It names each one as a request
+would: by its catalog ID (`moonshotai/kimi-k3`), which is what `GET /models`
+lists, or pinned to a provider (`deepinfra:moonshotai/Kimi-K3`). A bare name
+with no vendor is refused, so a model the catalog lists under one is not yet a
+candidate. An outcome on
+a catalog ID is priced at the offering a request by that ID tries first. Either way the
 recommendation is billed to the caller, and nothing else is dispatched: the
 harness runs the subagent with its own provider credentials.
 
 The fields and errors are in the
-[API reference](api-reference.md#routing-recommendations), and the Claude Code
+[API reference](api-reference.md#routing-recommendations), the Claude Code
 plugin that asks is in the
-[Claude Code guide](claude-code.md#let-otari-choose-a-subagents-model).
+[Claude Code guide](claude-code.md#let-otari-choose-a-subagents-model), and
+pi's extension is in the [pi guide](pi.md#what-else-it-does).
 
 ### Subagent routers
 
@@ -359,12 +407,23 @@ request schemas.
 ## What is billed and what the caller sees
 
 Pricing, budgets, and usage use the resolved model. Completion responses use the
-policy name.
+policy name. Every usage row the request writes, absorbed attempts and
+failures included, keeps the name the caller sent as `requested_model`.
 
 Each failed attempt before a successful fallback gets an `absorbed` usage row.
 All attempts share a `request_group_id`, which is the request's `Otari-Request-ID`.
 Absorbed rows have no settled model cost and do not increase request or error
 totals; the final row represents the caller-visible request.
+
+Each row also records why the plan looked the way it did, in `routing_plan`: the
+candidates left out before dispatch, each with a reason (`not_allowed`,
+`unresolvable`, `country_not_supported`, `duplicate`, `over_cap`, `cooling`) and a sentence
+for an operator, and the router's own words when it was asked and declined. A
+candidate left out never became an attempt, so no row exists for it, which makes
+this the only record that a policy compiled down for that caller. The reasons
+depend on the caller's allow-list, its country and what its providers resolve
+to, so they cannot be recomputed from the policy afterwards. The field is null
+when nothing was left out and no router declined.
 
 Every successful Chat Completions, Messages, and Responses response, routed or
 not, carries these headers:
@@ -375,8 +434,9 @@ not, carries these headers:
 | `Otari-Model` | The model the serving provider was sent, as that provider names it (`gpt-5-mini`, `claude-haiku-4-5`), without the instance prefix. A routing policy, an alias, or a catalog ID keeps its own name in the body's `model`, so this is where a caller sees which model answered. A request naming a model reports that model. Left out when the name is not printable ASCII. |
 | `Otari-Attempt-Count` | How many candidates the request was sent to, including the one that served. A candidate skipped without being called, such as a model a rate limit had no room on, is not counted. |
 | `Otari-Fallback` | `true` when a candidate other than the plan's first served the request, whether the first failed or was skipped; otherwise `false`. |
+| `Otari-Deployment-Paid` | `true` when the provider call ran on a credential the deployment pays for (a hosted provider), so the deployment bills the model's cost; `false` when your own key or endpoint served it. |
 | `Otari-Response-Duration-Ms` | Whole milliseconds from the start of the handler preamble to the provider answering the request, failed candidates included. For a streamed response, to the stream opening or its first chunk, since the headers go out then. |
-| `Server-Timing` | The same duration split into Otari's time and the provider's, in [W3C Server Timing](https://www.w3.org/TR/server-timing/) form: `otari;dur=4.2;desc="Otari before the provider", upstream;dur=812.5;desc="Provider until its answer or first chunk", total;dur=816.7;desc="Otari and the provider"`. `otari` runs until the first candidate is sent: the budget hold, routing, rate limits and preparing the call. `upstream` runs from there to the answer, failed candidates included, or for a stream to its first chunk, or to the end of the first-chunk hold when the provider is slower. Gateway tools that run between provider calls, such as web search or code execution, count toward `upstream`. Durations are milliseconds to a tenth. |
+| `Server-Timing` | The same duration split into Otari's time and the provider's, in [W3C Server Timing](https://www.w3.org/TR/server-timing/) form: `otari;dur=4.2;desc="Otari before the provider", upstream;dur=812.5;desc="Provider until its answer or first chunk", total;dur=816.7;desc="Otari and the provider"`. `otari` runs until the first candidate is sent: the budget hold, routing, rate limits, opening tool backends such as MCP servers, and preparing the call. `upstream` runs from there to the answer, failed candidates included, or for a stream to its first chunk, or to the end of the first-chunk hold when the provider is slower. Gateway tools that run between provider calls, such as web search or code execution, count toward `upstream`. Durations are milliseconds to a tenth. The usage rows of a request that reached a provider keep `otari` as `dispatch_ms`, which the dashboard's request detail shows as **Time to dispatch**, and a session's trace starts the model call there. |
 
 A request naming a model or an alias reports `1` and `false`. Streaming responses
 carry the same values: failover happens before the stream opens, so the serving
@@ -442,7 +502,7 @@ that model directly would.
 | refused image content the request carries, in wording Otari recognizes | `unsupported_content` |
 | failed to produce output matching the requested JSON schema (Groq's `json_validate_failed`) | `structured_output_failed`. Sending the request again may succeed. |
 | refused the request as too large (413) | `413 request_too_large`. Shrink the request; sending it again unchanged does not help. |
-| refused a parameter the request carries (such as `response_format` on a model with no JSON mode), as named by Otari's provider library | `unsupported_parameter`, with `detail` naming the parameters. A parameter a provider refuses with its own 400 counts as an ordinary rejection. |
+| refused a parameter the request carries (such as `response_format` on a model with no JSON mode), as named by Otari's provider library | `unsupported_parameter`, with `detail` naming the parameters. A parameter a provider refuses with its own 400 counts as an ordinary rejection. `prompt_cache_key` is never the reason: it is a cache hint, so a candidate whose provider has none is sent the request without it. |
 | did not know the model (404) | `502` |
 | timed out | `504`, `All upstream providers timed out` |
 | failed, the last by timing out and an earlier one in another way | `504`, `detail` saying the last candidate timed out and how many earlier ones refused the request, timed out, or failed for another reason. A refusal is a failure that would answer `400` or `413` again, so `structured_output_failed` and a provider rejecting Otari's own credential are counted as failing for another reason. |
@@ -469,3 +529,7 @@ The Routing page manages stored policies.
   of the policy back unchanged.
 - A policy from `config.yml`, or one using options the page cannot show, opens
   read-only with its spec in full.
+- **Activity** shows the plan behind a routed request in its detail panel: every
+  attempt in order, what selected it and how it went, then the candidates left
+  out before dispatch and, when a router declined, why. That is the answer to
+  "a fallback served, so what happened to my primary".

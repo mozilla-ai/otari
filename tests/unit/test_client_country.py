@@ -221,13 +221,16 @@ def test_a_stored_file_that_cannot_be_flushed_leaves_no_temporary_file(
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize(("answer", "country"), [("de", "DE"), (None, None), ("XX", None), ("Germany", None)])
-def test_the_gate_holds_the_accounts_country_as_a_code_or_not_at_all(answer: str | None, country: str | None) -> None:
+@pytest.mark.parametrize(
+    ("answer", "countries"),
+    [({"de"}, {"DE"}), (set(), set()), ({"XX"}, set()), ({"Germany", "gr", "US"}, {"GR", "US"})],
+)
+def test_the_gate_holds_the_accounts_countries_as_codes_or_not_at_all(answer: set[str], countries: set[str]) -> None:
     config = GatewayConfig(client_country_header="CF-IPCountry")
 
-    gate = request_country_gate(config, {"cf-ipcountry": "US"}, None, account_country=answer)
+    gate = request_country_gate(config, {"cf-ipcountry": "US"}, None, account_countries=answer)
 
-    assert (gate.country, gate.account_country, gate.account_unresolved) == ("US", country, False)
+    assert (gate.country, gate.account_countries, gate.account_unresolved) == ("US", frozenset(countries), False)
 
 
 def test_the_gate_records_an_account_the_port_could_not_resolve() -> None:
@@ -235,4 +238,4 @@ def test_the_gate_records_an_account_the_port_could_not_resolve() -> None:
 
     gate = request_country_gate(config, {"cf-ipcountry": "US"}, None, account_unresolved=True)
 
-    assert (gate.country, gate.account_country, gate.account_unresolved) == ("US", None, True)
+    assert (gate.country, gate.account_countries, gate.account_unresolved) == ("US", frozenset(), True)

@@ -17,6 +17,9 @@ Create one budget per feature in **Spend & budgets**, as in
 - `end-user-budget-ai`, $0.10 a day
 - `end-user-budget-memories`, with its own limit
 
+A budget's id, which the end-user API takes as `budget_id`, is in the **ID**
+column of **Spend & budgets**, with a button to copy it.
+
 Each end user gets a copy of the budget it starts on: the full limit and its own
 reset period. An organization's budget can limit spend, tokens and requests per
 period, but not requests or tokens per minute.
@@ -96,15 +99,26 @@ A request that names no one, or the key's own user, bills the key's user as on
 any other key.
 
 End users work on `/v1/chat/completions`, `/v1/responses`, `/v1/messages`,
-`/v1/search`, `/v1/fetch` and `/v1/code/execute`, and on `/v1/files`, where the
-file belongs to the end user ([Who can see an uploaded file](files.md#who-can-see-an-uploaded-file)).
-On the first six, a request
+`/v1/search`, `/v1/fetch`, `/v1/code/execute`, and on the other model
+endpoints: `/v1/embeddings`, `/v1/rerank`, `/v1/moderations`, `/v1/images/*`,
+`/v1/audio/*` and `/v1/videos`. On `/v1/files` the file belongs to the end user
+([Who can see an uploaded file](files.md#who-can-see-an-uploaded-file)).
+On all of them, a request
 that sends `Otari-End-User-Budget` without naming an end user, or sends it on a
 key that is not a service key, is refused with `400`
 (`end_user_budget_without_end_user`), since there is no end user for the budget
-to apply to. Other endpoints treat a service key as an ordinary key, so a
-`user` naming someone else there follows the key's
-[mismatched `user` field](api-keys.md#mismatched-user-fields) setting.
+to apply to.
+
+A video job a service key starts for an end user belongs to that end user: the
+same key polls it, downloads its content, and lists it with `GET /v1/videos`,
+and the job is billed to the end user when it completes. Access follows the
+key's owner and workspace: another service key of the same owner in the same
+workspace can read the job too, and any key outside that owner and workspace is
+answered `404`, as for a job started under another user.
+
+An end user shares its key owner's rate limit. Naming a new end user does not
+give the request a fresh limit: every request the key makes, whichever end user
+it names, counts against its owner's limit.
 
 ## 4. Manage end users
 
@@ -159,8 +173,10 @@ resets.
 **Deleting an end user** erases its telemetry and agent traces and stops it
 being listed or counted, but keeps its spend counters and usage history. A
 request naming the same id later revives it with those counters, on its old
-budget, so deleting cannot reset a budget. If erasure fails, the call answers
-5xx, deletes nothing, and can be repeated.
+budget, so deleting cannot reset a budget. A request that is still running when
+its end user is deleted still charges it and gives its hold back, so the
+revived end user is charged for it too. If erasure fails, the call answers 5xx,
+deletes nothing, and can be repeated.
 
 ### Capping a key's end users
 

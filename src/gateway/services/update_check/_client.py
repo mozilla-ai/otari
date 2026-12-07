@@ -7,6 +7,7 @@ from datetime import timedelta
 import httpx
 from pydantic import ValidationError
 
+from gateway.core.outbound_proxy import environment_proxy
 from gateway.schemas.update_check import UpdateCheckReply
 
 TIMEOUT_SECONDS = 10
@@ -42,7 +43,11 @@ async def send_check(
             # httpx's timeout bounds each read; this bounds the whole check, a reply trickled byte by byte included.
             asyncio.timeout(TIMEOUT_SECONDS * 2),
             httpx.AsyncClient(
-                timeout=TIMEOUT_SECONDS, follow_redirects=False, trust_env=False, transport=transport
+                timeout=TIMEOUT_SECONDS,
+                follow_redirects=False,
+                trust_env=False,
+                transport=transport,
+                proxy=None if transport is not None else environment_proxy(url),
             ) as client,
             client.stream("POST", url, json={"version": version, "install_id": str(install_id)}) as response,
         ):

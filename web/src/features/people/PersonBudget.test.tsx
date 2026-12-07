@@ -1,9 +1,16 @@
 import { Outlet } from "@tanstack/react-router"
 import { screen } from "@testing-library/react"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import type { OwnSpendCeiling } from "@/client"
 import { PersonBudget } from "@/features/people/PersonBudget"
 import { ALL_READ, type PersonRow } from "@/features/people/people"
-import { organizationMember, organizationSpendCeiling } from "@/tests/fixtures"
+import { API_ROOT } from "@/shared/api/client"
+import {
+  organizationContext,
+  organizationMember,
+  organizationSpendCeiling,
+  ownSpendCeiling,
+} from "@/tests/fixtures"
 import { AppProviders as Provider } from "@/tests/providers"
 import { renderWithRouter } from "@/tests/router"
 
@@ -73,5 +80,99 @@ describe("PersonBudget", () => {
     expect(
       await screen.findByText("On pace to stay under the limit this period."),
     ).toBeVisible()
+  })
+})
+
+describe("PersonBudget, read by a member", () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  /** Wei's or Ada's page as Wei, a member, reads it. */
+  async function renderAsWei(
+    person: PersonRow,
+    own: OwnSpendCeiling[] | "error",
+  ): Promise<URL[]> {
+    const asked: URL[] = []
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      asked.push(new URL(String(input), "http://test"))
+      const path = String(input).slice(API_ROOT.length).split("?")[0]
+      if (path === "/organizations/me") {
+        return Response.json(
+          organizationContext({
+            role: "member",
+            organization_member_id: "om-wei",
+          }),
+        )
+      }
+      if (path === "/organizations/me/spend-ceilings/mine") {
+        return own === "error"
+          ? Response.json({ detail: "boom" }, { status: 500 })
+          : Response.json({ data: own, count: own.length })
+      }
+      return Response.json({ data: [], count: 0 })
+    })
+    await renderWithRouter(
+      <PersonBudget person={person} ceilings={undefined} />,
+      {
+        url: `/people/${person.id}`,
+        shell: (
+          <Provider>
+            <Outlet />
+          </Provider>
+        ),
+      },
+    )
+    return asked
+  }
+
+  it("shows Wei the limit on himself, with nothing to open or change", async () => {
+    await renderAsWei(PERSON, [
+      ownSpendCeiling({
+        scope_id: "om-wei",
+        max_budget: 40,
+        current_spend: 10,
+      }),
+    ])
+    expect(await screen.findByText("$10.00 of $40.00 a week")).toBeVisible()
+    expect(
+      screen.getByText("The spend limit that applies to you."),
+    ).toBeVisible()
+    expect(screen.queryByRole("link")).toBeNull()
+    expect(screen.queryByRole("button", { name: /spend limit/ })).toBeNull()
+    expect(screen.queryByText(/Only owners and admins/)).toBeNull()
+  })
+
+  it("tells Wei when no limit is set on him", async () => {
+    await renderAsWei(PERSON, [])
+    expect(
+      await screen.findByText("No spend limit is set on you."),
+    ).toBeVisible()
+  })
+
+  it("says so when Wei's limits cannot be read", async () => {
+    await renderAsWei(PERSON, "error")
+    expect(
+      await screen.findByRole("alert", {}, { timeout: 4000 }),
+    ).toBeVisible()
+  })
+
+  it("shows a teammate only what the roster gives, and never asks for their limits", async () => {
+    const ada: PersonRow = {
+      ...PERSON,
+      id: "om-ada",
+      name: "Ada Lovelace",
+      member: organizationMember({
+        organization_member_id: "om-ada",
+        full_name: "Ada Lovelace",
+      }),
+    }
+    const asked = await renderAsWei(ada, [
+      ownSpendCeiling({ scope_id: "om-wei" }),
+    ])
+    expect(
+      await screen.findByText(/Only owners and admins can see/),
+    ).toBeVisible()
+    expect(
+      asked.some((url) => url.pathname.endsWith("/spend-ceilings/mine")),
+    ).toBe(false)
   })
 })

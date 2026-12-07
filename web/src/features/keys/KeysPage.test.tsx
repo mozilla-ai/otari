@@ -1,6 +1,7 @@
 import { Outlet } from "@tanstack/react-router"
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event"
+import type { ReactNode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type {
@@ -16,7 +17,10 @@ import {
   OpenCreateKeyContext,
 } from "@/features/keys/openCreateKey"
 import { API_ROOT } from "@/shared/api/client"
-import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
+import {
+  SelectedWorkspaceProvider,
+  useSelectedWorkspace,
+} from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import {
   apiKey,
@@ -43,6 +47,7 @@ const REFUSED = () => json({ detail: "Forbidden" }, 403)
 
 const ME = "33333333-3333-3333-3333-333333333333"
 const WORKSPACE_ID = "11111111-1111-1111-1111-111111111111"
+const SECOND_WORKSPACE_ID = "22222222-2222-2222-2222-222222222222"
 const REGEN_SECRET =
   "gw-REGEN00000000000000000000000000000000000000000000000000"
 
@@ -52,6 +57,7 @@ const KEYS_URL = /\/api\/v1\/(?:organizations\/me\/)?keys(?:\/|\?|$)/
 
 interface Api {
   keys?: ApiKey[]
+  workspaces?: ReturnType<typeof workspace>[]
   /** The deployment operator reads every key; anyone else their own. */
   deploymentOperator?: boolean
   role?: MembershipRole
@@ -76,6 +82,9 @@ function mockApi(opts: Api = {}) {
   let list = [...(opts.keys ?? [])]
   const operator = opts.deploymentOperator ?? true
   const role = opts.role ?? "owner"
+  const workspaces = opts.workspaces ?? [
+    workspace({ id: WORKSPACE_ID, name: "Platform" }),
+  ]
   const members = opts.members ?? [
     organizationMember({ attribution_user_id: ME }),
   ]
@@ -90,13 +99,11 @@ function mockApi(opts: Api = {}) {
           organizationContext({
             role,
             deployment_operator: operator,
-            workspace_memberships: [
-              {
-                workspace_id: WORKSPACE_ID,
-                name: "Platform",
-                role: opts.workspaceRole ?? "member",
-              },
-            ],
+            workspace_memberships: workspaces.map((one) => ({
+              workspace_id: one.id,
+              name: one.name,
+              role: opts.workspaceRole ?? "member",
+            })),
           }),
         )
       }
@@ -127,7 +134,14 @@ function mockApi(opts: Api = {}) {
           list = list.filter((k) => k.id !== id)
           return new Response(null, { status: 204 })
         }
-        return json(list)
+        const workspaceId = new URL(url, "http://localhost").searchParams.get(
+          "workspace_id",
+        )
+        return json(
+          list.filter(
+            (key) => !workspaceId || key.workspace_id === workspaceId,
+          ),
+        )
       }
       const summary = url.match(
         /\/api\/v1\/(organizations\/me\/)?usage\/summary/,
@@ -180,8 +194,8 @@ function mockApi(opts: Api = {}) {
       }
       if (url.startsWith(`${API_ROOT}/workspaces?`)) {
         return json({
-          data: [workspace({ id: WORKSPACE_ID, name: "Platform" })],
-          count: 1,
+          data: workspaces,
+          count: workspaces.length,
         })
       }
       return json([])
@@ -193,19 +207,22 @@ async function renderPage({
   url = "/",
   deployment = {},
   openCreateKey = () => undefined,
+  shellControls,
 }: {
   url?: string
   deployment?: Partial<DeploymentBootstrap>
   openCreateKey?: (entryPoint: CreateKeyEntryPoint) => void
+  shellControls?: ReactNode
 } = {}) {
   await renderWithRouter(<KeysPage />, {
     url,
-    routes: [{ path: "/sessions", element: <p>Sessions</p> }],
+    routes: [{ path: "/traces", element: <p>Sessions</p> }],
     shell: (
       <Provider>
         <DeploymentProvider value={bootstrap(deployment)}>
           <SelectedWorkspaceProvider>
             <OpenCreateKeyContext value={openCreateKey}>
+              {shellControls}
               <Outlet />
             </OpenCreateKeyContext>
           </SelectedWorkspaceProvider>
@@ -242,7 +259,179 @@ function bodyOf(call: unknown[] | undefined): Record<string, unknown> {
 
 describe("KeysPage", () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  describe("workspace filtering", () => {
+    it.each([true, false])(
+      "lists only the selected workspace and follows switches (operator=%s)",
+      async (deploymentOperator) => {
+        const fetchMock = mockApi({
+          deploymentOperator,
+          workspaces: [
+            workspace({ id: WORKSPACE_ID, name: "Platform" }),
+            workspace({ id: SECOND_WORKSPACE_ID, name: "Research" }),
+          ],
+          keys: [
+            apiKey({
+              id: "platform-key",
+              key_name: "platform-agent",
+              user_id: ME,
+            }),
+            apiKey({
+              id: "research-key",
+              key_name: "research-agent",
+              user_id: ME,
+              workspace_id: SECOND_WORKSPACE_ID,
+            }),
+          ],
+        })
+        function ShellSwitcher() {
+          const { select } = useSelectedWorkspace()
+          return (
+            <button type="button" onClick={() => select(SECOND_WORKSPACE_ID)}>
+              Select Research in the shell
+            </button>
+          )
+        }
+        const user = userEvent.setup()
+        await renderPage({ shellControls: <ShellSwitcher /> })
+
+        expect(await rowOf("platform-agent")).toBeVisible()
+        expect(screen.queryByText("research-agent")).toBeNull()
+        await user.click(
+          screen.getByRole("button", { name: "Select Research in the shell" }),
+        )
+        expect(await rowOf("research-agent")).toBeVisible()
+        expect(screen.queryByText("platform-agent")).toBeNull()
+
+        const urls = fetchMock.mock.calls
+          .map(([url]) => String(url))
+          .filter((url) => KEYS_URL.test(url))
+        expect(
+          urls.map((url) =>
+            new URL(url, "http://localhost").searchParams.get("workspace_id"),
+          ),
+        ).toEqual([WORKSPACE_ID, SECOND_WORKSPACE_ID])
+        const base = deploymentOperator ? "/keys" : "/organizations/me/keys"
+        expect(urls.every((url) => url.startsWith(`${API_ROOT}${base}?`))).toBe(
+          true,
+        )
+      },
+    )
+
+    it("waits for the workspace selection before requesting keys", async () => {
+      let release = () => {}
+      const held = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const fetchMock = mockApi({
+        keys: [apiKey({ key_name: "platform-agent" })],
+      })
+      const answer = fetchMock.getMockImplementation() as typeof fetch
+      fetchMock.mockImplementation(async (input, init) => {
+        if (String(input) === `${API_ROOT}/organizations/me`) await held
+        return answer(input, init)
+      })
+      await renderPage()
+      expect(
+        fetchMock.mock.calls.some(([url]) => KEYS_URL.test(String(url))),
+      ).toBe(false)
+      expect(screen.queryByText("No API keys yet.")).toBeNull()
+
+      release()
+      expect(await rowOf("platform-agent")).toBeVisible()
+      const urls = fetchMock.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => KEYS_URL.test(url))
+      expect(urls).toHaveLength(1)
+      expect(
+        new URL(urls[0], "http://localhost").searchParams.get("workspace_id"),
+      ).toBe(WORKSPACE_ID)
+    })
+
+    it.each([true, false])(
+      "shows a failed workspace lookup and recovers on Retry without an unscoped read (operator=%s)",
+      async (deploymentOperator) => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        let failContext = true
+        let release = () => {}
+        const held = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        const fetchMock = mockApi({
+          deploymentOperator,
+          keys: [apiKey({ key_name: "platform-agent", user_id: ME })],
+        })
+        const answer = fetchMock.getMockImplementation() as typeof fetch
+        fetchMock.mockImplementation(async (input, init) => {
+          if (String(input) === `${API_ROOT}/organizations/me`) {
+            if (failContext) {
+              return json({ detail: "Workspace lookup unavailable" }, 503)
+            }
+            await held
+          }
+          return answer(input, init)
+        })
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+        await renderPage()
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3500)
+        })
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "Workspace lookup unavailable",
+        )
+        expect(
+          fetchMock.mock.calls.filter(
+            ([url]) => String(url) === `${API_ROOT}/organizations/me`,
+          ),
+        ).toHaveLength(3)
+        expect(screen.queryByRole("grid", { name: "API keys" })).toBeNull()
+        expect(screen.queryByText("No API keys yet.")).toBeNull()
+        const keyUrls = () =>
+          fetchMock.mock.calls
+            .map(([url]) => String(url))
+            .filter((url) => KEYS_URL.test(url))
+        expect(keyUrls()).toEqual([])
+
+        failContext = false
+        await user.click(screen.getByRole("button", { name: "Retry" }))
+        expect(keyUrls()).toEqual([])
+        expect(screen.queryByText("No API keys yet.")).toBeNull()
+
+        release()
+        expect(await rowOf("platform-agent")).toBeVisible()
+        expect(screen.queryByRole("alert")).toBeNull()
+        expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+        expect(keyUrls()).toHaveLength(1)
+        const base = deploymentOperator ? "/keys" : "/organizations/me/keys"
+        expect(keyUrls()[0]).toContain(`${API_ROOT}${base}?`)
+        expect(
+          new URL(keyUrls()[0], "http://localhost").searchParams.get(
+            "workspace_id",
+          ),
+        ).toBe(WORKSPACE_ID)
+      },
+    )
+
+    it("keeps the all-workspaces view for a caller without a workspace selection", async () => {
+      const fetchMock = mockApi({
+        workspaces: [],
+        keys: [apiKey({ key_name: "available-key" })],
+      })
+      await renderPage()
+      expect(await rowOf("available-key")).toBeVisible()
+      const urls = fetchMock.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => KEYS_URL.test(url))
+      expect(urls).toHaveLength(1)
+      expect(
+        new URL(urls[0], "http://localhost").searchParams.has("workspace_id"),
+      ).toBe(false)
+    })
   })
 
   describe("the list", () => {
@@ -451,8 +640,9 @@ describe("KeysPage", () => {
       )
     })
 
-    it("reads another organization's key's spend over the deployment, not as nothing", async () => {
+    it("reads another organization's key spend when no workspace is selected", async () => {
       mockApi({
+        workspaces: [],
         keys: [
           apiKey({
             id: "k1",
@@ -462,7 +652,7 @@ describe("KeysPage", () => {
           }),
         ],
         spend: { k1: { cost: 7.5, tokens: 3000 } },
-        // Their organization is not the operator's, so its summary has no row.
+        // Their organization is not the operator’s, so its summary has no row.
         organizationSpend: {},
       })
       await renderPage()
@@ -511,22 +701,24 @@ describe("KeysPage", () => {
       ).not.toBeInTheDocument()
     })
 
-    it("does not send a member to a Home that lists only their own keys", async () => {
+    it("does not send a member to an Activity page that lists only their own keys", async () => {
       mockApi({ deploymentOperator: false, role: "member" })
       await renderPage({ url: "/?owner=someone-else" })
 
       expect(
         await screen.findByText(/Each person sees and changes their own keys/),
       ).toBeVisible()
-      expect(screen.queryByText(/Their spend per key is on Home/)).toBeNull()
+      expect(
+        screen.queryByText(/Their spend per key is on Activity/),
+      ).toBeNull()
     })
 
-    it("still points an owner to Home, which lists every key's spend", async () => {
+    it("still points an owner to Activity, which lists every key's spend", async () => {
       mockApi({ deploymentOperator: false, role: "owner" })
       await renderPage({ url: "/?owner=someone-else" })
 
       expect(
-        await screen.findByText(/Their spend per key is on Home/),
+        await screen.findByText(/Their spend per key is on Activity/),
       ).toBeVisible()
     })
   })

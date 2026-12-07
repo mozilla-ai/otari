@@ -415,6 +415,7 @@ class OrganizationUpdate(SQLModel):
 class OrganizationPublic(OrganizationBase):
     id: uuid.UUID
     created_by_user_id: uuid.UUID | None = None
+    private_inference_enabled: bool | None = None
     created_at: datetime
     updated_at: datetime | None = None
 
@@ -454,6 +455,9 @@ class Organization(OrganizationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtM
     )
 
     sso_required: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    # Whether members may use private inference, which Otari relays without reading: null follows the
+    # default (allowed unless the organization mandates guardrails), true and false are an admin's choice.
+    private_inference_enabled: bool | None = Field(default=None)
     # Null until an admin names a break-glass exception. Enabling enforcement requires this or an
     # explicit waiver to be set, so a half-configured organization cannot exist.
     #
@@ -596,6 +600,16 @@ class OrganizationMembershipContextPublic(SQLModel):
 
 class ActiveOrganizationUpdateRequest(SQLModel):
     name: str = Field(min_length=1, max_length=255)
+
+
+class PrivateInferenceUpdateRequest(SQLModel):
+    """Whether the organization's members may use private inference.
+
+    ``null`` returns to the default, which allows it unless the organization
+    mandates guardrails: those cannot run on a request Otari cannot read.
+    """
+
+    enabled: bool | None
 
 
 class OrganizationCreateRequest(SQLModel):
@@ -1086,6 +1100,8 @@ class Workspace(WorkspaceBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, 
     __tablename__ = "workspace"
     __table_args__ = (
         UniqueConstraint("organization_id", "name", name="uq_workspace_organization_name"),
+        # The target of composite foreign keys that tie a row's organization to its workspace's.
+        Index("uq_workspace_organization_id", "organization_id", "id", unique=True),
         CheckConstraint(
             "activation_classification IN ('eligible', 'internal', 'automated', 'migrated', 'enterprise_assisted')",
             name="check_workspace_activation_classification",
@@ -1225,46 +1241,57 @@ class InvitationUpdate(SQLModel):
 InvitationWayIn = Literal["provider", "password_reset"]
 
 
+class InvitationNextStep(StrEnum):
+    """What an invitee does to get in, as Otari decides it.
+
+    The members are exclusive and cover every pending invitation.
+    ``set_password`` means accepting may choose this address's first password.
+    ``sign_in`` means the address's credentials open a session.
+    ``verify_email`` means a password chosen at signup is waiting on a verification link this deployment can deliver.
+    ``use_another_way_in`` means none of those hold, and ``ways_in`` says what this deployment offers instead.
+
+    NOTE: ``ways_in`` is filled only for ``use_another_way_in`` and ``verify_email``.
+    The other two leave it empty.
+    """
+
+    SET_PASSWORD = ("set_password", False)
+    SIGN_IN = ("sign_in", False)
+    USE_ANOTHER_WAY_IN = ("use_another_way_in", True)
+    VERIFY_EMAIL = ("verify_email", True)
+
+    carries_ways_in: bool
+
+    def __new__(cls, value: str, carries_ways_in: bool) -> "InvitationNextStep":
+        member = str.__new__(cls, value)
+        member._value_ = value
+        member.carries_ways_in = carries_ways_in
+        return member
+
+
 class InvitationPreviewPublic(SQLModel):
     """What an unauthenticated visitor sees before committing to accept.
 
     Deliberately narrow: the address it was sent to, the organization's name,
-    and the role on offer. The token is the caller's only credential here, not
-    a session, so this carries nothing that identifies who sent it or any
-    other member.
+    the role on offer, and what to do next.
+    The token is the caller's only credential here, not a session, so this
+    carries nothing that identifies who sent it or any other member.
     """
 
     email: str
     organization_name: str
     role: str
     expires_at: datetime
-    needs_password: bool = Field(
+    next_step: InvitationNextStep = Field(
         description=(
-            "Whether accepting should also set the invited address's first password. False when the address "
-            "already has a way in, when a password it chose at signup is waiting on verification, and when "
-            "another organization has it as a member or invitee, since this link may not choose a password for "
-            "it then. can_sign_in and verification_pending tell the three apart. Accept refuses a password "
-            "whenever this is false."
-        )
-    )
-    verification_pending: bool = Field(
-        description=(
-            "Whether the invited address chose a password through signup and has not verified it yet, "
-            "so it has to open its verification link before it can sign in."
-        )
-    )
-    can_sign_in: bool = Field(
-        description=(
-            "Whether the invited address can already sign in, with a password or through a provider. A password "
-            "chosen at signup is not one of them until the address is verified."
+            "What the invited address does to get in. Accept refuses a password unless this is 'set_password'."
         )
     )
     ways_in: list[InvitationWayIn] = Field(
         description=(
-            "When the address cannot sign in yet and this link will not set its password, what this deployment "
-            "offers instead once it has accepted: 'provider' (sign in with Google or GitHub) and "
-            "'password_reset' (choose a password with \"Forgot your password?\"). Empty otherwise, and empty when "
-            "the deployment offers neither, in which case whoever administers it has to help."
+            "What this deployment offers instead, where next_step names them: 'provider' (sign in with Google "
+            "or GitHub) and 'password_reset' (choose a password with \"Forgot your password?\"). Empty for the "
+            "other steps, and empty where the deployment offers neither, in which case whoever administers it "
+            "has to help."
         )
     )
 
@@ -1337,6 +1364,9 @@ class BulkInvitationFailurePublic(SQLModel):
 
     email: str
     detail: str
+    # The refusal's stable code, where it carries one, so a client maps it rather than matching ``detail``.
+    # The same value the single invite answers as the body's ``code`` and as ``Otari-Error-Code``.
+    code: str | None = None
 
 
 class BulkInviteOrganizationMembersResultPublic(SQLModel):
@@ -1370,9 +1400,9 @@ class AcceptInvitationRequest(SQLModel):
         default=None,
         max_length=_MAX_SUBMITTED_PASSWORD,
         description=(
-            "Sets the invited identity's password in the same step, when the preview reported "
-            "needs_password. Needs no mail: the link is the proof, whether it was emailed or an "
-            "admin handed it over."
+            "Sets the invited identity's password in the same step, where the preview answered "
+            "a next_step of 'set_password'. Needs no mail: the link is the proof, whether it was "
+            "emailed or an admin handed it over."
         ),
     )
     full_name: str | None = Field(
@@ -1381,35 +1411,22 @@ class AcceptInvitationRequest(SQLModel):
     terms_accepted: bool = Field(default=False, description="Whether the caller accepted this deployment's terms.")
 
 
-class AcceptInvitationResultPublic(SQLModel):
-    """What accepting produces: enough for the accept page to say where the visitor landed.
-
-    No session and no token. When the request carried a password, the identity
-    can sign in straight away; otherwise it stays password-less until claimed by
-    signup or a provider sign-in.
-    """
+class AcceptedMembershipPublic(SQLModel):
+    """The membership an accepted invitation produced."""
 
     organization_name: str
     role: str
-    password_set: bool = Field(default=False, description="Whether this accept set the identity's password.")
-    verification_pending: bool = Field(
-        default=False,
-        description=(
-            "Whether the invited address chose a password through signup and has not verified it yet, "
-            "so it has to open its verification link before it can sign in."
-        ),
-    )
-    can_sign_in: bool = Field(
-        default=True,
-        description=(
-            "Whether the invited address can sign in now, with a password (this accept's included) or through "
-            "a provider. False when it carries neither, and false while a password chosen at signup waits on "
-            "verification."
-        ),
-    )
+
+
+class AcceptInvitationResultPublic(AcceptedMembershipPublic):
+    """What accepting through the link produced, and what it leaves the invitee to do.
+
+    No session and no token: ``next_step`` is the whole of what comes next.
+    """
+
+    next_step: InvitationNextStep = Field(description="What the invited address does now that it has accepted.")
     ways_in: list[InvitationWayIn] = Field(
-        default_factory=list,
-        description="When can_sign_in is false, what this deployment offers instead, as the preview's ways_in says.",
+        description="What this deployment offers instead, where next_step names them, as the preview's ways_in says."
     )
 
 
@@ -1810,9 +1827,9 @@ class WorkspaceActivationState(Base):
     and crosses services. Here the usage row is written by this process into this
     database, so the derivation is exact.
 
-    One row per workspace, not per workspace and viewer: the guide is about a
-    workspace's first request, so dismissing it says "this workspace is set up,
-    stop offering the guide" for everyone who can manage it.
+    One row per workspace, for the people who manage it: dismissing it says "this
+    workspace is set up, stop offering the guide" for all of them. Members who do
+    not manage it have ``WorkspaceMemberActivationState``.
     """
 
     __tablename__ = "workspace_activation_state"
@@ -1845,6 +1862,47 @@ class WorkspaceActivationState(Base):
     )
 
 
+class WorkspaceMemberActivationState(Base):
+    """The setup guide's state for one person in a workspace: a member's guide, and anyone's setup key.
+
+    The guide is per workspace for the workspace's owners and admins
+    (``WorkspaceActivationState``), and per person for its members. A member who
+    may run requests there without managing it (the member key surface's
+    contributor rule, so never a viewer) is offered the guide for their own
+    first request: their own usage rows count (``UsageLog.user_id``), and their
+    dismissal and setup key are theirs, the key held to what a key they create
+    for themselves is (``self_service``, inheriting their model and tool access).
+    One row per workspace and person. Whether they have activated is, again,
+    not a column: it is their own first successful request in the workspace.
+
+    An owner or admin has a row too, naming the key the workspace's guide issued
+    them, so each manager rotates their own; its ``dismissed_at`` stays unset,
+    since they dismiss the workspace's guide.
+    """
+
+    __tablename__ = "workspace_member_activation_state"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("user.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    first_presented_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    last_presented_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    dismissed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    # ``SET NULL`` for the reason ``WorkspaceActivationState.api_key_id`` is.
+    api_key_id: Mapped[str | None] = mapped_column(
+        ForeignKey("api_keys.id", ondelete="SET NULL"), default=None, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
 __all__ = [
     "DeploymentAdminAccessPublic",
     "DeploymentUserOrganizationPublic",
@@ -1869,18 +1927,21 @@ __all__ = [
     "WORKSPACE_MEMBER_STATUSES",
     "AcceptInvitationRequest",
     "AcceptInvitationResultPublic",
+    "AcceptedMembershipPublic",
     "ActiveOrganizationMemberCreateRequest",
     "ActiveOrganizationMemberCreateResultPublic",
     "ActiveOrganizationMemberPublic",
     "ActiveOrganizationMemberUpdateRequest",
     "ActiveOrganizationMembersPublic",
     "ActiveOrganizationUpdateRequest",
+    "PrivateInferenceUpdateRequest",
     "CallerOrganizationMembershipPublic",
     "CallerOrganizationMembershipsPublic",
     "CallerWorkspaceMembershipPublic",
     "DashboardSession",
     "Invitation",
     "InvitationCreate",
+    "InvitationNextStep",
     "InvitationPreviewPublic",
     "InvitationStatus",
     "InvitationUpdate",
@@ -1928,6 +1989,7 @@ __all__ = [
     "WorkspaceAssignmentRequest",
     "WorkspaceCreate",
     "WorkspaceMember",
+    "WorkspaceMemberActivationState",
     "WorkspaceMemberCreate",
     "WorkspaceMemberPublic",
     "WorkspaceMemberUpdate",

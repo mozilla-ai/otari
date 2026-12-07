@@ -9,15 +9,17 @@ from dataclasses import replace
 import pytest
 
 from gateway.core.config import GatewayConfig
-from gateway.models.tools import WebSearchCredential, WebToolCredentialSource
+from gateway.models.tools import WebSearchCredential
 from gateway.services.sandbox_backend import CODE_EXECUTION_TOOL_NAME
 from gateway.services.tools import (
     NO_WEB_TOOLS,
     WEB_FETCH_TOOL_NAME,
     WEB_SEARCH_TOOL_NAME,
     AdmittedWebTools,
+    DeclaredWebTools,
     PricedTool,
     Tool,
+    admit_web_access,
     admitted_tools,
     builtin_fetch_resolved,
     configured_tools_to_price,
@@ -39,12 +41,13 @@ _ENRICHED = GatewayConfig(
     search_tools={_INSTANCE: {"provider": "fake", "fetch_tool": "fake-fetch"}},
     fetch_tools={"fake-fetch": {"provider": "fake"}},
 )
+# The same search, its hits' pages never read.
+_SNIPPETS = GatewayConfig(search_tools={_INSTANCE: {"provider": "fake", "fetch_tool": "none"}})
 _SEARCH_ROWS = (instance_rate_key("search", _INSTANCE, "fake"),)
 _SEARCH = PricedTool(WEB_SEARCH_TOOL_NAME, f"fake:{_INSTANCE}", _SEARCH_ROWS, True)
 _PAGES = PricedTool(
     WEB_SEARCH_TOOL_NAME, "fake:fake-fetch", (instance_rate_key("fetch", "fake-fetch", "fake"),), True, enrichment=True
 )
-_SEARCH_ON_ITS_OWN_ROW = PricedTool(WEB_SEARCH_TOOL_NAME, None, ("otari:web_search",), True)
 _BUILTIN_FETCH = PricedTool(
     WEB_FETCH_TOOL_NAME,
     "builtin:builtin_fetch",
@@ -52,20 +55,18 @@ _BUILTIN_FETCH = PricedTool(
     True,
 )
 _CODE = PricedTool("code_execution", None, ("otari:code_execution",), True)
-_ORG_KEY = WebSearchCredential(provider="tavily", source=WebToolCredentialSource.ORG, api_key="tvly-test")
 
 
 def _web(
     *,
     search: bool = False,
-    on_library: bool = True,
     fetch: bool = False,
     credential: WebSearchCredential | None = None,
     pages: bool = False,
     config: GatewayConfig = _FAKE_SEARCH,
 ) -> AdmittedWebTools:
     """A request's admitted web tools; with ``pages``, its searches' hits are enriched as ``config`` says."""
-    in_loop = resolve_in_loop_search(config, None) if search and on_library else None
+    in_loop = resolve_in_loop_search(config, None) if search else None
     return AdmittedWebTools(
         search_tool_entry={"type": "otari_web_search"} if search else None,
         fetch_tool_entry={"type": "otari_web_fetch"} if fetch else None,
@@ -104,6 +105,18 @@ def test_no_pages_are_checked_where_none_is_read() -> None:
     assert _checked(_web(search=True, config=_ENRICHED)) == [_SEARCH]
 
 
+def test_a_search_tool_whose_fetch_tool_is_none_is_admitted_and_checked_without_pages() -> None:
+    declared = DeclaredWebTools(
+        fetch_tool_entry=None, remaining_user_tools=None, search_tool_entry={"type": Tool.WEB_SEARCH}
+    )
+
+    web = admit_web_access(declared, policy=None, config=_SNIPPETS)
+
+    assert (web.in_loop_search is not None, web.enrichment) == (True, None)
+    assert _checked(web) == [_SEARCH]
+    assert configured_tools_to_price(_SNIPPETS) == [_SEARCH]
+
+
 def test_the_pages_of_a_search_on_the_workspaces_own_key_read_on_the_deployments_fetch_are_deployment_paid() -> None:
     web = _web(search=True, pages=True, config=_ENRICHED)
     assert web.in_loop_search is not None
@@ -130,17 +143,7 @@ def test_a_search_reads_pages_through_its_enrichment_unless_enrichment_is_off() 
 
     assert enrichment_for(_ENRICHED, in_loop) is in_loop.enrichment
     assert enrichment_for(_ENRICHED.model_copy(update={"web_search_extract": False}), in_loop) is None
-    assert enrichment_for(_ENRICHED, None) is None, "the old backend's pages are its own"
-
-
-def test_a_search_the_old_backend_serves_is_checked_on_its_tools_own_row() -> None:
-    assert _checked(_web(search=True, on_library=False)) == [_SEARCH_ON_ITS_OWN_ROW]
-
-
-def test_a_search_the_old_backend_serves_on_the_workspaces_own_key_is_not_deployment_paid() -> None:
-    assert _checked(_web(search=True, on_library=False, credential=_ORG_KEY)) == [
-        replace(_SEARCH_ON_ITS_OWN_ROW, deployment_paid=False)
-    ]
+    assert enrichment_for(_ENRICHED, None) is None, "a search that resolves nothing reads no pages"
 
 
 def test_a_search_the_libraries_run_on_the_workspaces_own_key_is_not_deployment_paid() -> None:
@@ -154,9 +157,9 @@ def test_a_search_the_libraries_run_on_the_workspaces_own_key_is_not_deployment_
 
 
 def test_every_admitted_tool_is_listed_whatever_require_pricing_says() -> None:
-    web = _web(search=True, on_library=False, fetch=True)
+    web = _web(search=True, fetch=True)
 
-    assert admitted_tools(code_execution=True, web=web) == [_SEARCH_ON_ITS_OWN_ROW, _BUILTIN_FETCH, _CODE]
+    assert admitted_tools(code_execution=True, web=web) == [_SEARCH, _BUILTIN_FETCH, _CODE]
 
 
 def test_the_fetch_tool_is_checked_on_the_instance_admission_resolved() -> None:
@@ -164,9 +167,9 @@ def test_the_fetch_tool_is_checked_on_the_instance_admission_resolved() -> None:
 
 
 def test_every_tool_a_request_runs_is_checked_in_the_registrys_order() -> None:
-    checked = _checked(_web(search=True, on_library=False, fetch=True), code_execution=True)
+    checked = _checked(_web(search=True, fetch=True), code_execution=True)
 
-    assert checked == [_SEARCH_ON_ITS_OWN_ROW, _BUILTIN_FETCH, _CODE]
+    assert checked == [_SEARCH, _BUILTIN_FETCH, _CODE]
 
 
 @pytest.mark.parametrize(("require_pricing", "budget_exempt"), [(False, False), (True, True)])
@@ -214,6 +217,7 @@ def test_the_fetch_tool_that_reads_the_deployments_pages_is_named_for_the_startu
     assert enriching_fetch_tool(_FAKE_SEARCH) == "builtin_fetch"
     assert enriching_fetch_tool(_ENRICHED.model_copy(update={"web_search_extract": False})) is None
     assert enriching_fetch_tool(GatewayConfig(web_search_default_tool="none")) is None
+    assert enriching_fetch_tool(_SNIPPETS) is None
 
 
 def test_a_search_on_the_legacy_provider_pair_is_checked_like_one_on_the_legacy_url() -> None:

@@ -6,6 +6,12 @@ or admin configures the connection from the organization's Single sign-on
 settings page, which also shows the preflight report and the enforcement
 controls this page documents.
 
+## Whether the deployment offers it
+
+Organization SSO is a deployment feature, and `organization_oidc_enabled` decides whether Otari serves it. It is on by default. Turned off, Otari serves neither the Single sign-on page nor any of its routes, so an organization can neither configure a connection nor sign in through one it configured earlier, and a member whose only credential is such a connection cannot sign in at all. Stored connections are kept, and they work again when the setting is back on. The setting is read at startup, so a change takes effect on restart.
+
+Requiring sign-in through a connection is a separate, per-organization setting that this switch does not change.
+
 ## What admits a sign-in
 
 A domain's DNS proof is what admits a person through a connection, never the
@@ -56,7 +62,7 @@ Where the organization already holds another account for the address a
 connection's first sign-in claims, the two accounts are never merged
 automatically and neither one is told about the other.
 
-A first sign-in also joins the organization's workspace named **Default workspace**, at the role the connection grants, so the new account has somewhere to work. An organization that has no workspace of that name grants none, and an owner or admin assigns one from the organization's **Members & roles** page.
+A first sign-in also joins the organization's workspace named **Default workspace**, at the role the connection grants, so the new account has somewhere to work. If no workspace has that name and the organization has only one workspace, the sign-in joins that one. An organization with several workspaces, none of that name, grants none, and an owner or admin assigns one from the organization's **Members & roles** page.
 
 **API keys are rotated, not moved.** A key stranded on an older account stays
 usable from that account; there is no operation that transfers a key to

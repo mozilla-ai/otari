@@ -6,7 +6,7 @@ behind it is what lets a caller (an invitation today, verification and password
 reset next) be written without knowing how a message travels.
 """
 
-from gateway.services.mail.mailer import Mailer
+from gateway.services.mail.mailer import Mailer, MailReadiness
 from gateway.services.mail.message import (
     MailDelivery,
     MailDeliveryError,
@@ -16,7 +16,6 @@ from gateway.services.mail.message import (
 )
 from gateway.services.mail.templates import MailTemplateError, render_email
 from gateway.services.mail.transports import (
-    ConsoleTransport,
     MailTransport,
     SmtpTransport,
     normalized_address,
@@ -25,12 +24,12 @@ from gateway.services.mail.transports import (
 )
 
 __all__ = [
-    "ConsoleTransport",
     "MailDelivery",
     "MailDeliveryError",
     "MailEnvelope",
     "MailMessage",
     "MailNotConfiguredError",
+    "MailReadiness",
     "MailTemplateError",
     "MailTransport",
     "Mailer",

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
     HostedProviderServiceDep,
+    OrganizationServiceDep,
     OrgProviderKeyServiceDep,
     RequestSessionModelProviderPortDep,
     get_config,
@@ -18,6 +19,7 @@ from gateway.api.deps import (
     verify_catalog_reader,
 )
 from gateway.api.key_scopes import key_scope
+from gateway.api.routes._helpers import private_inference_allowed
 from gateway.core.config import GatewayConfig
 from gateway.core.surface import Surface
 from gateway.models.api_keys import APIKey
@@ -59,7 +61,7 @@ from gateway.services.model_discovery_service import (
 from gateway.services.pricing_service import latest_price_version
 from gateway.services.provider_kwargs import normalize_pricing_key
 from gateway.services.selector_index_service import answered_by_listing, models_by_identity
-from gateway.services.tenancy import OrgProviderKeyService
+from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
 
 if TYPE_CHECKING:
     pass
@@ -199,6 +201,7 @@ async def list_models(
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
     model_provider: RequestSessionModelProviderPortDep,
     org_provider_keys: OrgProviderKeyServiceDep,
+    organizations: OrganizationServiceDep,
     provider: Annotated[
         str | None, Query(description="Only the models this provider instance serves, described as served there.")
     ] = None,
@@ -213,14 +216,23 @@ async def list_models(
     request sends as `model` to let the gateway choose the provider: it tries the
     model's offerings best first and falls back down the list. An entry's price,
     token limits and capabilities are those of the offering tried first, at the
-    caller's own rate; a token limit that offering does not know is the smallest
-    the model's other offerings report, and an output limit filled that way is
-    capped at the entry's context window. A value nobody knows is omitted rather
-    than sent as null.
+    caller's own rate; a token limit or capability that offering does not know
+    comes from the model's other offerings, the smallest limit or the parameters
+    the first of them reports, and an output limit filled that way is capped at
+    the entry's context window. A field no offering reports is read
+    from models.dev's entry for the model, preferring the vendor's own, so a
+    model reached on an organization's key to an OpenAI-compatible endpoint is
+    described too. A value nobody knows is omitted rather than sent as null.
 
     Aliases and routing policies are listed beside the models. An
     `instance:model` selector still pins a request to one provider, and
     GET /api/v1/catalog/models/{model_id} lists the offerings of a model.
+
+    A model a provider serves inside attested enclaves lists those offerings in
+    `private_inference`: a client calls one through its `relay`, with the request
+    encrypted for the enclave, and a plain request never reaches it. A model only
+    such offerings serve is marked `private_only`. They are listed where the
+    caller's organization allows private inference.
     """
     return ModelListResponse(
         data=await _listing(
@@ -230,6 +242,7 @@ async def list_models(
             session_identity,
             model_provider,
             org_provider_keys,
+            organizations=organizations,
             provider=provider,
             workspace_id=workspace_id,
         )
@@ -244,6 +257,7 @@ async def _listing(
     model_provider: ModelProviderPort,
     org_provider_keys: OrgProviderKeyService,
     *,
+    organizations: OrganizationService,
     provider: str | None = None,
     workspace_id: uuid.UUID | None = None,
 ) -> list[ModelObject]:
@@ -270,6 +284,9 @@ async def _listing(
         organization_id=organization_id,
         alias_targets=catalog.alias_targets,
         slug_providers=slug_providers,
+        private_inference_allowed=await private_inference_allowed(
+            db, organizations, auth, session_identity, workspace_id
+        ),
     )
 
 
@@ -361,6 +378,7 @@ async def get_model(
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
     model_provider: RequestSessionModelProviderPortDep,
     org_provider_keys: OrgProviderKeyServiceDep,
+    organizations: OrganizationServiceDep,
 ) -> ModelObject:
     """Get details for a specific model, by catalog id, alias or `instance:model` selector.
 
@@ -368,7 +386,9 @@ async def get_model(
     """
     scope, aliases = await _caller_scope(db, config, auth, session_identity, model_provider)
     if answered_by_listing(model_id, aliases):
-        listed = await _listing(db, config, auth, session_identity, model_provider, org_provider_keys)
+        listed = await _listing(
+            db, config, auth, session_identity, model_provider, org_provider_keys, organizations=organizations
+        )
         found = next((obj for obj in listed if obj.id == model_id), None)
         if found is not None:
             return found

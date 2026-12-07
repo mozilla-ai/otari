@@ -1,6 +1,6 @@
 import json
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Annotated, Any
 
 from any_llm.types.completion import (
@@ -28,7 +28,12 @@ from gateway.api.deps import (
 )
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import chat_targets
-from gateway.api.routes._helpers import routing_signal, with_retry_hint
+from gateway.api.routes._helpers import (
+    USER_MISMATCH_METADATA_DETAIL,
+    opening_digest,
+    routing_signal,
+    with_retry_hint,
+)
 from gateway.api.routes._idempotency import IdempotencyGuard, IdempotencyGuardDep, IdempotentReplay
 from gateway.api.routes._normalize import normalize_request_messages, sandbox_requested
 from gateway.api.routes._pipeline import (
@@ -445,9 +450,9 @@ class _ChatAdapter:
         return provider_attempt_kwargs(attempt.call_kwargs(base_request_fields))
 
 
-def _user_fields(kwargs: dict[str, Any], identifier: str) -> dict[str, Any]:
-    implementation, _, _ = str(kwargs.get("model", "")).partition(":")
-    return chat_user_fields(implementation, identifier)
+def _user_fields(kwargs: dict[str, Any], identifier: str, overrides: Mapping[str, str] | None) -> dict[str, Any]:
+    implementation, _, model = str(kwargs.get("model", "")).partition(":")
+    return chat_user_fields(implementation, identifier, model=model, overrides=overrides)
 
 
 def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -498,7 +503,6 @@ def _held_output_tokens(output_cap: int | None, n: int | None, default_output_to
 
 
 _MASTER_KEY_USER_REQUIRED = "When using master key, 'user' field is required in request body"
-_USER_FORBIDDEN = "'user' field does not match the authenticated API key's user"
 
 
 @router.post("/completions", response_model=None, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
@@ -662,10 +666,14 @@ async def run_chat_completion(
                 output_cap, request.n, config.budget_estimate_default_output_tokens
             ),
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
-            user_forbidden_detail=_USER_FORBIDDEN,
+            user_forbidden_detail=USER_MISMATCH_METADATA_DETAIL,
             session_principal=session_principal,
             streaming=bool(request.stream),
-            routing_signal=lambda: routing_signal(raw_request),
+            routing_signal=lambda: routing_signal(
+                raw_request,
+                prompt_cache_key=request.prompt_cache_key,
+                opening=opening_digest(None, request.messages),
+            ),
             normalize_messages=_normalize,
             declared=declared,
             code_execution_policies=tool_ports.code_execution_policy,
@@ -716,7 +724,7 @@ async def run_chat_completion(
         )
         fields.pop("metadata", None)
         scope_prompt_cache_key(fields, ctx)
-        bind_upstream_user(fields, ctx.upstream_user)
+        bind_upstream_user(fields, ctx.upstream_user, overrides=config.model_end_user_fields)
         # Dispatch one cap, under the name any-llm understands and knows how to map to
         # any provider (via BaseOpenAIProvider._convert_completion_params). Popped
         # unconditionally so exactly one spelling reaches the provider call, whether

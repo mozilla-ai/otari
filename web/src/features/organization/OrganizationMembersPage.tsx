@@ -27,8 +27,12 @@ import type {
   WorkspaceMemberRole,
 } from "@/client"
 import { CopyableValue } from "@/design-system/actions/CopyField"
-import { RowMenu } from "@/design-system/actions/RowMenu"
-import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
+import { RowMenu, RowMenuPlaceholder } from "@/design-system/actions/RowMenu"
+import {
+  CellPlaceholder,
+  DataTable,
+  type DataTableColumn,
+} from "@/design-system/data/DataTable"
 import { TablePagination } from "@/design-system/data/TablePagination"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -85,12 +89,16 @@ import {
   useWorkspaces,
 } from "@/shared/api/workspaces"
 import { parseAddresses } from "@/shared/helpers/addresses"
+import { mailDelivers } from "@/shared/helpers/bootstrap"
 import { absoluteDashboardLink } from "@/shared/helpers/dashboardLink"
 import { formatDateTime, formatUsd } from "@/shared/helpers/format"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useHeldDialogTarget } from "@/shared/hooks/useHeldDialogTarget"
-import { MemberIdentityCell } from "./MemberIdentityCell"
+import {
+  MemberIdentityCell,
+  MemberIdentityPlaceholder,
+} from "./MemberIdentityCell"
 import {
   asMembershipRole,
   canManage,
@@ -293,7 +301,7 @@ function InviteMemberForm({
 }) {
   const invite = useInviteOrganizationMember()
   const bulkInvite = useBulkInviteOrganizationMembers()
-  const { mail_ready } = useDeployment()
+  const { mail } = useDeployment()
   const workspaces = useWorkspaces()
   const { selected } = useSelectedWorkspace()
   const [email, setEmail] = useState("")
@@ -475,9 +483,9 @@ function InviteMemberForm({
           isRequired
           className="sm:col-span-2"
           description={
-            mail_ready
+            mailDelivers(mail)
               ? "One or more, separated by commas or new lines. An email with an accept link is sent here. The membership becomes active once they follow it."
-              : "One or more, separated by commas or new lines. This deployment sends no mail, so the result shows how they join: an accept link to share, or accepting once they sign in with this address."
+              : "One or more, separated by commas or new lines. Nothing this deployment emails reaches an inbox, so the result shows how they join: an accept link to share, or accepting once they sign in with this address."
           }
         />
         <Select
@@ -614,6 +622,13 @@ function MemberEditor({
   // so an admin can tell the inherited one from the rest without leaving the
   // form to look it up.
   const nameBudget = budgetLabeler(budgets)
+  // The operator's list carries the deployment's budgets beside the active
+  // organization's, and which one a ceiling names decides who can move it: the
+  // deployment's is nobody's to edit from a tenant. Marked only when the list
+  // holds both, so a single-tenant deployment's picker gains no noise.
+  const markDeployment = budgets.some(
+    (budget) => typeof budget.organization_id === "string",
+  )
   const budgetOptions = (
     fallback: WorkspaceBudgetDefault | undefined,
     current: string,
@@ -628,7 +643,11 @@ function MemberEditor({
       ? [{ value: current, label: "Set by the deployment" }]
       : []),
     ...budgets.map((budget) => {
-      const label = nameBudget(budget)
+      const named = nameBudget(budget)
+      const label =
+        markDeployment && budget.organization_id == null
+          ? `${named} (deployment)`
+          : named
       return {
         value: budget.budget_id,
         label:
@@ -1003,6 +1022,7 @@ export function OrganizationMembersPage() {
         id: "member",
         header: "Member",
         isRowHeader: true,
+        placeholder: <MemberIdentityPlaceholder />,
         // Model access reads under the member's name rather than in a lane of
         // its own, so it is read once with the person it belongs to.
         cell: (member) => {
@@ -1024,6 +1044,12 @@ export function OrganizationMembersPage() {
       {
         id: "role",
         header: "Role",
+        placeholder: (
+          <CellPlaceholder
+            boxClassName="h-(--field-height)"
+            barClassName="w-24"
+          />
+        ),
         cell: (member) => {
           const blocked = membershipChangeBlockedReason({
             member,
@@ -1088,6 +1114,7 @@ export function OrganizationMembersPage() {
       {
         id: "workspaces",
         header: "Workspaces",
+        placeholder: <CellPlaceholder boxClassName="text-xs" />,
         // A toggle rather than chips: the budget someone holds in a workspace is
         // the other half of the answer, and neither fits in a cell beside the
         // other. The detail panel below carries both.
@@ -1155,6 +1182,7 @@ export function OrganizationMembersPage() {
         // The menu names its row, so the header is for screen readers.
         header: <span className="sr-only">Actions</span>,
         align: "end",
+        placeholder: <RowMenuPlaceholder />,
         cell: (member) => {
           const blocked = membershipChangeBlockedReason({
             member,
@@ -1246,11 +1274,11 @@ export function OrganizationMembersPage() {
                       {
                         id: "sessions",
                         label: "See their sessions",
-                        hint: "Everything their agents ran, in Sessions",
+                        hint: "Everything their agents ran, in Traces",
                         icon: FiLayers,
                         run: () =>
                           void navigate({
-                            to: "/sessions",
+                            to: "/traces",
                             search: { range: "30d", user_id: sessionsUser },
                           }),
                       },
@@ -1432,6 +1460,8 @@ export function OrganizationMembersPage() {
           rows={rows}
           getRowKey={memberRowKey}
           isLoading={members.isLoading}
+          // The caller is a member, so the roster has a row at least.
+          loadingRows={1}
           emptyContent="No members yet."
         />
       </TableScrollFrame>

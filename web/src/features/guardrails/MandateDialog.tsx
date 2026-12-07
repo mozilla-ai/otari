@@ -8,6 +8,7 @@ import type {
 } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
+import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { Field } from "@/design-system/forms/Field"
 import { SecretField } from "@/design-system/forms/SecretField"
 import { Select } from "@/design-system/forms/Select"
@@ -19,6 +20,7 @@ import {
   GuardrailReadsField,
 } from "@/features/guardrails/GuardrailReadsField"
 import {
+  changesBesideSecrets,
   findProfile,
   parameterSpecs,
   profileIdentity,
@@ -29,6 +31,7 @@ import {
   useCreateOrganizationGuardrail,
   useUpdateOrganizationGuardrail,
 } from "@/shared/api/tools"
+import { REDACTED_SECRET } from "@/shared/helpers/redaction"
 
 type Mode = "block" | "monitor"
 /** Who runs the check: Otari, from a definition, or a guardrails service. */
@@ -63,6 +66,16 @@ const UNAVAILABLE_WORDS: Record<
 
 export function mandateShape(mandate: OrganizationGuardrail): MandateShape {
   return mandate.definition_id ? "definition" : "remote"
+}
+
+/** Whether a parameter value still holds the mask standing in for a stored secret. */
+function carriesMask(value: unknown): boolean {
+  if (value === REDACTED_SECRET) return true
+  if (Array.isArray(value)) return value.some(carriesMask)
+  if (value !== null && typeof value === "object") {
+    return Object.values(value).some(carriesMask)
+  }
+  return false
 }
 
 /**
@@ -182,8 +195,39 @@ export function MandateDialog({
 
   const named = profile.trim()
   const isPending = create.isPending || update.isPending
+  // The stored credential and secret parameters were entered for where the
+  // check went, and the gateway does not send them anywhere else. A blank
+  // endpoint is the deployment's, which is somewhere else too.
+  const movesCheck =
+    mandate !== undefined &&
+    (shape === "definition"
+      ? definitionId !== (mandate.definition_id ?? "")
+      : url.trim() !== (mandate.url ?? ""))
+  const willClearCredential =
+    movesCheck &&
+    shape === "remote" &&
+    !!mandate?.has_credential &&
+    credential === ""
+  // Nor does a stored secret parameter stay through a change of the profile,
+  // or of a parameter beside it other than a number or a switch: the service
+  // may let any text among them decide where it goes (an `api_base`).
+  const built = parameters.build()
+  const stored = mandate?.validate_kwargs ?? {}
+  // Against what the form sent untouched, not what is stored: it leaves a
+  // blank optional parameter out and types each one, so an untouched form
+  // rarely sends back exactly what is stored. An untouched form sends none.
+  const argumentsChanged = parameters.isChanged
+  const keepsSecretParameters =
+    carriesMask(built) &&
+    (movesCheck ||
+      (mandate !== undefined && named !== mandate.profile) ||
+      // A typed value where a mask is stored counts too, as it does on the
+      // gateway: what sits under a secret's name can be a destination.
+      (argumentsChanged && changesBesideSecrets(stored, built ?? {})))
   const isIncomplete =
-    named === "" || (shape === "definition" && definitionId === "")
+    named === "" ||
+    (shape === "definition" && definitionId === "") ||
+    keepsSecretParameters
 
   const submit = () => {
     if (!parameters.check()) return
@@ -227,9 +271,9 @@ export function MandateDialog({
           applies_to_all_workspaces: everywhere,
           // The server refuses a list beside "every workspace".
           ...(everywhere ? {} : { workspace_ids: scope }),
-          // Sent whole: the form renders all of it, so an untouched form sends
-          // back what is stored, and a masked value keeps its secret.
-          validate_kwargs: parameters.build(),
+          // Sent whole once the form changed them, and a masked value keeps its
+          // secret; omitted otherwise, which keeps exactly what is stored.
+          ...(argumentsChanged ? { validate_kwargs: parameters.build() } : {}),
           ...(named === mandate.profile ? {} : { profile: named }),
           ...(shape === "definition"
             ? definitionId === mandate.definition_id
@@ -241,8 +285,13 @@ export function MandateDialog({
                 ...(url.trim() === (mandate.url ?? "")
                   ? {}
                   : { url: url.trim() }),
-                // Omitted when blank, so an edit never clears a credential.
-                ...(credential === "" ? {} : { credential }),
+                // Omitted when blank, so an edit never clears a credential,
+                // except a move, which the banner says clears it.
+                ...(credential !== ""
+                  ? { credential }
+                  : willClearCredential
+                    ? { credential: "" }
+                    : {}),
               }),
         },
       },
@@ -367,7 +416,20 @@ export function MandateDialog({
             }
             description="Needs an https endpoint of its own, since the deployment URL may be a plain-http sidecar, and OTARI_SECRET_KEY set on the gateway."
           />
+          {willClearCredential ? (
+            <InfoBanner tone="warning">
+              Saving a new endpoint clears the stored credential. Enter the new
+              endpoint's credential, or leave it blank.
+            </InfoBanner>
+          ) : null}
         </>
+      ) : null}
+      {keepsSecretParameters ? (
+        <InfoBanner tone="warning">
+          This change moves the checks or edits the parameters beside the stored
+          secret parameters, so they are not kept. Type them again before
+          saving.
+        </InfoBanner>
       ) : null}
 
       <GuardrailReadsField value={reads} onChange={setReads} />

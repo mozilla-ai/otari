@@ -149,6 +149,21 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         stmt = stmt.order_by(*_ordering(ascending=query.ascending)).limit(query.limit)
         return list((await self.db.execute(stmt)).scalars().all())
 
+    async def workspace_usage(self, workspace_id: uuid.UUID, *, excluding_purpose: str) -> tuple[int, int]:
+        """Return how many files a workspace holds and their total bytes, leaving out one purpose.
+
+        Counts every row not deleted and not expired, pending ones included, so
+        uploads in flight count against the allowance they are about to use.
+        """
+        stmt = select(func.count(FileObject.id), func.coalesce(func.sum(FileObject.bytes), 0)).where(
+            FileObject.workspace_id == workspace_id,
+            FileObject.purpose != excluding_purpose,
+            FileObject.deleted_at.is_(None),
+            or_(FileObject.expires_at.is_(None), FileObject.expires_at >= datetime.now(UTC)),
+        )
+        count, total = (await self.db.execute(stmt)).one()
+        return int(count), int(total)
+
     async def mark_stored(self, record: FileObject, size: int) -> bool:
         """Stage the file as served, and report whether a reservation was still there to serve.
 
@@ -211,6 +226,24 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         if not usable:
             return set()
         result = await self.db.execute(select(FileObject.id).where(FileObject.id.in_(usable)))
+        return set(result.scalars())
+
+    async def available_ids(self, file_ids: Collection[str], *, user_id: str, workspace_id: uuid.UUID) -> set[str]:
+        """Which IDs currently name stored, live files in this user's workspace."""
+        usable = [file_id for file_id in file_ids if could_name_a_file(file_id)]
+        if not usable:
+            return set()
+        result = await self.db.execute(
+            select(FileObject.id).where(
+                FileObject.id.in_(usable),
+                FileObject.user_id == user_id,
+                FileObject.workspace_id == workspace_id,
+                FileObject.pending_since.is_(None),
+                FileObject.deleted_at.is_(None),
+                or_(FileObject.expires_at.is_(None), FileObject.expires_at >= datetime.now(UTC)),
+                FileObject.storage_ref.is_not(None),
+            )
+        )
         return set(result.scalars())
 
     async def reclaimable(

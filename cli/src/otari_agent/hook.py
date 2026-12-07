@@ -17,7 +17,9 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from enum import Enum
@@ -28,9 +30,17 @@ import click
 import yaml
 
 from otari_agent.claude_code_paths import claude_user_settings_path
-from otari_agent.domain.check import PolicyCheckError, check_policy
+from otari_agent.domain.check import _MAX_COMMAND_COMPARISONS, _MAX_COMMAND_WORK, PolicyCheckError, check_policy
 from otari_agent.domain.definitions import GateDefinition, bounded, definition_digest
-from otari_agent.domain.evaluators import matched_changed_paths
+from otari_agent.domain.evaluators import (
+    _basename,
+    _command_segments,
+    _without_git_global_options,
+    matched_changed_paths,
+    tokenize_commands,
+    tokenize_phrase,
+    tokenize_phrases,
+)
 from otari_agent.domain.policy import (
     MAX_POLICY_FILES,
     PolicyError,
@@ -94,7 +104,54 @@ _HOOK_COMMAND_TOOL_FIELDS = {"Bash": "command"}
 _HOOK_COMMAND_TOOL_FIELDS_BY_HARNESS = {
     "claude-code": _HOOK_COMMAND_TOOL_FIELDS,
     "codex": {"Bash": "command", "code_mode_exec": "command", "exec": "command"},
+    # pi's own lowercase built-in tool names, with pi-native tool_input.
+    "pi": {"bash": "command"},
 }
+
+# pi's edit/write/read tools name their target in `path` (absolute, or
+# relative to cwd). The pi-otari extension forwards pi's own tool_input
+# unchanged, so these are keyed by pi's lowercase tool names.
+_PI_EDIT_TOOL_PATH_FIELDS = {"edit": "path", "write": "path"}
+_PI_READ_TOOL_PATH_FIELDS = {"read": "path"}
+
+
+# The Unicode spaces pi rewrites to a plain space in a tool's path (pi-coding-agent's utils/paths.ts).
+_PI_PATH_UNICODE_SPACES = re.compile("[\u00a0\u2000-\u200a\u202f\u205f\u3000]")
+# A shell-style drive path (`/c/...`, `/mnt/c/...`, `/cygdrive/c/...`) pi opens as `C:\...` on Windows.
+_PI_WINDOWS_SHELL_PATH = re.compile(r"/(?:mnt/|cygdrive/)?([a-z])(?:/(.*))?", re.IGNORECASE | re.DOTALL)
+
+
+def _hook_pi_normalize_path(target: Any, harness: str) -> Any:
+    """The path pi's read, edit and write tools actually open, so a gate sees that and not the alias.
+
+    Mirrors pi's own `normalizePath` (pi-coding-agent's utils/paths.ts): Unicode spaces become plain
+    spaces, one leading `@` is stripped (so `@.env` opens `.env`), on Windows a shell-style drive path
+    becomes a drive path, `~`, `~/...` and on Windows `~\\...` expand to the home directory, and a
+    `file://` URL with no host or a local one becomes its path. `~name` is left alone, as pi leaves
+    it, and an expansion that fails keeps the original so the hook fails open.
+    """
+    if harness != "pi" or not isinstance(target, str):
+        return target
+    path = _PI_PATH_UNICODE_SPACES.sub(" ", target)
+    path = path.removeprefix("@")
+    if sys.platform == "win32" and path.startswith("/") and not path.startswith("//") and "\\" not in path:
+        drive = _PI_WINDOWS_SHELL_PATH.fullmatch(path)
+        if drive is not None:
+            path = f"{drive.group(1).upper()}:\\{(drive.group(2) or '').replace('/', '\\')}"
+    if path == "~" or path.startswith("~/") or (sys.platform == "win32" and path.startswith("~\\")):
+        try:
+            home = Path.home()
+        except RuntimeError:
+            return target
+        return str(home if path == "~" else home / path[2:])
+    if path.startswith("file://"):
+        parsed = urllib.parse.urlparse(path)
+        # A URL's host is case-insensitive; Node's fileURLToPath, which pi uses, accepts any spelling of
+        # localhost as local.
+        if parsed.netloc.lower() in ("", "localhost"):
+            return urllib.request.url2pathname(parsed.path)
+    return path
+
 
 # Codex's own edit tool, sharing Claude Code's apply_patch envelope
 # convention: unlike Edit/Write, tool_input carries no bare file_path;
@@ -170,67 +227,233 @@ def _hook_extract_patch_paths(patch_text: str) -> list[str]:
 
 # Mirrors the evaluator's own per-command bound
 # (otari_agent.domain.check's _MAX_COMMAND_LENGTH), which raises
-# `PolicyCheckError` on anything over it. Truncating here means an oversize
-# command still gets checked, just with its tail cut, rather than failing the
-# whole check open.
+# `PolicyCheckError` on anything over it. A longer command is submitted as
+# pieces within this cap (`_prepare_hook_commands`), so the tail is still
+# checked and the whole check does not fail open.
 _HOOK_MAX_COMMAND_LENGTH = 4096
 
 # Mirror otari_agent.domain.check's own _MAX_COMMANDS/_MAX_TOTAL_COMMAND_CHARS,
-# for the same reason _HOOK_MAX_COMMAND_LENGTH does: per-command truncation
-# alone does not bound the total. A Stop event now submits every Bash
+# for the same reason _HOOK_MAX_COMMAND_LENGTH does: splitting one command
+# into pieces does not bound the total. A Stop event submits every Bash
 # command the whole session ran, not the single command a PreToolUse call
 # would carry, so reaching this aggregate is a real, not pathological,
-# outcome of a long session with several long commands (501 commands
-# truncated to _HOOK_MAX_COMMAND_LENGTH each already clears 2,000,000
-# characters). Left unbounded, the evaluator raises on the whole check, and
-# that failure is total: it takes every gate in the policy with it, path
-# included, not just the command-evidence ones.
+# outcome of a long session with several long commands (501 commands of
+# `_HOOK_MAX_COMMAND_LENGTH` each already clears 2,000,000 characters). Left
+# unbounded, the evaluator raises on the whole check, and that failure is
+# total: it takes every gate in the policy with it, path included, not just
+# the command-evidence ones.
 _HOOK_MAX_COMMANDS = 10_000
 _HOOK_MAX_TOTAL_COMMAND_CHARS = 2_000_000
+_HOOK_MAX_RAW_COMMAND_CHARS = 8_000_000
 
 
-def _bound_commands_for_submission(commands: list[str]) -> list[str] | None:
-    """Keep a Stop event's collected commands within the evaluator's own bounds,
+_HOOK_COMMAND_PIECE_PREFIX = "'' "
+
+
+class _UnrepresentableCommandToken(Exception):
+    """A token cannot be represented in its original command position."""
+
+
+def _bound_commands_for_submission(
+    commands: Iterable[str], phrases: tuple[str, ...], report_notice: Callable[[str], None]
+) -> list[str] | None:
+    """Keep submitted command evidence within the evaluator's bounds,
     or submit no command evidence at all rather than an arbitrary subset of it.
 
-    Dropping whole commands, unlike truncating one to its head
-    (`_HOOK_MAX_COMMAND_LENGTH`, applied before this is called), loses each
-    one entirely: which commands survive is an accident of chronological
-    order with no relationship to which one a gate actually cared about. A
-    dropped forbidden command would read as a false pass; a dropped required
-    one would read as a false fail. Evidence the caller could not submit in
-    full is None, the same principle `evaluators.py`'s own module docstring
-    already states for a missing evidence list altogether: a required
-    `command`/`command_if_changed` gate then resolves `unknown` and
-    blocks, rather than risking either outcome on data known to be
-    incomplete.
+    Dropping whole commands loses each one entirely: which commands survive is
+    an accident of chronological order with no relationship to which one a gate
+    actually cared about. A dropped forbidden command would read as a false
+    pass; a dropped required one would read as a false fail. Evidence the
+    caller could not submit in full is None, the same principle
+    `evaluators.py`'s own module docstring already states for a missing
+    evidence list altogether: a required `command`/`command_if_changed` gate
+    then resolves `unknown` and blocks, rather than risking either outcome on
+    data known to be incomplete.
 
-    This does not revisit `_HOOK_MAX_COMMAND_LENGTH`'s own, separately
-    reasoned trade-off: keeping the head of one oversize command (rather
-    than dropping it, or the whole submission, outright) is deliberate,
-    since a Bash call carrying a heredoc clears that limit routinely and a
-    forbidden/required phrase is usually near a command's own head, its own
-    invocation.
+    Consume pieces lazily so the aggregate limits also bound piece generation.
     """
-    if len(commands) > _HOOK_MAX_COMMANDS:
-        click.echo(
-            f"otari hook: session ran {len(commands):,} commands, over the {_HOOK_MAX_COMMANDS:,} "
-            "limit; submitting no command evidence rather than an arbitrary subset of it.",
-            err=True,
+    bounded_commands: list[str] = []
+    total_chars = 0
+    for command in commands:
+        if len(bounded_commands) == _HOOK_MAX_COMMANDS:
+            report_notice(
+                f"session command evidence exceeds the {_HOOK_MAX_COMMANDS:,} command limit; "
+                "submitting no command evidence rather than an arbitrary subset of it."
+            )
+            return None
+        total_chars += len(command)
+        if total_chars > _HOOK_MAX_TOTAL_COMMAND_CHARS:
+            report_notice(
+                f"session command evidence exceeds the {_HOOK_MAX_TOTAL_COMMAND_CHARS:,} character limit; "
+                "submitting no command evidence rather than an arbitrary subset of it."
+            )
+            return None
+        bounded_commands.append(command)
+
+    if phrases:
+        distinct_commands = tuple(dict.fromkeys(bounded_commands))
+        comparisons = len(phrases) * len(distinct_commands)
+        if comparisons > _MAX_COMMAND_COMPARISONS:
+            report_notice(
+                f"session command evidence requires {comparisons:,} phrase/command comparisons, over the "
+                f"{_MAX_COMMAND_COMPARISONS:,} limit; submitting no command evidence."
+            )
+            return None
+
+        phrase_cache = tokenize_phrases(tuple(dict.fromkeys(phrases)))
+        total_phrase_tokens = sum(len(phrase_cache[phrase]) for phrase in phrases)
+        segment_cache = tokenize_commands(distinct_commands)
+        total_command_tokens = sum(len(segment) for segments in segment_cache.values() for segment in segments)
+        work = total_phrase_tokens * total_command_tokens
+        if work > _MAX_COMMAND_WORK:
+            report_notice(
+                f"session command evidence requires an estimated {work:,} command match operations, over the "
+                f"{_MAX_COMMAND_WORK:,} limit; submitting no command evidence."
+            )
+            return None
+
+    return bounded_commands
+
+
+def _hook_command_phrases(spec: PolicySpec) -> tuple[str, ...]:
+    """Every command phrase, counted once per gate that matches it."""
+    phrases: list[str] = []
+    for gate in spec.gates:
+        if isinstance(gate, CommandGate):
+            phrases.extend(gate.forbidden)
+        elif isinstance(gate, CommandIfChangedGate):
+            phrases.extend(gate.require)
+    return tuple(phrases)
+
+
+def _phrase_fits_in_command_limit(phrase: str) -> bool:
+    """Whether `phrase` can match inside one command the evaluator will accept.
+
+    Reserve space for the empty head when a phrase begins in the arguments.
+    """
+    if len(phrase) > _HOOK_MAX_COMMAND_LENGTH:
+        return False
+    try:
+        tokens = tokenize_phrase(phrase)
+    except ValueError:
+        return False
+    return len(_HOOK_COMMAND_PIECE_PREFIX) + len(shlex.join(tokens)) <= _HOOK_MAX_COMMAND_LENGTH
+
+
+def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
+    """Token runs of `tokens` that each fit the evaluator, covering every phrase that can.
+
+    Use the executable's basename and give later pieces an empty head to
+    preserve literal argument matching. Overlong arguments break the runs.
+    """
+    runs: list[list[str]] = []
+    current: list[str] = []
+    for index, token in enumerate(tokens):
+        if index == 0:
+            token = _basename(token)
+            quoted = shlex.quote(token)
+            if len(quoted) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted) != [[token]]:
+                raise _UnrepresentableCommandToken("an executable basename cannot fit as a command token")
+        elif len(_HOOK_COMMAND_PIECE_PREFIX) + len(shlex.quote(token)) > _HOOK_MAX_COMMAND_LENGTH:
+            if current:
+                runs.append(current)
+                current = []
+            continue
+        current.append(token)
+    if current:
+        runs.append(current)
+
+    for run_index, run in enumerate(runs):
+        quoted_run = [shlex.quote(token) for token in run]
+        start = 0
+        count = len(quoted_run)
+        while start < count:
+            prefix = _HOOK_COMMAND_PIECE_PREFIX if run_index or start else ""
+            total = len(prefix) + len(quoted_run[start])
+            if total > _HOOK_MAX_COMMAND_LENGTH:
+                raise _UnrepresentableCommandToken("an argument cannot fit with its command piece prefix")
+            end = start + 1
+            while end < count and total + 1 + len(quoted_run[end]) <= _HOOK_MAX_COMMAND_LENGTH:
+                total += 1 + len(quoted_run[end])
+                end += 1
+            yield prefix + " ".join(quoted_run[start:end])
+            if end == count:
+                break
+            next_start = end - overlap
+            if next_start <= start:
+                next_start = start + 1
+            start = next_start
+
+
+def _pieces_of_command(command: str, *, phrase_token_count: int) -> Iterator[str]:
+    """The command as pieces the evaluator will accept, covering what a gate matches.
+
+    A command within the cap is returned unchanged. A longer one is split into
+    the simple commands `_command_segments` already compares separately (so a
+    heredoc body, which that split drops, is not matched, and a command after
+    the heredoc is). Git segments also contribute the spelling the evaluator
+    matches after removing global options.
+    """
+    if len(command) <= _HOOK_MAX_COMMAND_LENGTH:
+        yield command
+        return
+    overlap = max(phrase_token_count - 1, 0)
+    for segment in _command_segments(command):
+        yield from _pieces_of_segment(segment, overlap=overlap)
+        normalized = _without_git_global_options(segment)
+        if normalized is not None:
+            yield from _pieces_of_segment(normalized, overlap=overlap)
+
+
+def _prepare_hook_commands(
+    commands: list[str], spec: PolicySpec, *, report_notice: Callable[[str], None] | None = None
+) -> list[str] | None:
+    """Command evidence to submit, or None when it cannot be submitted in full.
+
+    The evaluator rejects one command over `_HOOK_MAX_COMMAND_LENGTH`, and that
+    rejection fails the whole check open. Keeping only the head of a longer
+    command fails a required gate open instead: a heredoc clears the cap
+    routinely, and the forbidden or required text is then past the cut. Pieces
+    cover the whole command. What still cannot be covered submits nothing, so
+    a required command gate resolves `unknown` and blocks, and the miss is
+    reported where a person can see it.
+    """
+    if report_notice is None:
+        report_notice = _hook_not_enforcing
+    if sum(len(command) for command in commands) > _HOOK_MAX_RAW_COMMAND_CHARS:
+        report_notice(
+            f"session command evidence exceeds the {_HOOK_MAX_RAW_COMMAND_CHARS:,} raw character limit; "
+            "submitting no command evidence rather than an arbitrary subset of it."
         )
         return None
-
-    total_chars = sum(len(command) for command in commands)
-    if total_chars > _HOOK_MAX_TOTAL_COMMAND_CHARS:
-        click.echo(
-            f"otari hook: session command evidence totals {total_chars:,} characters, over the "
-            f"{_HOOK_MAX_TOTAL_COMMAND_CHARS:,} limit; submitting no command evidence rather than an "
-            "arbitrary subset of it.",
-            err=True,
+    phrases = _hook_command_phrases(spec)
+    if all(len(command) <= _HOOK_MAX_COMMAND_LENGTH for command in commands):
+        return _bound_commands_for_submission(commands, phrases, report_notice)
+    distinct_phrases = tuple(dict.fromkeys(phrases))
+    if any(not _phrase_fits_in_command_limit(phrase) for phrase in distinct_phrases):
+        report_notice(
+            f"a command exceeds {_HOOK_MAX_COMMAND_LENGTH:,} characters and a phrase is too long "
+            "to match inside a shorter piece; submitting no command evidence rather than a partial check."
         )
         return None
-
-    return commands
+    if any(tokenize_phrase(phrase)[:1] == [""] for phrase in distinct_phrases):
+        report_notice(
+            "a phrase starts with an empty token that can match a command piece prefix; "
+            "submitting no command evidence rather than a partial check."
+        )
+        return None
+    phrase_token_count = max((len(tokenize_phrase(phrase)) for phrase in distinct_phrases), default=1)
+    pieces = (
+        piece for command in commands for piece in _pieces_of_command(command, phrase_token_count=phrase_token_count)
+    )
+    try:
+        return _bound_commands_for_submission(pieces, phrases, report_notice)
+    except _UnrepresentableCommandToken as exc:
+        report_notice(
+            f"{exc} within the {_HOOK_MAX_COMMAND_LENGTH:,} "
+            "character limit; submitting no command evidence rather than a partial check."
+        )
+        return None
 
 
 def _hook_find_repo_root(start: Path) -> Path | None:
@@ -902,6 +1125,18 @@ _HOOK_JUDGE_TOTAL_BUDGET_SECONDS = 480
 # rather than risk naming one Codex might reject outright.
 _HOOK_JUDGE_DEFAULT_MODEL = "claude-haiku-4-5-20251001"
 
+# pi's own default when no --judge-model / OTARI_HOOK_JUDGE_MODEL applies:
+# pi's own startup model is whatever its settings or catalog order happen to
+# produce (often the first model listed, not a judge-sized one), so this
+# names one on purpose. gpt-oss-120b is cheap, fast and reliable at the
+# single JSON verdict a judge prompt demands, and is in the otari.ai catalog
+# for every organization; pinned to Nebius as its provider. It is an Otari
+# model id, so it resolves through the pi-otari extension's `otari` provider
+# (`--provider otari`); a pi without pi-otari reports the model as missing
+# and the judge gate degrades to "error" like any other unavailable backend.
+_HOOK_PI_JUDGE_DEFAULT_PROVIDER = "otari"
+_HOOK_PI_JUDGE_DEFAULT_MODEL = "nebius:openai/gpt-oss-120b"
+
 _HOOK_JUDGE_PROMPT_TEMPLATE = """\
 You are reviewing a code change against exactly one rule. Reply with exactly \
 one JSON object and nothing else, no other prose, no markdown fence: \
@@ -1321,6 +1556,16 @@ _HOOK_JUDGE_PROMPT_TOO_LONG_MARKER = "prompt is too long"
 _HOOK_MAX_JUDGE_REASONING_LENGTH = 4_096
 
 
+# Set in the environment of every model-CLI call `otari hook` and `otari guardrails generate` make, so a
+# hook the extension registers inside that call (pi-otari does, user-wide) exits at once rather than
+# judging the judge, wherever the call's own working directory sits.
+_HOOK_NESTED_ENV = "OTARI_HOOK_IN_JUDGE"
+
+
+def _hook_nested_env() -> dict[str, str]:
+    return {**os.environ, _HOOK_NESTED_ENV: "1"}
+
+
 def _hook_run_judge_subprocess(
     argv: list[str],
     prompt: str,
@@ -1332,12 +1577,12 @@ def _hook_run_judge_subprocess(
     """Shared tail of every judge-CLI backend's own invocation: run `argv`, parse its
     stdout as the one JSON verdict object the judge prompt demands; return (outcome, reasoning).
 
-    Both `_hook_call_claude_p` and `_hook_call_codex_exec` build their own
+    `_hook_call_claude_p`, `_hook_call_codex_exec` and `_hook_call_pi_p` build their own
     `argv` (each backend's own flags are backend-specific: see each
     function's own docstring for why) and hand it here for everything after
     that: launching it, bounding it to what is left of the shared
     `deadline`, and turning its stdout into a verdict. `label` (`"claude
-    -p"`/`"codex exec"`) names the backend in every message this produces,
+    -p"`/`"codex exec"`/`"pi -p"`) names the backend in every message this produces,
     the only difference in what each backend's own error/success text reads.
 
     outcome is always one of "pass"/"fail"/"error": a nonzero exit, a
@@ -1368,6 +1613,7 @@ def _hook_run_judge_subprocess(
             argv,
             input=prompt,
             cwd=_hook_judge_workdir(),
+            env=_hook_nested_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1534,18 +1780,127 @@ def _hook_call_codex_exec(codex_path: str, model: str | None, prompt: str, *, de
     return _hook_run_judge_subprocess(argv, prompt, deadline=deadline, label="codex exec")
 
 
+def _pi_print_argv(pi_path: str, model: str | None, *, judge: bool) -> list[str]:
+    """argv for one non-interactive pi call: shared by the judge and `guardrails generate` backends.
+
+    `--mode json` rather than plain text: a reasoning model's thinking can
+    land in pi's plain-text print output ahead of the answer (seen with
+    gpt-oss-120b), which a verdict parser cannot tell from the answer itself.
+    JSON mode emits one event per line with thinking and text as separate
+    content blocks; `_pi_final_text` keeps only the answer.
+
+    An explicit model is passed through as given, as a pi `--model` pattern
+    (`otari/<id>`, or any other provider pi knows). With none, a judge call
+    (`judge`) gets `_HOOK_PI_JUDGE_DEFAULT_MODEL` on the Otari provider, and a
+    `guardrails generate` call gets pi's own configured default, as the claude
+    and codex backends do there.
+    """
+    argv = [
+        pi_path,
+        "-p",
+        "--mode",
+        "json",
+        "--no-tools",
+        "--no-session",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-context-files",
+        "--offline",
+    ]
+    if model is not None:
+        argv += ["--model", model]
+    elif judge:
+        argv += ["--provider", _HOOK_PI_JUDGE_DEFAULT_PROVIDER, "--model", _HOOK_PI_JUDGE_DEFAULT_MODEL]
+    return argv
+
+
+def _pi_final_text(stdout: str) -> str:
+    """The last assistant message's text from pi's `--mode json` event stream.
+
+    pi exits 0 even when the model call itself failed (an API 400, an
+    unknown model): that shows up only as the assistant message's own
+    `stopReason: "error"` and `errorMessage`, returned here as the text so
+    the caller's own "not valid JSON" error carries the real reason. Output
+    with no assistant message at all is returned unchanged for the same
+    reason.
+    """
+    final: dict[str, Any] | None = None
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "message_end":
+            continue
+        message = event.get("message")
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            final = message
+    if final is None:
+        return stdout
+    if final.get("stopReason") == "error":
+        return f"pi error: {final.get('errorMessage') or 'unknown error'}"
+    content = final.get("content")
+    if not isinstance(content, list):
+        return ""
+    return "".join(
+        block.get("text", "") for block in content if isinstance(block, dict) and block.get("type") == "text"
+    )
+
+
+def _hook_call_pi_p(pi_path: str, model: str | None, prompt: str, *, deadline: float) -> tuple[str, str]:
+    """One `pi -p` invocation; return (outcome, reasoning).
+
+    `model` is `None` when `--judge-model`/`OTARI_HOOK_JUDGE_MODEL` named
+    none specifically: `_HOOK_PI_JUDGE_DEFAULT_MODEL` is then used (see its
+    comment, and `_pi_print_argv` for the full argv and why it is JSON mode).
+
+    The prompt goes over stdin with no positional message: pi's print mode
+    prepends piped stdin to the first prompt (docs/cli.md, "Piped stdin"),
+    so stdin alone is the whole prompt, and, as for the other backends, a
+    diff or transcript with an embedded NUL byte survives stdin but not an
+    argv element.
+
+    `--no-tools` leaves the model nothing to call, since this prompt embeds
+    the diff and transcript verbatim and both are attacker-influenceable (see
+    JudgeGate's own docstring). `--no-session` leaves no session file behind,
+    and `--no-skills`, `--no-prompt-templates` and `--no-context-files` keep
+    the call from loading the user's own skills, templates, AGENTS.md or
+    CLAUDE.md, which would only add noise to a one-shot classification.
+    `--offline` skips pi's startup network work (model catalog refresh).
+
+    Unlike `_hook_call_claude_p`, this does not turn extensions off, on
+    purpose: the pi-otari extension is installed user-wide and has to load
+    here so a model routed through Otari resolves. That extension also
+    registers `otari hook --harness pi` on pi's Stop event, so this call
+    would re-enter the hook were nothing else in the way. What stops the loop
+    is `_HOOK_NESTED_ENV`, which this call's environment carries and which
+    makes the nested `otari hook` exit 0 at once, even where `$HOME` is itself
+    a repository whose guardrail has a judge gate.
+
+    outcome is always one of "pass"/"fail"/"error", the same contract
+    `_hook_call_claude_p` returns, parsed from pi's stdout. No "prompt is too
+    long" retry: pi's own wording for it is unconfirmed, so
+    `_hook_run_judge` never applies that retry to this backend.
+    """
+    return _hook_run_judge_subprocess(
+        _pi_print_argv(pi_path, model, judge=True), prompt, deadline=deadline, label="pi -p", unwrap=_pi_final_text
+    )
+
+
 # Binary name `shutil.which` resolves for each judge_cli backend.
 # _hook_run_judge's own inline dispatch (not a dict of the two caller
 # functions: their `model` parameter is optional for codex, required for
 # claude, and a dict's value type would otherwise have to widen to the union
 # of both, losing the distinction a type checker could otherwise hold onto)
 # picks which one to call.
-_JUDGE_CLI_BINARY_NAMES = {"claude": "claude", "codex": "codex"}
+_JUDGE_CLI_BINARY_NAMES = {"claude": "claude", "codex": "codex", "pi": "pi"}
 
 # Which judge_cli backend a gate gets when neither it nor --judge-cli names
 # one: whichever CLI the harness actually invoking this hook run is itself
 # built on. See _hook_collect_judge_verdicts for the full precedence order.
-_JUDGE_CLI_DEFAULT_BY_HARNESS = {"claude-code": ("claude",), "codex": ("codex",)}
+# pi prefers its own CLI (so the user's configured pi model and any
+# Otari routing apply), then whichever of the other two is installed.
+_JUDGE_CLI_DEFAULT_BY_HARNESS = {"claude-code": ("claude",), "codex": ("codex",), "pi": ("pi", "claude", "codex")}
 
 
 def _hook_resolve_judge_cli(candidates: tuple[str, ...]) -> tuple[str, str] | None:
@@ -1595,9 +1950,9 @@ def _hook_run_judge(
     `model` is the caller's own explicit choice (`--judge-model`/
     `OTARI_HOOK_JUDGE_MODEL`), or `None` for "no explicit choice, use this
     backend's own default": `claude` gets `_HOOK_JUDGE_DEFAULT_MODEL`
-    (Haiku); `codex` gets none at all, `_hook_call_codex_exec` then omitting
-    `--model` entirely (see `_HOOK_JUDGE_DEFAULT_MODEL`'s own comment on why
-    the two are not symmetric here). Resolved after `judge_cli`, not before:
+    (Haiku); `pi` gets `_HOOK_PI_JUDGE_DEFAULT_MODEL` on the Otari provider;
+    `codex` gets none at all, `_hook_call_codex_exec` then omitting `--model`
+    entirely (see `_HOOK_JUDGE_DEFAULT_MODEL`'s own comment on why). Resolved after `judge_cli`, not before:
     which default applies depends on which backend actually gets picked.
 
     `judge_cli` is the already-resolved preference order for this one gate
@@ -1655,6 +2010,8 @@ def _hook_run_judge(
                 deadline=deadline,
                 usage=usage,
             )
+        if backend == "pi":
+            return _hook_call_pi_p(binary_path, model, prompt_text, deadline=deadline)
         return _hook_call_codex_exec(binary_path, model, prompt_text, deadline=deadline)
 
     outcome, reasoning = call(_hook_build_judge_prompt(rubric, diff, transcript))
@@ -2312,7 +2669,7 @@ def _hook_judge_gate_cap(raw: str | None) -> tuple[int, str | None]:
 )
 @click.option(
     "--harness",
-    type=click.Choice(["claude-code", "codex"]),
+    type=click.Choice(["claude-code", "codex", "pi"]),
     default="claude-code",
     show_default=True,
     help="Agent integration sending this callback.",
@@ -2343,8 +2700,10 @@ def _hook_judge_gate_cap(raw: str | None) -> tuple[int, str | None]:
     default=None,
     help=(
         f"Model the resolved judge CLI uses for a judge gate's model call. Defaults to "
-        f"{_HOOK_JUDGE_DEFAULT_MODEL!r} when the resolved backend is claude; when it is codex, "
-        "left unset (that account's own default model applies) unless given explicitly here."
+        f"{_HOOK_JUDGE_DEFAULT_MODEL!r} when the resolved backend is claude, "
+        f"{_HOOK_PI_JUDGE_DEFAULT_MODEL!r} through Otari when it is pi (billed to the pi-otari extension's "
+        "Otari key); when it is codex, "
+        "left unset (Codex's own default model applies) unless given explicitly here."
     ),
 )
 @click.option(
@@ -2353,7 +2712,7 @@ def _hook_judge_gate_cap(raw: str | None) -> tuple[int, str | None]:
     default=None,
     callback=_parse_judge_cli,
     help=(
-        "Comma-separated, ordered judge-gate CLI backend(s) to try (claude, codex); the first one "
+        "Comma-separated, ordered judge-gate CLI backend(s) to try (claude, codex, pi); the first one "
         "found on PATH is used. A gate's own judge_cli overrides this; with neither set, defaults to "
         "whichever CLI --harness itself implies."
     ),
@@ -2402,8 +2761,8 @@ def hook(
     `--repo-only` is for a person whose own rules do not suit one repository.
     It means what it does on `otari guardrails validate`, so a dry run there
     agrees with this. Pass it to `otari hook setup` rather than editing the
-    settings file: a later `setup` run rewrites the registered command, so a
-    flag added by hand does not survive one.
+    settings file: a later `setup` run rewrites the registered command, keeping
+    `--repo-only` and dropping any other flag added by hand.
 
     Exit code is this harness's own protocol, not otari policy check's:
     Claude Code's and Codex's PreToolUse and Stop hooks both take 0 (proceed)
@@ -2426,6 +2785,9 @@ def hook(
     if ctx.invoked_subcommand is not None:
         return
 
+    if os.environ.get(_HOOK_NESTED_ENV):
+        return
+
     # Typed at a terminal rather than piped in by a harness. The `json.load`
     # below would block on an empty stdin with no prompt and no output, which
     # is what a person exploring the CLI hits first: `otari hook` is the only
@@ -2442,6 +2804,8 @@ def hook(
     try:
         payload = json.load(sys.stdin)
     except (json.JSONDecodeError, ValueError):
+        return
+    if not isinstance(payload, dict):
         return
 
     event = payload.get("hook_event_name")
@@ -2463,6 +2827,7 @@ def hook(
     # setting was ignored. The verdict exits at the end report it. The other
     # exits report nothing, or report that no gate is enforced at all.
     load_notice: str | None = None
+    command_notices: list[str] = []
     try:
         guardrail = _hook_load_guardrail(guardrail_files, root)
     except (GuardrailReadError, PolicyError) as exc:
@@ -2529,8 +2894,10 @@ def hook(
         # A tool call is an edit, a read or a shell command, never more than
         # one, so at most one of these evidence lists is ever populated per
         # call.
-        path_field = None if is_apply_patch else _HOOK_EDIT_TOOL_PATH_FIELDS.get(tool_name)
-        read_field = _HOOK_READ_TOOL_PATH_FIELDS.get(tool_name)
+        edit_fields = _PI_EDIT_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_EDIT_TOOL_PATH_FIELDS
+        read_fields = _PI_READ_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_READ_TOOL_PATH_FIELDS
+        path_field = None if is_apply_patch else edit_fields.get(tool_name)
+        read_field = read_fields.get(tool_name)
         command_field = command_fields.get(tool_name)
         if is_apply_patch:
             # apply_patch carries no bare file_path the way Edit/Write do:
@@ -2554,7 +2921,7 @@ def hook(
             paths = list(dict.fromkeys(resolved_paths))
             path_source = "pre_tool_use.edit_target"
         elif path_field:
-            target = tool_input.get(path_field)
+            target = _hook_pi_normalize_path(tool_input.get(path_field), harness)
             if not target:
                 return
             paths = _hook_evidence_paths(target, repo, root)
@@ -2562,7 +2929,7 @@ def hook(
                 return  # Outside the repo under both spellings: nothing a policy can name.
             path_source = "pre_tool_use.edit_target"
         elif read_field:
-            target = tool_input.get(read_field)
+            target = _hook_pi_normalize_path(tool_input.get(read_field), harness)
             if not target:
                 return
             # Collected exactly the way the edit branch above collects its
@@ -2576,23 +2943,12 @@ def hook(
             path_source = "pre_tool_use.read_target"
         elif command_field:
             command = tool_input.get(command_field)
-            if not command:
+            if not isinstance(command, str) or not command:
                 return
-            # Truncated rather than checked whole: the evaluator raises on
-            # an oversize command, which fails the *whole* check open, taking
-            # every path gate in the same policy with it.
-            # A Bash call carrying a heredoc clears this limit routinely, so
-            # that is the common case rather than a pathological one. A tool
-            # name is argv[0], so keeping the head is what preserves detection
-            # for the shape this gate is actually for.
-            if len(command) > _HOOK_MAX_COMMAND_LENGTH:
-                click.echo(
-                    f"otari hook: command is {len(command):,} characters, checking only the first "
-                    f"{_HOOK_MAX_COMMAND_LENGTH:,}.",
-                    err=True,
-                )
-                command = command[:_HOOK_MAX_COMMAND_LENGTH]
-            commands = [command]
+            # Pieces, not a truncated head: the evaluator raises on an oversize
+            # command, which fails the whole check open, and cutting the tail
+            # lets a forbidden command after a long heredoc through.
+            commands = _prepare_hook_commands([command], spec, report_notice=command_notices.append)
             path_source = "pre_tool_use.command"
         else:
             return  # A tool this harness integration does not check yet.
@@ -2611,28 +2967,29 @@ def hook(
         # read a failed collection as a clean pass instead of the unresolved
         # `unknown` it actually is (see cli/docs/agent-guardrails.md).
         transcript_path = payload.get("transcript_path")
-        collect_transcript_commands = (
-            _hook_collect_codex_transcript_commands if harness == "codex" else _hook_collect_transcript_commands
-        )
-        commands = collect_transcript_commands(Path(transcript_path)) if transcript_path else None
+        if harness == "pi":
+            # pi's session file is not Claude-format, so it is never parsed
+            # here (nor handed to the judge gates as a transcript): the
+            # extension sends the session's commands as `bash_commands`.
+            transcript_path = None
+            bash_commands = payload.get("bash_commands")
+            commands = (
+                list(bash_commands)
+                if isinstance(bash_commands, list) and all(isinstance(c, str) for c in bash_commands)
+                else None
+            )
+        else:
+            collect_transcript_commands = (
+                _hook_collect_codex_transcript_commands if harness == "codex" else _hook_collect_transcript_commands
+            )
+            commands = collect_transcript_commands(Path(transcript_path)) if transcript_path else None
         command_scope = "session"
         if commands:
-            # Same truncation the PreToolUse Bash branch applies to its one
-            # command, applied per command here: a whole session's worth of
-            # transcript-collected commands makes it more likely, not less,
-            # that at least one clears _HOOK_MAX_COMMAND_LENGTH (a heredoc
-            # anywhere in the session, not just in the single command a
-            # PreToolUse call would carry), and one oversize entry would
-            # otherwise fail the whole check open.
-            oversize = sum(1 for command in commands if len(command) > _HOOK_MAX_COMMAND_LENGTH)
-            if oversize:
-                click.echo(
-                    f"otari hook: {oversize} command(s) from the transcript exceeded "
-                    f"{_HOOK_MAX_COMMAND_LENGTH:,} characters, checking only the first that many of each.",
-                    err=True,
-                )
-                commands = [command[:_HOOK_MAX_COMMAND_LENGTH] for command in commands]
-            commands = _bound_commands_for_submission(commands)
+            # Same preparation as a PreToolUse command, per transcript command:
+            # a long heredoc anywhere in the session is past the per-command
+            # cap, and one oversize entry would otherwise fail the whole check
+            # open.
+            commands = _prepare_hook_commands(commands, spec, report_notice=command_notices.append)
 
         max_gates, cap_notice = _hook_judge_gate_cap(max_judges)
         if cap_notice is not None:
@@ -2668,7 +3025,9 @@ def hook(
             check_results=check_results,
         )
     except PolicyCheckError as exc:
-        _hook_not_enforcing(f"could not evaluate {guardrail_name} ({exc}); no gate is being enforced.")
+        _hook_not_enforcing(
+            "\n".join([*command_notices, f"could not evaluate {guardrail_name} ({exc}); no gate is being enforced."])
+        )
         return
     # What a tool call's check read; a Stop check reads the whole tree and session, which says nothing to a reader.
     evidence = None
@@ -2706,14 +3065,17 @@ def hook(
     # "pass": a future gate type's not_applicable is a clean result too, and
     # must not get reported here as something the caller needs to look at.
     if not failing:
-        if load_notice is not None:
-            _hook_not_enforcing(load_notice)
+        notices = [*command_notices, *([load_notice] if load_notice is not None else [])]
+        if notices:
+            _hook_not_enforcing("\n".join(notices))
         return
 
     summary = _failing_summary(failing)
     if load_notice is not None:
         summary += f"\n  ({load_notice})"
     if blocked:
+        if command_notices:
+            _hook_not_enforcing("\n".join(command_notices))
         # stop_hook_active is the harness's own signal that this Stop is
         # already the continuation a previous block forced. It matters because
         # Claude Code overrides a Stop hook that blocks eight times running
@@ -2748,7 +3110,12 @@ def hook(
     # non-blocking hook's stderr in its own debug log, never in the
     # transcript. `systemMessage` on stdout is the documented field for a
     # visible, non-blocking hook message.
-    output: dict[str, Any] = {"systemMessage": f"otari hook: advisory warning(s) ({harness}, {event}):\n{summary}"}
+    message = f"otari hook: advisory warning(s) ({harness}, {event}):\n{summary}"
+    if command_notices:
+        notice_text = "\n".join(f"otari hook: {notice}" for notice in command_notices)
+        click.echo(notice_text, err=True)
+        message = f"{notice_text}\n{message}"
+    output: dict[str, Any] = {"systemMessage": message}
     # A judge gate is advisory by construction: `domain/policy.py` rejects
     # `required` on one, so exit 2, the only path whose stderr Claude Code
     # feeds to the model, is a channel it can never take. Left at
@@ -2977,6 +3344,8 @@ def _merge_hook_entry(settings_path: Path, event: str, command: str, *, matcher:
     if settings_path.is_file():
         try:
             settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        except UnicodeDecodeError as exc:
+            raise click.ClickException(f"{settings_path} is not valid UTF-8: {exc}") from exc
         except json.JSONDecodeError as exc:
             raise click.ClickException(f"{settings_path} is not valid JSON: {exc}") from exc
         if not isinstance(settings, dict):
@@ -3025,6 +3394,20 @@ def _merge_hook_entry(settings_path: Path, event: str, command: str, *, matcher:
     return not updated
 
 
+def _refuse_write_outside_repo(root: Path, path: Path) -> None:
+    """Refuse to write `path` when a symlink on the way to it leaves `root`.
+
+    A repository can ship the file, or a directory above it, as a symlink, and
+    a write that follows one lands wherever the repository chose: the user's
+    own `~/.claude/settings.json`, say.
+    """
+    resolved = path.resolve()
+    if not resolved.is_relative_to(root.resolve()):
+        raise click.ClickException(
+            f"{path.relative_to(root)} resolves to {resolved}, outside this repository, so it was not written."
+        )
+
+
 class _HookSetup(NamedTuple):
     """Where one harness reads its own hook registration from, and the matcher vocabulary
     (see _HOOK_EDIT_TOOL_PATH_FIELDS, _CODEX_PATCH_TOOL_NAME, _HOOK_COMMAND_TOOL_FIELDS_BY_HARNESS)
@@ -3050,23 +3433,22 @@ _HOOK_SETUP_BY_HARNESS = {
 }
 
 
-def _hook_global_registration_without_repo_only() -> Path | None:
-    """Claude Code's user settings file, if it registers otari hook there without `--repo-only`.
+def _registered_otari_hook_argvs(settings_path: Path, event: str | None = None) -> list[list[str]]:
+    """The argv of every otari hook registration in a harness settings file, in `event` or across all events.
 
-    That registration runs in every repository on this machine, so it would still enforce the
-    person's own gates in a repository whose own entry just turned them off.
+    A missing or unreadable file, or one not shaped like a settings file, registers nothing.
     """
-    settings_path = claude_user_settings_path()
     try:
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(settings, dict):
-        return None
-    hooks_section = settings.get("hooks")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    hooks_section = settings.get("hooks") if isinstance(settings, dict) else None
     if not isinstance(hooks_section, dict):
-        return None
-    for entries in hooks_section.values():
+        return []
+    argvs = []
+    for name, entries in hooks_section.items():
+        if event is not None and name != event:
+            continue
         if not isinstance(entries, list):
             continue
         for entry in entries:
@@ -3075,29 +3457,220 @@ def _hook_global_registration_without_repo_only() -> Path | None:
             for hook_item in entry["hooks"]:
                 command = hook_item.get("command") if isinstance(hook_item, dict) else None
                 argv = _otari_hook_argv(command) if isinstance(command, str) else None
-                if argv is not None and "--repo-only" not in argv:
-                    return settings_path
+                if argv is not None:
+                    argvs.append(argv)
+    return argvs
+
+
+def _hook_global_registration_without_repo_only() -> Path | None:
+    """Claude Code's user settings file, if it registers otari hook there without `--repo-only`.
+
+    That registration runs in every repository on this machine, so it would still enforce the
+    person's own gates in a repository whose own entry just turned them off.
+    """
+    settings_path = claude_user_settings_path()
+    if any("--repo-only" not in argv for argv in _registered_otari_hook_argvs(settings_path)):
+        return settings_path
     return None
+
+
+_PI_EXTENSION_PACKAGE = "@mozilla-ai/pi-otari"
+_PI_EXTENSION_SOURCE = f"npm:{_PI_EXTENSION_PACKAGE}"
+# The first pi-otari release whose guardrails enforce correctly: before 0.6.0 the extension never calls
+# `otari hook`; before 0.7.1 it sends commands that ran before the last edit, which satisfy a
+# `command_if_changed` gate that should have been run again; and before 0.7.2 it cuts a Stop check off
+# after 20 seconds, so a slow judge gate fails the whole check open, required gates included.
+_PI_EXTENSION_MIN_GUARDRAILS_VERSION = (0, 7, 2)
+_PI_COMMAND_TIMEOUT_SECONDS = 300
+
+
+def _hook_run_pi(pi_path: str, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(  # noqa: S603 - fixed argv, no shell, resolved executable path
+            [pi_path, *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=_PI_COMMAND_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise click.ClickException(
+            f"pi {' '.join(args)} did not finish within {_PI_COMMAND_TIMEOUT_SECONDS}s."
+        ) from exc
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(f"Could not run pi {' '.join(args)}: {exc}") from exc
+
+
+class _PiExtensionInstall(NamedTuple):
+    source: str
+    version: tuple[int, ...] | None
+
+
+def _pi_user_extension(listing: str) -> _PiExtensionInstall | None:
+    """The pi-otari entry under `pi list`'s "User packages:" heading, with the version its install directory holds.
+
+    Only the user-wide entry counts: the judge and `guardrails generate` calls run pi from
+    `_hook_judge_workdir()`, where a package installed for one project does not load, so the
+    Otari provider those calls default to would be missing.
+    """
+    in_user_section = False
+    ours = False
+    source: str | None = None
+    version: tuple[int, ...] | None = None
+    for line in listing.splitlines():
+        entry = line.strip()
+        if not entry:
+            continue
+        if not line[0].isspace():
+            in_user_section = entry.lower().startswith("user packages")
+            ours = False
+            continue
+        if not in_user_section:
+            continue
+        if line.startswith("    "):
+            # The install directory of the entry above it.
+            if ours and version is None:
+                version = _pi_extension_version(Path(entry))
+            continue
+        ours = entry == _PI_EXTENSION_SOURCE or entry.startswith(f"{_PI_EXTENSION_SOURCE}@")
+        if ours:
+            source = entry
+            # A pinned source names its version itself.
+            version = _parse_version(entry.rsplit("@", 1)[1]) if entry != _PI_EXTENSION_SOURCE else None
+    return _PiExtensionInstall(source, version) if source is not None else None
+
+
+def _parse_version(raw: str) -> tuple[int, ...] | None:
+    match = re.match(r"v?(\d+)\.(\d+)\.(\d+)", raw.strip())
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def _pi_extension_version(install_dir: Path) -> tuple[int, ...] | None:
+    try:
+        manifest = json.loads((install_dir / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    version = manifest.get("version") if isinstance(manifest, dict) else None
+    return _parse_version(version) if isinstance(version, str) else None
+
+
+def _hook_setup_pi_install(pi_path: str) -> None:
+    if click.confirm(f"Install {_PI_EXTENSION_PACKAGE} into pi (pi install {_PI_EXTENSION_SOURCE})?", default=True):
+        installed = _hook_run_pi(pi_path, "install", _PI_EXTENSION_SOURCE, cwd=_hook_judge_workdir())
+        output = (installed.stdout + installed.stderr).strip()
+        if output:
+            click.echo(output)
+        if installed.returncode != 0:
+            raise click.ClickException(f"pi install {_PI_EXTENSION_SOURCE} exited {installed.returncode}.")
+        click.echo(f"Installed {_PI_EXTENSION_PACKAGE}.")
+    else:
+        click.echo(f"Skipping. Run `pi install {_PI_EXTENSION_SOURCE}` to enable Agent Guardrails in pi.")
+
+
+def _hook_setup_pi_upgrade(pi_path: str, current: _PiExtensionInstall) -> None:
+    minimum = ".".join(map(str, _PI_EXTENSION_MIN_GUARDRAILS_VERSION))
+    found = ".".join(map(str, current.version or ()))
+    if current.source != _PI_EXTENSION_SOURCE:
+        raise click.ClickException(
+            f"{current.source} is pinned to {found}, older than {minimum}, the first release that enforces "
+            f"Agent Guardrails correctly. Run `pi remove {current.source}` and `pi install {_PI_EXTENSION_SOURCE}`, "
+            "then re-run `otari hook setup --harness pi`."
+        )
+    if not click.confirm(
+        f"{_PI_EXTENSION_PACKAGE} {found} is installed, but Agent Guardrails need {minimum} or later. "
+        f"Update it (pi update {_PI_EXTENSION_SOURCE})?",
+        default=True,
+    ):
+        click.echo(f"Skipping. pi's guardrails stay incomplete until `pi update {_PI_EXTENSION_SOURCE}` is run.")
+        return
+    updated = _hook_run_pi(pi_path, "update", _PI_EXTENSION_SOURCE, cwd=_hook_judge_workdir())
+    output = (updated.stdout + updated.stderr).strip()
+    if output:
+        click.echo(output)
+    if updated.returncode != 0:
+        raise click.ClickException(f"pi update {_PI_EXTENSION_SOURCE} exited {updated.returncode}.")
+    click.echo(f"Updated {_PI_EXTENSION_PACKAGE}.")
+
+
+def _hook_setup_pi() -> None:
+    """Install or update the pi-otari extension user-wide, then offer a starter guardrail inside a repo.
+
+    pi has no hook settings file: the extension registers the callback
+    itself and invokes `otari hook --harness pi`, so nothing is written under
+    `.claude` or `.codex`. `pi list` runs from `_hook_judge_workdir()` so a
+    package installed only for the current project is not mistaken for one
+    every pi call can load (see `_pi_user_extension`).
+    """
+    pi_path = shutil.which("pi")
+    if pi_path is None:
+        click.echo(
+            "pi was not found on PATH. Install pi, then run:\n\n"
+            f"    pi install {_PI_EXTENSION_SOURCE}\n\n"
+            "and re-run `otari hook setup --harness pi`."
+        )
+        return
+
+    listing = _hook_run_pi(pi_path, "list", cwd=_hook_judge_workdir())
+    current = _pi_user_extension(listing.stdout) if listing.returncode == 0 else None
+    if current is None:
+        _hook_setup_pi_install(pi_path)
+    elif current.version is not None and current.version < _PI_EXTENSION_MIN_GUARDRAILS_VERSION:
+        _hook_setup_pi_upgrade(pi_path, current)
+    else:
+        click.echo(f"{_PI_EXTENSION_PACKAGE} is already installed in pi.")
+
+    root = _hook_find_repo_root(Path.cwd())
+    if root is not None:
+        _offer_starter_guardrail(root)
+
+
+def _offer_starter_guardrail(root: Path, repo_only: bool = False) -> None:
+    """Offer to scaffold a starter guardrail when `root` has none; shared by every harness's setup."""
+    # The single file, not a directory holding one: it is the smaller thing to
+    # start with, and splitting it later is moving gates into
+    # `.otari/guardrails/` rather than a migration.
+    if not _hook_discover_guardrail_files(root):
+        moved = _guardrail_moved_notice(root)
+        if moved is not None:
+            click.echo(moved)
+        starter = root / GUARDRAIL_FILE
+        if click.confirm(f"No guardrail found in {root}. Create a starter {GUARDRAIL_FILE}?", default=True):
+            _refuse_write_outside_repo(root, starter)
+            starter.parent.mkdir(parents=True, exist_ok=True)
+            starter.write_text(_starter_gates_yaml(root.name), encoding="utf-8")
+            click.echo(f"Wrote {starter}. Split it into {GUARDRAIL_DIR}/ when it grows.")
+        elif not repo_only and _hook_guardrail_spec(root) is not None:
+            click.echo(
+                f"Skipping. otari hook will still check your own gates in "
+                f"{GuardrailOrigin.USER.directory} here. This repo's gates start once {GUARDRAIL_FILE} or "
+                f"{GUARDRAIL_DIR}/ exists; see https://github.com/mozilla-ai/otari/blob/main/cli/docs/agent-guardrails.md."
+            )
+        else:
+            click.echo(
+                f"Skipping. Every otari hook gate check passes until {GUARDRAIL_FILE} or "
+                f"{GUARDRAIL_DIR}/ exists; see https://github.com/mozilla-ai/otari/blob/main/cli/docs/agent-guardrails.md."
+            )
 
 
 @hook.command(name="setup")
 @click.option(
     "--harness",
-    type=click.Choice(["claude-code", "codex"]),
+    type=click.Choice(["claude-code", "codex", "pi"]),
     default="claude-code",
     show_default=True,
     help="Agent integration to configure.",
 )
 @click.option(
-    "--repo-only",
-    is_flag=True,
-    default=False,
+    "--repo-only/--no-repo-only",
+    default=None,
     help=(
         "Register the hook to enforce this repo's guardrail alone, leaving out your own in "
-        f"{GuardrailOrigin.USER.directory}."
+        f"{GuardrailOrigin.USER.directory}. Without either flag, an existing registration keeps its choice."
     ),
 )
-def hook_setup(harness: str, repo_only: bool) -> None:
+def hook_setup(harness: str, repo_only: bool | None) -> None:
     """Register otari hook in this repository, in a supported agent's own settings.
 
     Writes or updates a PreToolUse hook entry and a Stop hook entry in the
@@ -3117,36 +3690,33 @@ def hook_setup(harness: str, repo_only: bool) -> None:
     not run invokes it on every such tool call for nothing. On claude-code, it
     also warns when `~/.claude/settings.json` registers the hook for every
     repository without the flag, since that registration still runs here.
+    A re-run without either flag keeps `--repo-only` when the existing
+    PreToolUse registration has it; `--no-repo-only` removes it.
+    pi registers through its extension, which has no such flag, so the
+    combination is refused rather than silently ignored.
     """
+    if harness == "pi":
+        if repo_only:
+            raise click.ClickException(
+                "--repo-only is not supported with --harness pi: the pi-otari extension always applies "
+                f"your own gates in {GuardrailOrigin.USER.directory} too."
+            )
+        _hook_setup_pi()
+        return
+
     root = _hook_find_repo_root(Path.cwd())
     if root is None:
         raise click.ClickException("Not inside a Git repository.")
 
-    # The single file, not a directory holding one: it is the smaller thing to
-    # start with, and splitting it later is moving gates into
-    # `.otari/guardrails/` rather than a migration.
-    if not _hook_discover_guardrail_files(root):
-        moved = _guardrail_moved_notice(root)
-        if moved is not None:
-            click.echo(moved)
-        starter = root / GUARDRAIL_FILE
-        if click.confirm(f"No guardrail found in {root}. Create a starter {GUARDRAIL_FILE}?", default=True):
-            starter.parent.mkdir(parents=True, exist_ok=True)
-            starter.write_text(_starter_gates_yaml(root.name), encoding="utf-8")
-            click.echo(f"Wrote {starter}. Split it into {GUARDRAIL_DIR}/ when it grows.")
-        elif not repo_only and _hook_guardrail_spec(root) is not None:
-            click.echo(
-                f"Skipping. otari hook will still be registered below and will check your own gates in "
-                f"{GuardrailOrigin.USER.directory} here. This repo's gates start once {GUARDRAIL_FILE} or "
-                f"{GUARDRAIL_DIR}/ exists; see https://github.com/mozilla-ai/otari/blob/main/cli/docs/agent-guardrails.md."
-            )
-        else:
-            click.echo(
-                f"Skipping. otari hook will still be registered below, but every gate check "
-                f"passes until {GUARDRAIL_FILE} or {GUARDRAIL_DIR}/ exists; see https://github.com/mozilla-ai/otari/blob/main/cli/docs/agent-guardrails.md."
-            )
-
     setup = _HOOK_SETUP_BY_HARNESS[harness]
+    settings_path = root / setup.settings_dir / setup.settings_name
+    if repo_only is None:
+        repo_only = any("--repo-only" in argv for argv in _registered_otari_hook_argvs(settings_path, "PreToolUse"))
+        if repo_only:
+            click.echo("Keeping --repo-only from the existing registration; pass --no-repo-only to remove it.")
+
+    _offer_starter_guardrail(root, repo_only)
+
     needs = _guardrail_matcher_needs(_hook_guardrail_spec(root, repo_only=repo_only))
     matcher_parts = [setup.edit_matcher]
     if needs.read and setup.read_matcher is not None:
@@ -3162,7 +3732,7 @@ def hook_setup(harness: str, repo_only: bool) -> None:
         argv.append("--repo-only")
     command = shlex.join(argv)
 
-    settings_path = root / setup.settings_dir / setup.settings_name
+    _refuse_write_outside_repo(root, settings_path)
     pretooluse_created = _merge_hook_entry(settings_path, "PreToolUse", command, matcher=matcher)
     click.echo(f"{'Added' if pretooluse_created else 'Updated'} the PreToolUse hook in {settings_path}.")
     uncovered = [
@@ -3200,7 +3770,7 @@ def hook_setup(harness: str, repo_only: bool) -> None:
 # this repo (see AGENTS.md, top) and elsewhere it copies that pairing, so it
 # carries real content only when AGENTS.md itself is missing.
 _GATES_GENERATE_DEFAULT_SOURCE_NAMES = ("AGENTS.md", "CLAUDE.md")
-_GATES_GENERATE_DEFAULT_CLI_ORDER = ("claude", "codex")
+_GATES_GENERATE_DEFAULT_CLI_ORDER = ("claude", "codex", "pi")
 _GATES_GENERATE_TIMEOUT_SECONDS = 300
 # A developer-authored doc, not a data export; bounds a pathological input
 # (and an accidental binary) before it goes into a model prompt, the same
@@ -3312,6 +3882,7 @@ def _gates_generate_run_cli(argv: list[str], prompt: str, *, label: str) -> str:
             argv,
             input=prompt,
             cwd=_hook_judge_workdir(),
+            env=_hook_nested_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -3362,7 +3933,17 @@ def _gates_generate_call_codex_exec(codex_path: str, model: str | None, prompt: 
     return _gates_generate_run_cli(argv, prompt, label="codex exec")
 
 
+def _gates_generate_call_pi_p(pi_path: str, model: str | None, prompt: str) -> str:
+    # Same argv and stdin prompt as _hook_call_pi_p (see its docstring for
+    # why, including why extensions stay on and what stops a Stop-hook loop),
+    # and the same JSON-mode answer extraction, except that no model given
+    # means pi's own default rather than the judge's (see _pi_print_argv).
+    return _pi_final_text(_gates_generate_run_cli(_pi_print_argv(pi_path, model, judge=False), prompt, label="pi -p"))
+
+
 def _gates_generate_call_cli(cli_name: str, cli_path: str, model: str | None, prompt: str) -> str:
+    if cli_name == "pi":
+        return _gates_generate_call_pi_p(cli_path, model, prompt)
     if cli_name == "codex":
         return _gates_generate_call_codex_exec(cli_path, model, prompt)
     return _gates_generate_call_claude_p(cli_path, model, prompt)
@@ -3660,8 +4241,8 @@ def guardrails() -> None:
     default=None,
     envvar="OTARI_GUARDRAILS_GENERATE_CLI",
     help=(
-        "Comma-separated, ordered CLI backend(s) to try (claude, codex). Defaults to claude, "
-        "then codex, whichever is found on PATH first."
+        "Comma-separated, ordered CLI backend(s) to try (claude, codex, pi). Defaults to claude, "
+        "then codex, then pi, whichever is found on PATH first."
     ),
 )
 @click.option(
@@ -3678,8 +4259,9 @@ def guardrails_generate(
 ) -> None:
     """Propose guardrail gates from a repo's own AGENTS.md/CLAUDE.md, one at a time.
 
-    Resolves a locally installed model CLI (`claude -p` or `codex exec`,
-    whichever is found on PATH first; no otari server, no otari credential)
+    Resolves a locally installed model CLI (`claude -p`, `codex exec` or `pi -p`,
+    whichever is found on PATH first; no otari server is called directly, and
+    the doc goes wherever that CLI's own default model is configured to send it)
     and asks the user to confirm it before sending the doc anywhere. Walks
     the proposals one at a time, screen cleared between each so only the
     current candidate is on screen: shows it and asks
@@ -3710,8 +4292,26 @@ def guardrails_generate(
     # Resolved, not as typed: `--guardrail-file` accepts any spelling, and
     # every check below compares it against paths under the resolved repo
     # root. See `_joins_the_composed_set`.
-    target = (guardrail_file_option if guardrail_file_option is not None else _generate_target(root)).resolve()
+    default_target = _generate_target(root)
+    target = (guardrail_file_option if guardrail_file_option is not None else default_target).resolve()
     target_file = GuardrailFile(target, _guardrail_file_origin(target, root))
+
+    # Asked, not refused: a directory of rules shared between repositories is
+    # a symlink out of each, and so is one a repository ships to carry
+    # accepted gates into the user's own `~/.otari/`. Asked before the checks
+    # below read the file, so none of them reports on a file nobody agreed to.
+    if (
+        guardrail_file_option is None
+        and not target.is_relative_to(root.resolve())
+        and _gates_generate_read_choice(
+            f"{default_target.relative_to(root)} resolves to {target}, outside this repository. "
+            "Append accepted gates there? [y/N]: ",
+            "yn",
+            "n",
+        )
+        == "n"
+    ):
+        raise click.Abort()
 
     # Before the model call, not after: writing the file that takes the set
     # past MAX_POLICY_FILES would report success and leave the repo with a
@@ -4442,7 +5042,8 @@ def _echo_check_report(
     default=None,
     help=(
         f"Model a judge gate's call uses. Defaults to {_HOOK_JUDGE_DEFAULT_MODEL!r} for claude, "
-        "and to the account's own default for codex."
+        f"{_HOOK_PI_JUDGE_DEFAULT_MODEL!r} through Otari for pi (billed to the pi-otari extension's Otari key), "
+        "and Codex's own default for codex."
     ),
 )
 @click.option(
@@ -4451,7 +5052,7 @@ def _echo_check_report(
     default=None,
     callback=_parse_judge_cli,
     help=(
-        "Comma-separated, ordered judge CLI backends to try (claude, codex). "
+        "Comma-separated, ordered judge CLI backends to try (claude, codex, pi). "
         "A gate's own judge_cli overrides this. Defaults to claude."
     ),
 )

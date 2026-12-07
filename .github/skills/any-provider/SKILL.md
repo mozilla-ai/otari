@@ -25,8 +25,8 @@ certain, as otari's domain policy, checks the results itself.
 
 1. **Read the provider's documentation**, its OpenAPI spec when it has one, since that is usually
    the source of truth. Fill `METADATA`: the endpoint and method, where the key travels, whether
-   a key or a base URL is required, the default base URL and the variable the provider's SDK
-   reads it from, if any, the limits, and the native options under the provider's own names and
+   a key is required, optional or not taken, whether a base URL is required, the default base URL
+   and the variable the provider's SDK reads each from, if any, the limits, and the native options under the provider's own names and
    enums. Note the pricing, with the date you read it, in the module's docstring. When the
    provider charges a call one of a few prices chosen by an option, mark that option `cost_tier`,
    with the tiers as its `enum` and, as its `default`, the tier a call is billed at when the
@@ -82,13 +82,20 @@ certain, as otari's domain policy, checks the results itself.
    CI runs them weekly and on every pull request that changes either library.
 4. **Try it from the CLI** against the real account, and note anything surprising. Check that
    `--describe <name>` prints the metadata and options as the documentation gives them.
-5. **In the gateway**, nothing in code, since the catalog routes and the settings validation read
-   the libraries' metadata. Add the provider's pricing note to `docs/tools.md`, under "Search
-   providers" or "Fetch providers", and a compose or `.env.example` line where a key is expected.
-   Then smoke-test it on a local gateway: a direct search and an in-loop search or fetch on an
-   instance, the price each bills (the instance's `price_per_call`) and a refused key. When the
-   provider's name is also an any-llm provider's, configure that provider's models too, and
-   check that the tool's price and access stay apart from the models'.
+5. **In the gateway**, the catalog routes and settings validation read the libraries' metadata.
+   Review each native option against the provider's pricing and add the ones a tenant may set on a
+   deployment-paid tool to `services/tools/_web_search/_tenant_options.py`. An unlisted option is
+   refused when the provider reports no cost; an option that only the deployment may set for a
+   reason other than cost stays out and takes `operator_only` in the library instead. A search
+   option that can add a charge for each result goes in that module's `_CHARGED_PER_RESULT`
+   instead: the startup log then names a tool that sets it and no `max_results`, and a test fails
+   for an option that is neither on a list, configuration-only nor there. Add the
+   provider's pricing note to `docs/tools.md`, under "Search providers" or "Fetch providers", and
+   a compose or `.env.example` line where a key is expected. Then smoke-test it on a local gateway:
+   a direct search and an in-loop search or fetch on an instance, the price each bills (the
+   instance's `price_per_call`), a safe option and a refused key. When the provider's name is also
+   an any-llm provider's, configure that provider's models too, and check that the tool's price and
+   access stay apart from the models'.
 6. **Update the learnings** below with what the provider taught, and this procedure if a step
    changed.
 
@@ -333,9 +340,14 @@ already had for it.
   SearXNG does not know is not an error: with no name it knows, it searches its default engines
   (`mojeek` is not among its engines). `wikipedia` answers an infobox and no results. The engines that scrape search
   sites (`duckduckgo`, `qwant`) answer a laptop and a CI runner with CAPTCHAs, on some calls and
-  not others. The live tests therefore pin two engines that call public APIs, `wikinews` and
-  `arxiv`, which date their hits; neither has a time filter, and SearXNG leaves an engine
-  without one out of a search that sets it, so that search comes back empty without an error.
+  not others, and an engine on a public API can refuse every caller: arXiv's answered 403 from
+  2026-12-02. The live tests therefore ask four unrelated engines in one search, `google cse`,
+  `stackoverflow`, `duckduckgo` and `wikinews`, since a search fails only when none returns a
+  hit. The merged hits come grouped by engine, in an order that changes between calls, so the
+  search for dated hits asks `wikinews`, the one that dates them, alone. An engine the settings
+  mark `disabled` still answers a search that names it. SearXNG leaves an engine without a time
+  filter, as `wikinews`, out of a search that sets one, and names an engine it suspended in
+  each later search that asks for it.
 - An error inside a 200 can be partial: `unresponsive_engines` names each engine that failed,
   beside the results of those that did not. Only a search that leaves no usable hit while an
   engine failed is the search's error; with hits, the failures stay in `raw`.
@@ -521,3 +533,152 @@ status below 400 as a success; what that cost depended on the provider.
   required, the adapter already raised `unexpected_response`. `self._http.request` raises
   `http_error` for it, so an adapter's own check stays `status >= 400`. The conformance suite
   sends every provider a 302 with a JSON object, through a client set to follow redirects.
+
+### 2026-11-23, SearchApi (any-search)
+
+The second provider that returns a scraped Google results page, after Serply, with the key as a
+Bearer token and the query in the URL.
+
+- A documentation can call a parameter phased out while the API still honors it: SearchApi's docs
+  say Google retired `num` in September 2025 and a page is 10, but `num=3` answered a page of 3
+  and paged by 3 on 2026-11-23, and `num=20` was answered as 10. Send it and cut the hits to the
+  count as well, so the adapter is right whichever way the provider goes, and say in the docstring
+  what was checked and when.
+- "Found nothing" can come two ways from one provider: a 200 with an `error` sentence (`Google
+  didn't return any results.`) and no `organic_results`, or a 200 with no `error` and no
+  `organic_results` when Google answered only other sections (`top_stories` for a news query
+  under `time_period=last_day`). Treat the list's absence as no hits either way, and leave the
+  sentence in `raw`; read `search_metadata.status` for whether the call itself succeeded.
+- A no-results search can be slow: the `empty` fixture, a `site:` query on a domain that does not
+  exist, timed out once at the default 15 seconds and recorded on the next try.
+- A result's `link` can be a Google redirect (`https://www.google.com/goto?url=...`) with a
+  `link_token` beside it. It is a URL with a host, but its `url` is usually a session token no
+  caller can fetch, so the hit is dropped and the count filled from the next ones, as Serply's
+  opaque tokens are; when `url` decodes to an http(s) URL, that URL is the hit. `snippet` is
+  missing from some results (a rich-snippet-only result), never null, so an absent one is an
+  empty snippet and a null one is `unexpected_response`, like an `error` that is not a sentence.
+- Error bodies are one sentence in `error` at every status, and the sentence quotes the request
+  (`Unsupported value `zz` in time_period parameter.`), so the tag comes from the status; only a
+  400 and a 401 were seen live, 402 and 429 are from the pricing page's terms.
+- Fixture recipes: `normal` with `--max-results 3`, which keeps the page small (2 organic results
+  came back beside other sections); `empty` with `site:` set to a domain that does not exist;
+  `error` with a made-up key, a 401.
+
+### 2026-11-24, Keenable (any-search)
+
+The first provider whose key is optional: with one it calls `/v1/search`, without one
+`/v1/search/public`, limited per IP address.
+
+- An optional key is `requires_api_key=False` with `env_key` still naming the SDK's variable, so a
+  key in the environment is used and a missing one is not an error. The adapter picks the
+  endpoint by whether a key resolved (`self._api_key`). An explicit empty key means none and never
+  falls back to the environment, which is how otari passes a tool without one. Test the keyless
+  path in the provider's own tests: the conformance suite sets every `env_key`, so it covers only
+  the keyed one, and a keyless recording can stand for a keyed answer of the same shape, said
+  beside the scenarios.
+- In otari, a deployment tool on such a provider may run without a key, while an organization key
+  on any provider with an address of its own must carry one, so an organization's calls never run
+  keyless from the gateway's address. Both read the metadata, so the adapter needs nothing for it.
+- A keyless endpoint can require a header naming the calling app, which the provider logs with
+  each query (`X-Keenable-Title`). Send the library's name by default, not the SDK's own
+  (`Keenable SDK`) or the host's, and offer the header as an operator-only option: its value can
+  name the deployment. Send it on keyed calls too when the SDK does.
+- A limit per IP address is shared with every other caller from that address, a CI runner's other
+  jobs included. `EXPECTED`'s `shared_limits` names the tags of such a 429, which skip a live
+  test, and `_require_key` skips a provider only for a key it requires.
+- A field the provider documents as deprecated can still be sent, empty: Keenable's
+  `description` is always `""`, so the snippet reads `snippet` first and falls back to it.
+- Fixture recipes, all keyless but the error: `normal` with `--max-results 3` and
+  `snippet_max_length=180`, since snippets run to thousands of characters; `empty` with `site`
+  set to a domain that does not exist; `error` with a made-up key, a 401 `invalid_api_key`.
+
+### 2026-11-12, SpecStream (any-search)
+
+The first provider that takes the same parameters as a GET's query string or a POST's body.
+
+- When a provider documents both, send the one that keeps the query out of the URL: SpecStream's
+  `POST /v1/web-search` takes the GET's parameters as a JSON body, at the same price, so
+  `query_in_url` stays false and no real-socket log test is owed.
+- A provider can answer with every result it read unless a count is sent, and charge by the
+  results returned: SpecStream without `num`. Send a count on every call, the provider's first
+  price block (10) when the caller passes none, so a search without `max_results` costs what one
+  search is listed at.
+- A provider can report its cost and still sell tiers: SpecStream's `speed` is `cost_tier`, and
+  `reports_cost` is set, since `price_usd` is in every successful answer, a search with no
+  results included, at 0.
+- A provider with a query operator for dates and none for recency: `after:` as DeepSeek's, here
+  holding on every result, with an undated result kept, since nothing says it falls outside.
+- Two date fields can mean different precisions: `published_at`, a news item's time, wins over
+  `published`, a day; both are checked when sent.
+- Fixture recipes: `error` with a made-up key (`invalid_token`, 401); `normal` recorded with
+  `technology news`; `empty` with a nonsense query and `site:` on a domain that does not exist,
+  since a nonsense query alone still returns loose matches.
+
+### 2026-11-25, Firecrawl (both libraries)
+
+The first fetch provider that reports where it found the page.
+
+- A fetch provider can say where a redirect led: Firecrawl's `metadata.url` is the page's URL after
+  redirects (`http://python.org/downloads` came back as `https://www.python.org/downloads/`), so
+  `reports_final_url` is true. The adapter then requires that field rather than falling back to
+  the URL asked for, since a fallback would hide a redirect from the host that checks it.
+- Check the billing page before marking a cost tier. Firecrawl's `proxy: enhanced` was once billed
+  above `basic`; its billing page, read 2026-11-25, bills both alike, and its documentation marks
+  `proxy` deprecated, so the option is left out. Firecrawl has no string option whose values carry
+  their own price, so neither adapter has a cost tier.
+- A charge per page can hang on an option no `enum` describes. Firecrawl parses every page of a
+  PDF at 1 credit each by default, and `parsers`, an array, is how to cap it. The adapter sends
+  `[{"type": "pdf", "maxPages": 100}, "image"]` unless passed: Firecrawl's own default with a
+  ceiling, since `parsers: []`, the cheapest, returns a PDF as base64 with no text. 100 is the page
+  limit Otari's own fetch applies to a PDF. Keep `"image"` in the list: a list turns off the
+  parsers it leaves out. `parsers` is `operator_only`, since a safe default does not stop a request
+  from replacing it and lifting the cost ceiling.
+- An SDK can tag every call with its own name: firecrawl-py sends `origin: python-sdk@<version>`.
+  The adapters send neither `origin` nor Firecrawl's `integration` field, so the request body holds
+  only what the search or the scrape needs.
+- Capture what an SDK puts on the wire, not what its request model declares. firecrawl-py 4.57.0's
+  models carry `limit: 5` and `timeout: 300000`, but `search("q")` sends only the query and
+  `origin`, so Firecrawl applies its own defaults (10 results, 60 seconds). The adapter sends
+  `limit` only for `max_results` and cuts the hits to 10 otherwise.
+- An option that holds other options can carry a charge per page: `scrapeOptions` scrapes every
+  result at 1 credit each, plus whatever its own options cost, so it is `operator_only`. Its
+  `formats` always include `markdown`, and missing or empty `formats` become `["markdown"]`, since
+  Firecrawl scrapes nothing without one.
+- An option passed through whole carries every charge the provider hangs on it. `scrapeOptions`
+  takes paid formats and checks (JSON, question, highlights, audio, video, `redactPII`,
+  `checkPromptInjection`) at 4 credits a page each, which add up, and a PDF at 1 credit a page, so
+  one search can cost hundreds of times a plain one. Keep the whole option from a tenant rather
+  than refuse its paid keys one by one, so a key the provider adds is covered too.
+- A ceiling the adapter sets on one endpoint is owed wherever the same charge is reached. Search
+  scrapes a PDF through `scrapeOptions` as the scrape endpoint does, so the search adapter gives a
+  `scrapeOptions` that passes no `parsers` the same `[{"type": "pdf", "maxPages": 100}, "image"]`.
+  Checked live on 2026-11-30: a search that scraped one 47-page PDF with `maxPages: 2` parsed 2
+  pages and cost 4 credits, 2 for the search and 2 for the pages. On 2026-12-01 a scraped search
+  that passed no `parsers` went out with that list and cost 3 credits for one web page.
+- A flag the envelope trusts is required: an answer without `success` raises
+  `unexpected_response` rather than passing as a success.
+- An error inside a 200 can cover some failures only. Firecrawl answers a host that does not
+  resolve with a 200, `success: false` and `code` `SCRAPE_DNS_RESOLUTION_ERROR`, but a page it
+  cannot read (a zero-byte file, HTML with an empty body or a title only, a private address) with a
+  500 `SCRAPE_ALL_ENGINES_FAILED`. Its `code` values, as seen live, are short and fixed, so they are tags;
+  its `error` sentences quote the host, a signup link or the request, so they are not read. A 401,
+  402 and 429 carry no code and are tagged by status.
+- A page with no text is usually a failure: only a site's error status with an empty body came back
+  as an empty page, with the site's status in `metadata.statusCode`. A missing page comes back as
+  the site's 404 page (`missing_page="site_page"`).
+- A field can be a string or a list: Firecrawl documents `metadata.title` as either, so the adapter
+  takes the first title of a list.
+- A source option can move every result out of the field the envelope reads: Firecrawl's
+  `sources: ["news"]` answers in `data.news` with no `data.web`, and `alexandria` answers with data
+  tools in `data.tools`. `sources` is left out, so a search always reads web results.
+- Highlights, Firecrawl's default, make `description` a set of passages of up to a few thousand
+  characters; `highlights: false` returns the site's own description. A `tbs` Firecrawl does not
+  take (`qdr:zz`) is answered as if none was set.
+- A call without a key can be refused by where it comes from: Firecrawl answered a keyless call from
+  the recording machine with a 403 saying the address looked like a proxy, so `requires_api_key`
+  stays true.
+- Fixture recipes: search `normal` with `--max-results 2 -o highlights=false`, which keeps it small;
+  `empty` with `includeDomains` naming a domain that does not exist; `error` with a made-up `fc-`
+  key, a 401. Fetch `normal` with `https://example.com/`; `empty` with
+  `https://httpbin.org/status/500`; `in_body_error` with a host that does not resolve; `error` with
+  a made-up key.

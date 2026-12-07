@@ -13,11 +13,12 @@ import ipaddress
 import os
 import tempfile
 import threading
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from types import ModuleType
 from typing import TYPE_CHECKING, Any
+
+import maxminddb
 
 from gateway.core.country_codes import COUNTRY_CODES
 from gateway.log_config import logger
@@ -48,18 +49,8 @@ def _country_code(value: object) -> str | None:
     return code if code in COUNTRY_CODES else None
 
 
-def _maxminddb(needed_by: str) -> ModuleType:
-    try:
-        import maxminddb  # noqa: PLC0415 - the geoip extra, needed only when a country file is used
-    except ImportError as exc:
-        msg = f"{needed_by} needs maxminddb, which is not installed. Install it with: pip install gateway[geoip]"
-        raise CountryDatabaseError(msg) from exc
-    return maxminddb
-
-
 def open_country_database(path: str) -> "Reader":
     """Open the file at ``path``, or say why it cannot be used."""
-    maxminddb = _maxminddb("client_country_database")
     try:
         reader: Reader = maxminddb.open_database(path)
     except (OSError, maxminddb.InvalidDatabaseError) as exc:
@@ -74,7 +65,6 @@ def inspect_country_database(content: bytes) -> CountryDatabaseFile:
     Raises:
         CountryDatabaseError: ``content`` is no MaxMind DB file, or one that holds no countries.
     """
-    maxminddb = _maxminddb("A country file")
     try:
         metadata = maxminddb.open_database(io.BytesIO(content), maxminddb.MODE_FD).metadata()
         built_at = datetime.fromtimestamp(metadata.build_epoch, UTC)
@@ -176,7 +166,6 @@ def open_stored_country_database(sha256: str, content: bytes) -> "tuple[str, str
         CountryDatabaseError: ``content`` cannot be opened.
         OSError: the temporary file cannot be written, which may pass.
     """
-    maxminddb = _maxminddb("The stored country file")
     file = tempfile.NamedTemporaryFile(prefix="otari-country-", suffix=".mmdb", delete=False)
     try:
         with file:
@@ -221,14 +210,12 @@ def _looked_up(database: str | None, client_host: str) -> str | None:
     reader = _database.get(database) if database is not None else _stored.reader
     if reader is None:
         return None
-    from maxminddb import InvalidDatabaseError  # noqa: PLC0415 - installed, since a reader is open
-
     try:
         record: Any = reader.get(address)
     except ValueError:
         # An IPv6 address in a file that holds IPv4 only.
         return None
-    except InvalidDatabaseError as exc:
+    except maxminddb.InvalidDatabaseError as exc:
         # The file opened, but the record this address points at is damaged.
         source = f"client_country_database {database!r}" if database is not None else "The stored country file"
         logger.warning("%s: %s; the address has no country", source, exc)
@@ -264,14 +251,14 @@ def request_country_gate(
     headers: Mapping[str, str],
     client_host: str | None,
     *,
-    account_country: str | None = None,
+    account_countries: Iterable[str] = (),
     account_unresolved: bool = False,
     account_lookup: Callable[[], Awaitable[CountryGate]] | None = None,
 ) -> CountryGate:
     """The country gate for one request: ``provider_supported_countries``, and a hosted provider's own list.
 
-    ``account_country`` is what ``AccountCountryPort`` answered for the request's
-    organization, where a value that is no country code counts as unknown, and
+    ``account_countries`` is what ``AccountCountryPort`` answered for the request's
+    organization, where a value that is no country code is left out, and
     ``account_unresolved`` that it could not answer, and ``account_lookup``
     asks it later, where only a hosted credential's list could refuse it.
     """
@@ -279,7 +266,7 @@ def request_country_gate(
         client_country(
             headers, client_host, header=config.client_country_header, database=config.client_country_database
         ),
-        account_country=_country_code(account_country),
+        account_countries=frozenset(code for code in map(_country_code, account_countries) if code is not None),
         account_unresolved=account_unresolved,
         account_lookup=account_lookup,
     )

@@ -1973,16 +1973,6 @@ async def test_carrier_overflow_resumes_streaming_and_settles_on_a_later_carrier
     reporter = _BlockedReporter()
     reporter.install(monkeypatch)
     reporter.release.set()
-    debug_messages: list[str] = []
-
-    class _LoggerRecorder:
-        def debug(self, msg: str, *args: Any) -> None:
-            debug_messages.append(msg % args if args else msg)
-
-        def __getattr__(self, name: str) -> Any:
-            return lambda *args, **kwargs: None
-
-    monkeypatch.setattr(streaming, "logger", _LoggerRecorder())
 
     async def stream() -> AsyncIterator[ChatCompletionChunk]:
         yield _usage_chunk("u1", 10)
@@ -2006,7 +1996,6 @@ async def test_carrier_overflow_resumes_streaming_and_settles_on_a_later_carrier
     assert '"cost_usd":"0.012345"' in terminal
     assert '"cost_usd"' not in next(part for part in emitted if _chunk_id(part) == "u1")
     assert emitted[-1] == "data: [DONE]\n\n"
-    assert sum("was not terminal" in message for message in debug_messages) == 1
 
 
 @pytest.mark.asyncio
@@ -2276,6 +2265,10 @@ async def test_invalid_managed_web_declarations_release_reservation(
     assert settlement.refunded == 1
 
 
+# The search tool a deployment that runs web search has.
+_SEARCH_TOOLS = {"searxng": {"provider": "searxng", "api_base": "https://search.example"}}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "tools",
@@ -2290,7 +2283,7 @@ async def test_intercepted_search_declarations_must_be_unique(
     ctx = _ctx(
         GatewayConfig(
             require_pricing=False,
-            web_search_url="https://search.example",
+            search_tools=_SEARCH_TOOLS,
             web_search_intercept=True,
         ),
         db=cast(Any, AsyncMock()),
@@ -2333,7 +2326,7 @@ async def test_combined_request_domains_narrow_fetch_without_workspace_row() -> 
         GatewayConfig(
             require_pricing=False,
             web_fetch_enabled=True,
-            web_search_url="https://search.example",
+            search_tools=_SEARCH_TOOLS,
         ),
         db=cast(Any, AsyncMock()),
         workspace_id=uuid.uuid4(),
@@ -2367,7 +2360,7 @@ async def test_a_disjoint_allow_list_gets_one_refusal_whether_or_not_fetch_is_de
         authorized_tools=None,
     )
     ctx = _ctx(
-        GatewayConfig(require_pricing=False, web_fetch_enabled=True, web_search_url="https://search.example"),
+        GatewayConfig(require_pricing=False, web_fetch_enabled=True, search_tools=_SEARCH_TOOLS),
         db=cast(Any, AsyncMock()),
         workspace_id=uuid.uuid4(),
     )
@@ -2398,7 +2391,7 @@ async def test_combined_policy_narrows_fetch_domains() -> None:
         GatewayConfig(
             require_pricing=False,
             web_fetch_enabled=True,
-            web_search_url="https://search.example",
+            search_tools=_SEARCH_TOOLS,
         ),
         db=cast(Any, AsyncMock()),
         workspace_id=uuid.uuid4(),
@@ -2432,7 +2425,7 @@ def _web_policy(*, enabled: bool = True, authorized_tools: frozenset[str] | None
 @pytest.mark.asyncio
 async def test_a_disabled_workspace_policy_refuses_search() -> None:
     ctx = _ctx(
-        GatewayConfig(require_pricing=False, web_search_url="https://search.example"),
+        GatewayConfig(require_pricing=False, search_tools=_SEARCH_TOOLS),
         db=cast(Any, AsyncMock()),
         workspace_id=uuid.uuid4(),
     )
@@ -2450,7 +2443,7 @@ async def test_a_disabled_workspace_policy_refuses_search() -> None:
 async def test_an_enabled_workspace_policy_keeps_search_and_narrows_its_domains() -> None:
     policy = _Policy(_web_policy())
     ctx = _ctx(
-        GatewayConfig(require_pricing=False, web_search_url="https://search.example"),
+        GatewayConfig(require_pricing=False, search_tools=_SEARCH_TOOLS),
         db=cast(Any, AsyncMock()),
         workspace_id=uuid.uuid4(),
     )
@@ -2469,7 +2462,7 @@ async def test_an_enabled_workspace_policy_keeps_search_and_narrows_its_domains(
 @pytest.mark.parametrize("authorized", [frozenset(), frozenset({"web_search"})])
 async def test_a_policy_naming_its_tools_must_name_fetch(combined: bool, authorized: frozenset[str]) -> None:
     ctx = _ctx(
-        GatewayConfig(require_pricing=False, web_fetch_enabled=True, web_search_url="https://search.example"),
+        GatewayConfig(require_pricing=False, web_fetch_enabled=True, search_tools=_SEARCH_TOOLS),
         db=cast(Any, AsyncMock()),
         workspace_id=uuid.uuid4(),
     )
@@ -3465,6 +3458,7 @@ async def test_automatic_load_is_released_by_every_stream_terminal_callback(
         settings=AutomaticRouting(),
         costs={"openai:m": Decimal(1)},
         scope="workspace",
+        tenant="organization",
         anchor="session",
         region=None,
         mode="stream",

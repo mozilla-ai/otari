@@ -21,6 +21,7 @@ from gateway.services.model_discovery_service import (
     ModelCache,
     ProviderDiscovery,
     _CacheEntry,
+    _copy_discovery,
     _is_missing_models_endpoint,
     _refresh_interval,
     _short_error,
@@ -1626,3 +1627,9 @@ class TestTogetherServingModes:
             result = await discover_all_models(config)
 
         assert [model.id for _, model in result] == ["served"]
+
+
+def test_a_copy_of_a_discovery_keeps_that_its_models_are_declared_only() -> None:
+    declared = ProviderDiscovery(provider="vllm", models=[], declared_only=True)
+
+    assert _copy_discovery(declared).declared_only is True

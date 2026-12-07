@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import ClassVar, Literal
 
 from sqlalchemy import (
     JSON,
@@ -81,15 +81,6 @@ class ModelAlias(Base):
         default=lambda: datetime.now(UTC),
         onupdate=lambda: datetime.now(UTC),
     )
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "target": self.target,
-            "user_id": self.user_id,
-            "created_at": self.created_at.isoformat() if self.created_at else None,
-            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
-        }
 
 
 class ProviderCredential(Base):
@@ -274,10 +265,11 @@ class HostedProviderRegion(Base):
     )
 
 
-HostedModelDisabledReason = Literal["unpriced", "operator", "unavailable"]
+HostedModelDisabledReason = Literal["unpriced", "operator", "unavailable", "delisted"]
 DISABLED_UNPRICED: HostedModelDisabledReason = "unpriced"
 DISABLED_BY_OPERATOR: HostedModelDisabledReason = "operator"
 DISABLED_UNAVAILABLE: HostedModelDisabledReason = "unavailable"
+DISABLED_DELISTED: HostedModelDisabledReason = "delisted"
 
 
 class HostedProviderModel(Base):
@@ -296,8 +288,13 @@ class HostedProviderModel(Base):
     ``disabled_reason`` says why a row is off, and is null exactly when it is
     on: ``unpriced`` while it waits for a rate, ``operator`` while an operator
     has switched it off, ``unavailable`` since its provider refused to serve it
-    on the deployment's credential. ``serves_unpriced`` marks a row switched on without a
+    on the deployment's credential, ``delisted`` since its provider's listing went
+    without it for several refreshes in a row. ``serves_unpriced`` marks a row switched on without a
     rate on purpose, so a refresh does not hold it for one.
+
+    ``delisted_since`` is when a refresh first found the provider's listing without the
+    model, and ``delisted_misses`` how many listings in a row have lacked it since. Both
+    are cleared by the first listing that names the model again.
     """
 
     __tablename__ = "hosted_provider_models"
@@ -309,6 +306,8 @@ class HostedProviderModel(Base):
     enabled: Mapped[bool] = mapped_column(default=True)
     disabled_reason: Mapped[HostedModelDisabledReason | None] = mapped_column(String(16), default=None)
     serves_unpriced: Mapped[bool] = mapped_column(default=False, server_default=false())
+    delisted_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    delisted_misses: Mapped[int] = mapped_column(default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None, onupdate=lambda: datetime.now(UTC)
@@ -393,6 +392,8 @@ class WorkspaceProviderPolicy(Base):
     """
 
     __tablename__ = "workspace_provider_policies"
+    # Recorded on the request's span when they change (core/change_audit.py).
+    __audited__: ClassVar[tuple[str, ...]] = ("require_zero_data_retention", "allowed_data_locations")
 
     workspace_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True

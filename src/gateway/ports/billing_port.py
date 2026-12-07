@@ -78,7 +78,6 @@ class InsufficientFundsError(Exception):
         message = message or f"Insufficient funds (${available:.2f}) to serve this request."
         self.public_message = message if action_url is None else f"{message} Add funds at {action_url}."
         super().__init__(self.public_message)
-        self.available = available
         self.action_url = action_url
 
 
@@ -104,6 +103,7 @@ class BillingPort(Protocol):
         billed: BilledModel | None,
         tools: frozenset[str],
         actor_user_id: uuid.UUID | None,
+        api_key_id: str | None = None,
     ) -> None:
         """Refuse unless the organization has funds paid in that can pay for ``billed``.
 
@@ -120,6 +120,8 @@ class BillingPort(Protocol):
         for a model's call. ``actor_user_id`` is the
         user :meth:`charge` will attribute the call to, so funds that pay for
         one member alone are judged for the member they would pay for.
+        ``api_key_id`` is the key the call is made with, as :meth:`charge` takes
+        it, so funds whose terms differ by key are judged for that key.
 
         Raises:
             InsufficientFundsError: If the organization has no funds paid in.
@@ -155,21 +157,6 @@ class BillingPort(Protocol):
         ``actor_user_id``. The caller counts every call the port limits under one
         limit per organization, whichever models they are on, and a call waits
         briefly for a slot before it is refused.
-        """
-        ...
-
-    async def require_unheld_funds(self, *, organization_id: uuid.UUID) -> None:
-        """Refuse unless the organization has funds no hold has claimed.
-
-        The gate for a deployment-paid request with no upper-bound cost to
-        hold. :meth:`hold` would wave such a request through for want of an
-        amount, yet the deployment still owes the upstream bill, so an
-        organization whose funds are entirely held must not be served on the
-        strength of that.
-
-        Raises:
-            InsufficientFundsError: If every fund the organization has is held.
-
         """
         ...
 

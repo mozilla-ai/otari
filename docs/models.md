@@ -221,6 +221,14 @@ uses:
 - `architecture`: `input_modalities` and `output_modalities`, such as
   `["text", "image"]`. models.dev gives an embedding model text output, as it
   does a chat model, so `architecture` alone does not tell them apart.
+- `reasoning`: how a reasoning model's reasoning can be set, from the entry of
+  the provider a request reaches. `supported_efforts` lists the
+  `reasoning_effort` values that provider takes, `none` among them where
+  reasoning can be switched off. `default_effort` and `default_enabled` say
+  what it does when a request names no effort, and appear only where models.dev
+  records a default. The whole object is left out for a model models.dev
+  records no reasoning controls for, including a reasoning model that cannot be
+  tuned.
 
 An SGLang server also says how it was started, and that overrides models.dev:
 without a tool-call parser it offers no `tools`, a reasoning parser adds
@@ -228,9 +236,20 @@ without a tool-call parser it offers no `tools`, a reasoning parser adds
 not say, so its models keep models.dev's flags, except that a listing entry
 with a `reasoning` object (the efforts it accepts) adds `reasoning`.
 
-All three are unset for a model neither models.dev nor its server describes,
+`name`, `supported_parameters` and `architecture` are unset for a model neither models.dev nor its server describes,
 which means unknown rather than unsupported. An alias reports its target's capabilities but
 no `name`.
+
+From the same models.dev entry, each model also carries `description`,
+`release_date` and `knowledge_cutoff`, the training data cutoff. Both dates are
+as models.dev writes them, `YYYY-MM-DD` or, where it knows only the month,
+`YYYY-MM`. A model several providers serve takes the earliest release date any
+of them gives, and the description and cutoff of the provider tried first,
+else of any other, as its page in the catalog does. An alias leaves all three
+out, and so does a model models.dev does not describe. `created` stays the
+provider's own timestamp, 0 where its listing gives none; it is a different
+fact, so a client ordering models by when they came out sorts by
+`release_date`, which orders only the models models.dev dates.
 
 ### Overriding a model's details
 
@@ -287,7 +306,7 @@ The models.dev catalog is refreshed as follows:
   models.dev's v2 catalog (still experimental at models.dev), and its v1
   catalog when v2 cannot be fetched or read, logging one warning when it falls
   back. Both give the same limits, capabilities and prices.
-- Both are read from `models_dev_base_url`, by default Mozilla.ai's fork of
+- Both are read from `models_dev_base_url`, by default Mozilla AI's fork of
   models.dev, which serves models.dev's catalog plus the models it does not
   list yet. See [Configuration](configuration.md#keeping-the-defaults-current).
 - When neither can be read, the last good copy stays in use and the gateway
@@ -412,7 +431,9 @@ aliases:
 Callers send the alias in `model`. Completion responses keep the alias while
 pricing, budgets, and usage use the resolved target, which the gateway
 names in the `Otari-Provider` and `Otari-Model` response headers. Configure the
-target's price, not a price under the alias.
+target's price, not a price under the alias. Each usage row keeps the alias as
+its `requested_model` beside the target in `model`, so a request sent under the
+alias can be told from one sent to the target.
 
 An alias also withholds its target offering from `GET /api/v1/models` in that
 workspace, where the alias is listed in its place; the model stays listed while
@@ -479,7 +500,18 @@ model's id is its vendor and its name, `z-ai/glm-5.3`, or the bare name where
 nobody could say the vendor. The vendor is the org of models.dev's
 `canonical_model_id` where the dataset has one, else the org segment of the
 provider's id, else the model family (`claude`, `nemotron`). A dated build, a size or tier, and a mode a
-reseller exposes as its own id stay separate models. models.dev's description,
+reseller exposes as its own id stay separate models, and so does a `+` tier: Command R and Command R+
+are two models with two ids (`cohere/command-r`, `cohere/command-r+`). A request that names a base tier
+never settles on the `+` tier's offering, and one that names either `+` id never settles on the base
+model's, which is what keeps a cheaper model's request from billing at a tier several times its price.
+An id a tier used to be known by, spelling the vendor's `+` model as its base one
+(`cohere/cohere-command-r`), still reaches that tier, bare and in its `instance:` form, so a pin saved on
+the old id keeps reaching the same model. That holds only while no live model carries that id and
+exactly one `+` model reads as it: an id a model now carries, or one two tiers' names drop to, is left
+to them rather than guessed. Put the other way, an id that used to reach a `+` tier only because the
+`+` was dropped reaches the base tier now, or nothing: a base-tier request never settles on a `+`
+offering once the base model is served.
+models.dev's description,
 capabilities and modalities are served to every catalog reader here, where
 `GET /api/v1/models/metadata` stays operator-only.
 
@@ -589,7 +621,7 @@ unknown kind. A model's `type` is the kind most of its offerings give (see
 model on the page names its kind. Repeat `input_modality`,
 `output_modality`, or `capability` to require every selected value. The endpoint
 also accepts `search`, `min_context`, `max_input`, `pricing`, `source`,
-`zero_data_retention`, and `released_within_days`. Release windows end today in
+`zero_data_retention`, `data_location`, and `released_within_days`. Release windows end today in
 UTC and exclude unknown and future dates. `max_input` is a price per million
 tokens, so it excludes models with no known input rate and models priced in
 another unit. `pricing=priced` keeps every model with a priced offering,
@@ -604,13 +636,30 @@ provider account, which Otari does not check; whose declaration applies is in
 page marks these models and their offerings, and its **Data retention** filter
 sets the parameter.
 
+Each model lists in `data_locations` where the hosted providers offering it keep
+request data, and each `hosted` offering lists its own provider's: ISO 3166-1
+alpha-2 country codes, `EU` or `GLOBAL`, distinct and sorted, one for each place the
+provider may serve from, so a provider with several enabled regions gives several
+(see [Data location](hosted-providers.md#data-location)). A provider with no
+declared location, every `providers:` instance and an organization's own key add
+none, so a model offered only by those lists none. Repeat `data_location` to keep
+the models any selected location serves. It matches as a workspace's
+`allowed_data_locations` does: `EU` also matches each EU member state, a country
+never matches `EU`, and `GLOBAL` matches only `GLOBAL`. A model whose location is
+undeclared matches no `data_location`. When a workspace narrows the catalog
+(`workspace_id`, or an API key's own workspace) and accepts only some locations,
+only those are listed and matched. This is discovery: which provider serves a
+request is decided at dispatch, as before. The Models page's **Data location** filter
+sets the parameter, and each model names its locations in a "Hosted in" line.
+
 `sort` accepts `name`, `released`, `input`, `output`, `context`, or `providers`,
 with `direction=asc` or `desc`. Unknown values sort last in either direction;
 names and catalog ids break ties so pages have a stable order. A price sort
 compares a price only with prices in its unit: models priced per token come
 first, then each other unit's models in turn.
 
-Request `include_facets=true` to receive the provider, vendor and type choices from
+Request `include_facets=true` to receive the provider, vendor, type and data location
+choices (`facets.data_locations`, as listed on the models, not widened to `EU`) from
 the complete authorized catalog, whatever the filters match, so a filter that
 matches nothing can still be undone. `facets.total_count` counts authorized
 models before filtering. `facets` is null unless requested, and never names a
@@ -691,14 +740,32 @@ flowchart LR
     G -->|Success| I[Remember provider + credential<br/>Refresh idle expiry<br/>1 hour by default]
 ```
 
-Send the same `Otari-Conversation-Id` on each turn. Without it, every request is
-ranked independently. Region remains a preference, so fallback can cross regions.
+A conversation keeps its binding while each turn names the same
+[session](sessions-reference.md): `Otari-Conversation-Id`, or the session header an
+agent harness such as opencode sends on its own. Without a session, requests sharing
+a `prompt_cache_key` keep one binding, and failing that, requests opening with the
+same instructions and first message. Region remains a preference, so fallback can
+cross regions.
 
 Selection uses these signals:
 
 - **Health:** recent upstream 429s, 5xx responses, connection failures and timeouts
-  put an offering behind healthy alternatives for 15 seconds. It stays available
-  as a last resort. Client cancellation and gateway refusals do not count as outages.
+  put an offering behind healthy alternatives for 15 seconds, doubling with each
+  consecutive failure up to 10 minutes; a success resets it. A stream whose first
+  output took more than 15 seconds still answers its caller and keeps its session,
+  whose prompt cache that provider now holds, but new sessions start elsewhere for
+  the same backoff; a stream running the gateway's own tools is exempt, since its
+  first output also waits on them. A 402 or a rejected
+  credential cools every model served on that credential the same way, for the
+  workspace that saw it. An offering the deployment refuses to serve a caller on its
+  credential ranks last for that caller for 5 minutes, and one whose provider says it
+  does not serve the model on that credential (a 404 not about a file, response or other
+  resource the request named, or a 400 or 403 saying so) ranks
+  last for that workspace, API and credential for an hour, then 3 and 12 hours while it
+  still fails each time that lapses; a success clears it. Each stays available as a last
+  resort. Client cancellation and other gateway refusals do not count as outages.
+  An offering left out of the best five while it cools down says so in the request's
+  routing plan (`cooling`), rather than reading as outranked.
 - **Estimated cost:** known prices come before unknown prices. The estimate
   includes input and output tokens, applicable long-context tiers, and cache-write
   pricing where requested. It uses the caller's organization prices, then the
@@ -721,16 +788,26 @@ Selection uses these signals:
   exponentially weighted latency estimate: time to first output for streams,
   completion time otherwise, kept separately by API and response mode. Unknown
   latency is neutral; measurements expire after five minutes.
-- **Sticky sessions:** send the same `Otari-Conversation-Id` on every turn. After
-  a successful response, that conversation keeps its provider and credential,
-  even if another offering becomes cheaper or faster. The binding is reused only
+- **Sticky sessions:** after a successful response, a conversation in a
+  [session](sessions-reference.md) keeps its provider and credential, even if
+  another offering becomes cheaper or faster. The session is named by
+  `Otari-Conversation-Id` or by the session header an agent harness such as Claude
+  Code or opencode sends. Outside a session, requests that send the same
+  `prompt_cache_key` are kept together the same way, and failing that, requests
+  with the same instructions and first other message, which every turn repeats.
+  Only the text of those messages counts, so openings that differ only in their
+  images share a binding, and one whose first message has no text is ranked
+  independently. Each is scoped to the API key, the user and the requested model.
+  Two conversations that open identically therefore share a provider; send
+  `Otari-Conversation-Id` to keep them apart. The binding is reused only
   while the provider is healthy, matches the current region preference, remains
   allowed, and passes budget and rate-limit admission (including concurrency).
   An unhealthy or refused bound provider loses its binding; a successful fallback
   becomes the new binding. Cancellation does not invalidate or refresh it.
   Sessions expire after one hour without a successful response by default,
-  configurable with `automatic_routing.session_ttl_seconds`. Without a conversation
-  ID, each request is ranked independently; matching prompt text is not a session.
+  configurable with `automatic_routing.session_ttl_seconds`. A Responses request
+  that continues a stored response or conversation carries no opening messages, so
+  without a session or cache key it is ranked independently.
   Stickiness does not require cache pricing. It improves the chance of reusing a
   provider prompt cache but neither enables caching nor guarantees a hit, and
   never discounts the budget reservation.
@@ -750,7 +827,9 @@ if none fits, the request is refused without an upstream call.
 State and scope:
 
 - Feedback is local to each gateway worker, bounded to 10,000 health entries and
-  10,000 conversation digests, and reset on restart. It measures traffic through
+  10,000 conversation digests (at most 1,000 per organization, so one
+  organization's new conversations replace its own oldest rather than another's),
+  and reset on restart. It measures traffic through
   that worker, not a provider's global utilization. Existing rate-limit
   admission still enforces capacity, including shared Redis limits.
 - Session affinity is scoped to the authenticated workspace, user, key and API;
@@ -792,10 +871,16 @@ model's own vendor, then the cheapest) and falls back to the next when one
 fails. A catalog id spelled like the legacy `provider/model` of one of its own
 offerings (`openai/gpt-4o` while the `openai` instance serves `gpt-4o`) tries that
 offering first (see [Catalog spellings](#catalog-spellings)). An entry's price, limits, capabilities and `deployment_managed` are those
-of the offering tried first, and `owned_by` is the model's vendor. A limit the
-offering tried first does not know, such as the context length of a model a vLLM
-server also serves, is the smallest one the model's other offerings report. An
-output limit filled that way is capped at the entry's context window.
+of the offering tried first, and `owned_by` is the model's vendor. A limit or a
+capability the offering tried first does not know, such as the context length of
+a model a vLLM server also serves, comes from the model's other offerings: the
+smallest limit, or the parameters the first of them reports. An
+output limit filled that way is capped at the entry's context window. A field
+no offering reports is read from models.dev's entry for the model, preferring
+the vendor's own: a model served on an organization's key to an
+OpenAI-compatible endpoint (a LiteLLM proxy, a reseller) is stored under
+`openai`, which models.dev lists none of those models under, so only that entry
+describes it.
 
 The caller's aliases and routing policies are listed beside the models, under
 their own names: the configured ones, and the stored ones of the key's

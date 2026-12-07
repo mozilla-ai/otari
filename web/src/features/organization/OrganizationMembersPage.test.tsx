@@ -461,13 +461,13 @@ describe("OrganizationMembersPage", () => {
     })
   })
 
-  it.each([false, true])(
-    "offers the invitation whether or not mail can be sent (mail_ready: %s)",
-    async (mailReady) => {
+  it.each(["none", "delivers"] as const)(
+    "offers the invitation whether or not mail is delivered (mail: %s)",
+    async (mail) => {
       // Adding someone straight to `active` left an identity nobody could claim
       // where mail cannot be sent; an invitation always hands back a link.
       mockApi({ members: [OWNER] })
-      renderPage(<OrganizationMembersPage />, { mail_ready: mailReady })
+      renderPage(<OrganizationMembersPage />, { mail })
 
       await screen.findByRole("button", { name: "Invite member" })
       expect(screen.queryByRole("button", { name: "Add member" })).toBeNull()
@@ -673,7 +673,7 @@ describe("OrganizationMembersPage", () => {
       workspaces: [workspace({ id: "ws-1", name: "Production" })],
     })
     const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />, { mail_ready: true })
+    renderPage(<OrganizationMembersPage />, { mail: "delivers" })
 
     await user.click(
       await screen.findByRole("button", { name: "Invite member" }),
@@ -698,7 +698,7 @@ describe("OrganizationMembersPage", () => {
   it("invites a member by email and shows the accept link when the send did not go out", async () => {
     const requests = mockApi({ members: [OWNER] })
     const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />, { mail_ready: true })
+    renderPage(<OrganizationMembersPage />, { mail: "delivers" })
 
     await user.click(
       await screen.findByRole("button", { name: "Invite member" }),
@@ -754,7 +754,7 @@ describe("OrganizationMembersPage", () => {
       },
     })
     const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />, { mail_ready: true })
+    renderPage(<OrganizationMembersPage />, { mail: "delivers" })
 
     await user.click(
       await screen.findByRole("button", { name: "Invite member" }),
@@ -807,7 +807,7 @@ describe("OrganizationMembersPage", () => {
     })
     const user = userEvent.setup()
     renderPage(<OrganizationMembersPage />, {
-      mail_ready: true,
+      mail: "delivers",
       open_signup: true,
     })
 
@@ -856,7 +856,7 @@ describe("OrganizationMembersPage", () => {
       },
     })
     const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />, { mail_ready: true })
+    renderPage(<OrganizationMembersPage />, { mail: "delivers" })
 
     await user.click(
       await screen.findByRole("button", { name: "Invite member" }),
@@ -899,7 +899,7 @@ describe("OrganizationMembersPage", () => {
   it("says how the invitee joins when mail cannot be sent", async () => {
     mockApi({ members: [OWNER] })
     const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />, { mail_ready: false })
+    renderPage(<OrganizationMembersPage />, { mail: "none" })
 
     await user.click(
       await screen.findByRole("button", { name: "Invite member" }),
@@ -914,7 +914,7 @@ describe("OrganizationMembersPage", () => {
   it("says the email will be sent when mail is configured", async () => {
     mockApi({ members: [OWNER] })
     const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />, { mail_ready: true })
+    renderPage(<OrganizationMembersPage />, { mail: "delivers" })
 
     await user.click(
       await screen.findByRole("button", { name: "Invite member" }),
@@ -1446,6 +1446,51 @@ describe("OrganizationMembersPage", () => {
       }),
     )
   })
+
+  it("marks the deployment's own budgets when the picker holds a tenant's too", async () => {
+    // An operator's list carries both, and which one a ceiling names decides who
+    // can move it: the deployment's is nobody's to edit from a tenant, a
+    // tenant's is that tenant's. Unmarked, the two read alike.
+    mockApi({
+      members: [OWNER, ANALYST],
+      users: [user({ user_id: ANALYST.attribution_user_id as string })],
+      workspaces: [workspace()],
+      workspaceMembers: {
+        "44444444-4444-4444-4444-444444444444": [
+          workspaceMember({
+            id: "membership-1",
+            user_id: ANALYST.user_id as string,
+            role: "member",
+          }),
+        ],
+      },
+      context: organizationContext({ deployment_operator: true }),
+      budgets: [
+        budget({ budget_id: "bud-deployment", name: "Team standard" }),
+        budget({
+          budget_id: "bud-tenant",
+          name: "Tenant cap",
+          organization_id: "33333333-3333-3333-3333-333333333333",
+        }),
+      ],
+    })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+    await screen.findByText("Workspace access")
+
+    await actor.click(selectTrigger("Budget in Default Workspace"))
+    expect(
+      await screen.findByRole("option", {
+        name: "Team standard (deployment)",
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("option", { name: "Tenant cap" }),
+    ).toBeInTheDocument()
+  })
 })
 
 describe("OrganizationMembersPage for a tenant who does not operate the deployment", () => {
@@ -1709,7 +1754,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
 
   it("keeps the intro to the essentials and puts the rest behind How roles work", async () => {
     const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />, { mail_ready: true })
+    renderPage(<OrganizationMembersPage />, { mail: "delivers" })
 
     await user.click(
       await screen.findByRole("button", { name: "How roles work" }),

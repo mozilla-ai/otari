@@ -13,6 +13,7 @@ from typing import Any
 from gateway.core.config import GatewayConfig
 from gateway.core.settings.tools import (
     BUILTIN_FETCH,
+    NO_FETCH_TOOL,
     RESERVED_INSTANCE_NAMES,
     SEARCH_PROVIDERS_REQUIRING_API_BASE,
     ToolKind,
@@ -33,6 +34,19 @@ def _section(kind: ToolKind) -> str:
     return "search_tools" if kind == "search" else "fetch_tools"
 
 
+def blank_api_key_problem(kind: ToolKind, name: str, entry: Mapping[str, Any]) -> str | None:
+    """Why the entry is refused when it writes an ``api_key`` that came out blank, such as a variable left empty.
+
+    A provider whose key is optional would search with no key on such an
+    entry, on another account and allowance than the entry names.
+    """
+    api_key = entry.get("api_key")
+    if not isinstance(api_key, str) or api_key.strip():
+        return None
+    provider = str(entry.get("provider") or name)
+    return f"{_section(kind)}.{name}.api_key is blank; set it, or leave api_key out to call '{provider}' without a key."
+
+
 def check_tool_entry(
     name: str, entry: Mapping[str, Any], *, kind: ToolKind, inherited_api_base: str | None = None
 ) -> None:
@@ -49,6 +63,8 @@ def check_tool_entry(
             validate_fetch_tool_entry(name, dict(entry))
     except ValueError as exc:
         raise SearchToolRefusedError(str(exc)) from None
+    if problem := blank_api_key_problem(kind, name, entry):
+        raise SearchToolRefusedError(problem)
     provider = str(entry.get("provider") or name)
     api_base = entry.get("api_base")
     if not api_base and kind == "search" and provider in SEARCH_PROVIDERS_REQUIRING_API_BASE:
@@ -89,10 +105,10 @@ def check_tool_write(
         return
     if kind == "fetch":
         raise SearchToolRefusedError(f"fetch_tools.{name}.fetch_tool is refused: only a search instance has one.")
-    if fetch_tool not in effective_fetch_instances(config):
+    if fetch_tool != NO_FETCH_TOOL and fetch_tool not in effective_fetch_instances(config):
         raise SearchToolRefusedError(
-            f"search_tools.{name}.fetch_tool must name a fetch instance, or {BUILTIN_FETCH}; "
-            f"there is no '{fetch_tool}'."
+            f"search_tools.{name}.fetch_tool must name a fetch instance or {BUILTIN_FETCH}, or be "
+            f"{NO_FETCH_TOOL} to read no page; there is no '{fetch_tool}'."
         )
 
 

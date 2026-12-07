@@ -6,14 +6,14 @@ import asyncio
 import contextlib
 import mimetypes
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from dataclasses import dataclass
 from typing import Any
 
 from any_llm import LLMProvider
 
 from gateway.core.config import GatewayConfig
-from gateway.core.database import DATABASE_ERRORS
+from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.media_types import guess_mime_type
 from gateway.exceptions.files_exceptions import FileOverBudgetError, ProviderFileUnavailableError
 from gateway.log_config import logger
@@ -27,7 +27,7 @@ from gateway.services.provider_kwargs import effective_credential, get_provider_
 from gateway.types.provider_file import ProviderFile
 
 # A missing credential or a database failure, which stop a copy before it starts.
-_COPY_SETUP_ERRORS: tuple[type[BaseException], ...] = (LookupError, ValueError, *DATABASE_ERRORS)
+_COPY_SETUP_ERRORS: tuple[type[BaseException], ...] = (LookupError, ValueError)
 
 
 @dataclass(frozen=True)
@@ -144,9 +144,14 @@ class SandboxFileBridge:
             self._provider_bytes_left -= len(data)
         return file_id
 
-    def produced_files(self, dialect: str, reply: Any) -> list[ProviderFile]:
+    @staticmethod
+    def produced_files(dialect: str, reply: Any) -> list[ProviderFile]:
         """The provider files a completed reply, or one streamed event, of ``dialect`` names."""
         return produced_files_for(dialect, reply)
+
+    async def available_output_ids(self, file_ids: Collection[str]) -> set[str] | None:
+        """Which referenced files the inference request's user and workspace can serve."""
+        return await self._files.available_output_ids(file_ids, user_id=self._user_id, workspace_id=self._workspace_id)
 
     async def store_inline_outputs(self, dialect: str, reply: Any) -> None:
         """Store the files ``reply`` carries inline, rewriting it to name each stored file instead."""
@@ -181,6 +186,9 @@ class SandboxFileBridge:
                 )
                 await stack.enter_async_context(contextlib.aclosing(client))
                 known = await self._files.existing_output_ids([file.file_id for file in new])
+            except DATABASE_ERRORS as exc:
+                logger.warning("Not copying %d %s file(s): %s", len(new), provider, describe_database_error(exc))
+                return
             except _COPY_SETUP_ERRORS as exc:
                 logger.warning("Not copying %d %s file(s): %s", len(new), provider, exc)
                 return

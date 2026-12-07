@@ -1,6 +1,7 @@
-"""Workspace-scoped MCP server management.
+"""Workspace-scoped MCP server management, and the organization's own servers every workspace reaches.
 
-Thin composition over
+Two routers, as for web search keys: a workspace's servers under ``/workspaces/{workspace_id}/mcp-servers``,
+and the organization's own under ``/organizations/me/mcp-servers``, owners and admins only. Thin composition over
 `gateway.services.tenancy.workspace_mcp_server_service`, following
 `routes/workspace_member_budget_policies.py`'s shape: master key on the
 router, plus the caller's tenancy identity for the per-workspace role check
@@ -9,7 +10,7 @@ the service runs. A request reaches these servers by naming their ids in
 """
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from starlette.datastructures import UploadFile
@@ -18,6 +19,7 @@ from starlette.requests import ClientDisconnect
 from gateway.api.deps import (
     CurrentIdentity,
     McpServerLogoServiceDep,
+    OrganizationMcpServerWorkspacesDep,
     PersonGrowthSignalPortDep,
     WorkspaceMcpServerServiceDep,
     verify_master_key,
@@ -25,13 +27,18 @@ from gateway.api.deps import (
 from gateway.api.routes._helpers import bounded_body
 from gateway.api.routes._logo_response import LOGO_RESPONSES, logo_response
 from gateway.api.routes.organizations import Message
+from gateway.schemas.organizations import OrganizationRefusal
 from gateway.schemas.tools import (
     McpConnectionStart,
     McpConnectionStarted,
+    McpServerConnectionsPublic,
     WorkspaceMcpServerLogoPublic,
     WorkspaceMcpServerLogosPublic,
 )
 from gateway.services.tenancy.workspace_mcp_server_service import (
+    McpServerFoldCandidates,
+    McpServerFoldLookup,
+    McpServerPromote,
     WorkspaceMcpServerAccess,
     WorkspaceMcpServerAccessCheck,
     WorkspaceMcpServerCheckRequest,
@@ -42,8 +49,14 @@ from gateway.services.tenancy.workspace_mcp_server_service import (
     WorkspaceMcpServerKeyAccess,
     WorkspaceMcpServerMyTools,
     WorkspaceMcpServerPublic,
+    WorkspaceMcpServerSettingsUpdate,
     WorkspaceMcpServersPublic,
     WorkspaceMcpServerUpdate,
+)
+from gateway.services.tools import (
+    OrganizationMcpServerLimit,
+    OrganizationMcpServerWorkspace,
+    OrganizationMcpServerWorkspaces,
 )
 
 # Auth is declared on the router, matching `routes/workspaces.py`: every
@@ -116,9 +129,12 @@ async def update_workspace_mcp_server(
 
     Only the fields sent are applied. Omit `authorization_token` to leave the
     stored token alone, send an empty string to clear it, or send a value to
-    rotate it. A change to the URL, the token or the allow-list checks the
-    server again, as creating it does. `everyone_tools` is what every key of
-    the workspace may call; the server's grants override it per key or user.
+    rotate it. A new `url`, even a new path on the same host, must send
+    `authorization_token` too while a token is stored, or switch the server to
+    `per_user`, which clears it: otherwise it is a 400.
+    A change to the URL, the token or the allow-list checks the server again,
+    as creating it does. `everyone_tools` is what every key of the workspace
+    may call; the server's grants override it per key or user.
     """
     return await service.update_server(
         user=current_identity,
@@ -375,7 +391,7 @@ async def end_workspace_mcp_server_shared_account(
     responses={
         status.HTTP_400_BAD_REQUEST: {
             "description": (
-                "The URL failed the SSRF or TLS check, or is on another origin than the stored server "
+                "The URL failed the SSRF or TLS check, or is not the URL of the stored server "
                 "whose credential was asked for; nothing was sent to it."
             )
         },
@@ -395,11 +411,69 @@ async def check_workspace_mcp_server_connection(
     What a form's Test button calls before it saves. Answers with what a stored
     server's `health` would say, and records nothing. Pass `server_id` and omit
     `authorization_token` to test with that server's stored credential, which is
-    only sent to a URL on that server's own origin (scheme, host and port): any
-    other is a 400. The URL is checked for SSRF safety first, with the same 400
+    only sent to that server's own URL: any other, a new path on the same host
+    included, is a 400. The URL is checked for SSRF safety first, with the same 400
     a create gets.
     """
     return await service.check_connection(user=current_identity, workspace_id=workspace_id, request=body)
+
+
+@router.post("/{server_id}/promote")
+async def promote_workspace_mcp_server(
+    service: WorkspaceMcpServerServiceDep,
+    current_identity: CurrentIdentity,
+    workspace_id: uuid.UUID,
+    server_id: uuid.UUID,
+    body: McpServerPromote,
+) -> WorkspaceMcpServerPublic:
+    """Make this workspace's server its organization's, for every workspace. Organization owners and admins only.
+
+    It keeps its id, its settings and every sign-in to it, and its grants stay this workspace's. Other workspaces'
+    servers at the same URL named in `fold_server_ids` are folded into it.
+    """
+    return await service.promote(user=current_identity, workspace_id=workspace_id, server_id=server_id, request=body)
+
+
+_OVERRIDE_NOT_FOUND: dict[int | str, dict[str, Any]] = {
+    status.HTTP_404_NOT_FOUND: {
+        "description": "No organization server by that id reaches the workspace. A workspace's own server is a 404 "
+        "here too: it is changed with `PATCH /{server_id}`."
+    }
+}
+
+
+@router.patch("/{server_id}/override", responses=_OVERRIDE_NOT_FOUND)
+async def set_workspace_mcp_server_override(
+    service: WorkspaceMcpServerServiceDep,
+    current_identity: CurrentIdentity,
+    workspace_id: uuid.UUID,
+    server_id: uuid.UUID,
+    body: WorkspaceMcpServerSettingsUpdate,
+) -> WorkspaceMcpServerPublic:
+    """Change this workspace's own settings on its organization's server.
+
+    Organization owners/admins or this workspace's owners/admins. Sets only the fields sent; one left out
+    keeps what is stored, so two admins changing different settings do not undo each other. `enabled` is
+    the workspace's switch and is never null. `everyone_tools` and `attach_by_default` take null to follow
+    the server's own again. The organization's limit for the workspace stays, and caps what is set here.
+    """
+    return await service.set_workspace_settings(
+        user=current_identity, workspace_id=workspace_id, server_id=server_id, request=body
+    )
+
+
+@router.delete("/{server_id}/override", responses=_OVERRIDE_NOT_FOUND)
+async def clear_workspace_mcp_server_override(
+    service: WorkspaceMcpServerServiceDep,
+    current_identity: CurrentIdentity,
+    workspace_id: uuid.UUID,
+    server_id: uuid.UUID,
+) -> WorkspaceMcpServerPublic:
+    """Take this workspace's own settings off its organization's server, so it inherits the server's. Idempotent.
+
+    Organization owners/admins or this workspace's owners/admins. The organization's limit for the workspace stays.
+    """
+    return await service.clear_workspace_settings(user=current_identity, workspace_id=workspace_id, server_id=server_id)
 
 
 @router.delete("/{server_id}")
@@ -496,3 +570,218 @@ async def remove_workspace_mcp_server_logo(
     Organization owners/admins or this workspace's owners/admins.
     """
     return await service.remove_upload(user=current_identity, workspace_id=workspace_id, server_id=server_id)
+
+
+organization_router = APIRouter(
+    prefix="/organizations/me/mcp-servers",
+    tags=["mcp-servers"],
+    dependencies=[Depends(verify_master_key)],
+)
+
+_BUSY: dict[int | str, dict[str, Any]] = {
+    status.HTTP_429_TOO_MANY_REQUESTS: {
+        "description": "Every check slot on this gateway was busy; nothing was recorded. Try again shortly."
+    }
+}
+
+
+@organization_router.get("")
+async def list_organization_mcp_servers(
+    service: WorkspaceMcpServerServiceDep,
+    current_identity: CurrentIdentity,
+    skip: Annotated[int, Query(ge=0, description="Number of records to skip")] = 0,
+    limit: Annotated[int, Query(ge=1, le=100, description="Maximum number of records to return")] = 100,
+) -> WorkspaceMcpServersPublic:
+    """List the organization's own MCP servers, oldest first. Organization owners and admins only."""
+    return await service.list_organization_servers(user=current_identity, skip=skip, limit=limit)
+
+
+@organization_router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        status.HTTP_409_CONFLICT: {
+            "model": OrganizationRefusal,
+            "description": "Another server of the organization, its own or a workspace's, already has this name.",
+        }
+    },
+)
+async def create_organization_mcp_server(
+    service: WorkspaceMcpServerServiceDep,
+    current_identity: CurrentIdentity,
+    body: WorkspaceMcpServerCreate,
+    growth: PersonGrowthSignalPortDep,
+    background_tasks: BackgroundTasks,
+) -> WorkspaceMcpServerPublic:
+    """Add an MCP server every workspace of the organization reaches. Organization owners and admins only.
+
+    Its access rules, attach setting and tool list are the defaults each workspace starts from, and its tool
+    list is the most any workspace's callers reach. A name another server of the organization has, its own or a
+    workspace's, is refused with a 409.
+    """
+    return await service.create_server(
+        user=current_identity, workspace_id=None, request=body, growth=growth, background_tasks=background_tasks
+    )
+
+
+@organization_router.post(
+    "/check", responses={status.HTTP_400_BAD_REQUEST: {"description": "The URL failed the SSRF or TLS check"}}
+)
+async def check_organization_mcp_server_connection(
+    service: WorkspaceMcpServerServiceDep, current_identity: CurrentIdentity, body: WorkspaceMcpServerCheckRequest
+) -> WorkspaceMcpServerHealth:
+    """Check connection details without storing anything. Organization owners and admins only."""
+    return await service.check_connection(user=current_identity, workspace_id=None, request=body)
+
+
+@organization_router.post("/same-url")
+async def list_organization_mcp_server_copies(
+    service: WorkspaceMcpServerServiceDep, current_identity: CurrentIdentity, body: McpServerFoldLookup
+) -> McpServerFoldCandidates:
+    """The workspaces' own servers at a URL, which a new organization server can take the place of.
+
+    Organization owners and admins only. A lookup that changes nothing, sent as a body so the URL, which can carry
+    credentials, stays out of the request line. For each one: how many people signed in to it keep their sign-in,
+    how many must sign in again, how many keep working through the sign-in they already hold on the organization's
+    server, and whether a token or shared account of its own would be replaced. Fold them by naming them in
+    `fold_server_ids` when adding the server, or when promoting one.
+    """
+    return await service.fold_candidates(
+        user=current_identity,
+        url=body.url,
+        credential_mode=body.credential_mode,
+        with_token=body.with_token,
+        server_id=body.server_id,
+    )
+
+
+@organization_router.get("/{server_id}")
+async def get_organization_mcp_server(
+    service: WorkspaceMcpServerServiceDep, current_identity: CurrentIdentity, server_id: uuid.UUID
+) -> WorkspaceMcpServerPublic:
+    """One of the organization's own MCP servers. Organization owners and admins only."""
+    return await service.get_organization_server(user=current_identity, server_id=server_id)
+
+
+@organization_router.patch("/{server_id}")
+async def update_organization_mcp_server(
+    service: WorkspaceMcpServerServiceDep,
+    current_identity: CurrentIdentity,
+    server_id: uuid.UUID,
+    body: WorkspaceMcpServerUpdate,
+) -> WorkspaceMcpServerPublic:
+    """Change one of the organization's own MCP servers. Organization owners and admins only."""
+    return await service.update_server(user=current_identity, workspace_id=None, server_id=server_id, request=body)
+
+
+@organization_router.delete("/{server_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_organization_mcp_server(
+    service: WorkspaceMcpServerServiceDep, current_identity: CurrentIdentity, server_id: uuid.UUID
+) -> None:
+    """Delete one of the organization's own MCP servers, from every workspace. Organization owners and admins only.
+
+    Every sign-in to it ends, and its authorization server is asked to end their tokens once the deletion commits.
+    """
+    await service.delete_server(user=current_identity, workspace_id=None, server_id=server_id)
+
+
+@organization_router.post("/{server_id}/check", responses=_BUSY)
+async def check_organization_mcp_server(
+    service: WorkspaceMcpServerServiceDep, current_identity: CurrentIdentity, server_id: uuid.UUID
+) -> WorkspaceMcpServerPublic:
+    """Check the server's connection now and store the outcome as `health`. Organization owners and admins only."""
+    return await service.check_server(user=current_identity, workspace_id=None, server_id=server_id)
+
+
+@organization_router.post("/{server_id}/check/sign-in")
+async def start_organization_mcp_server_check_sign_in(
+    service: WorkspaceMcpServerServiceDep,
+    current_identity: CurrentIdentity,
+    server_id: uuid.UUID,
+    body: McpConnectionStart,
+) -> McpConnectionStarted:
+    """Start a sign-in made only to check a per-user server. Organization owners and admins only."""
+    return await service.start_check_sign_in(
+        user=current_identity, workspace_id=None, server_id=server_id, return_to=body.return_to
+    )
+
+
+@organization_router.post("/{server_id}/shared-account")
+async def start_organization_mcp_server_shared_sign_in(
+    service: WorkspaceMcpServerServiceDep,
+    current_identity: CurrentIdentity,
+    server_id: uuid.UUID,
+    body: McpConnectionStart,
+) -> McpConnectionStarted:
+    """Start a sign-in for everyone, which every workspace's calls then carry. Organization owners and admins only."""
+    return await service.start_shared_sign_in(
+        user=current_identity, workspace_id=None, server_id=server_id, return_to=body.return_to
+    )
+
+
+@organization_router.delete("/{server_id}/shared-account")
+async def end_organization_mcp_server_shared_account(
+    service: WorkspaceMcpServerServiceDep, current_identity: CurrentIdentity, server_id: uuid.UUID
+) -> WorkspaceMcpServerPublic:
+    """End the server's shared account, and check it again without one. Organization owners and admins only."""
+    return await service.disconnect_shared(user=current_identity, workspace_id=None, server_id=server_id)
+
+
+@organization_router.get("/{server_id}/connections")
+async def list_organization_mcp_server_connections(
+    service: WorkspaceMcpServerServiceDep,
+    current_identity: CurrentIdentity,
+    server_id: uuid.UUID,
+    skip: Annotated[int, Query(ge=0, description="Number of records to skip")] = 0,
+    limit: Annotated[int, Query(ge=1, le=100, description="Maximum number of records to return")] = 100,
+) -> McpServerConnectionsPublic:
+    """Everyone signed in to the server, from any workspace. Organization owners and admins only."""
+    return await service.server_connections(
+        user=current_identity, workspace_id=None, server_id=server_id, skip=skip, limit=limit
+    )
+
+
+@organization_router.delete("/{server_id}/connections/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_organization_mcp_server_connection(
+    service: WorkspaceMcpServerServiceDep, current_identity: CurrentIdentity, server_id: uuid.UUID, user_id: str
+) -> None:
+    """End one person's sign-in to the server. Organization owners and admins only."""
+    await service.remove_connection(user=current_identity, workspace_id=None, server_id=server_id, user_id=user_id)
+
+
+@organization_router.get("/{server_id}/workspaces")
+async def list_organization_mcp_server_workspaces(
+    service: OrganizationMcpServerWorkspacesDep, current_identity: CurrentIdentity, server_id: uuid.UUID
+) -> OrganizationMcpServerWorkspaces:
+    """Each workspace of the organization, whether it reaches the server, and the limit set for it.
+
+    Organization owners and admins only.
+    """
+    return await service.workspaces(user=current_identity, server_id=server_id)
+
+
+@organization_router.put("/{server_id}/workspaces/{workspace_id}")
+async def set_organization_mcp_server_workspace_limit(
+    service: OrganizationMcpServerWorkspacesDep,
+    current_identity: CurrentIdentity,
+    server_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    body: OrganizationMcpServerLimit,
+) -> OrganizationMcpServerWorkspace:
+    """Limit the tools a workspace's callers reach on the server. Organization owners and admins only.
+
+    The workspace's own rules still apply under the limit, and its admins can narrow it but never raise it.
+    `[]` turns the server off for the workspace.
+    """
+    return await service.set_limit(user=current_identity, server_id=server_id, workspace_id=workspace_id, limit=body)
+
+
+@organization_router.delete("/{server_id}/workspaces/{workspace_id}")
+async def clear_organization_mcp_server_workspace_limit(
+    service: OrganizationMcpServerWorkspacesDep,
+    current_identity: CurrentIdentity,
+    server_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+) -> OrganizationMcpServerWorkspace:
+    """Lift the organization's limit in a workspace. Organization owners and admins only. Idempotent."""
+    return await service.clear_limit(user=current_identity, server_id=server_id, workspace_id=workspace_id)

@@ -155,7 +155,6 @@ describe("a page the caller may not open", () => {
     "/workspaces",
     "/settings",
     "/admin/accounts",
-    "/tools/guardrails",
   ]) {
     it(`sends a member who types ${url} Home`, async () => {
       setDesktop()
@@ -168,6 +167,7 @@ describe("a page the caller may not open", () => {
     "/settings",
     "/health-checks",
     "/admin/hosted-providers",
+    "/admin/budgets",
   ]) {
     it(`sends an admin who types ${url} Home`, async () => {
       setDesktop()
@@ -200,7 +200,6 @@ describe("an address written another way", () => {
     ["/Settings", "/settings", "admin"],
     ["/Admin/accounts", "/admin/accounts", "member"],
     ["/Admin/accounts", "/admin/accounts", "admin"],
-    ["/tools/Guardrails", "/tools/guardrails", "member"],
     // A query string, a trailing slash, an escaped letter and a doubled slash.
     ["/organization/members?x=1", "/organization/members", "member"],
     ["/organization/members/", "/organization/members", "member"],
@@ -334,18 +333,12 @@ describe("a page the caller may open", () => {
     ).toBeInTheDocument()
   })
 
-  it("opens the workspace's guardrails to an admin", async () => {
-    setDesktop()
-    await renderAt("/tools/guardrails", "admin")
-    expect(await screen.findByText("PAGE CONTENT")).toBeInTheDocument()
-  })
-
   it("keeps a member's way in from a rail row they may open", async () => {
     setDesktop()
     const user = userEvent.setup()
     await renderAt("/keys", "member")
     await screen.findByText("PAGE CONTENT")
-    await user.click(screen.getByRole("link", { name: "Home" }))
+    await user.click(screen.getByRole("link", { name: "Activity" }))
     expect(await screen.findByText("HOME PAGE")).toBeInTheDocument()
   })
 })
@@ -353,10 +346,10 @@ describe("a page the caller may open", () => {
 describe("the selected rail row", () => {
   for (const [url, row, route] of [
     ["/people/some-person", "People", "/people/$personId"],
-    ["/rules/some-rule", "Rules", "/rules/$ruleId"],
-    ["/routing/coding", "Rules", "/routing/$name"],
+    ["/guardrails/some-guardrail", "Guardrails", "/guardrails/$id"],
+    ["/routing/coding", "Routing", "/routing/$name"],
     ["/keys?state=disabled", "API keys", "/keys"],
-    ["/sessions?range=30d", "Sessions", "/sessions"],
+    ["/traces?range=30d", "Traces", "/traces"],
   ] as const) {
     it(`is announced as current on ${url}`, async () => {
       setDesktop()

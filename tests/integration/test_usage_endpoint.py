@@ -354,6 +354,7 @@ def test_list_usage_response_shape(
         "reasoning_tokens": None,
         "provider_latency_ms": None,
         "ttft_ms": None,
+        "dispatch_ms": None,
         "output_tokens_per_second": None,
         "billing_meters": None,
         "pricing_breakdown": None,
@@ -366,6 +367,7 @@ def test_list_usage_response_shape(
         "source_label": None,
         "tags": None,
         "counts_toward_budget": True,
+        "deployment_paid": False,
         # False on both counts here: this gateway served the row, and it counts toward
         # a budget. The dashboard reads this rather than deriving it, so the checkbox
         # it offers and the rows a bulk delete can reach are one answer.
@@ -373,10 +375,17 @@ def test_list_usage_response_shape(
         # Routing attribution: null for a request that named a plain model, which
         # is what this row is.
         "policy_name": None,
+        # Null because the row was written without the name the caller sent.
+        "requested_model": None,
         "selection_reason": None,
         "attempt_position": None,
         "attempt_count": None,
         "request_group_id": None,
+        # Null because the request was not routed through a policy, so there is no
+        # plan to explain.
+        "routing_plan": None,
+        # Null because the request was not relayed to a Tinfoil enclave.
+        "enclave_attestation": None,
         # Null because no stream was cut.
         "stream_cut_by": None,
     }

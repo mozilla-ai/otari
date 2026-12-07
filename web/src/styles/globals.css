@@ -37,7 +37,8 @@
 
 /* =============================================================
  * Brand fonts — self-hosted woff2 (no runtime CDN request).
- *   Mozilla Text — UI / body (variable)
+ *   Inter        — UI / body (variable)
+ *   Mozilla Text — fallback for body (variable)
  *   Mozilla Headline — display / headings (variable)
  *   Fira Code    — mono / keys / IDs / code (variable)
  *
@@ -60,6 +61,20 @@
   font-display: swap;
 }
 @font-face {
+  font-family: "Inter";
+  src: url("/fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/InterVariable-Italic.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
   font-family: "Mozilla Headline";
   src: url("/fonts/MozillaHeadline-Variable.woff2") format("woff2");
   font-weight: 200 700;
@@ -73,6 +88,30 @@
   font-weight: 300 700;
   font-style: normal;
   font-display: swap;
+}
+
+/* Local Arial scaled to Inter's and Mozilla Headline's advance widths and
+ * vertical metrics, so text painted before a face arrives takes the same room
+ * as after it. `swap` alone re-wraps every line and moves every right-aligned
+ * control when the face lands, which on a slow connection is seconds into the
+ * page. Measured from the woff2 files against Arial (fontTools, weighted over
+ * UI copy); recompute if a face is replaced. Fira Code needs none: every
+ * monospace fallback already advances 0.6em. */
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial"), local("ArialMT");
+  size-adjust: 106.97%;
+  ascent-override: 90.56%;
+  descent-override: 22.55%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Mozilla Headline Fallback";
+  src: local("Arial"), local("ArialMT");
+  size-adjust: 106.04%;
+  ascent-override: 89.12%;
+  descent-override: 24.05%;
+  line-gap-override: 0%;
 }
 
 /* =============================================================
@@ -734,9 +773,11 @@
 @theme {
   /* Brand font stacks — generate font-sans / font-mono / font-display
    * utilities and back the typography roles + base resets below. */
-  --font-sans: "Mozilla Text", Arial, sans-serif;
+  --font-sans: "Inter", "Inter Fallback", "Mozilla Text", Arial, sans-serif;
   --font-mono: "Fira Code", "SF Mono", Menlo, Consolas, monospace;
-  --font-display: "Mozilla Headline", "Mozilla Text", Arial, sans-serif;
+  --font-display:
+    "Mozilla Headline", "Mozilla Headline Fallback", "Mozilla Text", Arial,
+    sans-serif;
   --color-background-alt: var(--color-background-muted);
   --color-surface-alt: var(--color-surface-muted);
   /* The deepest surface step, which HeroUI only exposes under its own
@@ -2715,6 +2756,16 @@ body {
 .otari-sessions-table .table__column[data-key="name"] {
   min-width: 10rem;
 }
+/* A fixed lane, like Tokens, so the table is as wide before its rows land as
+   after. The name in it truncates; the marks and the count never shrink. */
+.otari-sessions-table .table__column[data-key="model"] {
+  width: 18rem;
+  min-width: 18rem;
+}
+.otari-sessions-table .table__column[data-key="user"] {
+  width: 4.5rem;
+  min-width: 4.5rem;
+}
 .otari-sessions-table .table__column[data-key="levels"] {
   width: 6rem;
   min-width: 6rem;
@@ -2723,9 +2774,11 @@ body {
   width: 6rem;
   min-width: 6rem;
 }
+/* Wide enough for a session in the hundreds of thousands of tokens on one
+   line, so the lane is the same width before its rows arrive as after. */
 .otari-sessions-table .table__column[data-key="tokens"] {
-  width: 11rem;
-  min-width: 11rem;
+  width: 17.75rem;
+  min-width: 17.75rem;
 }
 .otari-sessions-table .table__column[data-key="cost"] {
   width: 6.5rem;
@@ -2762,6 +2815,7 @@ body {
    paints its own background over the row's. */
 .otari-sessions-table .table__row.is-peeked .table__cell {
   background-color: var(--color-surface-subtle);
+  --row-ground: var(--color-surface-subtle);
 }
 /* The request open in the panel. A translucent wash on the cells, so a failed or
    absorbed row keeps its tint and a pinned cell keeps its own background. */
@@ -2771,9 +2825,9 @@ body {
     color-mix(in oklab, var(--color-text) 6%, transparent)
   );
 }
-/* The session panel's rows and resize handles sit flush with a scrolling
-   pane, which would clip the base ring's outward 2px, so theirs is drawn
-   inside. */
+/* A ring drawn inside. The session panel's rows and resize handles sit flush
+   with a scrolling pane, which would clip the base ring's outward 2px, and a
+   Tools row sits between two rules, which the outward ring would cross. */
 .otari-trace-ring:focus-visible {
   outline: 2px solid var(--focus-ring-ink, var(--color-focus));
   outline-offset: -2px;
@@ -3307,7 +3361,7 @@ body {
 }
 @media (min-width: 48rem) {
   [data-rail="expanded"] {
-    --rail-width: 16.5rem;
+    --rail-width: 15rem;
   }
   [data-rail="collapsed"] {
     --rail-width: 4.5rem;
@@ -3369,27 +3423,24 @@ body {
   border-top: 1px solid var(--color-border);
   border-bottom: 1px solid var(--color-border);
 }
-/* Each view's lanes plus 14rem for the name, which a narrower table would
-   squeeze to nothing: the frame scrolls instead. */
+/* Each band's lanes plus room for its first column, which a narrower table
+   would squeeze to nothing: the frame scrolls instead. */
 .otari-rules-table .table__content {
   table-layout: fixed;
   width: 100%;
-  min-width: 69.5rem; /* All: 55.5rem of lanes */
+  min-width: 68.5rem; /* Budget: 54.25rem of lanes */
 }
-.otari-rules-table:is(.is-spend, .is-access, .is-data) .table__content {
-  min-width: 64.5rem; /* 50.5rem */
+.otari-rules-table.is-access .table__content {
+  min-width: 60rem; /* 47.5rem, the tools taking the rest */
+}
+.otari-rules-table.is-data .table__content {
+  min-width: 68rem; /* 51.25rem */
+}
+.otari-rules-table.is-member.is-spend .table__content {
+  min-width: 61.5rem; /* 31.25rem, the name and the limit sharing the rest */
 }
 .otari-rules-table.is-people .table__content {
   min-width: 36rem;
-}
-.otari-rules-table.is-member .table__content {
-  min-width: 67.5rem; /* All: 53.5rem */
-}
-.otari-rules-table.is-member.is-spend .table__content {
-  min-width: 62.5rem; /* 48.5rem */
-}
-.otari-rules-table.is-member.is-access .table__content {
-  min-width: 70.5rem; /* 56.5rem */
 }
 .otari-rules-table .table__row .table__cell {
   height: 2.75rem;
@@ -3401,43 +3452,53 @@ body {
   overflow: hidden;
 }
 /* Each lane is its widest content plus the cell's padding: "$40.00 each,
-   a month" is 166px, the Enforce chip 59px. */
-.otari-rules-table .table__column[data-key="type"] {
-  width: 5rem;
-}
-.otari-rules-table .table__column[data-key="mode"] {
-  width: 6rem;
-}
+   a month" is 166px. */
 .otari-rules-table .table__column[data-key="scope"] {
-  width: 15rem;
+  width: 16.25rem;
 }
 .otari-rules-table .table__column[data-key="limit"] {
-  width: 12.5rem;
+  width: 15rem;
 }
 .otari-rules-table .table__column[data-key="spent"] {
-  width: 5.5rem;
+  width: 7rem;
 }
 .otari-rules-table .table__column[data-key="used"] {
-  width: 8.5rem;
-}
-.otari-rules-table .table__column[data-key="models"] {
-  width: 14rem;
-}
-.otari-rules-table .table__column[data-key="tools"] {
-  width: 11rem;
+  width: 13rem;
 }
 .otari-rules-table .table__column[data-key="actions"] {
   width: 3rem;
 }
+/* A key's name, then its lists, the tools taking what is left. */
+.otari-rules-table.is-access .table__column[data-key="name"] {
+  width: 16.25rem;
+}
+.otari-rules-table.is-access .table__column[data-key="models"] {
+  width: 31.25rem;
+}
+/* The profile takes what is left, since under a broken guardrail it also
+   carries "Requests served unchecked". */
 .otari-rules-table.is-data .table__column[data-key="scope"] {
-  width: 40rem;
+  width: 15.25rem;
+}
+.otari-rules-table.is-data .table__column[data-key="runs_on"] {
+  width: 8.5rem;
+}
+.otari-rules-table.is-data .table__column[data-key="checks"] {
+  width: 11.875rem;
+}
+.otari-rules-table.is-data .table__column[data-key="mode"] {
+  width: 5.5rem;
+}
+/* "Serve it unchecked" on one line, since a wrapped answer reads as two. */
+.otari-rules-table.is-data .table__column[data-key="on_unavailable"] {
+  width: 10.125rem;
 }
 /* A member's list has no spend lanes, so its words get the room. */
 .otari-rules-table.is-member .table__column[data-key="scope"] {
-  width: 22.5rem;
+  width: 31.25rem;
 }
 .otari-rules-table.is-member .table__column[data-key="limit"] {
-  width: 17rem;
+  width: auto;
 }
 /* The people under one rule: a name, then two or three figures. */
 .otari-rules-table.is-people .table__column[data-key="spent"],
@@ -3454,15 +3515,20 @@ body {
   .otari-rules-table .table__row .table__cell {
     height: 1.75rem;
   }
-  .otari-rules-table .table__column[data-key="name"],
-  .otari-rules-table .table__cell[data-column="name"] {
+  /* Each table's first column, whatever it is keyed: a guardrail's name or a
+     profile. */
+  .otari-rules-table .table__column:is([data-key="name"], [data-key="profile"]),
+  .otari-rules-table
+    .table__cell:is([data-column="name"], [data-column="profile"]) {
     position: sticky;
     left: 0;
     z-index: 1;
     background-color: var(--color-background);
   }
-  .otari-rules-table[data-scrolled="true"] .table__column[data-key="name"],
-  .otari-rules-table[data-scrolled="true"] .table__cell[data-column="name"] {
+  .otari-rules-table[data-scrolled="true"]
+    .table__column:is([data-key="name"], [data-key="profile"]),
+  .otari-rules-table[data-scrolled="true"]
+    .table__cell:is([data-column="name"], [data-column="profile"]) {
     border-right: 1px solid var(--color-control-border);
   }
 }
@@ -3548,4 +3614,175 @@ body {
 }
 .otari-spend-table .table__column[data-key="model"] {
   min-width: 10.375rem;
+}
+
+/* =============================================================
+ * The full-page first run (`features/firstRun/`): its motion. Transform and
+ * opacity only. Under prefers-reduced-motion nothing moves, which is the
+ * dashboard's rule (design/motion-and-access.md).
+ * ============================================================= */
+.first-run {
+  --first-run-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --first-run-enter: 260ms;
+  /* The full page's listening mark: one slow breath, then a slower one once
+     nothing has arrived for a minute. */
+  --first-run-listen-in: 240ms;
+  --first-run-listen-period: 2400ms;
+  --first-run-listen-period-slow: 3600ms;
+  --first-run-listen-ease: cubic-bezier(0.45, 0, 0.55, 1);
+  /* The landing, after the wave has carried the send step away (its own
+     timings are production's). The win is alone on screen for this long once
+     the page takes input: long enough to read "It worked" and to watch the
+     figures land, short enough that nobody reaches for a button that is not
+     there. It is the count's delay plus its length, so the figures land as
+     the next steps start up. */
+  --first-run-win-hold: 920ms;
+  /* The wave's picture of the page goes on fading over the live page for
+     about this long after the handover (measured in Chrome: digits ghost
+     until about 320ms), so the count waits for it rather than tick under it. */
+  --first-run-count-delay: 320ms;
+  /* The receipt's figures counting up from zero (`countUp.ts`,
+     exponential ease-out): most of the distance in its first fifth, then a
+     long soft landing, so the last digits settle rather than stop. */
+  --first-run-count: 600ms;
+  /* The tint leaving and the next steps rising: one page-level change. */
+  --first-run-settle: 320ms;
+  /* Between the three next steps and the button, so they read as a group
+     arriving, not four events: the last starts 120ms after the first. */
+  --first-run-settle-stagger: 40ms;
+  /* How far the next steps rise: enough to read as arriving, not travelling. */
+  --first-run-settle-rise: 8px;
+}
+
+/* "It worked" starts higher by how much taller its head is than the send
+   step's (the check and the page-title size), so the receipt sits exactly
+   where the command panel was: one object changing, not two swapping.
+   Measured at 1440 and 390, both 58px. Layout, not motion. */
+.first-run-landed {
+  margin-top: -3.625rem;
+}
+
+/* "It worked": the receipt arrives tinted, the figures in teal ink, and the
+   next steps hold their space unseen. Settling crossfades the tint and the ink
+   away and brings the next steps up. Opacity and transform only. */
+.first-run-tint,
+.first-run-ink-teal {
+  transition: opacity var(--first-run-settle) var(--first-run-ease);
+}
+.first-run-ink-base {
+  transition: opacity var(--first-run-settle) var(--first-run-ease);
+}
+[data-phase="arrival"] .first-run-ink-base,
+[data-phase="settled"] .first-run-tint,
+[data-phase="settled"] .first-run-ink-teal {
+  opacity: 0;
+}
+[data-phase="arrival"] .first-run-next {
+  opacity: 0;
+}
+@keyframes first-run-settle-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--first-run-settle-rise));
+  }
+}
+[data-phase="settled"][data-settles] .first-run-next {
+  animation: first-run-settle-rise var(--first-run-settle) var(--first-run-ease)
+    backwards;
+  animation-delay: calc(var(--i, 0) * var(--first-run-settle-stagger));
+}
+
+@keyframes first-run-enter {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+/* The full page's steps: forward arrives from the right, back from the left.
+   The first step of a visit does not animate. */
+@keyframes first-run-step-back {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+}
+.first-run-step[data-direction="forward"] {
+  animation: first-run-enter var(--first-run-enter) var(--first-run-ease) both;
+}
+.first-run-step[data-direction="back"] {
+  animation: first-run-step-back var(--first-run-enter) var(--first-run-ease)
+    both;
+}
+
+/* The listening mark: a tinted square behind the accent one, breathing while
+   the page waits for a request. Transform and opacity only, inside a box that
+   never changes size, so the line beside it never moves. */
+@keyframes first-run-listen-in {
+  from {
+    opacity: 0;
+    transform: scale(0.43);
+  }
+}
+@keyframes first-run-listen {
+  50% {
+    opacity: 0.45;
+    transform: scale(0.72);
+  }
+}
+.first-run-listen {
+  opacity: 0;
+  transform: scale(0.43);
+}
+.first-run-listen[data-state="listening"],
+.first-run-listen[data-state="waiting"] {
+  opacity: 1;
+  transform: none;
+  animation:
+    first-run-listen-in var(--first-run-listen-in) var(--first-run-ease),
+    first-run-listen var(--first-run-listen-period) var(--first-run-listen-ease)
+    var(--first-run-listen-in) infinite;
+}
+.first-run-listen[data-state="waiting"] {
+  animation-duration:
+    var(--first-run-listen-in), var(--first-run-listen-period-slow);
+}
+
+/* The agent prompt's fold: the receipt and the prompt's button arrive with a
+   short drop, so the change reads as the same panel moving on. */
+@keyframes first-run-fold-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.first-run-fold {
+  animation: first-run-fold-in var(--first-run-enter) var(--first-run-ease)
+    backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .first-run .first-run-listen,
+  .first-run .first-run-fold,
+  .first-run [data-phase] .first-run-next {
+    animation: none;
+  }
+  .first-run .first-run-tint,
+  .first-run .first-run-ink-teal,
+  .first-run .first-run-ink-base {
+    transition: none;
+  }
+  /* A step still says it changed, by fading only. */
+  @keyframes first-run-step-fade {
+    from {
+      opacity: 0;
+    }
+  }
+  .first-run .first-run-step[data-direction] {
+    animation-name: first-run-step-fade;
+    animation-duration: 200ms;
+  }
+  /* The tint holds still and full while the page listens. */
+  .first-run .first-run-listen {
+    transform: none;
+  }
 }

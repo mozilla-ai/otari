@@ -18,29 +18,38 @@ import { Route as BudgetsRouteImport } from './routes/budgets'
 import { Route as HealthChecksRouteImport } from './routes/health-checks'
 import { Route as InvitationsRouteImport } from './routes/invitations'
 import { Route as KeysRouteImport } from './routes/keys'
+import { Route as McpServersRouteImport } from './routes/mcp-servers'
 import { Route as MembersRouteImport } from './routes/members'
 import { Route as ModelsRouteImport } from './routes/models'
 import { Route as OrganizationRouteImport } from './routes/organization'
 import { Route as PlaygroundRouteImport } from './routes/playground'
+import { Route as RouterSavingsRouteImport } from './routes/router-savings'
 import { Route as RoutingRouteImport } from './routes/routing'
+import { Route as SessionsRouteImport } from './routes/sessions'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ToolsRouteImport } from './routes/tools'
 import { Route as UsageRouteImport } from './routes/usage'
 import { Route as WorkspacesRouteImport } from './routes/workspaces'
 import { Route as OverviewIndexRouteImport } from './routes/_overview.index'
 import { Route as OverviewRequestsRouteImport } from './routes/_overview.requests'
-import { Route as OverviewSessionsRouteImport } from './routes/_overview.sessions'
+import { Route as OverviewTracesRouteImport } from './routes/_overview.traces'
 import { Route as AdminAccountsRouteImport } from './routes/admin.accounts'
+import { Route as AdminBudgetsRouteImport } from './routes/admin.budgets'
 import { Route as AdminCodeExecutionRouteImport } from './routes/admin.code-execution'
 import { Route as AdminHostedProvidersRouteImport } from './routes/admin.hosted-providers'
 import { Route as AdminRecommenderRouteImport } from './routes/admin.recommender'
 import { Route as AdminWebSearchRouteImport } from './routes/admin.web-search'
+import { Route as GuardrailsIndexRouteImport } from './routes/guardrails.index'
+import { Route as GuardrailsIdRouteImport } from './routes/guardrails.$id'
 import { Route as McpConnectionsCallbackRouteImport } from './routes/mcp-connections.callback'
+import { Route as McpServersIndexRouteImport } from './routes/mcp-servers.index'
+import { Route as McpServersServerIdRouteImport } from './routes/mcp-servers.$serverId'
 import { Route as ModelsIndexRouteImport } from './routes/models.index'
 import { Route as ModelsSplatRouteImport } from './routes/models.$'
 import { Route as OrganizationIndexRouteImport } from './routes/organization.index'
 import { Route as OrganizationDomainsRouteImport } from './routes/organization.domains'
 import { Route as OrganizationGuardrailsRouteImport } from './routes/organization.guardrails'
+import { Route as OrganizationMcpServersRouteImport } from './routes/organization.mcp-servers'
 import { Route as OrganizationMembersRouteImport } from './routes/organization.members'
 import { Route as OrganizationPricingRouteImport } from './routes/organization.pricing'
 import { Route as OrganizationProviderKeysRouteImport } from './routes/organization.provider-keys'
@@ -56,12 +65,13 @@ import { Route as RulesRuleIdRouteImport } from './routes/rules.$ruleId'
 import { Route as ToolsIndexRouteImport } from './routes/tools.index'
 import { Route as ToolsCodeExecutionRouteImport } from './routes/tools.code-execution'
 import { Route as ToolsGuardrailsRouteImport } from './routes/tools.guardrails'
-import { Route as ToolsMcpServersRouteImport } from './routes/tools.mcp-servers'
 import { Route as ToolsWebSearchRouteImport } from './routes/tools.web-search'
 import { Route as WorkspacesIndexRouteImport } from './routes/workspaces.index'
 import { Route as WorkspacesWorkspaceIdRouteImport } from './routes/workspaces.$workspaceId'
 import { Route as AdminHostedProvidersIndexRouteImport } from './routes/admin.hosted-providers.index'
 import { Route as AdminHostedProvidersNameRouteImport } from './routes/admin.hosted-providers.$name'
+import { Route as OrganizationMcpServersIndexRouteImport } from './routes/organization.mcp-servers.index'
+import { Route as OrganizationMcpServersServerIdRouteImport } from './routes/organization.mcp-servers.$serverId'
 import { Route as ToolsMcpServersIndexRouteImport } from './routes/tools.mcp-servers.index'
 import { Route as ToolsMcpServersServerIdRouteImport } from './routes/tools.mcp-servers.$serverId'
 
@@ -109,6 +119,11 @@ const KeysRoute = KeysRouteImport.update({
   path: '/keys',
   getParentRoute: () => rootRouteImport,
 } as any)
+const McpServersRoute = McpServersRouteImport.update({
+  id: '/mcp-servers',
+  path: '/mcp-servers',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const MembersRoute = MembersRouteImport.update({
   id: '/members',
   path: '/members',
@@ -129,9 +144,19 @@ const PlaygroundRoute = PlaygroundRouteImport.update({
   path: '/playground',
   getParentRoute: () => rootRouteImport,
 } as any)
+const RouterSavingsRoute = RouterSavingsRouteImport.update({
+  id: '/router-savings',
+  path: '/router-savings',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RoutingRoute = RoutingRouteImport.update({
   id: '/routing',
   path: '/routing',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SessionsRoute = SessionsRouteImport.update({
+  id: '/sessions',
+  path: '/sessions',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -164,14 +189,19 @@ const OverviewRequestsRoute = OverviewRequestsRouteImport.update({
   path: '/requests',
   getParentRoute: () => OverviewRoute,
 } as any)
-const OverviewSessionsRoute = OverviewSessionsRouteImport.update({
-  id: '/sessions',
-  path: '/sessions',
+const OverviewTracesRoute = OverviewTracesRouteImport.update({
+  id: '/traces',
+  path: '/traces',
   getParentRoute: () => OverviewRoute,
 } as any)
 const AdminAccountsRoute = AdminAccountsRouteImport.update({
   id: '/admin/accounts',
   path: '/admin/accounts',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminBudgetsRoute = AdminBudgetsRouteImport.update({
+  id: '/admin/budgets',
+  path: '/admin/budgets',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AdminCodeExecutionRoute = AdminCodeExecutionRouteImport.update({
@@ -194,10 +224,30 @@ const AdminWebSearchRoute = AdminWebSearchRouteImport.update({
   path: '/admin/web-search',
   getParentRoute: () => rootRouteImport,
 } as any)
+const GuardrailsIndexRoute = GuardrailsIndexRouteImport.update({
+  id: '/guardrails/',
+  path: '/guardrails/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GuardrailsIdRoute = GuardrailsIdRouteImport.update({
+  id: '/guardrails/$id',
+  path: '/guardrails/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const McpConnectionsCallbackRoute = McpConnectionsCallbackRouteImport.update({
   id: '/mcp-connections/callback',
   path: '/mcp-connections/callback',
   getParentRoute: () => rootRouteImport,
+} as any)
+const McpServersIndexRoute = McpServersIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => McpServersRoute,
+} as any)
+const McpServersServerIdRoute = McpServersServerIdRouteImport.update({
+  id: '/$serverId',
+  path: '/$serverId',
+  getParentRoute: () => McpServersRoute,
 } as any)
 const ModelsIndexRoute = ModelsIndexRouteImport.update({
   id: '/',
@@ -222,6 +272,11 @@ const OrganizationDomainsRoute = OrganizationDomainsRouteImport.update({
 const OrganizationGuardrailsRoute = OrganizationGuardrailsRouteImport.update({
   id: '/guardrails',
   path: '/guardrails',
+  getParentRoute: () => OrganizationRoute,
+} as any)
+const OrganizationMcpServersRoute = OrganizationMcpServersRouteImport.update({
+  id: '/mcp-servers',
+  path: '/mcp-servers',
   getParentRoute: () => OrganizationRoute,
 } as any)
 const OrganizationMembersRoute = OrganizationMembersRouteImport.update({
@@ -301,11 +356,6 @@ const ToolsGuardrailsRoute = ToolsGuardrailsRouteImport.update({
   path: '/guardrails',
   getParentRoute: () => ToolsRoute,
 } as any)
-const ToolsMcpServersRoute = ToolsMcpServersRouteImport.update({
-  id: '/mcp-servers',
-  path: '/mcp-servers',
-  getParentRoute: () => ToolsRoute,
-} as any)
 const ToolsWebSearchRoute = ToolsWebSearchRouteImport.update({
   id: '/web-search',
   path: '/web-search',
@@ -333,15 +383,27 @@ const AdminHostedProvidersNameRoute =
     path: '/$name',
     getParentRoute: () => AdminHostedProvidersRoute,
   } as any)
+const OrganizationMcpServersIndexRoute =
+  OrganizationMcpServersIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => OrganizationMcpServersRoute,
+  } as any)
+const OrganizationMcpServersServerIdRoute =
+  OrganizationMcpServersServerIdRouteImport.update({
+    id: '/$serverId',
+    path: '/$serverId',
+    getParentRoute: () => OrganizationMcpServersRoute,
+  } as any)
 const ToolsMcpServersIndexRoute = ToolsMcpServersIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => ToolsMcpServersRoute,
+  id: '/mcp-servers/',
+  path: '/mcp-servers/',
+  getParentRoute: () => ToolsRoute,
 } as any)
 const ToolsMcpServersServerIdRoute = ToolsMcpServersServerIdRouteImport.update({
-  id: '/$serverId',
-  path: '/$serverId',
-  getParentRoute: () => ToolsMcpServersRoute,
+  id: '/mcp-servers/$serverId',
+  path: '/mcp-servers/$serverId',
+  getParentRoute: () => ToolsRoute,
 } as any)
 
 export interface FileRoutesByFullPath {
@@ -354,26 +416,33 @@ export interface FileRoutesByFullPath {
   '/health-checks': typeof HealthChecksRoute
   '/invitations': typeof InvitationsRoute
   '/keys': typeof KeysRoute
+  '/mcp-servers': typeof McpServersRouteWithChildren
   '/members': typeof MembersRoute
   '/models': typeof ModelsRouteWithChildren
   '/organization': typeof OrganizationRouteWithChildren
   '/playground': typeof PlaygroundRoute
+  '/router-savings': typeof RouterSavingsRoute
   '/routing': typeof RoutingRouteWithChildren
+  '/sessions': typeof SessionsRoute
   '/settings': typeof SettingsRoute
   '/tools': typeof ToolsRouteWithChildren
   '/usage': typeof UsageRoute
   '/workspaces': typeof WorkspacesRouteWithChildren
   '/requests': typeof OverviewRequestsRoute
-  '/sessions': typeof OverviewSessionsRoute
+  '/traces': typeof OverviewTracesRoute
   '/admin/accounts': typeof AdminAccountsRoute
+  '/admin/budgets': typeof AdminBudgetsRoute
   '/admin/code-execution': typeof AdminCodeExecutionRoute
   '/admin/hosted-providers': typeof AdminHostedProvidersRouteWithChildren
   '/admin/recommender': typeof AdminRecommenderRoute
   '/admin/web-search': typeof AdminWebSearchRoute
+  '/guardrails/$id': typeof GuardrailsIdRoute
   '/mcp-connections/callback': typeof McpConnectionsCallbackRoute
+  '/mcp-servers/$serverId': typeof McpServersServerIdRoute
   '/models/$': typeof ModelsSplatRoute
   '/organization/domains': typeof OrganizationDomainsRoute
   '/organization/guardrails': typeof OrganizationGuardrailsRoute
+  '/organization/mcp-servers': typeof OrganizationMcpServersRouteWithChildren
   '/organization/members': typeof OrganizationMembersRoute
   '/organization/pricing': typeof OrganizationPricingRoute
   '/organization/provider-keys': typeof OrganizationProviderKeysRoute
@@ -385,9 +454,10 @@ export interface FileRoutesByFullPath {
   '/rules/$ruleId': typeof RulesRuleIdRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
   '/tools/guardrails': typeof ToolsGuardrailsRoute
-  '/tools/mcp-servers': typeof ToolsMcpServersRouteWithChildren
   '/tools/web-search': typeof ToolsWebSearchRoute
   '/workspaces/$workspaceId': typeof WorkspacesWorkspaceIdRoute
+  '/guardrails/': typeof GuardrailsIndexRoute
+  '/mcp-servers/': typeof McpServersIndexRoute
   '/models/': typeof ModelsIndexRoute
   '/organization/': typeof OrganizationIndexRoute
   '/people/': typeof PeopleIndexRoute
@@ -396,8 +466,10 @@ export interface FileRoutesByFullPath {
   '/tools/': typeof ToolsIndexRoute
   '/workspaces/': typeof WorkspacesIndexRoute
   '/admin/hosted-providers/$name': typeof AdminHostedProvidersNameRoute
+  '/organization/mcp-servers/$serverId': typeof OrganizationMcpServersServerIdRoute
   '/tools/mcp-servers/$serverId': typeof ToolsMcpServersServerIdRoute
   '/admin/hosted-providers/': typeof AdminHostedProvidersIndexRoute
+  '/organization/mcp-servers/': typeof OrganizationMcpServersIndexRoute
   '/tools/mcp-servers/': typeof ToolsMcpServersIndexRoute
 }
 export interface FileRoutesByTo {
@@ -411,15 +483,20 @@ export interface FileRoutesByTo {
   '/keys': typeof KeysRoute
   '/members': typeof MembersRoute
   '/playground': typeof PlaygroundRoute
+  '/router-savings': typeof RouterSavingsRoute
+  '/sessions': typeof SessionsRoute
   '/settings': typeof SettingsRoute
   '/usage': typeof UsageRoute
   '/requests': typeof OverviewRequestsRoute
-  '/sessions': typeof OverviewSessionsRoute
+  '/traces': typeof OverviewTracesRoute
   '/admin/accounts': typeof AdminAccountsRoute
+  '/admin/budgets': typeof AdminBudgetsRoute
   '/admin/code-execution': typeof AdminCodeExecutionRoute
   '/admin/recommender': typeof AdminRecommenderRoute
   '/admin/web-search': typeof AdminWebSearchRoute
+  '/guardrails/$id': typeof GuardrailsIdRoute
   '/mcp-connections/callback': typeof McpConnectionsCallbackRoute
+  '/mcp-servers/$serverId': typeof McpServersServerIdRoute
   '/models/$': typeof ModelsSplatRoute
   '/organization/domains': typeof OrganizationDomainsRoute
   '/organization/guardrails': typeof OrganizationGuardrailsRoute
@@ -437,6 +514,8 @@ export interface FileRoutesByTo {
   '/tools/web-search': typeof ToolsWebSearchRoute
   '/workspaces/$workspaceId': typeof WorkspacesWorkspaceIdRoute
   '/': typeof OverviewIndexRoute
+  '/guardrails': typeof GuardrailsIndexRoute
+  '/mcp-servers': typeof McpServersIndexRoute
   '/models': typeof ModelsIndexRoute
   '/organization': typeof OrganizationIndexRoute
   '/people': typeof PeopleIndexRoute
@@ -445,8 +524,10 @@ export interface FileRoutesByTo {
   '/tools': typeof ToolsIndexRoute
   '/workspaces': typeof WorkspacesIndexRoute
   '/admin/hosted-providers/$name': typeof AdminHostedProvidersNameRoute
+  '/organization/mcp-servers/$serverId': typeof OrganizationMcpServersServerIdRoute
   '/tools/mcp-servers/$serverId': typeof ToolsMcpServersServerIdRoute
   '/admin/hosted-providers': typeof AdminHostedProvidersIndexRoute
+  '/organization/mcp-servers': typeof OrganizationMcpServersIndexRoute
   '/tools/mcp-servers': typeof ToolsMcpServersIndexRoute
 }
 export interface FileRoutesById {
@@ -460,26 +541,33 @@ export interface FileRoutesById {
   '/health-checks': typeof HealthChecksRoute
   '/invitations': typeof InvitationsRoute
   '/keys': typeof KeysRoute
+  '/mcp-servers': typeof McpServersRouteWithChildren
   '/members': typeof MembersRoute
   '/models': typeof ModelsRouteWithChildren
   '/organization': typeof OrganizationRouteWithChildren
   '/playground': typeof PlaygroundRoute
+  '/router-savings': typeof RouterSavingsRoute
   '/routing': typeof RoutingRouteWithChildren
+  '/sessions': typeof SessionsRoute
   '/settings': typeof SettingsRoute
   '/tools': typeof ToolsRouteWithChildren
   '/usage': typeof UsageRoute
   '/workspaces': typeof WorkspacesRouteWithChildren
   '/_overview/requests': typeof OverviewRequestsRoute
-  '/_overview/sessions': typeof OverviewSessionsRoute
+  '/_overview/traces': typeof OverviewTracesRoute
   '/admin/accounts': typeof AdminAccountsRoute
+  '/admin/budgets': typeof AdminBudgetsRoute
   '/admin/code-execution': typeof AdminCodeExecutionRoute
   '/admin/hosted-providers': typeof AdminHostedProvidersRouteWithChildren
   '/admin/recommender': typeof AdminRecommenderRoute
   '/admin/web-search': typeof AdminWebSearchRoute
+  '/guardrails/$id': typeof GuardrailsIdRoute
   '/mcp-connections/callback': typeof McpConnectionsCallbackRoute
+  '/mcp-servers/$serverId': typeof McpServersServerIdRoute
   '/models/$': typeof ModelsSplatRoute
   '/organization/domains': typeof OrganizationDomainsRoute
   '/organization/guardrails': typeof OrganizationGuardrailsRoute
+  '/organization/mcp-servers': typeof OrganizationMcpServersRouteWithChildren
   '/organization/members': typeof OrganizationMembersRoute
   '/organization/pricing': typeof OrganizationPricingRoute
   '/organization/provider-keys': typeof OrganizationProviderKeysRoute
@@ -491,10 +579,11 @@ export interface FileRoutesById {
   '/rules/$ruleId': typeof RulesRuleIdRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
   '/tools/guardrails': typeof ToolsGuardrailsRoute
-  '/tools/mcp-servers': typeof ToolsMcpServersRouteWithChildren
   '/tools/web-search': typeof ToolsWebSearchRoute
   '/workspaces/$workspaceId': typeof WorkspacesWorkspaceIdRoute
   '/_overview/': typeof OverviewIndexRoute
+  '/guardrails/': typeof GuardrailsIndexRoute
+  '/mcp-servers/': typeof McpServersIndexRoute
   '/models/': typeof ModelsIndexRoute
   '/organization/': typeof OrganizationIndexRoute
   '/people/': typeof PeopleIndexRoute
@@ -503,8 +592,10 @@ export interface FileRoutesById {
   '/tools/': typeof ToolsIndexRoute
   '/workspaces/': typeof WorkspacesIndexRoute
   '/admin/hosted-providers/$name': typeof AdminHostedProvidersNameRoute
+  '/organization/mcp-servers/$serverId': typeof OrganizationMcpServersServerIdRoute
   '/tools/mcp-servers/$serverId': typeof ToolsMcpServersServerIdRoute
   '/admin/hosted-providers/': typeof AdminHostedProvidersIndexRoute
+  '/organization/mcp-servers/': typeof OrganizationMcpServersIndexRoute
   '/tools/mcp-servers/': typeof ToolsMcpServersIndexRoute
 }
 export interface FileRouteTypes {
@@ -519,26 +610,33 @@ export interface FileRouteTypes {
     | '/health-checks'
     | '/invitations'
     | '/keys'
+    | '/mcp-servers'
     | '/members'
     | '/models'
     | '/organization'
     | '/playground'
+    | '/router-savings'
     | '/routing'
+    | '/sessions'
     | '/settings'
     | '/tools'
     | '/usage'
     | '/workspaces'
     | '/requests'
-    | '/sessions'
+    | '/traces'
     | '/admin/accounts'
+    | '/admin/budgets'
     | '/admin/code-execution'
     | '/admin/hosted-providers'
     | '/admin/recommender'
     | '/admin/web-search'
+    | '/guardrails/$id'
     | '/mcp-connections/callback'
+    | '/mcp-servers/$serverId'
     | '/models/$'
     | '/organization/domains'
     | '/organization/guardrails'
+    | '/organization/mcp-servers'
     | '/organization/members'
     | '/organization/pricing'
     | '/organization/provider-keys'
@@ -550,9 +648,10 @@ export interface FileRouteTypes {
     | '/rules/$ruleId'
     | '/tools/code-execution'
     | '/tools/guardrails'
-    | '/tools/mcp-servers'
     | '/tools/web-search'
     | '/workspaces/$workspaceId'
+    | '/guardrails/'
+    | '/mcp-servers/'
     | '/models/'
     | '/organization/'
     | '/people/'
@@ -561,8 +660,10 @@ export interface FileRouteTypes {
     | '/tools/'
     | '/workspaces/'
     | '/admin/hosted-providers/$name'
+    | '/organization/mcp-servers/$serverId'
     | '/tools/mcp-servers/$serverId'
     | '/admin/hosted-providers/'
+    | '/organization/mcp-servers/'
     | '/tools/mcp-servers/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -576,15 +677,20 @@ export interface FileRouteTypes {
     | '/keys'
     | '/members'
     | '/playground'
+    | '/router-savings'
+    | '/sessions'
     | '/settings'
     | '/usage'
     | '/requests'
-    | '/sessions'
+    | '/traces'
     | '/admin/accounts'
+    | '/admin/budgets'
     | '/admin/code-execution'
     | '/admin/recommender'
     | '/admin/web-search'
+    | '/guardrails/$id'
     | '/mcp-connections/callback'
+    | '/mcp-servers/$serverId'
     | '/models/$'
     | '/organization/domains'
     | '/organization/guardrails'
@@ -602,6 +708,8 @@ export interface FileRouteTypes {
     | '/tools/web-search'
     | '/workspaces/$workspaceId'
     | '/'
+    | '/guardrails'
+    | '/mcp-servers'
     | '/models'
     | '/organization'
     | '/people'
@@ -610,8 +718,10 @@ export interface FileRouteTypes {
     | '/tools'
     | '/workspaces'
     | '/admin/hosted-providers/$name'
+    | '/organization/mcp-servers/$serverId'
     | '/tools/mcp-servers/$serverId'
     | '/admin/hosted-providers'
+    | '/organization/mcp-servers'
     | '/tools/mcp-servers'
   id:
     | '__root__'
@@ -624,26 +734,33 @@ export interface FileRouteTypes {
     | '/health-checks'
     | '/invitations'
     | '/keys'
+    | '/mcp-servers'
     | '/members'
     | '/models'
     | '/organization'
     | '/playground'
+    | '/router-savings'
     | '/routing'
+    | '/sessions'
     | '/settings'
     | '/tools'
     | '/usage'
     | '/workspaces'
     | '/_overview/requests'
-    | '/_overview/sessions'
+    | '/_overview/traces'
     | '/admin/accounts'
+    | '/admin/budgets'
     | '/admin/code-execution'
     | '/admin/hosted-providers'
     | '/admin/recommender'
     | '/admin/web-search'
+    | '/guardrails/$id'
     | '/mcp-connections/callback'
+    | '/mcp-servers/$serverId'
     | '/models/$'
     | '/organization/domains'
     | '/organization/guardrails'
+    | '/organization/mcp-servers'
     | '/organization/members'
     | '/organization/pricing'
     | '/organization/provider-keys'
@@ -655,10 +772,11 @@ export interface FileRouteTypes {
     | '/rules/$ruleId'
     | '/tools/code-execution'
     | '/tools/guardrails'
-    | '/tools/mcp-servers'
     | '/tools/web-search'
     | '/workspaces/$workspaceId'
     | '/_overview/'
+    | '/guardrails/'
+    | '/mcp-servers/'
     | '/models/'
     | '/organization/'
     | '/people/'
@@ -667,8 +785,10 @@ export interface FileRouteTypes {
     | '/tools/'
     | '/workspaces/'
     | '/admin/hosted-providers/$name'
+    | '/organization/mcp-servers/$serverId'
     | '/tools/mcp-servers/$serverId'
     | '/admin/hosted-providers/'
+    | '/organization/mcp-servers/'
     | '/tools/mcp-servers/'
   fileRoutesById: FileRoutesById
 }
@@ -682,23 +802,29 @@ export interface RootRouteChildren {
   HealthChecksRoute: typeof HealthChecksRoute
   InvitationsRoute: typeof InvitationsRoute
   KeysRoute: typeof KeysRoute
+  McpServersRoute: typeof McpServersRouteWithChildren
   MembersRoute: typeof MembersRoute
   ModelsRoute: typeof ModelsRouteWithChildren
   OrganizationRoute: typeof OrganizationRouteWithChildren
   PlaygroundRoute: typeof PlaygroundRoute
+  RouterSavingsRoute: typeof RouterSavingsRoute
   RoutingRoute: typeof RoutingRouteWithChildren
+  SessionsRoute: typeof SessionsRoute
   SettingsRoute: typeof SettingsRoute
   ToolsRoute: typeof ToolsRouteWithChildren
   UsageRoute: typeof UsageRoute
   WorkspacesRoute: typeof WorkspacesRouteWithChildren
   AdminAccountsRoute: typeof AdminAccountsRoute
+  AdminBudgetsRoute: typeof AdminBudgetsRoute
   AdminCodeExecutionRoute: typeof AdminCodeExecutionRoute
   AdminHostedProvidersRoute: typeof AdminHostedProvidersRouteWithChildren
   AdminRecommenderRoute: typeof AdminRecommenderRoute
   AdminWebSearchRoute: typeof AdminWebSearchRoute
+  GuardrailsIdRoute: typeof GuardrailsIdRoute
   McpConnectionsCallbackRoute: typeof McpConnectionsCallbackRoute
   PeoplePersonIdRoute: typeof PeoplePersonIdRoute
   RulesRuleIdRoute: typeof RulesRuleIdRoute
+  GuardrailsIndexRoute: typeof GuardrailsIndexRoute
   PeopleIndexRoute: typeof PeopleIndexRoute
   RulesIndexRoute: typeof RulesIndexRoute
 }
@@ -768,6 +894,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof KeysRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/mcp-servers': {
+      id: '/mcp-servers'
+      path: '/mcp-servers'
+      fullPath: '/mcp-servers'
+      preLoaderRoute: typeof McpServersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/members': {
       id: '/members'
       path: '/members'
@@ -796,11 +929,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PlaygroundRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/router-savings': {
+      id: '/router-savings'
+      path: '/router-savings'
+      fullPath: '/router-savings'
+      preLoaderRoute: typeof RouterSavingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/routing': {
       id: '/routing'
       path: '/routing'
       fullPath: '/routing'
       preLoaderRoute: typeof RoutingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/sessions': {
+      id: '/sessions'
+      path: '/sessions'
+      fullPath: '/sessions'
+      preLoaderRoute: typeof SessionsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -845,11 +992,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OverviewRequestsRouteImport
       parentRoute: typeof OverviewRoute
     }
-    '/_overview/sessions': {
-      id: '/_overview/sessions'
-      path: '/sessions'
-      fullPath: '/sessions'
-      preLoaderRoute: typeof OverviewSessionsRouteImport
+    '/_overview/traces': {
+      id: '/_overview/traces'
+      path: '/traces'
+      fullPath: '/traces'
+      preLoaderRoute: typeof OverviewTracesRouteImport
       parentRoute: typeof OverviewRoute
     }
     '/admin/accounts': {
@@ -857,6 +1004,13 @@ declare module '@tanstack/react-router' {
       path: '/admin/accounts'
       fullPath: '/admin/accounts'
       preLoaderRoute: typeof AdminAccountsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin/budgets': {
+      id: '/admin/budgets'
+      path: '/admin/budgets'
+      fullPath: '/admin/budgets'
+      preLoaderRoute: typeof AdminBudgetsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/admin/code-execution': {
@@ -887,12 +1041,40 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminWebSearchRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/guardrails/': {
+      id: '/guardrails/'
+      path: '/guardrails'
+      fullPath: '/guardrails/'
+      preLoaderRoute: typeof GuardrailsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/guardrails/$id': {
+      id: '/guardrails/$id'
+      path: '/guardrails/$id'
+      fullPath: '/guardrails/$id'
+      preLoaderRoute: typeof GuardrailsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/mcp-connections/callback': {
       id: '/mcp-connections/callback'
       path: '/mcp-connections/callback'
       fullPath: '/mcp-connections/callback'
       preLoaderRoute: typeof McpConnectionsCallbackRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/mcp-servers/': {
+      id: '/mcp-servers/'
+      path: '/'
+      fullPath: '/mcp-servers/'
+      preLoaderRoute: typeof McpServersIndexRouteImport
+      parentRoute: typeof McpServersRoute
+    }
+    '/mcp-servers/$serverId': {
+      id: '/mcp-servers/$serverId'
+      path: '/$serverId'
+      fullPath: '/mcp-servers/$serverId'
+      preLoaderRoute: typeof McpServersServerIdRouteImport
+      parentRoute: typeof McpServersRoute
     }
     '/models/': {
       id: '/models/'
@@ -927,6 +1109,13 @@ declare module '@tanstack/react-router' {
       path: '/guardrails'
       fullPath: '/organization/guardrails'
       preLoaderRoute: typeof OrganizationGuardrailsRouteImport
+      parentRoute: typeof OrganizationRoute
+    }
+    '/organization/mcp-servers': {
+      id: '/organization/mcp-servers'
+      path: '/mcp-servers'
+      fullPath: '/organization/mcp-servers'
+      preLoaderRoute: typeof OrganizationMcpServersRouteImport
       parentRoute: typeof OrganizationRoute
     }
     '/organization/members': {
@@ -1034,13 +1223,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ToolsGuardrailsRouteImport
       parentRoute: typeof ToolsRoute
     }
-    '/tools/mcp-servers': {
-      id: '/tools/mcp-servers'
-      path: '/mcp-servers'
-      fullPath: '/tools/mcp-servers'
-      preLoaderRoute: typeof ToolsMcpServersRouteImport
-      parentRoute: typeof ToolsRoute
-    }
     '/tools/web-search': {
       id: '/tools/web-search'
       path: '/web-search'
@@ -1076,37 +1258,65 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminHostedProvidersNameRouteImport
       parentRoute: typeof AdminHostedProvidersRoute
     }
+    '/organization/mcp-servers/': {
+      id: '/organization/mcp-servers/'
+      path: '/'
+      fullPath: '/organization/mcp-servers/'
+      preLoaderRoute: typeof OrganizationMcpServersIndexRouteImport
+      parentRoute: typeof OrganizationMcpServersRoute
+    }
+    '/organization/mcp-servers/$serverId': {
+      id: '/organization/mcp-servers/$serverId'
+      path: '/$serverId'
+      fullPath: '/organization/mcp-servers/$serverId'
+      preLoaderRoute: typeof OrganizationMcpServersServerIdRouteImport
+      parentRoute: typeof OrganizationMcpServersRoute
+    }
     '/tools/mcp-servers/': {
       id: '/tools/mcp-servers/'
-      path: '/'
+      path: '/mcp-servers'
       fullPath: '/tools/mcp-servers/'
       preLoaderRoute: typeof ToolsMcpServersIndexRouteImport
-      parentRoute: typeof ToolsMcpServersRoute
+      parentRoute: typeof ToolsRoute
     }
     '/tools/mcp-servers/$serverId': {
       id: '/tools/mcp-servers/$serverId'
-      path: '/$serverId'
+      path: '/mcp-servers/$serverId'
       fullPath: '/tools/mcp-servers/$serverId'
       preLoaderRoute: typeof ToolsMcpServersServerIdRouteImport
-      parentRoute: typeof ToolsMcpServersRoute
+      parentRoute: typeof ToolsRoute
     }
   }
 }
 
 interface OverviewRouteChildren {
   OverviewRequestsRoute: typeof OverviewRequestsRoute
-  OverviewSessionsRoute: typeof OverviewSessionsRoute
+  OverviewTracesRoute: typeof OverviewTracesRoute
   OverviewIndexRoute: typeof OverviewIndexRoute
 }
 
 const OverviewRouteChildren: OverviewRouteChildren = {
   OverviewRequestsRoute: OverviewRequestsRoute,
-  OverviewSessionsRoute: OverviewSessionsRoute,
+  OverviewTracesRoute: OverviewTracesRoute,
   OverviewIndexRoute: OverviewIndexRoute,
 }
 
 const OverviewRouteWithChildren = OverviewRoute._addFileChildren(
   OverviewRouteChildren,
+)
+
+interface McpServersRouteChildren {
+  McpServersServerIdRoute: typeof McpServersServerIdRoute
+  McpServersIndexRoute: typeof McpServersIndexRoute
+}
+
+const McpServersRouteChildren: McpServersRouteChildren = {
+  McpServersServerIdRoute: McpServersServerIdRoute,
+  McpServersIndexRoute: McpServersIndexRoute,
+}
+
+const McpServersRouteWithChildren = McpServersRoute._addFileChildren(
+  McpServersRouteChildren,
 )
 
 interface ModelsRouteChildren {
@@ -1122,9 +1332,26 @@ const ModelsRouteChildren: ModelsRouteChildren = {
 const ModelsRouteWithChildren =
   ModelsRoute._addFileChildren(ModelsRouteChildren)
 
+interface OrganizationMcpServersRouteChildren {
+  OrganizationMcpServersServerIdRoute: typeof OrganizationMcpServersServerIdRoute
+  OrganizationMcpServersIndexRoute: typeof OrganizationMcpServersIndexRoute
+}
+
+const OrganizationMcpServersRouteChildren: OrganizationMcpServersRouteChildren =
+  {
+    OrganizationMcpServersServerIdRoute: OrganizationMcpServersServerIdRoute,
+    OrganizationMcpServersIndexRoute: OrganizationMcpServersIndexRoute,
+  }
+
+const OrganizationMcpServersRouteWithChildren =
+  OrganizationMcpServersRoute._addFileChildren(
+    OrganizationMcpServersRouteChildren,
+  )
+
 interface OrganizationRouteChildren {
   OrganizationDomainsRoute: typeof OrganizationDomainsRoute
   OrganizationGuardrailsRoute: typeof OrganizationGuardrailsRoute
+  OrganizationMcpServersRoute: typeof OrganizationMcpServersRouteWithChildren
   OrganizationMembersRoute: typeof OrganizationMembersRoute
   OrganizationPricingRoute: typeof OrganizationPricingRoute
   OrganizationProviderKeysRoute: typeof OrganizationProviderKeysRoute
@@ -1137,6 +1364,7 @@ interface OrganizationRouteChildren {
 const OrganizationRouteChildren: OrganizationRouteChildren = {
   OrganizationDomainsRoute: OrganizationDomainsRoute,
   OrganizationGuardrailsRoute: OrganizationGuardrailsRoute,
+  OrganizationMcpServersRoute: OrganizationMcpServersRouteWithChildren,
   OrganizationMembersRoute: OrganizationMembersRoute,
   OrganizationPricingRoute: OrganizationPricingRoute,
   OrganizationProviderKeysRoute: OrganizationProviderKeysRoute,
@@ -1163,34 +1391,22 @@ const RoutingRouteChildren: RoutingRouteChildren = {
 const RoutingRouteWithChildren =
   RoutingRoute._addFileChildren(RoutingRouteChildren)
 
-interface ToolsMcpServersRouteChildren {
-  ToolsMcpServersServerIdRoute: typeof ToolsMcpServersServerIdRoute
-  ToolsMcpServersIndexRoute: typeof ToolsMcpServersIndexRoute
-}
-
-const ToolsMcpServersRouteChildren: ToolsMcpServersRouteChildren = {
-  ToolsMcpServersServerIdRoute: ToolsMcpServersServerIdRoute,
-  ToolsMcpServersIndexRoute: ToolsMcpServersIndexRoute,
-}
-
-const ToolsMcpServersRouteWithChildren = ToolsMcpServersRoute._addFileChildren(
-  ToolsMcpServersRouteChildren,
-)
-
 interface ToolsRouteChildren {
   ToolsCodeExecutionRoute: typeof ToolsCodeExecutionRoute
   ToolsGuardrailsRoute: typeof ToolsGuardrailsRoute
-  ToolsMcpServersRoute: typeof ToolsMcpServersRouteWithChildren
   ToolsWebSearchRoute: typeof ToolsWebSearchRoute
   ToolsIndexRoute: typeof ToolsIndexRoute
+  ToolsMcpServersServerIdRoute: typeof ToolsMcpServersServerIdRoute
+  ToolsMcpServersIndexRoute: typeof ToolsMcpServersIndexRoute
 }
 
 const ToolsRouteChildren: ToolsRouteChildren = {
   ToolsCodeExecutionRoute: ToolsCodeExecutionRoute,
   ToolsGuardrailsRoute: ToolsGuardrailsRoute,
-  ToolsMcpServersRoute: ToolsMcpServersRouteWithChildren,
   ToolsWebSearchRoute: ToolsWebSearchRoute,
   ToolsIndexRoute: ToolsIndexRoute,
+  ToolsMcpServersServerIdRoute: ToolsMcpServersServerIdRoute,
+  ToolsMcpServersIndexRoute: ToolsMcpServersIndexRoute,
 }
 
 const ToolsRouteWithChildren = ToolsRoute._addFileChildren(ToolsRouteChildren)
@@ -1232,23 +1448,29 @@ const rootRouteChildren: RootRouteChildren = {
   HealthChecksRoute: HealthChecksRoute,
   InvitationsRoute: InvitationsRoute,
   KeysRoute: KeysRoute,
+  McpServersRoute: McpServersRouteWithChildren,
   MembersRoute: MembersRoute,
   ModelsRoute: ModelsRouteWithChildren,
   OrganizationRoute: OrganizationRouteWithChildren,
   PlaygroundRoute: PlaygroundRoute,
+  RouterSavingsRoute: RouterSavingsRoute,
   RoutingRoute: RoutingRouteWithChildren,
+  SessionsRoute: SessionsRoute,
   SettingsRoute: SettingsRoute,
   ToolsRoute: ToolsRouteWithChildren,
   UsageRoute: UsageRoute,
   WorkspacesRoute: WorkspacesRouteWithChildren,
   AdminAccountsRoute: AdminAccountsRoute,
+  AdminBudgetsRoute: AdminBudgetsRoute,
   AdminCodeExecutionRoute: AdminCodeExecutionRoute,
   AdminHostedProvidersRoute: AdminHostedProvidersRouteWithChildren,
   AdminRecommenderRoute: AdminRecommenderRoute,
   AdminWebSearchRoute: AdminWebSearchRoute,
+  GuardrailsIdRoute: GuardrailsIdRoute,
   McpConnectionsCallbackRoute: McpConnectionsCallbackRoute,
   PeoplePersonIdRoute: PeoplePersonIdRoute,
   RulesRuleIdRoute: RulesRuleIdRoute,
+  GuardrailsIndexRoute: GuardrailsIndexRoute,
   PeopleIndexRoute: PeopleIndexRoute,
   RulesIndexRoute: RulesIndexRoute,
 }

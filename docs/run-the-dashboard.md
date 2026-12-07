@@ -12,6 +12,20 @@ to forward every path, not only `/`. A link from an older release, written as
 `http://localhost:8000/#/organization/provider-keys`, still works: the dashboard
 moves it to the path it names.
 
+The dashboard reads `GET /api/v1/bootstrap` before it renders anything. If the
+gateway does not answer (it is down, restarting, or too slow to answer within 8
+seconds), the dashboard does not guess what it is connected to. It says the
+gateway is unreachable, keeps trying in the background with a growing wait of up
+to 30 seconds, tries again at once when the browser comes back online or the tab
+is shown again, and offers a **Retry now** button. It opens as soon as an
+attempt answers, with no reload. A refusal such as a 404 is not retried on its
+own; use **Retry** once the address is fixed. A 401, or a redirect to a
+sign-in page from something in front of the gateway such as an access proxy,
+asks for a **Reload**, which opens that sign-in; behind a redirect the
+dashboard also keeps asking in the background and opens by itself if the
+gateway answers. A 403 also offers **Reload**, to sign in again, or ask
+whoever runs the gateway for access.
+
 ## Sign-in and secrets
 
 | Credential | Purpose |
@@ -86,13 +100,33 @@ Which sign-in forms the page offers is described in
 2. Open the setup link from the log and choose an email address and password.
    If you set `OTARI_MASTER_KEY` yourself, no link is printed: open the gateway
    root, usually `http://localhost:8000/`, and sign in with that key.
-3. Add a provider. On PostgreSQL, storing its credential in the dashboard needs
-   `OTARI_SECRET_KEY` set first.
-4. Test the provider connection, or declare model IDs for a backend with no
-   model-listing endpoint.
-5. Create an API key from the setup guide or the **Keys** page.
-6. Send a request and check that it appears in **Sessions**, in its
-   **Requests** view.
+3. On **Welcome to Otari**, enter the **Workspace name** your API keys and
+   requests live in, then **Continue**.
+4. Choose where models come from. On PostgreSQL the first run needs
+   `OTARI_SECRET_KEY` set first: without it, a gateway with no provider opens
+   on the dashboard instead.
+   - **Connect otari.ai** shows a code to approve on otari.ai, then serves its
+     hosted open-weight models. Where `platform_url` is empty it is not
+     offered, and the page goes straight to the provider key.
+   - **No, I'll bring my own keys** asks for a **Provider** and its **API key**,
+     stored by **Add provider**, which turns default pricing on when the
+     gateway requires prices.
+     **I'll do this later**, on that screen, opens the dashboard with no
+     provider. **Activity** shows how to add one; accept **Enable default
+     pricing** when it is offered, so its models serve, and the page comes back
+     at step 5.
+5. On **What will you use Otari for?**, choose **Use Otari in my coding agent**
+   or **Use Otari in my product**. The page issues an API key and a command to
+   paste, or the settings for your coding tool.
+6. Run it. The page says **It worked**, with the model, latency and cost, once
+   the request lands, and the request is in **Traces**, in its **Requests**
+   view.
+
+A provider with no model-listing endpoint needs its model IDs declared on
+**Hosted providers** before the page has a model to call. Later API keys come
+from the **API keys** page. With `activation_guide: false` there is no
+first-run page: add a provider on **Hosted providers** and create a key on
+**API keys**.
 
 The [Self-hosted quickstart](self-hosted-quickstart.md) has a complete request
 example.
@@ -139,11 +173,13 @@ gateway process rather than to an organization:
 | Accounts | Every account on the deployment | [Deployment-wide account administration](sign-in.md#deployment-wide-account-administration) |
 | Hosted providers | The provider keys the deployment serves inference on | [The Hosted providers page](hosted-providers.md#the-hosted-providers-page) |
 | Subagent router | The decision models that pick the model a coding agent's subagent runs on | [Subagent router](#subagent-router), [Subagent routers](routing.md#subagent-routers) |
+| Deployment budgets | Every budget on the deployment, a tenant's included, and the gateway users assigned to each | [Budgets](budgets.md) |
 | Web search | The search and fetch tools the deployment runs for every workspace, and their prices | [Web search and Code execution pricing](#web-search-and-code-execution-pricing) |
 | Code execution pricing | The price per successful `otari:code_execution` call | [Web search and Code execution pricing](#web-search-and-code-execution-pricing) |
 
-Only a deployment operator sees Accounts, Hosted providers, Web search and Code
-execution pricing; anyone else who opens them is told they are not available.
+Only a deployment operator sees Accounts, Hosted providers, Deployment budgets,
+Web search and Code execution pricing; anyone else who opens them is told they
+are not available.
 **Tools > Web search** links an operator to the Web search page.
 
 ### Settings
@@ -210,15 +246,46 @@ On both pages, **Edit** sets a rate in dollars per call, in force once saved;
 no rate, because a request that would run it is refused. See
 [Pricing a gateway-run tool](tools.md#pricing-a-gateway-run-tool).
 
-## The setup guide
+## The first-request page
 
-The guide creates its API key only when you ask for one. Reopened after that,
-it offers the key it already issued, named by its last characters, instead of
-a new one: **Use it** keeps that key, and **Replace it** issues a new one and
-the old key stops working.
+The dashboard opens on a full page, in place of Activity, until the
+organization has served its first successful request. A request from code
+counts; a Playground message does not. A workspace added to an organization
+already in use opens on Activity instead. For a member the organization is the
+workspaces they belong to, so someone added to a new workspace is still shown
+the page there.
 
-Set `activation_guide: false` to turn off the dashboard's
-setup guide for the deployment.
+- **The deployment's operator** is asked to name the workspace and to say
+  where models come from (connect otari.ai, or add a provider key). Once the
+  gateway has a provider, the page goes on to the first request: a command to
+  paste, or a coding agent to point at the gateway, and a receipt when it lands.
+  A browser that has been through it, or where the operator chose **I'll do
+  this later** on the provider key screen, does not open it on a gateway with no
+  provider; adding one on Activity opens it at the first request.
+- **An owner or admin of an organization who is not the operator** gets the
+  first request on its own, in their workspace.
+- **A member who may make an API key** gets whose workspace it is, then their
+  own API key and first request.
+- **A viewer**, and anyone who cannot make an API key, is shown nothing.
+
+The key belongs to whoever asked for it, as a key they made on the
+**API keys** page does. Another owner or admin who asks gets a key of their
+own, and the first one keeps working. Making someone a viewer, or deactivating
+their account, switches their key off. A key that is switched off or has
+expired stays that way: asked again, the page issues a new one. No key is
+issued to someone whose user an operator deleted.
+
+**I'll do this later** retires the page for that workspace (for a member, for
+that member) and lands on the dashboard; it does not come back. Reloading in
+the middle resumes where the server and the browser know the place: at the
+fork once a provider exists, and at the request steps (the source chosen, the
+key already issued). The welcome, provider key and approval screens start again
+from the welcome, and a member who reloads at the command sees "You're joining"
+once more. A window narrower than 768 pixels is
+never shown a command: it offers to continue on a computer, or to chat with the
+gateway's models in the Playground.
+
+Set `activation_guide: false` to turn the page off for the deployment.
 
 ## Signup and terms
 
@@ -246,7 +313,7 @@ has it; a source install without it refuses to start.
 
 ## Custom documentation
 
-The dashboard's Documentation link opens docs.otari.ai unless `docs_url` names
+The dashboard's Docs link opens docs.otari.ai unless `docs_url` names
 another site; see [Documentation links](configuration.md#documentation-links).
 
 ## Legal pages

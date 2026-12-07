@@ -61,6 +61,10 @@ class LlmCall:
     policy_name: str | None = None
     selection_reason: str | None = None
     attempt_position: int | None = None
+    # How long the gateway took before its first provider attempt, so the span starts at the dispatch.
+    dispatch_ms: int | None = None
+    # Served inside an attested enclave, encrypted for it by the client.
+    private_inference: bool = False
 
 
 def identifier_or_none(value: object) -> str | None:
@@ -203,6 +207,8 @@ class RequestTrace:
         """
         ended = call.ended
         started = ended - timedelta(milliseconds=call.latency_ms) if call.latency_ms is not None else None
+        if started is not None and call.dispatch_ms is not None:
+            started = min(started + timedelta(milliseconds=call.dispatch_ms), ended)
         if started is not None:
             # Latency is rounded to the millisecond, so a call that began with its
             # step can read as starting a fraction of one before it. The start never
@@ -217,6 +223,8 @@ class RequestTrace:
             attributes["otari.routing.attempt_position"] = call.attempt_position
         if call.status_code is not None:
             attributes["http.response.status_code"] = call.status_code
+        if call.private_inference:
+            attributes["otari.private_inference"] = True
         # Every attempt sent the same request, so each carries the same weights.
         if self.context is not None:
             attributes.update(self.context.attributes())
@@ -233,7 +241,9 @@ class RequestTrace:
                 error_class=None if call.status == _SUCCESS else (_status_class(call.status_code) or "provider_error"),
                 start_time=started,
                 end_time=ended,
-                duration_ms=call.latency_ms,
+                # From the endpoints as stored, which the dispatch offset moved: the
+                # same span cannot describe two durations.
+                duration_ms=call.latency_ms if started is None else _elapsed_ms(started, ended),
                 model=identifier_or_none(call.model),
                 provider=identifier_or_none(call.provider),
                 input_tokens=call.input_tokens,
@@ -261,13 +271,18 @@ class RequestTrace:
         mcp_server_id: str | None = None,
         decided_by: str | None = None,
         refused: bool = False,
+        error_type: str | None = None,
+        error_status: int | None = None,
+        error_provider: str | None = None,
     ) -> None:
         """A tool the gateway ran itself (web search, web fetch, code execution, an MCP tool).
 
         ``arguments`` and ``result`` are kept only where the request keeps content. ``mcp_server`` names the MCP
         server that owns the tool, since a tool's name alone does not, and ``mcp_server_id`` the stored server, for a
         link to it. ``decided_by`` names the rule that allowed the call, or that refused it when ``refused``: a
-        refused tool never ran, so its span is blocked.
+        refused tool never ran, so its span is blocked. A failed call's ``error_type`` (a failure tag or an exception
+        class, never a message) becomes its error class, with the upstream ``error_status`` and the
+        ``error_provider`` that failed where known.
         """
         ended = datetime.now(UTC)
         name = identifier_or_none(tool_name)
@@ -279,6 +294,11 @@ class RequestTrace:
         if decided_by is not None:
             attributes["otari.tool.decision"] = "reject" if refused else "accept"
             attributes["otari.tool.decision_source"] = decided_by
+        failed = not ok and not refused
+        if failed and error_status is not None:
+            attributes["http.response.status_code"] = error_status
+        if failed and (provider := identifier_or_none(error_provider)) is not None:
+            attributes["otari.tool.provider"] = provider
         self._add(
             SpanRecord(
                 span_id=_span_id(),
@@ -288,7 +308,7 @@ class RequestTrace:
                 name=f"execute_tool:{name}" if name and is_identifier(f"execute_tool:{name}") else "execute_tool",
                 operation="execute_tool",
                 outcome="blocked" if refused else "ok" if ok else "error",
-                error_class=None if ok or refused else "tool_error",
+                error_class=(identifier_or_none(error_type) or "tool_error") if failed else None,
                 start_time=started,
                 end_time=ended,
                 duration_ms=_elapsed_ms(started, ended),
@@ -502,8 +522,15 @@ class ToolSpans:
         tool_name: str | None = None,
         mcp_server: str | None = None,
         mcp_server_id: str | None = None,
+        error_type: str | None = None,
+        error_status: int | None = None,
+        error_provider: str | None = None,
     ) -> None:
-        """One call: ``arguments`` as the model sent them, ``result`` as the model reads it, None where it failed."""
+        """One call: ``arguments`` as the model sent them, ``result`` as the model reads it, None where it failed.
+
+        A failed call names why with ``error_type``, ``error_status`` and ``error_provider``, as
+        :meth:`RequestTrace.record_tool_call` takes them.
+        """
         name = tool_name or self.tool_name
         if self.trace is not None and name is not None:
             self.trace.record_tool_call(
@@ -515,4 +542,7 @@ class ToolSpans:
                 result=result,
                 mcp_server=mcp_server,
                 mcp_server_id=mcp_server_id,
+                error_type=error_type,
+                error_status=error_status,
+                error_provider=error_provider,
             )

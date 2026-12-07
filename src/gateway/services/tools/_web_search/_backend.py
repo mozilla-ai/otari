@@ -79,7 +79,7 @@ if TYPE_CHECKING:
     import httpx
 
     from gateway.services.tool_usage import ToolUsageTally
-    from gateway.services.tools._web_search._resolve import InLoopSearch
+    from gateway.services.tools._web_search._resolve import InLoopSearch, ResolvedFetch
     from gateway.services.traces import RequestTrace
 
 _tracer = trace.get_tracer(__name__)
@@ -92,8 +92,8 @@ _RESULT_TRUNCATION_NOTICE = "\n\n[Content truncated at the 50 KiB tool-result li
 _BODY_MAX_CHARS = 1500
 # One more than a hit's body shows, so an enriched page longer than that still ends in the ellipsis.
 _ENRICHMENT_MAX_CHARS = _BODY_MAX_CHARS + 1
-# How many of one search's pages are fetched at once, and at most in all: the older backend's
-# ceiling of 20 results a search, so a count above it shows the rest by their snippets.
+# How many of one search's pages are fetched at once, and at most in all: at most 20 hits
+# without page text are enriched, and any further ones keep their snippets.
 _ENRICHMENT_CONCURRENCY = 5
 _ENRICHMENT_MAX_HITS = 20
 
@@ -129,12 +129,12 @@ class WebSearchBackend:
         trace: RequestTrace | None = None,
     ) -> None:
         self._search = search.search
-        self._enrichment = search.enrichment
-        self._builtin_enrichment = search.enrichment.provider == BUILTIN_FETCH_PROVIDER
+        # The fetch that reads the pages of hits without text, None where no page is read.
+        self._enrichment = search.enrichment if enrich else None
+        self._builtin_enrichment = self._enrichment is not None and self._enrichment.provider == BUILTIN_FETCH_PROVIDER
         self._cap = cap
         self._max_results = max_results
         self._policy = policy or DomainPolicy()
-        self._enrich = enrich
         self._allow_private = allow_private
         self._trust_env_proxy = trust_env_proxy
         self._purpose_hint = purpose_hint or WEB_SEARCH_PURPOSE_HINT
@@ -153,7 +153,7 @@ class WebSearchBackend:
         self._last_failure: WebToolFailure | None = None
 
     async def __aenter__(self) -> Self:
-        if self._enrich and self._builtin_enrichment:
+        if self._builtin_enrichment:
             self._retrieval_client = await self._stack.enter_async_context(
                 retrieval_client(trust_env_proxy=self._trust_env_proxy)
             )
@@ -223,7 +223,7 @@ class WebSearchBackend:
                 span.set_status(trace.StatusCode.ERROR, INTERNAL_ERROR_TAG)
                 if self._tally is not None:
                     self._tally.record_failure(WEB_SEARCH_TOOL_NAME)
-                self._spans.record(started, ok=False, arguments=arguments)
+                self._spans.record(started, ok=False, arguments=arguments, error_type=INTERNAL_ERROR_TAG)
                 raise
             if self._last_failure is not None:
                 span.set_status(trace.StatusCode.ERROR, self._last_failure.tag)
@@ -240,7 +240,14 @@ class WebSearchBackend:
                 cost=searched.cost,
                 deployment_paid=not self._search.on_credential,
             )
-        self._spans.record(started, ok=not is_tool_error(searched.text), arguments=arguments, result=searched.text)
+        failure = self._last_failure
+        self._spans.record(
+            started,
+            ok=not is_tool_error(searched.text),
+            arguments=arguments,
+            result=searched.text,
+            **(failure.as_span_error() if failure is not None else {}),
+        )
         return searched.text
 
     async def _call(self, arguments: dict[str, Any]) -> _Searched:
@@ -270,7 +277,7 @@ class WebSearchBackend:
         if (error := result.error) is not None:
             return _Searched(self._failed(WebToolFailure.of(resolved.provider, error.status, error.tag), error.status))
         hits = [hit for hit in result.hits if self._permits(hit.url)][: self._max_results]
-        bodies = await self._enriched(hits) if self._enrich else {}
+        bodies = await self._enriched(hits, self._enrichment) if self._enrichment is not None else {}
         self._last_hits = hits
         first, self._numbered = self._numbered + 1, self._numbered + len(hits)
         text = truncate_utf8(
@@ -287,8 +294,8 @@ class WebSearchBackend:
         except WebURLValidationError:
             return False
 
-    async def _enriched(self, hits: list[any_search.SearchHit]) -> dict[int, str]:
-        """The text each hit without any is shown from its page, by its index.
+    async def _enriched(self, hits: list[any_search.SearchHit], enrichment: ResolvedFetch) -> dict[int, str]:
+        """The text each hit without any is shown from its page, read through ``enrichment``, by its index.
 
         The pages are held on the request's budgets as one hold before any is
         read, which stays until settlement as the model call's own does, and
@@ -298,7 +305,6 @@ class WebSearchBackend:
         wanted = [index for index, hit in enumerate(hits) if not _text(hit)][:_ENRICHMENT_MAX_HITS]
         if not wanted:
             return {}
-        enrichment = self._enrichment
         if self._tally is not None and not await self._tally.admit(
             WEB_FETCH_TOOL_NAME,
             label=enrichment.label,
@@ -317,7 +323,7 @@ class WebSearchBackend:
 
         async def page(url: str) -> FetchedPage | None:
             async with semaphore:
-                return await self._page(url)
+                return await self._page(url, enrichment)
 
         pages = await asyncio.gather(*(page(hits[index].url) for index in wanted))
         bodies: dict[int, str] = {}
@@ -337,9 +343,8 @@ class WebSearchBackend:
                 bodies[index] = text if self._builtin_enrichment or not snippet else f"{snippet}\n\n{text}"
         return bodies
 
-    async def _page(self, url: str) -> FetchedPage | None:
+    async def _page(self, url: str, enrichment: ResolvedFetch) -> FetchedPage | None:
         """The page at a hit's URL, or ``None`` when it cannot be fetched or is refused."""
-        enrichment = self._enrichment
         fetched = await fetch_page(
             enrichment,
             url,

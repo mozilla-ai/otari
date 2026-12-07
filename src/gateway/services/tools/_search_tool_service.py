@@ -14,7 +14,13 @@ from typing import Any, NamedTuple, Protocol
 
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
-from gateway.core.settings.tools import BUILTIN_FETCH, BUILTIN_FETCH_PROVIDER, ToolInstance, ToolKind
+from gateway.core.settings.tools import (
+    BUILTIN_FETCH,
+    BUILTIN_FETCH_PROVIDER,
+    ToolInstance,
+    ToolKind,
+    normalized_fetch_tool,
+)
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.tools_exceptions import (
     SearchToolAlreadyStoredError,
@@ -65,6 +71,7 @@ from gateway.services.tools._search_tool_overlay import (
     stored_tool_names,
 )
 from gateway.services.tools._search_tool_writes import (
+    blank_api_key_problem,
     check_kind_unchanged,
     check_tool_entry,
     check_tool_name_is_free,
@@ -108,6 +115,12 @@ class SearchCatalogCaller(Protocol):
     async def tool_allowlist(self) -> list[str] | None:
         """The search tools the key may name, as a direct search decides; ``None`` for every one."""
         ...
+
+
+def _listed_fetch_tool(entry: Mapping[str, Any]) -> str | None:
+    """A ``config.yml`` search entry's ``fetch_tool`` as the instance reads it."""
+    fetch_tool = entry.get("fetch_tool")
+    return (normalized_fetch_tool(fetch_tool) or None) if isinstance(fetch_tool, str) else None
 
 
 def _encrypted_key(api_key: str | None) -> tuple[str | None, str | None]:
@@ -224,7 +237,7 @@ class SearchToolService:
                         name=name,
                         kind=kind,
                         provider=provider,
-                        fetch_tool=entry.get("fetch_tool") if kind == "search" else None,
+                        fetch_tool=_listed_fetch_tool(entry) if kind == "search" else None,
                         api_base=entry.get("api_base"),
                         has_api_key=bool(entry.get("api_key")),
                         shadowed=shadowed,
@@ -361,7 +374,7 @@ class SearchToolService:
             # validate the instance as it will be after the patch.
             sent = request.model_fields_set
             stored_options = readable_mapping(existing.encrypted_options)
-            fetch_tool = request.fetch_tool.strip() if request.fetch_tool is not None else None
+            fetch_tool = normalized_fetch_tool(request.fetch_tool) if request.fetch_tool is not None else None
             # An explicit null provider is meaningless (the column is non-null), so it
             # keeps the stored provider.
             sets_provider = "provider" in sent and bool(request.provider)
@@ -474,6 +487,28 @@ class SearchToolService:
         """Reload the stored rows and the runtime tool settings, apply both, and return shadowed names."""
         async with self.uow:
             return await self._reload_stored_tools()
+
+    def refuse_blank_api_keys(self) -> None:
+        """Refuse to start on a configured search or fetch tool whose ``api_key`` came out blank.
+
+        Run at boot before the stored tools load, so only config-file entries
+        are read, as a write through the API is refused the same way.
+
+        Raises:
+            ValueError: every such tool, by name.
+        """
+        configured: tuple[tuple[ToolKind, Mapping[str, Any]], ...] = (
+            ("search", self.config.search_tools),
+            ("fetch", self.config.fetch_tools),
+        )
+        problems = [
+            problem
+            for kind, tools in configured
+            for name, entry in tools.items()
+            if isinstance(entry, Mapping) and (problem := blank_api_key_problem(kind, name, entry))
+        ]
+        if problems:
+            raise ValueError("; ".join(problems))
 
     async def load_at_startup(self) -> bool:
         """Prime the overlay so the first request does not race the first refresh, and return whether it did.

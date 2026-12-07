@@ -14,15 +14,19 @@ import asyncio
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Set
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.core.config import GatewayConfig
+from gateway.core.config import REGION_SEPARATOR, GatewayConfig
+from gateway.core.private_inference import PrivateInference, is_private_provider, private_route
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work_with_session
 from gateway.log_config import logger
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.services.catalog import (
     Identities,
+    ModelArchitecture,
+    ModelReasoning,
     OfferingRow,
     OrganizationSelectors,
     apply_model_metadata,
@@ -36,10 +40,18 @@ from gateway.services.merged_catalog_service import (
     ALIAS_OWNED_BY,
     MergedCatalog,
     ModelObject,
+    PrivateOffering,
     build_merged_catalog,
 )
 from gateway.services.model_catalog_service import ModelCatalogEntry
-from gateway.services.model_identity import ModelIdentity, OfferingSeed, group_offerings, vendor_slug
+from gateway.services.model_identity import (
+    ModelIdentity,
+    OfferingSeed,
+    group_offerings,
+    identity_key,
+    own_providers_for_vendor_slug,
+    vendor_slug,
+)
 from gateway.services.pricing_service import (
     OverridePeriod,
     default_model_pricing,
@@ -50,6 +62,7 @@ from gateway.services.pricing_service import (
     resolve_organization_override,
 )
 from gateway.services.provider_kwargs import normalize_pricing_key
+from gateway.services.providers import hosted_implementation
 from gateway.services.tenancy.organization_model_access import (
     resolve_all_organizations_offered_keys,
     resolve_all_organizations_slug_providers,
@@ -132,6 +145,7 @@ def models_by_identity(
     organization_id: uuid.UUID | None = None,
     alias_targets: Set[str] = frozenset(),
     slug_providers: Mapping[str, str] | None = None,
+    private_inference_allowed: bool = True,
 ) -> list[ModelObject]:
     """Fold a flat listing into one row per model, keyed by catalog id, sorted by id.
 
@@ -148,6 +162,13 @@ def models_by_identity(
     ``slug_providers`` maps the viewer's key slugs to their provider, as
     :func:`seed_for` takes it. Without it an offering on an organization's key
     is folded under an id the index never built, which no request can call.
+
+    A private offering (``core/private_inference.py``) is served only through its
+    relay, so it never describes a row a plain request could use: a row is
+    described by its other offerings, and lists its private ones in
+    ``private_inference``. A model only private offerings serve is described by
+    them and marked ``private_only``. Without ``private_inference_allowed`` they
+    are left out, as is an offering of a private provider its relay cannot reach.
     """
     names: dict[str, ModelObject] = {}
     offerings: dict[str, ModelObject] = {}
@@ -156,35 +177,179 @@ def models_by_identity(
             names[obj.id] = obj
         else:
             offerings[obj.id] = obj
-    seeds = [offering_seed(config, catalog, offerings[selector], slug_providers)[0] for selector in sorted(offerings)]
+    seeded = {selector: offering_seed(config, catalog, offerings[selector], slug_providers) for selector in offerings}
+    seeds = [seeded[selector][0] for selector in sorted(offerings)]
+    private: dict[str, PrivateInference] = {}
+    unreachable: set[str] = set()
+    for selector, (_seed, _metadata, instance, model_id, provider_type) in seeded.items():
+        implementation = offering_implementation(instance, provider_type)
+        route = private_route(implementation, instance)
+        if route is not None and private_inference_allowed:
+            private[selector] = PrivateInference.of(implementation, route, model_id)
+        elif is_private_provider(implementation):
+            # Not for this caller, or on an instance its relay does not serve: no request of theirs reaches it.
+            unreachable.add(selector)
     rows = dict(names)
     for identity in group_offerings(seeds).values():
         if identity.id in rows:
             continue
-        members = set(identity.selectors)
-        if all(normalize_pricing_key(config, selector) in alias_targets for selector in members):
+        members = set(identity.selectors) - unreachable
+        if not members or all(normalize_pricing_key(config, selector) in alias_targets for selector in members):
             continue
+        private_members = members & private.keys()
+        if members - private_members:
+            members -= private_members
         ranked = [
             selector
             for selector in resolve_catalog_offerings(identity.id, organization_id=organization_id)
             if selector in members
         ] or sorted(members, key=lambda selector: _cheapest_first(offerings[selector]))
-        first = offerings[ranked[0]]
-        # An organization's key is addressed by its slug, which no configured
-        # instance names, so the metadata pass that built this offering asked
-        # models.dev about the slug and got nothing. The slug map names the
-        # provider the key stands for, so read the model under that provider now.
-        resolved = (slug_providers or {}).get(first.id.partition(":")[0])
-        if resolved is not None:
-            apply_model_metadata(config, catalog, first, organization_id=organization_id, provider_type=resolved)
-        rows[identity.id] = first.model_copy(
+        first = _read_under_slug(config, catalog, offerings[ranked[0]], organization_id, slug_providers)
+        others = [offerings[selector] for selector in sorted(members - {ranked[0]})]
+        reached = [_read_under_slug(config, catalog, obj, organization_id, slug_providers) for obj in others]
+        row = first.model_copy(
             update={
                 "id": identity.id,
                 "owned_by": vendor_slug(identity.vendor) if identity.vendor else first.owned_by,
-                **_limits_from_others(first, [offerings[selector] for selector in sorted(members - {ranked[0]})]),
+                **_limits_from_others(first, others),
+                **_facts_from_others(first, reached),
+                **_capabilities_from_others(first, reached),
             }
         )
+        if any(getattr(row, field) is None for field in _DESCRIBED_FIELDS):
+            row = _described_as_identity(catalog, row, identity)
+        if private_members:
+            row = row.model_copy(
+                update={
+                    "private_inference": [
+                        PrivateOffering(
+                            **private[selector].model_dump(), selector=selector, pricing=offerings[selector].pricing
+                        )
+                        for selector in sorted(private_members, key=lambda key: _cheapest_first(offerings[key]))
+                    ],
+                    "private_only": True if members == private_members else None,
+                }
+            )
+        rows[identity.id] = row
     return [rows[model_id] for model_id in sorted(rows)]
+
+
+# What a row may still leave unknown once its own offerings are read.
+_DESCRIBED_FIELDS = (
+    "name",
+    "type",
+    "context_window",
+    "max_output_tokens",
+    "supported_parameters",
+    "architecture",
+    "reasoning",
+    "description",
+    "release_date",
+    "knowledge_cutoff",
+)
+
+_entries_cache: tuple[ModelsDevCatalog, dict[str, list[tuple[str, str]]]] | None = None
+
+
+def _entries_by_identity(catalog: ModelsDevCatalog) -> dict[str, list[tuple[str, str]]]:
+    """Every models.dev ``(provider, model id)`` grouped by :func:`identity_key`, built once per catalog snapshot."""
+    global _entries_cache
+    if _entries_cache is not None and _entries_cache[0] is catalog:
+        return _entries_cache[1]
+    entries: dict[str, list[tuple[str, str]]] = {}
+    for provider_type in sorted(catalog.providers):
+        for model_id, model in catalog.providers[provider_type].models.items():
+            entries.setdefault(identity_key(provider_type, model_id, model.name), []).append((provider_type, model_id))
+    _entries_cache = (catalog, entries)
+    return entries
+
+
+def _described_as_identity(
+    catalog: ModelsDevCatalog | None,
+    row: ModelObject,
+    identity: ModelIdentity,
+) -> ModelObject:
+    """``row`` with what it leaves unknown read from models.dev's entry for the model it was grouped as.
+
+    An offering that finds no models.dev entry leaves the row undescribed: a key
+    on an OpenAI-compatible endpoint (a proxy, a reseller) is stored under
+    ``openai``, which models.dev lists none of its models under, so no offering
+    read finds the model. The identity still names it, and models.dev lists it
+    under its vendor or its resellers; the vendor's own entry is preferred. A
+    field an offering does report is kept, and a filled output limit is capped
+    at the row's context window, as :func:`_limits_from_others` caps one.
+
+    Only the entry is read. The row's own offerings were already read under the
+    selectors they are served by, so an override or served fact recorded for the
+    vendor's own selector would describe an endpoint this row does not reach.
+    A row that reports its request parameters reported reasoning with them, so a
+    list without ``reasoning`` keeps its reasoning controls unset: an override
+    may disable reasoning, and the entry must not offer efforts the row's own
+    list says the endpoint does not take.
+    """
+    entries = _entries_by_identity(catalog).get(identity.key) if catalog is not None else None
+    if not entries:
+        return row
+    own = own_providers_for_vendor_slug(vendor_slug(identity.vendor)) if identity.vendor else frozenset()
+    provider_type, model_id = next((entry for entry in entries if entry[0] in own), entries[0])
+    entry = metadata_entry(catalog, provider_type, model_id)
+    if entry is None:
+        return row
+    described = _entry_fields(entry)
+    update = {field: described[field] for field in _DESCRIBED_FIELDS if getattr(row, field) is None}
+    if row.supported_parameters is not None and "reasoning" not in row.supported_parameters:
+        update.pop("reasoning", None)
+    window = row.context_window if row.context_window is not None else update.get("context_window")
+    output = update.get("max_output_tokens")
+    if window is not None and output is not None and output > window:
+        update["max_output_tokens"] = window
+    return row.model_copy(update=update)
+
+
+def _entry_fields(entry: ModelCatalogEntry) -> dict[str, Any]:
+    """What models.dev's entry for a model says, in the listing's own field names."""
+    flags = (
+        (entry.tool_call, ("tools", "tool_choice")),
+        (entry.structured_output, ("response_format",)),
+        (entry.reasoning, ("reasoning",)),
+        (entry.temperature, ("temperature",)),
+    )
+    return {
+        "name": entry.name,
+        "type": entry.type,
+        "context_window": entry.context_window,
+        "max_output_tokens": entry.max_output_tokens,
+        "supported_parameters": [parameter for flag, parameters in flags if flag for parameter in parameters],
+        "architecture": ModelArchitecture(
+            input_modalities=list(entry.input_modalities), output_modalities=list(entry.output_modalities)
+        ),
+        "reasoning": ModelReasoning.from_entry(entry) if entry.reasoning else None,
+        "description": entry.description,
+        "release_date": entry.release_date,
+        "knowledge_cutoff": entry.knowledge_cutoff,
+    }
+
+
+def _read_under_slug(
+    config: GatewayConfig,
+    catalog: ModelsDevCatalog | None,
+    obj: ModelObject,
+    organization_id: uuid.UUID | None,
+    slug_providers: Mapping[str, str] | None,
+) -> ModelObject:
+    """``obj``, or a copy of it with its metadata read under the provider its key slug stands for.
+
+    An organization's key is addressed by its slug, which no configured instance
+    names, so the metadata pass that built the offering asked models.dev about
+    the slug and got nothing. ``obj`` itself is left as it is, so the shared
+    listing objects stay unchanged and a fold keeps the limits they report.
+    """
+    resolved = (slug_providers or {}).get(obj.id.partition(":")[0])
+    if resolved is None:
+        return obj
+    read = obj.model_copy()
+    apply_model_metadata(config, catalog, read, organization_id=organization_id, provider_type=resolved)
+    return read
 
 
 def _limits_from_others(first: ModelObject, others: list[ModelObject]) -> dict[str, int]:
@@ -210,9 +375,59 @@ def _limits_from_others(first: ModelObject, others: list[ModelObject]) -> dict[s
     return filled
 
 
+def _facts_from_others(first: ModelObject, others: list[ModelObject]) -> dict[str, str]:
+    """The row's release date, description and cutoff, derived across offerings as the catalog's model page does.
+
+    The release date is the earliest any offering gives, so it does not move
+    when routing reorders them. The description and cutoff are ``first``'s,
+    whose name the row shows, else the first another offering gives. Every
+    offering is read, whichever a request tries first, so the row reads the
+    same facts whatever the ranking.
+    """
+    filled: dict[str, str] = {}
+    dates = [obj.release_date for obj in (first, *others) if obj.release_date]
+    if dates:
+        filled["release_date"] = min(dates)
+    for field in ("description", "knowledge_cutoff"):
+        if getattr(first, field) is None:
+            value = next((getattr(obj, field) for obj in others if getattr(obj, field)), None)
+            if value is not None:
+                filled[field] = value
+    return filled
+
+
+def _capabilities_from_others(first: ModelObject, others: list[ModelObject]) -> dict[str, list[str]]:
+    """The request parameters ``first`` leaves unknown, as the first other offering reports them.
+
+    ``None`` means nothing described the offering at all, while an empty list is
+    a report that it supports none of the parameters. An offering's own report
+    wins over models.dev's entry for the model, as its price and limits do, so a
+    row that borrowed a sibling's list is not described again from that entry.
+    """
+    if first.supported_parameters is not None:
+        return {}
+    reported = next((obj.supported_parameters for obj in others if obj.supported_parameters is not None), None)
+    return {} if reported is None else {"supported_parameters": reported}
+
+
 def _cheapest_first(obj: ModelObject) -> tuple[bool, float, str]:
     rate = obj.pricing.input_price_per_million if obj.pricing is not None else None
     return (rate is None, 0.0 if rate is None else rate, obj.id)
+
+
+def offering_implementation(instance: str, provider_type: str) -> str:
+    """The implementation behind ``instance``, a hosted provider or a region of one included.
+
+    A hosted provider's seed names its instance rather than its implementation, and
+    a region (``tinfoil@us``) its provider's, so whether an offering is private is
+    decided on what this returns.
+    """
+    if (implementation := hosted_implementation(instance)) is not None:
+        return implementation
+    base, separator, _slug = instance.rpartition(REGION_SEPARATOR)
+    if separator and base:
+        return hosted_implementation(base) or base
+    return provider_type
 
 
 def _row(seed: OfferingSeed, instance: str, input_rate: float | None) -> OfferingRow:
@@ -221,6 +436,7 @@ def _row(seed: OfferingSeed, instance: str, input_rate: float | None) -> Offerin
         instance=instance,
         provider_type=seed.provider_type,
         input_rate=input_rate,
+        private=is_private_provider(offering_implementation(instance, seed.provider_type)),
     )
 
 
@@ -308,6 +524,7 @@ async def _organization_views(
                 instance=row.instance,
                 provider_type=row.provider_type,
                 input_rate=rate(row.selector, row.instance, row.selector.partition(":")[2]),
+                private=row.private,
             )
             for row in rows
         ]

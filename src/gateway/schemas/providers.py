@@ -16,10 +16,11 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal, Self
 
-from pydantic import ValidationInfo, field_validator, model_validator
+from pydantic import AwareDatetime, ValidationInfo, computed_field, field_validator, model_validator
 from sqlmodel import Field, SQLModel
 
 from gateway.core.link_urls import normalize_link_url
+from gateway.core.private_inference import private_route
 from gateway.core.settings.inference import country_codes, data_location, data_locations
 from gateway.models.money import as_float
 from gateway.models.pricing import HostedPriceSource, ModelPricing, PriceSource
@@ -32,8 +33,100 @@ from gateway.models.providers import (
     ProviderEndpoint,
 )
 from gateway.models.secret_fields import redact_secret_like_values
+from gateway.types.endpoint_auth import (
+    EndpointAuthMethod,
+    EndpointAuthState,
+    UnreadableEndpointAuthError,
+    refused_header_value_reason,
+)
 from gateway.types.model_type import ModelType, OfferedModelType
 from gateway.types.price_unit import AcceptedPriceUnit, PriceUnit
+
+
+class EndpointAuthRequest(SQLModel):
+    """The credential an edge proxy in front of a key's base URL requires.
+
+    ``method`` is a closed set of ways to produce request headers. TLS client
+    authentication is not one of them: it is presented when the connection is
+    made, so it would be a field of its own rather than a method here.
+    """
+
+    method: EndpointAuthMethod = Field(
+        description="How the credential is produced. `static_header` sends one stored value as one header."
+    )
+    header_name: str = Field(
+        min_length=1,
+        max_length=64,
+        description=(
+            "The header the value is sent in. Letters, digits and hyphens only. A header a provider sends "
+            "its own credential in, one reserved for the connection, `Host`, and Otari's own namespace are "
+            "all refused."
+        ),
+    )
+    secret: str | None = Field(
+        default=None,
+        # Twice what a response publishes, so the reported tail identifies the
+        # stored value rather than revealing it. At four or fewer characters
+        # ``last4`` would be the whole credential.
+        min_length=8,
+        max_length=1024,
+        description=(
+            "The value to send, at least 8 characters. Write-only: responses report only its last four "
+            "characters. Required when the credential is first set, and on any change of base URL. Omit it "
+            "to keep the value already stored; an empty string is refused rather than read as keeping it."
+        ),
+    )
+    expires_at: AwareDatetime = Field(
+        description=(
+            "When the organization expects to rotate this credential. Must carry a UTC offset and be in "
+            "the future. It is a rotation date, not a switch: a request is never refused because it "
+            "passed, since the proxy answers that itself on every request."
+        )
+    )
+
+    @field_validator("secret")
+    @classmethod
+    def _value_a_header_can_carry(cls, secret: str | None) -> str | None:
+        """Refuse a value the transport cannot put in a header field."""
+        if secret is not None and (reason := refused_header_value_reason(secret)) is not None:
+            raise ValueError(reason)
+        return secret
+
+
+class EndpointAuthPublic(SQLModel):
+    """What an endpoint credential reports. Never carries the value, only its last four characters."""
+
+    method: EndpointAuthMethod = Field(description="How the credential is produced.")
+    header_name: str
+    last4: str = Field(description="The last four characters of the stored value.")
+    expires_at: datetime
+    state: EndpointAuthState = Field(
+        description=(
+            "How the credential stands against its own expiry. Reported so every reader draws the line in "
+            "the same place. No value of it refuses a request: the proxy answers that on every request."
+        )
+    )
+
+    @classmethod
+    def from_row(cls, key: OrgProviderKey, *, now: datetime) -> EndpointAuthPublic | None:
+        """Read one row's endpoint credential for the API, or None where it carries none.
+
+        Raises:
+            UnreadableEndpointAuthError: The row holds a credential this build
+                cannot read. Every field here is required, so there is no value
+                of this shape that reports one, and answering None would say the
+                row carries no credential when it carries one nobody can send.
+        """
+        auth = key.endpoint_auth
+        if auth is None:
+            return None
+        return cls(
+            method=auth.method,
+            header_name=auth.header_name,
+            last4=auth.last4,
+            expires_at=auth.expires_at,
+            state=auth.state(now=now),
+        )
 
 
 class OrgProviderKeyCreateRequest(SQLModel):
@@ -64,6 +157,10 @@ class OrgProviderKeyCreateRequest(SQLModel):
             "completion data. The catalog shows it and filters on it; nothing is enforced on it."
         ),
     )
+    endpoint_auth: EndpointAuthRequest | None = Field(
+        default=None,
+        description="The credential an edge proxy in front of `api_base` requires. Only valid with an `api_base`.",
+    )
 
 
 class OrgProviderKeyUpdateRequest(SQLModel):
@@ -74,6 +171,13 @@ class OrgProviderKeyUpdateRequest(SQLModel):
     api_base: str | None = Field(default=None, max_length=1024)
     client_args: dict[str, Any] | None = None
     zero_data_retention: bool | None = None
+    endpoint_auth: EndpointAuthRequest | None = Field(
+        default=None,
+        description=(
+            "The credential an edge proxy in front of `api_base` requires. Send it to set or replace one; "
+            "send an explicit null to remove one. Leave it out to keep what is stored."
+        ),
+    )
 
 
 class OrgProviderKeyPublic(SQLModel):
@@ -93,13 +197,24 @@ class OrgProviderKeyPublic(SQLModel):
     api_base: str | None = None
     client_args: dict[str, Any] | None = None
     last4: str | None = None
+    endpoint_auth: EndpointAuthPublic | None = None
+    endpoint_auth_unreadable: bool = Field(
+        default=False,
+        description=(
+            "True where the key stores an endpoint credential this deployment cannot read, so "
+            "`endpoint_auth` is absent while the key still carries one. Holding one that cannot be read "
+            "is a third state, distinct from holding none: it is what a client needs to report it and "
+            "offer to remove it."
+        ),
+    )
     is_org_default: bool
     zero_data_retention: bool = False
     usable: bool = Field(
         description=(
-            "False when the stored credential cannot be decrypted on this deployment, so the key "
-            "supplies nothing at dispatch and the catalog withholds its provider. A row this deployment "
-            "cannot read is still listed, because deleting or replacing it is what fixes it."
+            "False when the key cannot be served as stored, so it supplies nothing at dispatch and the "
+            "catalog withholds its provider: a credential this deployment cannot decrypt or read, a "
+            "provider that cannot take a custom base URL, or an endpoint credential the key may not "
+            "carry. Such a row is still listed, because deleting or replacing it is what fixes it."
         )
     )
     offered_count: int = Field(
@@ -125,10 +240,14 @@ class OrgProviderKeyPublic(SQLModel):
         *,
         client_args: dict[str, Any] | None,
         usable: bool,
+        now: datetime,
         offered_count: int = 0,
         serving_count: int = 0,
     ) -> OrgProviderKeyPublic:
         """Read one row for the API. Never includes the key, only ``last4``.
+
+        ``now`` is passed rather than read so a caller holds the clock, as the
+        endpoint credential's own state already requires.
 
         ``client_args`` and ``usable`` are both passed in rather than derived
         here: answering either means decrypting, which belongs to the service
@@ -144,6 +263,12 @@ class OrgProviderKeyPublic(SQLModel):
         way ``encrypted_api_key`` itself stays off the wire, with only ``last4``
         coming back.
         """
+        try:
+            endpoint_auth = EndpointAuthPublic.from_row(key, now=now)
+        except UnreadableEndpointAuthError:
+            endpoint_auth, endpoint_auth_unreadable = None, True
+        else:
+            endpoint_auth_unreadable = False
         return cls(
             id=key.id,
             organization_id=key.organization_id,
@@ -152,6 +277,8 @@ class OrgProviderKeyPublic(SQLModel):
             slug=key.slug,
             api_base=key.api_base,
             client_args=redact_secret_like_values(client_args),
+            endpoint_auth=endpoint_auth,
+            endpoint_auth_unreadable=endpoint_auth_unreadable,
             last4=key.last4,
             is_org_default=key.is_org_default,
             zero_data_retention=key.zero_data_retention,
@@ -162,6 +289,21 @@ class OrgProviderKeyPublic(SQLModel):
             created_at=key.created_at,
             updated_at=key.updated_at,
         )
+
+
+class OrgProviderKeysReencryptPublic(SQLModel):
+    """What re-encrypting the stored organization provider credentials did.
+
+    Each count is keys, not values, because a key holding one value no
+    configured secret reads has to be re-entered whole: it serves nothing until
+    it is. ``unreadable`` counts those, left exactly as they were;
+    ``skipped`` those edited while the rotation ran, already written under the
+    primary secret.
+    """
+
+    reencrypted: int
+    unreadable: int
+    skipped: int
 
 
 class OrgProviderKeysPublic(SQLModel):
@@ -674,6 +816,9 @@ class HostedProviderPublic(SQLModel):
     nobody declared it. ``regions`` lists the regions it serves from, in the
     order they are tried, and is empty for a provider that serves from its own
     connection alone. ``models`` counts its offered models, on the list only.
+    ``private_inference`` is true for a provider Otari serves only through its
+    relay, to a client that encrypts for an attested enclave; it follows from the
+    implementation and the name the relay serves, and nothing sets it.
     """
 
     id: uuid.UUID | None = None
@@ -698,6 +843,11 @@ class HostedProviderPublic(SQLModel):
     models: HostedProviderModelSummary | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def private_inference(self) -> bool:
+        return private_route(self.provider, self.name) is not None
 
     @classmethod
     def from_row(
@@ -1001,7 +1151,10 @@ class HostedModelPublic(SQLModel):
     ``enabled`` is the serving switch; a model offered without a discoverable
     price starts off. ``disabled_reason`` says why a model is off: ``unpriced``
     while it waits for a rate, ``operator`` when an operator switched it off,
-    ``unavailable`` when its provider refused to serve it. ``type`` is the
+    ``unavailable`` when its provider refused to serve it, ``delisted`` when
+    its provider's listing went without it for three refreshes in a row. ``delisted_since``
+    is when a refresh first found the provider's listing without the model,
+    and None while the provider lists it. ``type`` is the
     kind of model, from models.dev, and None when it does not know.
     ``vendor`` is who makes the model, ``Other`` when nothing names one.
     ``default_rates`` is what the default rung (models.dev, or the provider's
@@ -1027,6 +1180,7 @@ class HostedModelPublic(SQLModel):
     vendor: str | None = None
     enabled: bool
     disabled_reason: HostedModelDisabledReason | None = None
+    delisted_since: datetime | None = None
     created_at: datetime
     updated_at: datetime | None = None
 
@@ -1058,6 +1212,7 @@ class HostedModelPublic(SQLModel):
             price_source=rates.source if rates else None,
             enabled=row.enabled,
             disabled_reason=row.disabled_reason,
+            delisted_since=row.delisted_since,
             created_at=row.created_at,
             updated_at=row.updated_at,
         )
@@ -1070,9 +1225,9 @@ class HostedVendorPublic(SQLModel):
     vendor, including ones offered later, and keeps each model's own switch.
     The counts cover the whole provider, whatever the list was narrowed to:
     ``serving`` the models served, ``unpriced`` those held off for want of a
-    rate, ``unavailable`` those the provider refused to serve, and
-    ``custom_differs`` those an operator priced where the default rate now
-    says something else.
+    rate, ``unavailable`` those the provider refused to serve, ``delisted``
+    those the provider no longer lists, and ``custom_differs`` those an
+    operator priced where the default rate now says something else.
     """
 
     vendor: str
@@ -1081,6 +1236,7 @@ class HostedVendorPublic(SQLModel):
     serving: int
     unpriced: int
     unavailable: int
+    delisted: int
     custom_differs: int
 
 
@@ -1125,12 +1281,28 @@ class HostedVendorModelsSwitchPublic(SQLModel):
     """What a vendor-wide switch did: how many models it changed, and how many it left off.
 
     ``skipped_unpriced`` counts those left off for want of a rate, ``skipped_unavailable``
-    those the provider refused to serve, which an operator switches on one at a time.
+    those the provider refused to serve and ``skipped_delisted`` those it no longer lists,
+    which an operator switches on one at a time.
     """
 
     changed: int
     skipped_unpriced: int
     skipped_unavailable: int = 0
+    skipped_delisted: int = 0
+
+
+class HostedDelistedRemoveRequest(SQLModel):
+    """Stop offering every model the provider no longer lists, narrowed to ``vendor`` when one is given."""
+
+    model_config = {"json_schema_extra": {"example": {"vendor": "Mistral"}}}
+
+    vendor: str | None = Field(default=None, max_length=128)
+
+
+class HostedDelistedRemovePublic(SQLModel):
+    """The models a removal of delisted models stopped offering, by name."""
+
+    removed: list[str]
 
 
 class HostedPriceResetRequest(SQLModel):
@@ -1176,6 +1348,11 @@ class HostedPriceResetPublic(SQLModel):
 class HostedModelsRefreshPublic(SQLModel):
     """What a refresh did: the models newly offered, the seeded rates it moved, and the list's new size.
 
+    ``delisted`` names the offered models the provider's listing did not
+    name, and ``switched_off`` those among them this refresh stopped serving,
+    as the third listing in a row without them. Both are empty where a missing model says nothing: a provider that
+    serves unlisted models, one that cannot list, and a failed or empty listing.
+
     Failure is a field rather than a status, for the reason
     ``HostedAvailableModelsPublic`` gives: the list is still standing, and the
     panel renders the reason beside it.
@@ -1183,6 +1360,8 @@ class HostedModelsRefreshPublic(SQLModel):
 
     added: list[str]
     repriced: list[str]
+    delisted: list[str] = Field(default_factory=list)
+    switched_off: list[str] = Field(default_factory=list)
     count: int
     error: str | None = None
     discovery_unsupported: bool = False
@@ -1200,6 +1379,10 @@ class HostedCatalogProviderRefreshPublic(SQLModel):
     added: list[str]
     # Empty in a preview: moving a seeded price is a write.
     repriced: list[str] = Field(default_factory=list)
+    # The offered models the listing did not name, and those among them this run
+    # switched off for it. Empty in a preview: flagging one is a write.
+    delisted: list[str] = Field(default_factory=list)
+    switched_off: list[str] = Field(default_factory=list)
     error: str | None = None
     discovery_unsupported: bool = False
     # The stored key would not decrypt here, as against being refused upstream,
@@ -1410,6 +1593,8 @@ __all__ = [
     "DeploymentProviderMigrationRequest",
     "DeploymentProviderMigrationReviewedRow",
     "DeploymentProviderMigrationRowPublic",
+    "EndpointAuthPublic",
+    "EndpointAuthRequest",
     "HostedAvailableModelsPublic",
     "HostedCatalogKeptGroupPublic",
     "HostedCatalogProviderRefreshPublic",
@@ -1439,6 +1624,7 @@ __all__ = [
     "OrgProviderKeyPublic",
     "OrgProviderKeyUpdateRequest",
     "OrgProviderKeysPublic",
+    "OrgProviderKeysReencryptPublic",
     "OrgProviderModelsRefreshPublic",
     "ProviderEndpointCreateRequest",
     "ProviderEndpointPublic",

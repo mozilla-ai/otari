@@ -4,8 +4,7 @@
 any-search's shared parameters, so they are mapped per provider: the domain
 filter, the country and the page budget become a provider's native options
 where it has them, and otherwise the hits are filtered and cut here. The count
-is the shared ``max_results``. The old client left in
-``services/search_backend.py`` reads the same query and uses the same helpers.
+is the shared ``max_results``.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -165,9 +164,10 @@ def direct_count(
     """How many results a direct search asks for.
 
     The request's ``max_results``, else the one the options layered, else an
-    Exa ``numResults`` option (design G), else 10; lowered to the
-    workspace's ceiling when it sets one (decision 65). The provider's adapter
-    lowers it further to the provider's own maximum.
+    Exa ``numResults`` option (design G), else 10; lowered to ``ceiling``, the
+    lower of the tool's own and the workspace's, when either sets one
+    (decision 65). The provider's adapter lowers it further to the provider's
+    own maximum.
     """
     count = query.max_results or layered or _native_count(provider, options) or DIRECT_DEFAULT_MAX_RESULTS
     return min(count, ceiling) if ceiling is not None else count

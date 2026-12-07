@@ -31,6 +31,26 @@ class ModelArchitecture(BaseModel):
     output_modalities: list[str] = Field(default_factory=list)
 
 
+class ModelReasoning(BaseModel):
+    """How a model's reasoning can be set, in OpenRouter's ``reasoning`` shape; a field models.dev omits is unset."""
+
+    supported_efforts: list[str] | None = None
+    default_effort: str | None = None
+    default_enabled: bool | None = None
+
+    @classmethod
+    def from_entry(cls, entry: ModelCatalogEntry) -> "ModelReasoning | None":
+        """What models.dev records of the entry's reasoning controls, or ``None`` where it records none."""
+        recorded = (entry.reasoning_efforts, entry.reasoning_default_effort, entry.reasoning_default_enabled)
+        if not recorded[0] and recorded[1] is None and recorded[2] is None:
+            return None
+        return cls(
+            supported_efforts=list(entry.reasoning_efforts) or None,
+            default_effort=entry.reasoning_default_effort,
+            default_enabled=entry.reasoning_default_enabled,
+        )
+
+
 class ModelLimits(NamedTuple):
     """A model's token limits, ``None`` where neither dataset knows one."""
 
@@ -45,6 +65,10 @@ class ModelCapabilities(NamedTuple):
     supported_parameters: list[str]
     input_modalities: list[str]
     output_modalities: list[str]
+    description: str | None = None
+    release_date: str | None = None
+    knowledge_cutoff: str | None = None
+    reasoning: ModelReasoning | None = None
 
 
 # Where models.dev lists open-weight models by their Hugging Face ids, which is
@@ -252,6 +276,10 @@ def model_capabilities(
         supported_parameters=[parameter for flag, parameters in flags if flag for parameter in parameters],
         input_modalities=input_modalities,
         output_modalities=metadata.output_modalities if metadata else ["text"],
+        description=metadata.description if metadata else None,
+        release_date=metadata.release_date if metadata else None,
+        knowledge_cutoff=metadata.knowledge_cutoff if metadata else None,
+        reasoning=ModelReasoning.from_entry(metadata) if metadata and reasoning else None,
     )
 
 
@@ -267,9 +295,10 @@ def apply_model_metadata(
 ) -> None:
     """Fill ``obj``'s token limits and capabilities from ``metadata_selector``, or from its own id.
 
-    ``with_name=False`` leaves the display name unset, for an alias whose target's
-    name would say what the alias hides. ``organization_id`` is the caller's,
-    whose own provider keys describe the models it reaches on them.
+    ``with_name=False`` leaves the display name, description and dates unset, for
+    an alias whose target's would say what the alias hides.
+    ``organization_id`` is the caller's, whose own provider keys describe the
+    models it reaches on them.
     ``provider_type`` names the provider behind an instance the config does not
     declare, which is what an organization's key slug is.
     """
@@ -280,10 +309,15 @@ def apply_model_metadata(
     obj.type = model_type(config, models_dev, selector, provider_type=provider_type)
     capabilities = model_capabilities(config, models_dev, selector, organization_id, provider_type=provider_type)
     if capabilities is None:
-        obj.name = obj.supported_parameters = obj.architecture = None
+        obj.name = obj.supported_parameters = obj.architecture = obj.reasoning = None
+        obj.description = obj.release_date = obj.knowledge_cutoff = None
         return
     obj.name = capabilities.name if with_name else None
+    obj.description = capabilities.description if with_name else None
+    obj.release_date = capabilities.release_date if with_name else None
+    obj.knowledge_cutoff = capabilities.knowledge_cutoff if with_name else None
     obj.supported_parameters = capabilities.supported_parameters
+    obj.reasoning = capabilities.reasoning
     obj.architecture = ModelArchitecture(
         input_modalities=capabilities.input_modalities, output_modalities=capabilities.output_modalities
     )

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
@@ -267,13 +268,11 @@ def test_pretooluse_submits_a_bash_command_for_command(monkeypatch: pytest.Monke
     assert captured["paths"] == []
 
 
-def test_an_oversize_bash_command_is_truncated_rather_than_rejected(
-    monkeypatch: pytest.MonkeyPatch, repo: Path
-) -> None:
-    """The Hook Server 422s a command over its limit, and a 422 fails the whole
-    check open, taking every path gate in the same policy with it. A
-    Bash call carrying a heredoc clears that limit routinely, so the head is
-    sent (where a tool name lives) instead of the request being lost.
+def test_an_oversize_bash_command_is_split_rather_than_rejected(monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
+    """The evaluator rejects a command over its limit, and that rejection fails
+    the whole check open. A Bash call carrying a long argument clears the limit
+    routinely, so the command is submitted in pieces that fit, not dropped and
+    not reduced to its head.
     """
     captured: dict[str, Any] = {}
 
@@ -292,9 +291,364 @@ def test_an_oversize_bash_command_is_truncated_rather_than_rejected(
     result = _invoke(payload)
     assert result.exit_code == 0, result.output
     sent = captured["commands"]
-    assert len(sent[0]) == hook_cli._HOOK_MAX_COMMAND_LENGTH
-    assert sent[0].startswith("npm install ")
-    assert "checking only the first" in result.output
+    assert sent
+    assert all(len(piece) <= hook_cli._HOOK_MAX_COMMAND_LENGTH for piece in sent)
+    assert "npm install" in sent
+    assert "checking only the first" not in result.output
+
+
+_FORCE_PUSH_GATE = (
+    'schema_version: "1.0"\npolicy:\n  id: test\ngates:\n'
+    "  - id: no-force-push\n"
+    "    type: command\n"
+    "    runs: [pre_tool_use.command]\n"
+    "    enforcement: required\n"
+    '    forbidden: ["git push --force"]\n'
+    "    message: Force-pushing rewrites shared history.\n"
+)
+
+
+def _heredoc_then(tail: str, *, filler: str = "a", count: int = 4200) -> str:
+    """A heredoc longer than the per-command cap, then `tail` on the following lines."""
+    return f"cat <<'EOF'\n{filler * count}\nEOF\n{tail}"
+
+
+def test_pretooluse_blocks_a_forbidden_command(repo: Path) -> None:
+    """The short command from the issue's table still blocks."""
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": "git push --force"},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 2, result.output
+    assert "no-force-push" in result.output
+
+
+def test_pretooluse_blocks_a_forbidden_command_after_a_long_heredoc(repo: Path) -> None:
+    """A required command gate sees past a heredoc that used to hide the tail.
+
+    The command is longer than 4,096 characters, and `git push --force` is on
+    the line after the heredoc. Checking only the head used to exit 0.
+    """
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    command = _heredoc_then("git push --force", filler="body\n", count=10_000)
+    assert len(command) > hook_cli._HOOK_MAX_COMMAND_LENGTH
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 2, result.output
+    assert "no-force-push" in result.output
+    assert "checking only the first" not in result.output
+
+
+def test_pretooluse_allows_an_ordinary_command(repo: Path) -> None:
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": "git status"},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 0, result.output
+    assert "no-force-push" not in result.output
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(_heredoc_then("git status"), id="heredoc-then-status"),
+        pytest.param(_heredoc_then("echo ok\ngit status"), id="multiline-after-heredoc"),
+        pytest.param(_heredoc_then("echo ok", filler="é"), id="unicode-heredoc"),
+        pytest.param("echo " + "a" * 5000 + "; git push --force-with-lease", id="long-line-safer-flag"),
+        pytest.param('echo "' + "a" * 5000 + ' git push --force"; echo ok', id="phrase-inside-quotes"),
+        pytest.param("echo café && git status", id="unicode-ordinary"),
+    ],
+)
+def test_pretooluse_allows_commands_that_do_not_run_the_forbidden_phrase(repo: Path, command: str) -> None:
+    """Long and ordinary commands that do not run the forbidden phrase still pass."""
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 0, result.output
+
+
+def test_a_forbidden_phrase_inside_a_long_heredoc_body_is_not_a_command(repo: Path) -> None:
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    command = f"cat <<'EOF'\n{'a' * 4200}\ngit push --force\nEOF\necho ok"
+    assert len(command) > hook_cli._HOOK_MAX_COMMAND_LENGTH
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("echo " + "a" * 5000 + "; git push --force", id="long-line"),
+        pytest.param(("echo step\n" * 500) + "git push --force", id="many-lines"),
+        pytest.param(_heredoc_then("git push --force", filler="é"), id="unicode-heredoc"),
+        pytest.param(_heredoc_then("git -C repo push --force"), id="git-global-option"),
+        pytest.param("git -c alias.unused=" + "x" * 5000 + " push --force", id="oversize-git-global-option"),
+        pytest.param("word " * 900 + "git push --force", id="phrase-past-the-old-cut"),
+        pytest.param("word " * 817 + "git push --force", id="phrase-straddles-first-window"),
+        pytest.param("echo " + "x" * 5000 + " git push --force", id="phrase-after-oversize-argument"),
+        pytest.param("/" + "a/" * 2040 + "git push --force", id="executable-path-fits-alone"),
+        pytest.param("/" + "a/" * 2100 + "git push --force", id="oversize-executable-path"),
+    ],
+)
+def test_pretooluse_blocks_a_forbidden_command_past_the_length_cap(repo: Path, command: str) -> None:
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    assert len(command) > hook_cli._HOOK_MAX_COMMAND_LENGTH
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 2, result.output
+    assert "no-force-push" in result.output
+
+
+def test_prepare_hook_commands_bounds_raw_length(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = parse_policy(_FORCE_PUSH_GATE, source="test.yml")
+    command = _heredoc_then("git status", filler="body\n", count=10_000)
+    monkeypatch.setattr(hook_cli, "_HOOK_MAX_RAW_COMMAND_CHARS", len(command))
+
+    assert hook_cli._prepare_hook_commands([command], spec) == ["cat '<<EOF'", "git status"]
+    assert hook_cli._prepare_hook_commands([command, "git status"], spec) is None
+    assert f"exceeds the {len(command):,} raw character limit" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("command", "phrase", "notice"),
+    [
+        pytest.param(
+            "/" + "a" * 4097 + " push --force", "git push --force", "executable basename cannot fit", id="head"
+        ),
+        pytest.param("echo " + "a" * 5000, "'' push", "phrase starts with an empty token", id="empty-phrase-head"),
+    ],
+)
+def test_prepare_hook_commands_rejects_unrepresentable_evidence(
+    command: str, phrase: str, notice: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = parse_policy(_FORCE_PUSH_GATE.replace("git push --force", phrase), source="test.yml")
+    assert hook_cli._prepare_hook_commands([command], spec) is None
+    assert notice in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("command", "exit_code"),
+    [
+        pytest.param("echo " + "x" * 5000 + " /usr/bin/make lint", 2, id="after-oversize-argument"),
+        pytest.param("echo " + "word " * 815 + "/usr/bin/make lint", 2, id="later-window"),
+        pytest.param("/usr/bin/make lint " + "word " * 900, 0, id="real-executable"),
+    ],
+)
+def test_stop_required_command_preserves_executable_position(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, tmp_path: Path, command: str, exit_code: int
+) -> None:
+    _guardrail_path(repo).write_text(
+        'schema_version: "1.0"\npolicy:\n  id: test\ngates:\n'
+        "  - id: require-lint\n"
+        "    type: command_if_changed\n"
+        "    runs: [stop.session]\n"
+        "    enforcement: required\n"
+        "    when_changed: [README.md]\n"
+        "    require: [make lint]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hook_cli, "_hook_collect_changed_paths", lambda root: ["README.md"])
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(_transcript_line(command=command) + "\n", encoding="utf-8")
+    payload = {"hook_event_name": "Stop", "cwd": str(repo), "transcript_path": str(transcript)}
+
+    result = _invoke(payload, harness="claude-code")
+
+    assert result.exit_code == exit_code, result.output
+    assert ("require-lint" in result.output) == (exit_code == 2)
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("command_count", [998, 1000])
+def test_prepare_hook_commands_checks_comparison_budget(
+    split: bool, command_count: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = parse_policy(
+        _FORCE_PUSH_GATE.replace(
+            '["git push --force"]', json.dumps(["git push --force", *(f"forbidden{i}" for i in range(500))])
+        ),
+        source="test.yml",
+    )
+    commands = ["git push --force", *(f"echo item{i}" for i in range(command_count - 1))]
+    submitted = [*commands, commands[-1], commands[-2]]
+    if split:
+        submitted[0] += " " + "x" * 5000
+
+    prepared = hook_cli._prepare_hook_commands(submitted, spec)
+
+    if command_count == 1000:
+        assert prepared is None
+        assert "501,000 phrase/command comparisons" in capsys.readouterr().err
+    else:
+        assert prepared == [*commands, commands[-1], commands[-2]]
+
+
+@pytest.mark.parametrize("token_count", [1999, 2001])
+def test_prepare_hook_commands_checks_match_work(token_count: int, capsys: pytest.CaptureFixture[str]) -> None:
+    phrase = " ".join(["a"] * 500)
+    spec = parse_policy(
+        _FORCE_PUSH_GATE.replace("git push --force", phrase) + "  - id: run-after-change\n"
+        "    type: command_if_changed\n"
+        "    runs: [stop.session]\n"
+        "    enforcement: required\n"
+        "    when_changed: ['spec.yml']\n"
+        f"    require: [{phrase!r}]\n",
+        source="test.yml",
+    )
+    commands = [" ".join(["b"] * 1000), " ".join(["b"] * (token_count - 1000))]
+
+    prepared = hook_cli._prepare_hook_commands(commands, spec)
+
+    if token_count == 2001:
+        assert prepared is None
+        assert "2,001,000 command match operations" in capsys.readouterr().err
+    else:
+        assert prepared == commands
+
+
+@pytest.mark.parametrize("limit", ["command", "character"])
+def test_prepare_hook_commands_stops_generating_pieces_at_budget(
+    limit: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    phrase = " ".join(["a"] * 2047)
+    spec = parse_policy(_FORCE_PUSH_GATE.replace("git push --force", phrase), source="test.yml")
+    if limit == "command":
+        monkeypatch.setattr(hook_cli, "_HOOK_MAX_COMMANDS", 5)
+    pieces_of_segment = hook_cli._pieces_of_segment
+    produced = 0
+    max_pieces = min(hook_cli._HOOK_MAX_COMMANDS, hook_cli._HOOK_MAX_TOTAL_COMMAND_CHARS // len(phrase))
+
+    def counted_pieces(tokens: list[str], *, overlap: int) -> Iterator[str]:
+        nonlocal produced
+        for piece in pieces_of_segment(tokens, overlap=overlap):
+            produced += 1
+            assert produced <= max_pieces + 1
+            yield piece
+
+    monkeypatch.setattr(hook_cli, "_pieces_of_segment", counted_pieces)
+
+    assert hook_cli._prepare_hook_commands(["a " * 500_000], spec) is None
+    assert produced == max_pieces + 1
+    assert f"{limit} limit" in capsys.readouterr().err
+
+
+def test_a_phrase_longer_than_the_cap_does_not_pass_a_required_gate_silently(repo: Path) -> None:
+    """What still cannot be matched inside a shorter piece fails closed, visibly."""
+    phrase = "a" * (hook_cli._HOOK_MAX_COMMAND_LENGTH + 1)
+    _guardrail_path(repo).write_text(
+        'schema_version: "1.0"\npolicy:\n  id: test\ngates:\n'
+        "  - id: no-long-word\n"
+        "    type: command\n"
+        "    runs: [pre_tool_use.command]\n"
+        "    enforcement: required\n"
+        f"    forbidden: [{phrase!r}]\n",
+        encoding="utf-8",
+    )
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": phrase},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 2, result.output
+    assert "phrase is too long" in result.output
+    assert "systemMessage" in result.stdout
+
+
+@pytest.mark.parametrize("argument", ["a" * 4094, "a" * 4095, "a" * 4096, "é" * 5000])
+def test_a_long_argument_does_not_block_an_unrelated_required_gate(repo: Path, argument: str) -> None:
+    """A long argument is not a forbidden phrase, so quoting it past the cap does not fail the gate closed."""
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": f"echo {argument}"},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 0, result.output
+    assert "phrase is too long" not in result.output
+    assert "cannot be checked" not in result.output
+
+
+def test_command_notice_and_advisory_warning_share_one_message(monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE.replace("required", "advisory"), encoding="utf-8")
+    monkeypatch.setattr(hook_cli, "_HOOK_MAX_RAW_COMMAND_CHARS", 1)
+
+    result = _invoke(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(repo),
+            "tool_name": "Bash",
+            "tool_input": {"command": "echo hello"},
+        },
+        harness="claude-code",
+    )
+
+    assert result.exit_code == 0, result.output
+    message = _system_message(result)
+    assert "raw character limit" in message
+    assert "advisory warning(s)" in message
+    assert "no-force-push" in message
+    assert "raw character limit" in result.stderr
+
+
+def test_stop_event_submits_a_command_after_a_long_heredoc(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, tmp_path: Path
+) -> None:
+    """The Stop transcript scan keeps a command that follows a long heredoc."""
+
+    def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    command = _heredoc_then("npm test")
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(_transcript_line(command=command) + "\n", encoding="utf-8")
+    captured: dict[str, Any] = {}
+
+    def fake_check(spec: PolicySpec, **kwargs: Any) -> PolicyCheckResult:
+        captured.update(kwargs)
+        return _verdict({"blocked": False, "results": []})
+
+    monkeypatch.setattr(hook_cli, "check_policy", fake_check)
+    payload = {"hook_event_name": "Stop", "cwd": str(repo), "transcript_path": str(transcript)}
+    result = _invoke(payload)
+    assert result.exit_code == 0, result.output
+    assert "npm test" in captured["commands"]
+    assert "checking only the first" not in result.output
 
 
 def test_pretooluse_ignores_a_bash_call_with_no_command(monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:

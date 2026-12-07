@@ -162,9 +162,9 @@ ANTHROPIC_AUTH_TOKEN="<your-otari-key>" claude --settings ~/.claude/otari.json
   Press `s` in the picker to keep the pick to the session.
 
 A non-Claude model may lose Anthropic-specific behavior such as extended
-thinking, prompt caching or tool semantics, and Anthropic's server-side context
-editing does not run (Claude Code's own compaction still does). Test your actual
-workflow before making one a default.
+thinking, prompt caching or tool semantics. Anthropic's server-side context
+editing and auto-mode safeguards do not run there (Claude Code's own compaction
+and classifier still do). Test your actual workflow before making one a default.
 
 To list only the open-weight models a key can use, ask the catalog for them:
 `GET /api/v1/catalog/models?capability=open_weights`. Each entry's `selectors`
@@ -207,6 +207,13 @@ and why. If Otari does not answer, the subagent starts on the model it would
 have had anyway, and the line says so. Forks always inherit their parent's
 model.
 
+When a subagent Otari chose the model of finishes, the plugin (from version
+0.2.0) also sends Otari the models it ran on and its token counts, and no
+content. Otari prices those tokens at the model the subagent would have started
+on without the recommendation, which is how it works out what the
+recommendation saved; see
+[Agent model recommendations](routing.md#agent-model-recommendations).
+
 ## Send Claude Code sessions to Otari
 
 Otari can record each Claude Code session without routing its model traffic:
@@ -239,7 +246,7 @@ instead.
    ```
 
 3. Run Claude Code, ask for something that uses a tool or two, and open
-   **Sessions** in the dashboard. A short `claude -p` run can exit before its
+   **Traces** in the dashboard. A short `claude -p` run can exit before its
    last spans are sent.
 
 | Variables | What they send |

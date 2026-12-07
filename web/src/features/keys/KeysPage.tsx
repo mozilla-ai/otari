@@ -3,14 +3,17 @@ import { type ReactNode, useEffect, useRef, useState } from "react"
 import { FiPlus } from "react-icons/fi"
 import type { ApiKey, CreateKeyResponse } from "@/client"
 import { Button } from "@/design-system/actions/Button"
-import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
+import {
+  CellPlaceholder,
+  DataTable,
+  type DataTableColumn,
+} from "@/design-system/data/DataTable"
 import {
   PAGE_SIZE_OPTIONS,
   TablePagination,
 } from "@/design-system/data/TablePagination"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
-import { Skeleton } from "@/design-system/feedback/Skeleton"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { DismissChip } from "@/design-system/indicators/DismissChip"
 import { PageIntro } from "@/design-system/layout/PageIntro"
@@ -77,7 +80,10 @@ import {
   formatUsd,
 } from "@/shared/helpers/format"
 import { useUrlState } from "@/shared/helpers/urlState"
-import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
+import {
+  useNarrowingWorkspace,
+  useSelectedWorkspace,
+} from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 
 /** A row of the table: a key, or one of the placeholders that hold its height while the list loads. */
@@ -106,9 +112,7 @@ const URL_DEFAULTS = {
   size: String(PAGE_SIZE_OPTIONS[0]),
 } as const
 
-const placeholder = (width: string) => (
-  <Skeleton className={`h-2.5 max-w-full ${width}`} />
-)
+const placeholder = (width: string) => <CellPlaceholder barClassName={width} />
 
 const UNKNOWN = <span className="text-mono-caption text-subtle">—</span>
 
@@ -307,15 +311,22 @@ export function KeysPage() {
   const isMobile = useIsMobile()
   const navigate = useNavigate()
 
-  const { isOperator } = useDeploymentOperator()
-  const context = useOrganizationContext().data
+  const { isOperator, isSettled: isCallerKnown } = useDeploymentOperator()
+  const organization = useOrganizationContext()
+  const context = organization.data
   const me = useCurrentOwnerId()
   const deployment = useDeployment()
-  const { selected: workspace, select } = useSelectedWorkspace()
+  const {
+    selected: workspace,
+    select,
+    isUnknown: isWorkspaceUnknown,
+  } = useSelectedWorkspace()
   const canCreate = useCanCreateKey()
   const isManager = useIsOrganizationManager()
   const openCreateKey = useOpenCreateKey()
-  const keys = useKeys()
+  const narrowingWorkspace = useNarrowingWorkspace()
+  const workspaceId = organization.isPending ? null : narrowingWorkspace
+  const keys = useKeys(workspaceId || undefined, workspaceId !== null)
   const filterRef = useRef<HTMLDivElement>(null)
   const {
     canCap,
@@ -391,8 +402,16 @@ export function KeysPage() {
   )
   const isViewer = context?.role === "viewer" || workspace?.role === "viewer"
 
-  const allKeys = keys.data ?? []
-  const isLoading = keys.isPending && !keys.data
+  const allKeys = workspaceId === null ? [] : (keys.data ?? [])
+  const usageRead = readOf(usage)
+  // A key's spend sorts it, so the rows wait for the usage read's first
+  // attempt rather than re-sort when it lands. A retry means the read is in
+  // trouble, and the keys are drawn in the order they have.
+  const isLoading =
+    workspaceId === null ||
+    (keys.isPending && !keys.data) ||
+    !isCallerKnown ||
+    (usageRead === "pending" && usage.failureCount === 0)
   // Decided while loading too, so the lanes do not move when the rows land:
   // only the operator is listed other people's keys.
   const showOwner = isLoading ? isOperator : listsOtherPeoplesKeys(allKeys, me)
@@ -439,7 +458,7 @@ export function KeysPage() {
       // Sessions lists one workspace, so it opens on the key's own.
       select(key.workspace_id)
       void navigate({
-        to: "/sessions",
+        to: "/traces",
         search: { start_date: month.start, api_key_id: key.id },
       })
     }
@@ -503,7 +522,7 @@ export function KeysPage() {
     showOwner,
     budgetOf: canCap ? budgetOf : undefined,
     budgetRead,
-    usageRead: readOf(usage),
+    usageRead,
     renderMenu,
   })
 
@@ -515,9 +534,11 @@ export function KeysPage() {
       </span>
       <span className="text-caption">
         Each person sees and changes their own keys.
-        {/* Home lists every key's spend for an owner or admin, and only a
+        {/* Activity lists every key's spend for an owner or admin, and only a
             member's own for anyone else. */}
-        {isManager ? " Their spend per key is on Home, under API keys." : null}
+        {isManager
+          ? " Their spend per key is on Activity, under API keys."
+          : null}
       </span>
     </span>
   ) : rows.length === 0 ? (
@@ -607,6 +628,13 @@ export function KeysPage() {
           ) : null}
         </div>
 
+        {isWorkspaceUnknown ? (
+          <div className="flex flex-col items-start gap-3">
+            <ErrorBanner error={organization.error} />
+            <Button onPress={() => organization.refetch()}>Retry</Button>
+          </div>
+        ) : null}
+
         {/* Whenever a read failed, a refetch over cached rows included. */}
         <ErrorBanner
           error={
@@ -616,20 +644,25 @@ export function KeysPage() {
         <ErrorBanner error={updateKey.error} />
 
         <TableScrollFrame className="otari-keys-table">
-          <DataTable
-            ariaLabel="API keys"
-            columns={columns}
-            rows={
-              isLoading
-                ? LOADING_ROWS
-                : ownerHidden
-                  ? []
-                  : pageRows.map((row) => ({ id: row.key.id, row }))
-            }
-            getRowKey={(row) => row.id}
-            emptyContent={keys.isError && !keys.data ? "" : emptyContent}
-            mobileLayout="cards"
-          />
+          {/* Which lanes there are (Owner, Budget) is the caller's answer, so the
+              table waits for it: placeholder rows under guessed lanes would
+              re-flow every column when the answer lands. */}
+          {isCallerKnown && !isWorkspaceUnknown ? (
+            <DataTable
+              ariaLabel="API keys"
+              columns={columns}
+              rows={
+                isLoading
+                  ? LOADING_ROWS
+                  : ownerHidden
+                    ? []
+                    : pageRows.map((row) => ({ id: row.key.id, row }))
+              }
+              getRowKey={(row) => row.id}
+              emptyContent={keys.isError && !keys.data ? "" : emptyContent}
+              mobileLayout="cards"
+            />
+          ) : null}
         </TableScrollFrame>
 
         {listed.length > PAGE_SIZE_OPTIONS[0] && !ownerHidden ? (

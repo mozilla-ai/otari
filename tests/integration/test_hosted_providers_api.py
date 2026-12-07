@@ -109,6 +109,7 @@ def _walk(client: TestClient, headers: dict[str, str]) -> list[tuple[str, int, s
     record("POST", f"{PATH}/catalog-update", json={})
     record("PATCH", f"{PATH}/openai", json={"api_key": "sk-live-rotated-9876", "enabled": False})
     record("DELETE", f"{PATH}/openai/models/{model['id']}")
+    record("POST", f"{PATH}/openai/models/remove-delisted", json={})
     record("DELETE", f"{PATH}/openai")
     return seen
 

@@ -40,6 +40,7 @@ function stats(overrides: Partial<SessionStats> = {}): SessionStats {
     cost: { input: 0.07, output: 0.44, cacheRead: 0.62, cacheWrite: 0.71 },
     cacheSaved: 5.58,
     pricedRequests: 31,
+    privateRequests: 0,
     models: [{ model: "claude-opus-5-5", requests: 31, cost: 1.84 }],
     ...overrides,
   }
@@ -178,6 +179,16 @@ describe("SessionAtAGlance", () => {
       within(row("Model requests")).getByText("40.00 s"),
     ).toBeInTheDocument()
     expect(screen.getByText(/get a lane of their own/)).toBeInTheDocument()
+  })
+
+  it("counts the requests served in a TEE beside the rest", () => {
+    render(
+      <SessionAtAGlance stats={stats({ privateRequests: 3 })} cost={1.84} />,
+    )
+
+    expect(
+      screen.getByText("31 requests · 3 in a TEE · 1.39M tokens"),
+    ).toBeInTheDocument()
   })
 
   it("leads with the cost and what it counts, split by meter, and says what the cache saved", () => {

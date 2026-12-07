@@ -25,10 +25,11 @@ from fastapi import BackgroundTasks
 import any_fetch
 import any_search
 from gateway.core.settings.tools import (
-    WEB_SEARCH_PROVIDERS,
+    NO_FETCH_TOOL,
     ToolKind,
     ToolSettings,
     is_test_tier,
+    normalized_fetch_tool,
     option_problems,
     supported_fetch_providers,
 )
@@ -90,10 +91,18 @@ from gateway.services.tenancy.authorization import WorkspaceAccess
 from gateway.services.tool_settings_service import validate_url
 from gateway.services.tools._web_search import credential_needs_api_key, in_loop_default, resolve_fetch
 from gateway.services.web_retrieval_network import RetrievalTargetError, validate_retrieval_target
-from gateway.services.web_search_providers import is_sendable_api_key
 
 # Takes the workspace's row lock for the rest of the transaction.
 LockWorkspace = Callable[[uuid.UUID], Awaitable[None]]
+
+
+def _is_sendable_api_key(api_key: str) -> bool:
+    """Whether a key can go in a request header as is.
+
+    A key with whitespace or a control character is refused before it is sent, because the
+    HTTP client's own error for an illegal header value quotes the whole header.
+    """
+    return bool(api_key) and api_key.isprintable() and not any(char.isspace() for char in api_key)
 
 
 def key_credential(key: OrgWebSearchKey) -> WebToolCredential | None:
@@ -104,13 +113,21 @@ def key_credential(key: OrgWebSearchKey) -> WebToolCredential | None:
     except (SecretBoxUnavailableError, SecretDecryptionError):
         logger.warning("Web search key %s cannot be decrypted on this deployment", key.id)
         return None
-    credential = WebFetchCredential if key.kind == "fetch" else WebSearchCredential
-    return credential(
+    if key.kind == "fetch":
+        return WebFetchCredential(
+            provider=key.provider,
+            source=WebToolCredentialSource.ORG,
+            api_key=api_key,
+            api_base=key.api_base,
+            options=MappingProxyType(options),
+        )
+    return WebSearchCredential(
         provider=key.provider,
         source=WebToolCredentialSource.ORG,
         api_key=api_key,
         api_base=key.api_base,
         options=MappingProxyType(options),
+        reads_pages=key.fetch_tool != NO_FETCH_TOOL,
     )
 
 
@@ -274,6 +291,7 @@ class WebSearchKeyService:
         encrypted, last4 = _encrypted(request.api_key) if request.api_key is not None else (None, None)
         api_base = _blank_to_none(request.api_base)
         options = request.options or None
+        fetch_tool = _validated_fetch_tool(kind, request.fetch_tool)
         await _check_settings(kind, provider, has_key=encrypted is not None, api_base=api_base, options=options)
         try:
             async with self.uow:
@@ -286,6 +304,7 @@ class WebSearchKeyService:
                     last4=last4,
                     api_base=api_base,
                     encrypted_options=_encrypted_options(options),
+                    fetch_tool=fetch_tool,
                 )
         except WebSearchKeyConflict:
             raise WebSearchKeyAlreadyExistsError(provider, name, kind=kind) from None
@@ -341,6 +360,8 @@ class WebSearchKeyService:
                     )
                 if sets_api_base:
                     values["api_base"] = api_base
+                if "fetch_tool" in request.model_fields_set:
+                    values["fetch_tool"] = _validated_fetch_tool(kind, request.fetch_tool)
                 if "options" in request.model_fields_set:
                     stored_options = readable_mapping(key.encrypted_options)
                     if restore_is_unsafe(stored_options, request.options, sealed=key.encrypted_options is not None):
@@ -555,15 +576,12 @@ def _key_providers(kind: ToolKind) -> tuple[str, ...]:
     """The providers a key of ``kind`` may name, sorted.
 
     The libraries' providers for the kind, other than the ones that exist only for
-    tests and, for fetch, ``builtin``; and, for search, those of
-    :data:`WEB_SEARCH_PROVIDERS` any-search does not serve, which run on the old search code.
+    tests and, for fetch, ``builtin``.
     """
-    if kind == "fetch":
-        served: tuple[str, ...] = supported_fetch_providers()
-    else:
-        served = (*any_search.AnySearch.get_supported_providers(), *WEB_SEARCH_PROVIDERS)
-    offered = {provider for provider in served if provider in WEB_SEARCH_PROVIDERS or not is_test_tier(kind, provider)}
-    return tuple(sorted(offered))
+    served: tuple[str, ...] = (
+        supported_fetch_providers() if kind == "fetch" else tuple(any_search.AnySearch.get_supported_providers())
+    )
+    return tuple(sorted(provider for provider in served if not is_test_tier(kind, provider)))
 
 
 def _validated_provider(kind: ToolKind, provider: str) -> str:
@@ -574,23 +592,14 @@ def _validated_provider(kind: ToolKind, provider: str) -> str:
     return candidate
 
 
-def _requirements(kind: ToolKind, provider: str) -> tuple[bool, bool, bool]:
-    """Whether the old search code runs the provider, and whether a key on it needs an API key and an endpoint.
-
-    The old search code calls its providers at their public endpoints, with no options of a key's.
-    """
-    if (
-        kind == "search"
-        and provider in WEB_SEARCH_PROVIDERS
-        and provider not in any_search.AnySearch.get_supported_providers()
-    ):
-        return True, True, False
+def _requirements(kind: ToolKind, provider: str) -> tuple[bool, bool]:
+    """Whether a key on the provider needs an API key, and whether it needs an endpoint of its own."""
     metadata = (
         any_fetch.AnyFetch.get_provider_metadata(provider)
         if kind == "fetch"
         else any_search.AnySearch.get_provider_metadata(provider)
     )
-    return False, credential_needs_api_key(metadata), metadata.requires_api_base and not metadata.default_api_base
+    return credential_needs_api_key(metadata), metadata.requires_api_base and not metadata.default_api_base
 
 
 async def _check_settings(
@@ -602,7 +611,7 @@ async def _check_settings(
         WebSearchKeyIncompleteError: the key lacks an API key or an endpoint a key on the provider must carry.
         WebSearchKeySettingRefusedError: the endpoint or an option is one the provider or this deployment refuses.
     """
-    _, requires_key, _ = _requirements(kind, provider)
+    requires_key, _ = _requirements(kind, provider)
     if requires_key and not has_key:
         raise WebSearchKeyIncompleteError(provider, "an API key")
     _check_endpoint(kind, provider, api_base, has_key=has_key)
@@ -613,13 +622,11 @@ async def _check_settings(
 
 def _check_endpoint(kind: ToolKind, provider: str, api_base: str | None, *, has_key: bool) -> None:
     """Refuse an endpoint the provider takes none of, that is no web address, or that would send a key in the clear."""
-    on_old_code, _, requires_base = _requirements(kind, provider)
+    _, requires_base = _requirements(kind, provider)
     if api_base is None:
         if requires_base:
             raise WebSearchKeyIncompleteError(provider, "an api_base")
         return
-    if on_old_code:
-        raise WebSearchKeySettingRefusedError("api_base", f"a {provider} key takes neither api_base nor options")
     try:
         validate_url(api_base)
     except ValueError as exc:
@@ -632,8 +639,6 @@ def _check_options(kind: ToolKind, provider: str, options: Mapping[str, Any] | N
     """Refuse options the provider's schema does not know or refuses the value of."""
     if not options:
         return
-    if _requirements(kind, provider)[0]:
-        raise WebSearchKeySettingRefusedError("options", f"a {provider} key takes neither api_base nor options")
     if problems := option_problems(kind, provider, options):
         raise WebSearchKeySettingRefusedError("options", next(iter(problems.values())))
 
@@ -652,6 +657,19 @@ async def _gate_api_base(api_base: str) -> None:
 def _blank_to_none(value: str | None) -> str | None:
     stripped = (value or "").strip()
     return stripped or None
+
+
+def _validated_fetch_tool(kind: ToolKind, fetch_tool: str | None) -> str | None:
+    """A key's ``fetch_tool``: ``none``, in any case, on a search key, or nothing."""
+    if fetch_tool is None:
+        return None
+    if kind == "fetch":
+        raise WebSearchKeySettingRefusedError("fetch_tool", "only a search key has one")
+    if normalized_fetch_tool(fetch_tool) != NO_FETCH_TOOL:
+        raise WebSearchKeySettingRefusedError(
+            "fetch_tool", f"a search key takes only {NO_FETCH_TOOL}, which reads no page of its results"
+        )
+    return NO_FETCH_TOOL
 
 
 def _validated_name(name: str) -> str:
@@ -675,7 +693,7 @@ def _encrypted(api_key: str) -> tuple[str, str]:
     Surrounding whitespace from a paste is dropped; whitespace or a control character inside is refused.
     """
     api_key = api_key.strip()
-    if not is_sendable_api_key(api_key):
+    if not _is_sendable_api_key(api_key):
         raise WebSearchKeyMalformedError()
     try:
         return encrypt_secret(api_key), api_key[-4:]

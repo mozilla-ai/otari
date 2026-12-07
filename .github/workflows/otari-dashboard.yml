@@ -55,6 +55,53 @@ jobs:
       with:
         persist-credentials: false
 
+    # `pnpm install` records the package manager that wrote the lockfile under
+    # `packageManagerDependencies`, and an entry for the standalone `@pnpm/exe`
+    # distribution is not what the pinned pnpm writes. The diff check further
+    # down then fails on a section nobody meant to touch, as a 25-line YAML hunk
+    # (see web/AGENTS.md). Name the entry and the fix here, where the failure can
+    # still say what it is.
+    #
+    # A section this cannot read passes, since the diff check below still catches
+    # the churn; this step only exists to explain it.
+    - name: Check the lockfile names only the pinned package manager
+      run: |
+        python3 - <<'PY'
+        import json
+        import pathlib
+        import re
+
+        pinned = json.loads(pathlib.Path("package.json").read_text())["packageManager"]
+        manager = pinned.rsplit("@", 1)[0]
+
+        lockfile = pathlib.Path("pnpm-lock.yaml").read_text()
+        block = re.search(
+            r"^    packageManagerDependencies:\n((?:      \S.*\n)*)", lockfile, re.MULTILINE
+        )
+        recorded = [
+            name.strip("'\"")
+            for name in re.findall(r"^      (\S.*?):$", block.group(1) if block else "", re.MULTILINE)
+        ]
+        foreign = [name for name in recorded if name != manager]
+        if not foreign:
+            raise SystemExit(0)
+
+        print(
+            f"::error::web/pnpm-lock.yaml records {', '.join(foreign)} under "
+            f"packageManagerDependencies, which package.json does not pin ({manager})."
+        )
+        print(
+            "::error::That section names the package manager that wrote the lockfile; the "
+            "pinned pnpm records pnpm alone, so the diff check later in this job fails on the "
+            "difference."
+        )
+        print(
+            "::error::Remove the entry from packageManagerDependencies, and the package and "
+            "snapshot blocks it pulls in, then commit (see web/AGENTS.md, Toolchain and build)."
+        )
+        raise SystemExit(1)
+        PY
+
     # Installs the pnpm that web/package.json's `packageManager` field pins, so
     # the version is declared once for CI, the Docker image and a laptop. It has
     # to precede setup-node, whose `cache: pnpm` shells out to pnpm for the store

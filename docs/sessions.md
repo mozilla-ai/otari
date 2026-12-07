@@ -6,9 +6,9 @@ it serves, so you can see what an agent did, not only what one call did.
 
 ## Look at a session
 
-1. Open **Sessions**.
+1. Open **Traces**.
 
-   ![Sessions, listing a support-agent session with its last activity, user and latency.](assets/screenshots/sessions-list.png)
+   ![Traces, listing a support-agent session with its last activity, user and latency.](assets/screenshots/sessions-list.png)
 
 2. Click a session to open it.
 
@@ -37,8 +37,9 @@ off or change how long sessions are kept.
   Mistral Vibe and OpenHands** are recognized automatically when they route
   through Otari, by the session id each one sends
   ([the full list](sessions-reference.md#what-makes-a-session)). oh-my-pi sends
-  one only on the Anthropic API, from version 18.1.6; on other APIs each of its
-  requests is a session of its own. Hermes Agent and OpenClaw send one once it is
+  one on the Anthropic API from version 18.1.6, and on the others from 19.2.0.
+  DeepSeek Harness sends one from its DeepSeek provider only; models it reaches
+  through another provider send none. Hermes Agent and OpenClaw send one once it is
   turned on ([how](sessions-reference.md#agents-that-send-a-session-id-when-asked)).
   Claude Code can also send its sessions without routing its model
   traffic; see [Send Claude Code sessions to Otari](claude-code.md#send-claude-code-sessions-to-otari).

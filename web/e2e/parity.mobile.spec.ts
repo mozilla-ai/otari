@@ -35,20 +35,20 @@ async function horizontalOverflow(page: Page): Promise<number> {
 const PAGES = [
   {
     route: "/",
-    heading: "Home",
+    heading: "Activity",
     // The figures and the breakdown table are the widest rows on the page.
     ready: (page: Page) =>
       expect(
-        page.getByRole("main").getByRole("heading", { name: "Home" }),
+        page.getByRole("main").getByRole("heading", { name: "Activity" }),
       ).toBeVisible(),
   },
   {
-    route: "/sessions",
-    heading: "Sessions",
+    route: "/traces",
+    heading: "Traces",
     // The tab row and the chart are the widest rows on the page.
     ready: (page: Page) =>
       expect(
-        page.getByRole("navigation", { name: "Sessions views" }),
+        page.getByRole("navigation", { name: "Traces views" }),
       ).toBeVisible(),
   },
   {
@@ -59,7 +59,7 @@ const PAGES = [
   },
   {
     route: "/requests",
-    heading: "Sessions",
+    heading: "Traces",
     // A paginated table: the pager row is what could not wrap.
     ready: async (page: Page) => {
       await expect(table(page, "Activity log")).toBeVisible()
@@ -101,20 +101,16 @@ test.describe("a phone-width page does not pan sideways", () => {
   }
 })
 
-test("a tap on a wrapped terms link opens it rather than ticking the box", async ({
-  page,
-  context,
-}) => {
-  // At this width the sentence wraps and puts the privacy link under the box's
-  // 44px bleed, which took the tap until the links sat above it. jsdom cannot
-  // hit-test, so this is the only place that can see it.
+test("a tap on a wrapped terms link opens it", async ({ page, context }) => {
+  // At this width the notice wraps; each link still takes its own tap. jsdom
+  // cannot hit-test, so this is the only place that can see it.
   await page.route("**/v1/bootstrap", async (route) => {
     const response = await route.fetch()
     await route.fulfill({
       response,
       json: {
         ...(await response.json()),
-        mail_ready: true,
+        mail: "delivers",
         open_signup: true,
         terms_url: "https://example.com/terms",
         privacy_url: "https://example.com/privacy",
@@ -125,10 +121,7 @@ test("a tap on a wrapped terms link opens it rather than ticking the box", async
     route.fulfill({ body: "" }),
   )
   await page.goto("/signup")
-  const box = page.getByRole("checkbox", {
-    name: "I accept the Terms of Service and the Privacy Policy",
-  })
-  await expect(box).toBeVisible()
+  await expect(page.getByText(/By signing up, you agree to the/)).toBeVisible()
 
   for (const [name, url] of [
     ["Terms of Service", "https://example.com/terms"],
@@ -137,7 +130,6 @@ test("a tap on a wrapped terms link opens it rather than ticking the box", async
     const link = await page.getByRole("link", { name }).boundingBox()
     if (!link) throw new Error(`${name} has no box`)
     const opened = context.waitForEvent("page")
-    // The upper third of the line, where the bleed reaches.
     await page.touchscreen.tap(
       link.x + link.width / 2,
       link.y + link.height * 0.3,
@@ -146,5 +138,4 @@ test("a tap on a wrapped terms link opens it rather than ticking the box", async
     expect(tab.url()).toBe(url)
     await tab.close()
   }
-  await expect(box).not.toBeChecked()
 })

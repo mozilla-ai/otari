@@ -8,6 +8,9 @@ Applications send the key as a bearer token. The base URL to use and the other
 accepted headers are in [Base URL](api-reference.md#base-url) and
 [Authentication](api-reference.md#authentication).
 
+To read the dashboard's data from an agent or a script rather than call models,
+use an access token instead: see [Read Otari from your agent](read-otari-from-your-agent.md).
+
 ## Create a key
 
 1. Open the **API keys** page and click **Create API key**.
@@ -52,7 +55,8 @@ spend this period against it. See [Budgets](budgets.md).
 
 A request can name a user (`user` on most routes, `metadata.user_id` on
 Messages). By default, an API key only accepts its own user there and refuses
-anything else with `403`.
+anything else with `403` (`user_mismatch`). A [service key](end-users.md) is not
+governed by this check: anyone but its own user names one of its end users.
 
 Some clients fill that field with a value of their own: Claude Code and Junie
 do, and so do applications that pass their customers' ids. For those keys, set
@@ -66,7 +70,8 @@ form:
 | **Always accept** | Accepted, and billed to the key's own user |
 
 On an ordinary key, spend always stays with the key's user, so accepting a
-mismatch never lets a key charge someone else.
+mismatch never lets a key charge someone else. A service key instead bills the
+end user it names, on that end user's budget.
 
 An application that passes its own customer ids has two options:
 
@@ -80,11 +85,13 @@ Through the API, this is the key's `reject_user_mismatch` field (`null`,
 
 ## Regenerate, disable or delete a key
 
-The **API keys** page lists every key you can manage, in every workspace, with
-its state, when it was last used, when it expires, and what it spent this
-month. It opens on active keys; the **State** filter above the list shows
+The **API keys** page lists the keys you can manage in the selected workspace,
+with each key’s state, when it was last used, when it expires, and what it spent
+this month. Switch workspaces in the top-left corner to see another workspace’s
+keys. The page opens on active keys; the **State** filter above the list shows
 disabled or expired keys, or every key. A deployment operator sees every key
-on the deployment, with an **Owner** column.
+in the selected workspace, with an **Owner** column. If no workspace is selected,
+the page lists all keys available to you.
 
 Each key's row has an actions menu, the three dots at its end. The menu first
 names the key: its whole fingerprint, where it was made, and the models it may
@@ -149,11 +156,17 @@ Membership changes switch keys off:
 
 - Removing someone from a workspace or the organization switches off every key
   billed to them there. Only an operator can switch those back on.
-- Making someone a viewer switches off the keys they made for themselves, and
-  leaves alone keys an operator issued them. Promoted again, they can switch
-  their own keys back on.
+- An organization owner or admin reaches every workspace. Making them a member
+  or viewer of the organization switches off, in the same way, every key billed
+  to them in the workspaces they are not a member of.
+- Making someone a viewer switches off the keys they made for themselves,
+  including one the [setup guide](run-the-dashboard.md#the-setup-guide) gave
+  them, and leaves alone keys an operator issued them. Promoted again, they can
+  switch their own keys back on.
 - Keys made before Otari recorded who made them are left alone on a demotion.
   When you demote someone to viewer, check the keys billed to them.
+
+Overlapping role updates apply these rules to the member's latest committed role.
 
 The key routes are in the [OpenAPI specification](public/openapi.json).
 
@@ -162,7 +175,10 @@ The key routes are in the [OpenAPI specification](public/openapi.json).
 **Models.** A new key inherits its user's `allowed_models` unless it sets its
 own list. No list allows any model, an empty list allows none, and entries may
 use provider wildcards such as `openai:*`. A key can narrow its user's access,
-never widen it.
+never widen it. An organization's provider key with a custom base URL is named
+by its slug rather than its provider (`openai-proxy:gpt-4o`, `openai-proxy:*`),
+and an entry on a key in that organization names it the same way: `openai:*`
+does not reach it.
 
 An entry may also be a model's catalog id, as `GET /api/v1/models` lists it
 (`mistralai/mistral-small-3`). Otari stores it as the `instance:model` selector

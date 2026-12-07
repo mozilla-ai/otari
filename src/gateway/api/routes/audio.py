@@ -14,6 +14,7 @@ from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
+    BudgetServiceDep,
     get_config,
     get_db,
     get_log_writer,
@@ -120,6 +121,7 @@ async def create_transcription(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     log_writer: Annotated[LogWriter, Depends(get_log_writer)],
+    budgets: BudgetServiceDep,
 ) -> dict[str, Any]:
     """OpenAI-compatible audio transcription endpoint.
 
@@ -190,6 +192,7 @@ async def create_transcription(
             log_writer=log_writer,
             model=model,
             user=user,
+            budgets=budgets,
             call_provider=call_provider,
             request_params=[
                 name
@@ -271,6 +274,7 @@ async def create_speech(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     log_writer: Annotated[LogWriter, Depends(get_log_writer)],
+    budgets: BudgetServiceDep,
 ) -> StreamingResponse:
     """OpenAI-compatible audio speech (TTS) endpoint.
 
@@ -323,6 +327,7 @@ async def create_speech(
         log_writer=log_writer,
         model=request.model,
         user=request.user,
+        budgets=budgets,
         call_provider=call_provider,
         request_params=request.model_fields_set,
         lookup_pricing=True,

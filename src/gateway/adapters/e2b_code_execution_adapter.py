@@ -25,6 +25,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
+from gateway.adapters.hosted_sandbox import result_block, workspace_path
 from gateway.log_config import logger
 from gateway.ports.code_execution_port import (
     CodeExecutionPort,
@@ -49,6 +50,9 @@ _REQUEST_SLACK_S = 30
 _LIST_DEPTH = 5
 _TIMEOUT_EXIT_CODE = 124
 _RETRY_AFTER_S = "5"
+# The languages a session runs, each with the ``language`` passed to ``run_code``.
+# ``None`` runs the sandbox's default context, which is Python.
+_RUN_CODE_LANGUAGE: dict[str, str | None] = {"python": None}
 
 
 class E2BCodeExecutionAdapter(CodeExecutionPort):
@@ -66,6 +70,10 @@ class E2BCodeExecutionAdapter(CodeExecutionPort):
     @property
     def label(self) -> str:
         return "e2b"
+
+    @property
+    def languages(self) -> tuple[str, ...]:
+        return tuple(_RUN_CODE_LANGUAGE)
 
     @asynccontextmanager
     async def open_session(
@@ -157,27 +165,16 @@ class _E2BSession(CodeExecutionSession):
     def discard(self) -> None:
         self._holds = False
 
-    def _absolute(self, path: str) -> str:
-        """Resolve a workspace-relative path, refusing anything that leaves it.
-
-        Paths above the port are always relative, so this is defense in depth
-        for the day one is not.
-        """
-        candidate = posixpath.normpath(posixpath.join(WORKSPACE_ROOT, path))
-        if candidate != WORKSPACE_ROOT and not candidate.startswith(WORKSPACE_ROOT + "/"):
-            msg = f"path escapes the session workspace: {path!r}"
-            raise ValueError(msg)
-        return candidate
-
-    async def execute(self, code: str, *, timeout_s: float) -> ResultBlock:
+    async def execute(self, code: str, *, language: str, timeout_s: float) -> ResultBlock:
         try:
             execution = await self._sandbox.run_code(
-                code, timeout=int(timeout_s), request_timeout=int(timeout_s) + _REQUEST_SLACK_S
+                code,
+                language=_RUN_CODE_LANGUAGE[language],
+                timeout=int(timeout_s),
+                request_timeout=int(timeout_s) + _REQUEST_SLACK_S,
             )
         except self._sdk.TimeoutException:
-            return _result_block(
-                stderr=f"Execution timed out after {int(timeout_s)}s\n", return_code=_TIMEOUT_EXIT_CODE
-            )
+            return result_block(stderr=f"Execution timed out after {int(timeout_s)}s\n", return_code=_TIMEOUT_EXIT_CODE)
         except self._sdk.SandboxException as exc:
             raise SandboxNotReachableError(f"sandbox exec failed: {exc}") from exc
 
@@ -195,12 +192,12 @@ class _E2BSession(CodeExecutionSession):
             error = execution.error
             stderr += error.traceback or f"{error.name}: {error.value}"
             return_code = 1
-        return _result_block(stdout=stdout, stderr=stderr, return_code=return_code)
+        return result_block(stdout=stdout, stderr=stderr, return_code=return_code)
 
     async def put_file(self, path: str, data: bytes, *, mime_type: str) -> None:
         del mime_type  # E2B stores bytes; the type travels with the file row, not the sandbox.
         try:
-            await self._sandbox.files.write(self._absolute(path), data)
+            await self._sandbox.files.write(workspace_path(WORKSPACE_ROOT, path), data)
         except self._sdk.SandboxException as exc:
             raise SandboxNotReachableError(f"sandbox refused {path!r}: {exc}") from exc
 
@@ -241,7 +238,7 @@ class _E2BSession(CodeExecutionSession):
         return None
 
     async def read_file(self, path: str, *, budget_bytes: int) -> AsyncGenerator[bytes, None]:
-        absolute = self._absolute(path)
+        absolute = workspace_path(WORKSPACE_ROOT, path)
         # The SDK hands the file over whole, so the size is established before
         # the read rather than while it arrives: a run writes whatever it likes,
         # and measuring afterwards would mean holding all of it first. A size
@@ -275,26 +272,6 @@ def _modified_at(value: Any) -> float | None:
     if isinstance(value, int | float) and not isinstance(value, bool):
         return float(value)
     return None
-
-
-def _result_block(*, stdout: str = "", stderr: str = "", return_code: int = 0) -> ResultBlock:
-    """The contract's result block, built from what the provider reported.
-
-    ``content`` stays empty, as it is with the reference backend: which files a
-    run produced is worked out above the port, by diffing the workspace.
-    """
-    return ResultBlock.model_validate(
-        {
-            "type": "code_execution_tool_result",
-            "content": {
-                "type": "code_execution_result",
-                "stdout": stdout,
-                "stderr": stderr,
-                "return_code": return_code,
-                "content": [],
-            },
-        }
-    )
 
 
 def verify_ready() -> None:

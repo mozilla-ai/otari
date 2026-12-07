@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -23,14 +25,18 @@ from gateway.core.config import (
 from gateway.core.database import DATA_ERRORS, DATABASE_ERRORS, describe_database_error
 from gateway.core.error_codes import COUNTRY_NOT_SUPPORTED, error_headers
 from gateway.log_config import logger
+from gateway.models.api_keys import APIKey
+from gateway.models.tenancy import User as TenancyUser
 from gateway.models.tenancy import Workspace
 from gateway.ports.account_country_port import AccountCountryUnavailableError
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
+from gateway.services.api_keys import USER_MISMATCH_DETAIL
 from gateway.services.inference import is_retry_futile, request_country_gate
 from gateway.services.routing import RoutingSignal
+from gateway.services.tenancy import OrganizationService
 from gateway.services.tools import DirectCaller
 from gateway.services.traces import TraceService, TraceWriter
-from gateway.services.workspace_scope import default_workspace_id
+from gateway.services.workspace_scope import default_workspace_id, organization_for_workspace_id, resolve_workspace_id
 
 if TYPE_CHECKING:
     from gateway.core.config import GatewayConfig
@@ -43,6 +49,13 @@ if TYPE_CHECKING:
 GUARDRAILS_RESULT_HEADER = "Otari-Guardrails"
 """Response header carrying a compact JSON summary of guardrail verdicts when a
 ``monitor``-mode (or otherwise non-blocking) check ran."""
+
+# The mismatch refusal of a route where a service key bills each end user it names.
+USER_MISMATCH_END_USER_DETAIL = f"{USER_MISMATCH_DETAIL} To bill each end user separately, use a service key."
+# The same, on a route whose body also takes ``metadata``.
+USER_MISMATCH_METADATA_DETAIL = (
+    f"{USER_MISMATCH_END_USER_DETAIL} To tag a request with a free-form ID, put it in metadata instead."
+)
 
 # How the OpenAPI spec describes the inline-cost headers a served direct tool call answers with.
 DIRECT_TOOL_COST_HEADERS: dict[str, Any] = {
@@ -114,12 +127,48 @@ _ROUTER_HEADER_OFF = frozenset({"off", "false", "0", "no", "none", "disabled"})
 _ROUTER_HEADER_ON = frozenset({"on", "true", "1", "yes", "auto", "default"})
 
 
-def routing_signal(raw_request: Request) -> RoutingSignal:
-    """Build the router's view of a request from its routing headers."""
+def routing_signal(
+    raw_request: Request, *, prompt_cache_key: str | None = None, opening: str | None = None
+) -> RoutingSignal:
+    """Build the router's view of a request from its routing headers and what its body says about the conversation."""
     return RoutingSignal(
         conversation_id=_header_value(raw_request, CONVERSATION_HEADER),
         opted_out=routing_opted_out(raw_request),
+        prompt_cache_key=prompt_cache_key or None,
+        opening=opening,
     )
+
+
+_INSTRUCTION_ROLES = frozenset({"system", "developer"})
+
+
+def opening_digest(instructions: Any, items: Any) -> str | None:
+    """Digest a conversation's instructions and first other message, which every later turn repeats.
+
+    ``items`` is the request's message list, or a bare string prompt. Instructions come from
+    ``instructions`` or else the first system or developer message. Only text is read, so a cache
+    breakpoint that moves between turns does not change the digest. None when the first message has no text.
+    """
+    leading = text_from_content(instructions) if instructions is not None else None
+    if isinstance(items, str):
+        first = items
+    elif isinstance(items, list):
+        first = None
+        for item in items:
+            if not isinstance(item, dict):
+                return None
+            if item.get("role") in _INSTRUCTION_ROLES:
+                if leading is None:
+                    leading = text_from_content(item.get("content"))
+                continue
+            first = text_from_content(item.get("content"))
+            break
+    else:
+        return None
+    if not first or not first.strip():
+        return None
+    payload = json.dumps([leading or "", first], ensure_ascii=False)
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _header_value(raw_request: Request, header: str) -> str | None:
@@ -288,7 +337,7 @@ async def country_gate_for(
     api_key: APIKey | None,
     session: bool = False,
 ) -> CountryGate:
-    """The country gate for ``raw_request``: its country, and the country of the account it is served to.
+    """The country gate for ``raw_request``: its country, and the countries of the account it is served to.
 
     The account is ``organization_id``'s, an API key's organization or a
     dashboard session's, asked of ``AccountCountryPort`` only where a list can
@@ -312,14 +361,14 @@ async def country_gate_for(
         if read:
             return read[0]
         try:
-            account_country = await port.country(organization_id=organization_id)
+            account_countries = await port.countries(organization_id=organization_id)
         except AccountCountryUnavailableError as exc:
             logger.warning(
                 "Account country unavailable for organization %s: %s; a listed provider refuses", organization_id, exc
             )
             gate = request_country_gate(config, raw_request.headers, client_host, account_unresolved=True)
         else:
-            gate = request_country_gate(config, raw_request.headers, client_host, account_country=account_country)
+            gate = request_country_gate(config, raw_request.headers, client_host, account_countries=account_countries)
         read.append(gate)
         return gate
 
@@ -360,3 +409,34 @@ async def answer_direct_tool_call[T](
     for name, value in outcome.headers.items():
         response.headers[name] = value
     return outcome.response
+
+
+async def private_inference_allowed(
+    db: AsyncSession,
+    organizations: OrganizationService,
+    auth: tuple[APIKey | None, bool] | None,
+    session_identity: TenancyUser | None,
+    workspace_id: uuid.UUID | None,
+) -> bool:
+    """Whether the caller's workspace may use private inference; false where unknown, and for a visitor.
+
+    The workspace is the one the listing was scoped to: the key's own, whatever the query names, the default one
+    for the master key, or the one a session narrowed the listing to, which the scope has already checked it may
+    see. Its organization is the one the relay asks.
+    """
+    if auth is None and session_identity is None:
+        return False
+    api_key = auth[0] if auth else None
+    if api_key is not None:
+        workspace_id = api_key.workspace_id
+    elif session_identity is None:
+        workspace_id = await resolve_workspace_id(db, None)
+    if workspace_id is None:
+        return False
+    organization_id = await organization_for_workspace_id(db, workspace_id)
+    if organization_id is None:
+        return False
+    return (
+        await organizations.private_inference_refusal(organization_id=organization_id, workspace_id=workspace_id)
+        is None
+    )

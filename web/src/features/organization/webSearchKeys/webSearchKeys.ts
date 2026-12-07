@@ -1,12 +1,11 @@
 /**
  * The rules the organization's Web search providers page shows, kept apart
- * from the rendering so they can be tested without mounting it: which
- * providers a new key may name, which keys a table lists, and what a workspace
- * without a pin uses.
+ * from the rendering so they can be tested without mounting it: which keys a
+ * table lists, and what a workspace without a pin uses.
  */
 
 import type { OrgWebSearchKey, SearchProviderInfo } from "@/client"
-import { servesTheModel, type WebToolKind } from "@/features/webSearch/webTools"
+import type { WebToolKind } from "@/features/webSearch/webTools"
 
 export const KIND_COPY: Readonly<
   Record<
@@ -40,21 +39,12 @@ export const KIND_COPY: Readonly<
 }
 
 /**
- * The providers a new key may name: the catalog's, less those no library
- * serves, which the catalog lists with no tier and the gateway refuses a key
- * on.
- */
-export function offeredProviders(
-  catalog: readonly SearchProviderInfo[],
-): SearchProviderInfo[] {
-  return catalog.filter(servesTheModel)
-}
-
-/**
  * Whether a key on the provider needs an API key. A key brings the
  * organization's own account or its own server, so it carries an API key when
  * the provider requires one or calls a public address of its own. On a
- * provider that needs an endpoint, the key names its own server.
+ * provider that needs an endpoint, the key names its own server, and the
+ * default the catalog shows an operator there is this deployment's own
+ * endpoint (`web_search_url` for SearXNG), which a key never uses.
  */
 export function needsApiKey(provider: SearchProviderInfo | undefined): boolean {
   if (provider === undefined) return false

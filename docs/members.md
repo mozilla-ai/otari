@@ -4,7 +4,7 @@ Organization **Admins and Owners** can invite other members to collaborate and c
 
 ## Invite a member
 
-1. Go to **Organization** → **Members & roles**.
+1. Open the account menu and choose **Organization settings** → **Members & roles**.
 2. Click **Invite member**.
 3. Enter one or more **Email addresses** separated by commas or new lines.
 4. Select the **Role** you want to assign: Owner, Admin, Member, or Viewer.
@@ -72,7 +72,7 @@ limits under [Mail](configuration.md#invitations).
 
 - Invitations waiting for you are listed under **Invitations**, reached from the
   organization switcher. Someone signed in who belongs to no organization is
-  taken there when an invitation is waiting; otherwise Home says how to get
+  taken there when an invitation is waiting; otherwise Activity says how to get
   in. Creating an organization is offered only where signup is open.
 - Opening an invitation link while signed in as a different address says who the
   invitation is for and offers to sign out, because accepting always adds the
@@ -91,8 +91,9 @@ limits under [Mail](configuration.md#invitations).
 - If the address signed up with a password and has not verified itself yet, the
   link cannot set a password either. The person accepts, then opens the
   verification link emailed at signup. Whoever signed up may not be the invitee,
-  so the page names whatever else the deployment offers as well, and names those
-  alone where no email can go out.
+  so the page names whatever else the deployment offers as well. Where the
+  deployment cannot deliver email, that verification link reached nobody, so
+  the page names only the other ways in.
 - An invitee does not need the link. Signing up, or signing in with Google or
   GitHub, with the invited address completes the account, and pending invitations
   are listed under **Invitations** in the dashboard to accept or decline. Someone
@@ -152,7 +153,7 @@ so it is deliberately limited.
 - **Existing memberships are left alone.** A suspended membership is not revived,
   an existing role is not overwritten, and no workspace is granted, so somebody
   taken off a workspace on purpose is not put back by signing in.
-- **The workspace named Default workspace is granted** to a new member, at the same role, so they have somewhere to work. An organization that has no workspace of that name grants none, and an owner or admin assigns one from **Members & roles**.
+- **The workspace named Default workspace is granted** to a new member, at the same role, so they have somewhere to work. If no workspace has that name and the organization has only one workspace, that one is granted. An organization with several workspaces, none of that name, grants none, and an owner or admin assigns one from **Members & roles**.
 - **Joining does not change** the person's active organization.
 - **Public email providers** cannot be claimed.
 - **Other organizations cannot add, invite or reissue an invitation to** an

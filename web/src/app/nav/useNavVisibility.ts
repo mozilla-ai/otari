@@ -137,6 +137,27 @@ export function useRouteVisibility(): (item: NavItem) => boolean {
 }
 
 /**
+ * A rail row that only the entitlement answer still withholds: every other
+ * axis already lets it through. The rail holds such a row's height until the
+ * answer lands, because the answer comes a moment after the rest of the rail
+ * is drawn, and a row arriving then pushes every row below it down. Held, not
+ * drawn: it is not a link until the deployment is known to be entitled.
+ */
+export function useHeldNavRow(): (item: NavItem) => boolean {
+  const isVisible = useNavVisibility()
+  const { isLoading } = useEntitlements()
+
+  return useMemo(
+    () => (item: NavItem) =>
+      isLoading &&
+      item.capability !== undefined &&
+      !isVisible(item) &&
+      isVisible({ ...item, capability: undefined }),
+    [isVisible, isLoading],
+  )
+}
+
+/**
  * The deployment half of that predicate, alone.
  *
  * For the one caller that has to tell the two axes apart rather than compose
@@ -252,8 +273,6 @@ export function routeAccess(target: Target, caller: Caller): Access {
       return verdict(answer === "operator")
     case "manager":
       return verdict(canManage(context))
-    case "manager-or-operator":
-      return verdict(answer === "operator" || canManage(context))
     case "workspace-manager": {
       // From the address as written: an id keeps its case.
       const role = context?.workspace_memberships?.find(

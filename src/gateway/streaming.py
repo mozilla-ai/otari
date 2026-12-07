@@ -62,6 +62,14 @@ class StreamFormat:
     keepalive: str
 
 
+@dataclass(frozen=True)
+class TerminalPrefix:
+    """A frame to serialize alongside an eligible final event on clean exhaustion."""
+
+    matches: Callable[[Any], bool]
+    format: Callable[[], Awaitable[str]]
+
+
 _OPENAI_ERROR = json.dumps({"error": {"message": "An error occurred during streaming", "type": "server_error"}})
 _ANTHROPIC_ERROR = json.dumps(
     {"type": "error", "error": {"type": "api_error", "message": "An error occurred during streaming"}}
@@ -215,6 +223,7 @@ async def streaming_generator(
     error_payload: Callable[[BaseException], str] | None = None,
     completes_stream: Callable[[Any], bool] | None = None,
     is_external_failure: Callable[[BaseException], bool] | None = None,
+    terminal_prefix: TerminalPrefix | None = None,
 ) -> AsyncGenerator[str, None]:
     """Shared SSE streaming generator with usage tracking and error handling.
 
@@ -263,6 +272,8 @@ async def streaming_generator(
         is_external_failure: Says whether the exception that ended the stream
             came from outside the gateway, which logs it as a warning rather
             than an error. When omitted, every failure is logged as an error.
+        terminal_prefix: Buffers a matching event and prefixes it only if it
+            is the final provider event of a stream that finished normally.
     """
     usage = CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
     has_usage = False
@@ -270,8 +281,6 @@ async def streaming_generator(
     seen_first_chunk = False
     terminal_buffer: list[Any] = []
     cost_carrier: Any | None = None
-    buffering_terminal = False
-    overflow_logged = False
     settlement_task: asyncio.Task[S | None] | None = None
     chunks_received = 0
     completed = completes_stream is None
@@ -321,28 +330,16 @@ async def streaming_generator(
                     terminal_buffer.clear()
                     cost_carrier = chunk
                     terminal_buffer.append(chunk)
-                    buffering_terminal = True
                     continue
 
-                if buffering_terminal:
-                    if len(terminal_buffer) >= _MAX_TERMINAL_BUFFER_CHUNKS:
-                        # The designated carrier was not terminal after all. Stop
-                        # holding it so the stream keeps flowing, but stay open to
-                        # a later carrier rather than giving up on cost outright.
-                        if not overflow_logged:
-                            logger.debug(
-                                "Terminal usage carrier was not terminal for %s; streaming without holding it",
-                                # codeql[py/clear-text-logging-sensitive-data]
-                                label,
-                            )
-                            overflow_logged = True
-                        for buffered_chunk in terminal_buffer:
-                            yield _format_and_mark_first(buffered_chunk)
-                        terminal_buffer.clear()
-                        cost_carrier = None
-                        buffering_terminal = False
-                        yield _format_and_mark_first(chunk)
-                        continue
+                if len(terminal_buffer) >= _MAX_TERMINAL_BUFFER_CHUNKS:
+                    # Release the old suffix. The current chunk may still start a new one.
+                    for buffered_chunk in terminal_buffer:
+                        yield _format_and_mark_first(buffered_chunk)
+                    terminal_buffer.clear()
+                    cost_carrier = None
+
+                if terminal_buffer or (terminal_prefix is not None and terminal_prefix.matches(chunk)):
                     terminal_buffer.append(chunk)
                     continue
 
@@ -386,8 +383,17 @@ async def streaming_generator(
             except Exception as attach_err:
                 # codeql[py/clear-text-logging-sensitive-data]
                 logger.error("Failed to attach streaming settlement for %s: %s", label, attach_err)
-        for buffered_chunk in terminal_buffer:
-            yield _format_and_mark_first(buffered_chunk)
+        if terminal_buffer:
+            final_chunk = terminal_buffer.pop()
+            for buffered_chunk in terminal_buffer:
+                yield _format_and_mark_first(buffered_chunk)
+            prefix = ""
+            try:
+                if terminal_prefix is not None and terminal_prefix.matches(final_chunk):
+                    prefix = await terminal_prefix.format()
+            except Exception as exc:  # noqa: BLE001 - optional metadata must not fail the settled stream
+                logger.warning("Could not add terminal stream metadata: %s", type(exc).__name__)
+            yield prefix + _format_and_mark_first(final_chunk)
         terminal_buffer.clear()
         if fmt.done_marker is not None:
             yield fmt.done_marker

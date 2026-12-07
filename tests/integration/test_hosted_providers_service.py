@@ -864,6 +864,61 @@ async def test_switching_a_model_on_by_hand_clears_its_reason(
     assert await _reasons(async_db, "openai") == {"brand-new": None}
 
 
+async def test_turning_default_pricing_on_serves_the_models_it_prices_that_were_held_for_a_rate(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A provider added before default pricing was on: its models were held, and the switch serves them."""
+    configure_default_pricing(False)
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10"), "gpt-4o-mini": ("0.15", "0.6")})
+    service = _service(async_db)
+    await _provider(service, monkeypatch, "gpt-4o", "gpt-4o-mini", "brand-new")
+    assert await _reasons(async_db, "openai") == {
+        "gpt-4o": "unpriced",
+        "gpt-4o-mini": "unpriced",
+        "brand-new": "unpriced",
+    }
+
+    configure_default_pricing(True)
+    served = await service.serve_models_defaults_price()
+
+    assert served == {"openai": ["gpt-4o", "gpt-4o-mini"]}
+    assert await _reasons(async_db, "openai") == {"gpt-4o": None, "gpt-4o-mini": None, "brand-new": "unpriced"}
+    [seeded] = await _versions(async_db, "openai:gpt-4o")
+    assert (seeded.input_price_per_million, seeded.origin) == (Decimal("2.5"), SEED_ORIGIN)
+    assert await service.resolve("openai", "gpt-4o", organization_id=None) is not None
+
+
+async def test_turning_default_pricing_on_leaves_a_model_switched_off_for_another_reason_off(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure_default_pricing(False)
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10"), "o3": ("20", "80")})
+    service = _service(async_db)
+    await _provider(service, monkeypatch, "gpt-4o", "o3")
+    models = {model.model: model.id for model in (await service.list_models("openai")).data}
+    await service.update_model("openai", models["o3"], HostedModelUpdateRequest(enabled=False))
+
+    configure_default_pricing(True)
+    served = await service.serve_models_defaults_price()
+
+    assert served == {"openai": ["gpt-4o"]}
+    assert await _reasons(async_db, "openai") == {"gpt-4o": None, "o3": "operator"}
+    assert await _versions(async_db, "openai:o3") == []
+
+
+async def test_with_default_pricing_still_off_no_held_model_is_served(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure_default_pricing(False)
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10")})
+    service = _service(async_db)
+    await _provider(service, monkeypatch, "gpt-4o")
+
+    assert await service.serve_models_defaults_price() == {}
+    assert await _reasons(async_db, "openai") == {"gpt-4o": "unpriced"}
+    assert await _versions(async_db, "openai:gpt-4o") == []
+
+
 async def test_two_refreshes_racing_leave_the_loser_with_a_conflict_not_a_crash(
     async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
