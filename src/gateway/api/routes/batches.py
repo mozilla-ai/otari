@@ -93,6 +93,7 @@ from gateway.services.providers import (
     ensure_provider_country,
     serve_on_hosted_provider,
 )
+from gateway.services.upstream_redaction import stored_error_message
 from gateway.services.workspace_scope import (
     organization_for_workspace_id,
     resolve_workspace_id,
@@ -555,7 +556,7 @@ async def create_batch(
                 provider=resolved.instance,
                 endpoint=USAGE_ENDPOINT,
                 user_id=user_id,
-                error=str(e),
+                error=stored_error_message(str(e)),
                 status_code=UpstreamFailure(e).logged_status,
                 counts_toward_budget=not budget_exempt,
                 deployment_paid=resolved.deployment_paid,
