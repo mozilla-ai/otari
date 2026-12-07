@@ -480,16 +480,22 @@ class FileService:
     async def sweep(self, *, batch_size: int, after: tuple[datetime, str] | None = None) -> SweepBatch:
         """Delete expired, revoked and abandoned bytes between short database transactions."""
         now = datetime.now(UTC)
+        pending_before = now - _PENDING_GRACE
         async with self._uow:
-            await self._copies.remove_stale_pending(pending_before=now - _PENDING_GRACE, limit=batch_size)
+            await self._copies.remove_stale_pending(pending_before=pending_before, limit=batch_size)
             await self._copies.remove_expired(expired_before=now, limit=batch_size)
-            records = await self._files.reclaimable(
-                batch_size=batch_size, pending_before=now - _PENDING_GRACE, after=after
-            )
-            candidates = [(record.id, record.storage_ref, record.created_at) for record in records]
+            records = await self._files.reclaimable(batch_size=batch_size, pending_before=pending_before, after=after)
             # Claimed in the block that selected them, so a write that completes
             # after this point is refused rather than served bytes about to go.
-            await self._files.claim([file_id for file_id, _, _ in candidates], now)
+            # A row an upload landed in the meantime is no longer one the claim
+            # takes: its bytes are in the store and it is served.
+            selected = [(record.id, record.pending_since, record.deleted_at) for record in records]
+            claimed = await self._files.claim(selected, now, pending_before=pending_before)
+            # Read inside the block: after it commits, a row's attributes are
+            # no longer loaded.
+            candidates = [
+                (record.id, record.storage_ref, record.created_at) for record in records if record.id in claimed
+            ]
         reclaimed: list[str] = []
         for file_id, storage_ref, _ in candidates:
             try:
@@ -539,13 +545,14 @@ class FileService:
             FileStorageError: the file is not served, because its reservation
                 would not change or was reclaimed while the bytes were written.
         """
+        served = True
         try:
             async with self._uow:
-                stamped = await self._files.mark_stored(record, size)
+                served = await self._files.mark_stored(record, size)
         except DATABASE_ERRORS as exc:
             logger.error("Failed to record the stored bytes of file %s: %s", record.id, exc)
             raise FileStorageError(f"Could not record the file {record.id}") from exc
-        if not stamped:
+        if not served:
             logger.warning("File %s was reclaimed while its bytes were being written", record.id)
             await self._abandon(record)
             raise FileStorageError(f"Could not record the file {record.id}")

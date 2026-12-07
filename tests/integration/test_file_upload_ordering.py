@@ -10,13 +10,15 @@ that may still be receiving their bytes.
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.adapters.provider_file_adapter import AnyLlmProviderFiles
@@ -28,6 +30,7 @@ from gateway.models.users import User as SpendUser
 from gateway.repositories.files import FileRepositories
 from gateway.services.files import FileBackends, FileScope, FileService, NewFile, SweepBatch
 
+from .conftest import _to_async_url
 from .tenancy_helpers import create_member, create_organization, create_workspace
 
 pytestmark = pytest.mark.asyncio
@@ -94,6 +97,17 @@ def _service(db: AsyncSession, store: _LeakyStore, config: GatewayConfig) -> Fil
 
     backends = FileBackends(storage=store, provider_files=AnyLlmProviderFiles())
     return FileService(uow, FileRepositories.on(uow), backends, config, no_default_workspace)
+
+
+@pytest_asyncio.fixture
+async def upload_db(postgres_url: str) -> AsyncGenerator[AsyncSession]:
+    """A session of its own on the test's database, as an upload holds one."""
+    engine = create_async_engine(_to_async_url(postgres_url), poolclass=NullPool)
+    try:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            yield session
+    finally:
+        await engine.dispose()
 
 
 def _oversized_upload(workspace_id: uuid.UUID) -> NewFile:
@@ -221,6 +235,49 @@ async def test_a_stamp_that_lands_under_the_sweep_is_refused(async_db: AsyncSess
 
     assert stamped == [False]
     assert await _rows(async_db) == []
+
+
+async def test_the_claim_leaves_a_row_whose_upload_landed_since_the_select(
+    async_db: AsyncSession, upload_db: AsyncSession
+) -> None:
+    """A pending row whose bytes land after the sweep selected it is not claimed.
+
+    The landing is a second session, as an upload holds one: a write of the
+    sweep's own session is visible to the claim through it, which is not what
+    the bug is about.
+    """
+    workspace_id = await _tenant(async_db)
+    old = datetime.now(UTC) - timedelta(days=1)
+    landed = FileObject(
+        id=f"file-{uuid.uuid4().hex}",
+        user_id=_USER_ID,
+        workspace_id=workspace_id,
+        filename="landed.txt",
+        mime_type="text/plain",
+        bytes=0,
+        purpose="user_data",
+        storage_ref="blob-landed",
+        created_at=old,
+        pending_since=old,
+    )
+    async with UnitOfWork(async_db) as uow:
+        await FileRepositories.on(uow).files.add(landed)
+    selected = (await async_db.execute(select(FileObject.id, FileObject.pending_since, FileObject.deleted_at))).all()
+
+    async with UnitOfWork(upload_db) as uploader:
+        assert await FileRepositories.on(uploader).files.mark_stored(landed, _CEILING) is True
+
+    async with UnitOfWork(async_db) as claimer:
+        claimed = await FileRepositories.on(claimer).files.claim(
+            [(row.id, row.pending_since, row.deleted_at) for row in selected],
+            datetime.now(UTC),
+            pending_before=old + timedelta(hours=1),
+        )
+
+    assert claimed == set()
+    async_db.expire_all()
+    (stored,) = await _rows(async_db)
+    assert (stored.deleted_at, stored.pending_since) == (None, None)
 
 
 async def test_a_stored_upload_is_handed_back_as_stored(async_db: AsyncSession, tmp_path: Path) -> None:
