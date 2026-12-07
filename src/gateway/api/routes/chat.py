@@ -109,6 +109,8 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 # it is so new rows compare with old ones.
 USAGE_ENDPOINT = "/v1/chat/completions"
 
+_ROLES_WITH_CONTENT = frozenset({"system", "developer", "user"})
+
 __all__ = [
     "ChatCompletionRequest",
     "chat_completions",
@@ -159,9 +161,24 @@ class ChatCompletionRequest(derive_request_base(CompletionParams)):  # type: ign
     @field_validator("messages")
     @classmethod
     def validate_message_structure(cls, v: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Refuse a message no provider would accept, as the caller's 422 rather than a provider failure.
+
+        A system, developer or user message needs ``content``, a string or a
+        list of parts, as OpenAI's contract says. Mistral's SDK checks that
+        before it sends anything, so without this a malformed message surfaced
+        as a 502 and an error log.
+        """
         for i, message in enumerate(v):
             if "role" not in message:
                 msg = f"messages[{i}]: 'role' is required"
+                raise ValueError(msg)
+            if not isinstance(message["role"], str) or message["role"] not in _ROLES_WITH_CONTENT:
+                continue
+            content = message.get("content")
+            if not isinstance(content, str) and not (
+                isinstance(content, list) and all(isinstance(part, dict) for part in content)
+            ):
+                msg = f"messages[{i}]: 'content' must be a string or a list of content parts"
                 raise ValueError(msg)
         return v
 
