@@ -30,7 +30,6 @@ from gateway.models.tenancy import User as TenancyUser
 from gateway.models.tenancy import Workspace
 from gateway.ports.account_country_port import AccountCountryUnavailableError
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
-from gateway.repositories.users_repository import get_active_user, owned_by_organization
 from gateway.services.api_keys import USER_MISMATCH_DETAIL
 from gateway.services.inference import is_retry_futile, request_country_gate
 from gateway.services.routing import RoutingSignal
@@ -465,18 +464,3 @@ async def private_inference_allowed(
         await organizations.private_inference_refusal(organization_id=organization_id, workspace_id=workspace_id)
         is None
     )
-
-
-async def require_user_in_organization(db: AsyncSession, user_id: str, organization_id: uuid.UUID) -> None:
-    """404 unless ``user_id`` names a live user the caller's organization can name.
-
-    Unknown ids have to be caught before a write: the column is a foreign key, so
-    one would otherwise surface as an opaque 500 from the commit. Soft-deleted
-    users cannot authenticate, so a row naming one would be dead on arrival.
-
-    The scope answers the same 404 rather than a 403, for the reason every by-id
-    route on ``/users`` does: otherwise the write reports which ids another
-    organization holds.
-    """
-    if await get_active_user(db, user_id) is None or not await owned_by_organization(db, user_id, organization_id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")

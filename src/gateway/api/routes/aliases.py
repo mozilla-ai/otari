@@ -35,7 +35,7 @@ from gateway.api.deps import (
     get_db,
     require_deployment_operator,
 )
-from gateway.api.routes._helpers import database_error, require_user_in_organization, resolve_managed_workspace_id
+from gateway.api.routes._helpers import database_error, resolve_managed_workspace_id
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.log_config import logger
@@ -43,7 +43,7 @@ from gateway.models.providers import ModelAlias
 from gateway.services.alias_service import all_alias_names, list_stored_aliases, refresh_alias_cache
 from gateway.services.policy_store import all_policy_names
 from gateway.services.providers import hosted_implementation
-from gateway.services.tenancy import OrgProviderKeyService
+from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
 
 router = APIRouter(
     prefix="/aliases",
@@ -218,7 +218,9 @@ async def upsert_alias_in_workspace(
     (``organization_routing``, otari-ai#1969).
     """
     if request.user_id is not None:
-        await require_user_in_organization(db, request.user_id, organization_id)
+        await OrganizationService(db, membership_listener=None).require_user_in_organization(
+            request.user_id, organization_id
+        )
     await refresh_alias_cache(db)
     own_prefixes = await OrgProviderKeyService(db, config).get_workspace_byo_providers(workspace_id=workspace_id)
     _validate(config, request.name, request.target, request.user_id, own_prefixes)

@@ -28,7 +28,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import CallerOrganization, CallerWorkspaceQuery, get_config, get_db, require_deployment_operator
-from gateway.api.routes._helpers import database_error, require_user_in_organization, resolve_managed_workspace_id
+from gateway.api.routes._helpers import database_error, resolve_managed_workspace_id
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.core.surface import Surface
@@ -49,7 +49,7 @@ from gateway.services.routing import (
     compile_policy,
     explain_router_ordering,
 )
-from gateway.services.tenancy import OrgProviderKeyService
+from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
 
 router = APIRouter(
     prefix="/routing/policies",
@@ -437,7 +437,9 @@ async def upsert_policy_in_workspace(
     is refused with 409 here rather than reported as an edit.
     """
     if request.user_id is not None:
-        await require_user_in_organization(db, request.user_id, organization_id)
+        await OrganizationService(db, membership_listener=None).require_user_in_organization(
+            request.user_id, organization_id
+        )
     spec = validated_spec(request.name, request.spec)
     await refresh_policy_cache(db)
     own_prefixes = await OrgProviderKeyService(db, config).get_workspace_byo_providers(workspace_id=workspace_id)
