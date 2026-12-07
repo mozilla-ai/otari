@@ -519,6 +519,69 @@ async def test_loop_adds_every_rounds_provider_searches(monkeypatch: pytest.Monk
     assert provider_web_searches(out) == 2
 
 
+def _with_tool_usage(usage: Any, tool_usage: Any) -> Any:
+    """``usage`` as it arrives from an upstream that sent a ``tool_usage`` extra, which the SDK does not declare."""
+    return ResponseUsage.model_validate({**usage.model_dump(), "tool_usage": tool_usage})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_usage",
+    ["two", 2, ["two"], {"web_search": 2}, {"web_search": "two"}],
+    ids=["string", "int", "list", "count", "count_string"],
+)
+async def test_loop_records_every_rounds_searches_over_a_tool_usage_it_cannot_read(
+    monkeypatch: pytest.MonkeyPatch, tool_usage: Any
+) -> None:
+    """The round being folded reports a ``tool_usage`` this cannot read, and still counts its searches."""
+    final = _response(output=[_provider_search("ws_2")])
+    assert final.usage is not None
+    final.usage = _with_tool_usage(final.usage, tool_usage)
+    first = _response(output=[_provider_search("ws_1"), _function_call("c1", "fetch_url", "{}")])
+    responses = iter([first, final])
+
+    async def fake_aresponses(**kwargs: Any) -> Response:
+        return next(responses)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    out = await responses_tool_loop(
+        completion_kwargs={"model": "fake", "input_data": "go"},
+        pool=cast(Any, _FakePool(tool_names=["fetch_url"])),
+        max_iterations=5,
+    )
+
+    assert out is final
+    assert provider_web_searches(out) == 2
+
+
+@pytest.mark.asyncio
+async def test_loop_records_every_rounds_searches_after_the_providers_own_wrote_tool_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The final round already reports its own searches; the hidden rounds still have to join the total."""
+    first = _response(output=[_provider_search("ws_1"), _function_call("c1", "fetch_url", "{}")])
+    assert first.usage is not None
+    first.usage = with_provider_web_searches(first.usage, 1)
+    second = _response(output=[_provider_search("ws_2"), _function_call("c2", "fetch_url", "{}")])
+    assert second.usage is not None
+    second.usage = with_provider_web_searches(second.usage, 1)
+    responses = iter([first, second, _response(output=[])])
+
+    async def fake_aresponses(**kwargs: Any) -> Response:
+        return next(responses)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    out = await responses_tool_loop(
+        completion_kwargs={"model": "fake", "input_data": "go"},
+        pool=cast(Any, _FakePool(tool_names=["fetch_url"])),
+        max_iterations=5,
+    )
+
+    assert provider_web_searches(out) == 2
+
+
 @pytest.mark.asyncio
 async def test_loop_keeps_earlier_rounds_usage_when_the_final_round_omits_it(monkeypatch: pytest.MonkeyPatch) -> None:
     """The final round is the only usage report, so a round that omits it must not drop the rounds before."""
