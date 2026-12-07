@@ -311,6 +311,20 @@ def test_otlp_traces_backwards_span_duration_does_not_drop_the_usage(
     assert row.prompt_tokens == 1000 and row.completion_tokens == 50
 
 
+def test_otlp_log_with_a_negative_duration_still_books(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    """A log whose duration runs backwards books its tokens with no elapsed time."""
+    headers = _exempt_key(client, master_key_header)
+    _seed_pricing(client, master_key_header)
+
+    resp = client.post(_PATH, json=_otlp(_api_request_record("req_negative", duration_ms=-40)), headers=headers)
+
+    assert resp.status_code == 200, resp.text
+    row = db_session.query(UsageLog).filter(UsageLog.source_event_id == "req_negative").one()
+    assert row.latency_ms == 0
+
+
 def test_otlp_log_with_an_unreadable_duration_skips_only_that_event(
     client: TestClient, master_key_header: dict[str, str], db_session: Session
 ) -> None:

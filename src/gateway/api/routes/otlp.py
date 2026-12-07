@@ -420,7 +420,8 @@ def _build_event(
             cache_write_1h_tokens=cache_write_1h,
             reasoning_tokens=reasoning,
             cache_tokens_in_prompt=cache_tokens_in_prompt,
-            duration_ms=int(duration) if duration is not None else None,
+            # A log can report a negative duration as well; it books as none rather than being skipped.
+            duration_ms=max(0, int(duration)) if duration is not None else None,
             session_label=label,
         )
     except Exception:  # noqa: BLE001 - a value that fails the event schema is skipped, not fatal
