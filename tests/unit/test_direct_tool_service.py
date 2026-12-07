@@ -5,13 +5,16 @@ and the workspace's policy are fakes that record what the service asked of them.
 """
 
 import asyncio
+import contextlib
 import ipaddress
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
+import anyio
 import httpx
 import pytest
 
@@ -25,8 +28,15 @@ from gateway.exceptions.tools_exceptions import (
 )
 from gateway.models.tools import ResolvedWebSearchConfig
 from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, ToolUse
-from gateway.schemas.tools import FetchRequest, SearchRequest
-from gateway.services.tools import DirectCaller, DirectToolCall, DirectToolRate, DirectToolService, DirectToolUsage
+from gateway.schemas.tools import FetchRequest, SearchRequest, SearchResponse
+from gateway.services.tools import (
+    DirectCaller,
+    DirectToolCall,
+    DirectToolRate,
+    DirectToolResult,
+    DirectToolService,
+    DirectToolUsage,
+)
 from gateway.services.upstream_redaction import PASSTHROUGH_PROVIDER_ERROR_DETAIL
 from gateway.services.web_retrieval_network import SystemAddressResolver
 
@@ -151,8 +161,10 @@ async def _search(
     gates: _Gates | None = None,
     policies: _Policies | None = None,
     request: dict[str, Any] | None = None,
+    run: Callable[[], Awaitable[DirectToolResult[Any]]] | None = None,
     **config: Any,
 ) -> Any:
+    """Run one billed search; ``run`` stands in for the provider call, which answers from the config by default."""
     async with httpx.AsyncClient() as client:
         service = DirectToolService(
             config=_config(**config),
@@ -163,9 +175,244 @@ async def _search(
             web_client=client,
         )
         caller = DirectCaller(api_key=None, is_master_key=True, user="billed", end_user_budget_id=None, request_id="r1")
-        return await service.search(
-            SearchRequest(query="otari", **(request or {})), caller=caller, tool_name=tool, endpoint="/v1/search"
-        )
+        if run is None:
+            return await service.search(
+                SearchRequest(query="otari", **(request or {})), caller=caller, tool_name=tool, endpoint="/v1/search"
+            )
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("gateway.services.tools._direct_tool_call.run_direct_search", lambda *_: run())
+            return await service.search(
+                SearchRequest(query="otari"), caller=caller, tool_name=tool, endpoint="/v1/search"
+            )
+
+
+@dataclass(frozen=True)
+class _Result:
+    """What a search's provider answered, and what it said the call cost."""
+
+    response: SearchResponse
+    cost: Decimal | None
+
+
+# Any answer will do: these tests are about the settlement after it.
+_RESPONSE = SearchResponse(search_tool="fake-search", results=[])
+
+
+# What one served deployment-paid search owes the organization: one call at its settled cost.
+_TOOLS_OWED = {"otari:web_search": ToolUse(calls=1, amount=Decimal("0.007"))}
+
+
+def _assert_billed_once(ledger: _Ledger, gates: _Gates) -> None:
+    """The disconnect charged everything exactly once, and refunded nothing."""
+    assert [step for step in ledger.steps if step[0] in ("settle", "settle_funding", "refund")] == [
+        ("settle_funding", "funding", Decimal("0.007"), "fake:fake-search", _TOOLS_OWED),
+        ("settle", "hold", Decimal("0.007")),
+    ]
+    assert [row.status for row in gates.rows] == ["success"]
+
+
+@dataclass
+class _StepHeld:
+    """A settlement step held mid-write, as one whose database write is still running when the client leaves."""
+
+    held: asyncio.Event = field(default_factory=asyncio.Event)
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+def _holds_at(
+    step_to_hold: str, step: str, held: _StepHeld, settling: Callable[..., Awaitable[None]], *args: Any
+) -> Callable[..., Awaitable[None]]:
+    """``settling`` at ``step``, waiting on the test's release first, so a cancellation can land on it.
+
+    The wait is the write: whoever cancels the call cancels it there, with no shield of the fake's between them.
+    """
+
+    async def wedged(*settling_args: Any, **settling_kwargs: Any) -> None:
+        if step == step_to_hold:
+            held.held.set()
+            await held.release.wait()
+        await settling(*args, *settling_args, **settling_kwargs)
+
+    return wedged
+
+
+def _step_watchers(
+    dropped_at: str, step: _StepHeld, ledger: _Ledger, gates: _Gates
+) -> dict[str, Callable[[], Awaitable[None]]]:
+    """The three settlement steps; only the one at ``dropped_at`` waits on the test's release."""
+    return {
+        "usage": _holds_at(dropped_at, "usage", step, _Gates.record, gates),
+        "funding": _holds_at(dropped_at, "funding", step, _Ledger.settle_funding, ledger),
+        "hold": _holds_at(dropped_at, "hold", step, _Ledger.settle, ledger),
+    }
+
+
+@dataclass
+class _Held:
+    """:meth:`patched` with a settlement step of a search's settlement held, for tests to cancel the call there."""
+
+    dropped_at: str
+    ledger: _Ledger = field(default_factory=_Ledger)
+    gates: _Gates = field(default_factory=_Gates)
+    step: _StepHeld = field(default_factory=_StepHeld)
+
+    @contextlib.contextmanager
+    def patched(self) -> Iterator[None]:
+        watchers = _step_watchers(self.dropped_at, self.step, self.ledger, self.gates)
+        with (
+            pytest.MonkeyPatch.context() as patch,
+            anyio.fail_after(5),  # a settlement that never finishes fails here instead of hanging the run
+        ):
+            patch.setattr(self.gates, "record", watchers["usage"])
+            patch.setattr(self.ledger, "settle_funding", watchers["funding"])
+            patch.setattr(self.ledger, "settle", watchers["hold"])
+            yield
+
+    def search(self) -> Coroutine[Any, Any, Any]:
+        """The service's call, which the test cancels while one of its settlement steps is held."""
+
+        async def run() -> _Result:
+            return _Result(_RESPONSE, Decimal("0.007"))
+
+        return _search(ledger=self.ledger, gates=self.gates, run=run)
+
+
+async def _dropped_by_its_client(call: Coroutine[Any, Any, Any], step: _StepHeld) -> BaseException:
+    """Run ``call`` in a task, cancel it from the outside while a settlement step is held, then let the step finish.
+
+    Returns the failure the task ended with, which is the disconnect its caller gets.
+    """
+    task = asyncio.create_task(call)
+    await asyncio.wait_for(step.held.wait(), 5)
+    task.cancel()
+    step.release.set()
+    with anyio.fail_after(5), pytest.raises(BaseException) as caught:
+        await task
+    return caught.value
+
+
+async def _canceled_twice_by_its_client(call: Coroutine[Any, Any, Any], step: _StepHeld) -> BaseException:
+    """Run ``call`` in a task and cancel it twice, the second once the first has landed, then let the step finish."""
+    task = asyncio.create_task(call)
+    await asyncio.wait_for(step.held.wait(), 5)
+    task.cancel()
+    await asyncio.sleep(0)
+    task.cancel()
+    step.release.set()
+    with anyio.fail_after(5), pytest.raises(BaseException) as caught:
+        await task
+    return caught.value
+
+
+async def _canceled_by_a_scope(
+    call: Coroutine[Any, Any, Any], step: _StepHeld, scopes: list[anyio.CancelScope]
+) -> BaseException | None:
+    """Run ``call`` inside an anyio scope that the test cancels while a settlement step is held.
+
+    ``scopes`` receives the scope once it is open, since a scope is cancelled from the task that opened it.
+    Returns what escaped the scope, which is nothing when the scope caught the cancellation it asked for.
+    """
+    escaped: list[BaseException] = []
+
+    async def request() -> None:
+        try:
+            with anyio.CancelScope() as scope:
+                scopes.append(scope)
+                await call
+        except BaseException as exc:
+            escaped.append(exc)
+            raise
+
+    task = asyncio.create_task(request())
+    with anyio.fail_after(5):
+        await asyncio.wait_for(step.held.wait(), 5)
+        # Cancelled from this task, which a scope cancelled from inside itself would not be.
+        scopes[0].cancel()
+        step.release.set()
+        try:
+            await task
+        except BaseException as exc:
+            escaped.append(exc)
+    return escaped[0] if escaped else None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dropped_at", ["usage", "funding", "hold"])
+async def test_a_call_canceled_after_the_provider_answered_is_still_charged(dropped_at: str) -> None:
+    """A client that leaves while a settlement step runs still leaves the call billed.
+
+    A plain ``task.cancel()`` is what a server raises when its client hangs up, and it goes through an anyio
+    shield: with nothing but a shield around the step, the write it lands on stops part way through.
+    """
+    held = _Held(dropped_at)
+
+    with held.patched():
+        caught = await _dropped_by_its_client(held.search(), held.step)
+
+    assert type(caught) is asyncio.CancelledError
+    _assert_billed_once(held.ledger, held.gates)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dropped_at", ["usage", "funding", "hold"])
+async def test_a_call_canceled_twice_after_the_provider_answered_is_still_charged(dropped_at: str) -> None:
+    """A second cancellation, landing once the first has, does not take the settlement with it."""
+    held = _Held(dropped_at)
+
+    with held.patched():
+        caught = await _canceled_twice_by_its_client(held.search(), held.step)
+
+    assert type(caught) is asyncio.CancelledError
+    _assert_billed_once(held.ledger, held.gates)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dropped_at", ["usage", "funding", "hold"])
+async def test_a_call_canceled_by_an_anyio_scope_after_the_provider_answered_is_still_charged(
+    dropped_at: str,
+) -> None:
+    """The same hang-up as Starlette raises it: an anyio scope cancelled while a settlement step runs.
+
+    The scope asked for the cancellation, so its exit catches it once the request has settled, and the call
+    raises nothing past it.
+    """
+    held = _Held(dropped_at)
+    scopes: list[anyio.CancelScope] = []
+
+    with held.patched():
+        escaped = await _canceled_by_a_scope(held.search(), held.step, scopes)
+
+    assert escaped is None, escaped
+    assert scopes[0].cancel_called is True
+    assert scopes[0].cancelled_caught is True
+    _assert_billed_once(held.ledger, held.gates)
+
+
+@pytest.mark.asyncio
+async def test_a_usage_write_that_fails_still_settles_what_the_call_owes() -> None:
+    """The provider was paid, so a sick writer does not leave the funding and the hold open."""
+    ledger, gates = _Ledger(), _Gates(failing_writer=RuntimeError("the writer is gone"))
+
+    with pytest.raises(RuntimeError, match="the writer is gone"):
+        await _search(ledger=ledger, gates=gates)
+
+    assert ledger.steps[-2:] == [
+        ("settle_funding", "funding", Decimal("0.007"), "fake:fake-search", _TOOLS_OWED),
+        ("settle", "hold", Decimal("0.007")),
+    ]
+    assert ("refund", "hold") not in ledger.steps, ledger.steps
+    assert gates.rows == []
+
+
+@pytest.mark.asyncio
+async def test_a_call_whose_client_never_leaves_settles_every_step_once() -> None:
+    """The work runs to its end whether or not a client stays, and nothing is held back for a cancellation."""
+    ledger, gates = _Ledger(), _Gates()
+
+    outcome = await _search(ledger=ledger, gates=gates)
+
+    assert outcome.response.search_tool == "fake-search"
+    _assert_billed_once(ledger, gates)
 
 
 @pytest.mark.asyncio
