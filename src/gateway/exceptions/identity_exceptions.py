@@ -2,7 +2,7 @@
 
 from fastapi import status
 
-from gateway.core.error_codes import DISPOSABLE_EMAIL_ADDRESS, TERMS_NOT_ACCEPTED
+from gateway.core.error_codes import DISPOSABLE_EMAIL_ADDRESS, SIGNUP_VERIFICATION_REQUIRED, TERMS_NOT_ACCEPTED
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyError,
@@ -734,6 +734,15 @@ class DisposableEmailAddressError(TenancyValidationError):
         super().__init__("Try a different email address. This one appears to be temporary.")
 
 
+class SignupChallengeFailedError(TenancyForbiddenError):
+    """The deployment's signup challenge did not admit this signup."""
+
+    error_code = SIGNUP_VERIFICATION_REQUIRED
+
+    def __init__(self) -> None:
+        super().__init__("We could not verify this sign-up. Reload the page and try again.")
+
+
 class TermsNotAcceptedError(TenancyValidationError):
     """An account was about to become usable without accepting the terms this deployment publishes."""
 
@@ -863,6 +872,7 @@ __all__ = [
     "InvalidBlockedEmailEntryError",
     "SignInAddressRequiredError",
     "SignInBlockedError",
+    "SignupChallengeFailedError",
     "SsoBreakGlassRequiredError",
     "SsoBreakGlassRouteRequiredError",
     "SsoNotAddressableError",

@@ -76,6 +76,7 @@ A **port** is a domain-named interface (a Python `Protocol`), named for what it 
 | `BillingPort` | Metering and charging for usage. |
 | `AccountCountryPort` | The countries an organization's account is in, so the provider country gate can check where a caller lives as well as where a request comes from. The core adapter knows no country. |
 | `SignupAddressPort` | Whether a validated email address is acceptable for sign-up, before any identity or invitation lookup. The core adapter allows every address; an overlay may refuse disposable domains. |
+| `SignupChallengePort` | Whether an email signup proved it came from a person, from the token the signup page sent (a CAPTCHA), before anything about the address is looked up. The core adapter asks for no proof. |
 | `GrowthSignalPort` | Telling an outside CRM or support messenger about a user's lifecycle. |
 | `UsageSignalPort` | Telling an outside analytics or CRM vendor about each usage row a request settles. |
 | `TelemetryStoragePort` | Where captured agent telemetry is stored and read back. |
