@@ -493,11 +493,13 @@ class FileService:
             claimed = await self._files.claim(selected, now, pending_before=pending_before)
             # Read inside the block: after it commits, a row's attributes are
             # no longer loaded.
-            candidates = [
-                (record.id, record.storage_ref, record.created_at) for record in records if record.id in claimed
-            ]
+            candidates = [(record.id, record.storage_ref) for record in records if record.id in claimed]
+            # The scan moves past every row it selected, claimed or not, so one an
+            # upload took back neither ends the pass early nor is selected again.
+            cursor = (records[-1].created_at, records[-1].id) if records else None
+            seen = len(records)
         reclaimed: list[str] = []
-        for file_id, storage_ref, _ in candidates:
+        for file_id, storage_ref in candidates:
             try:
                 if storage_ref is not None:
                     await self._file_store.delete(storage_ref)
@@ -513,8 +515,7 @@ class FileService:
             async with self._uow:
                 await self._files.remove_all(reclaimed)
             logger.info("File sweep reclaimed %d file(s)", len(reclaimed))
-        cursor = (candidates[-1][2], candidates[-1][0]) if candidates else None
-        return SweepBatch(reclaimed=len(reclaimed), seen=len(candidates), cursor=cursor)
+        return SweepBatch(reclaimed=len(reclaimed), seen=seen, cursor=cursor)
 
     async def _abandon(self, record: FileObject) -> None:
         """Give back a reservation whose file will never be served, best effort.

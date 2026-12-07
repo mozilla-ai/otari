@@ -28,6 +28,7 @@ from gateway.exceptions.files_exceptions import FileNotServedError, FileStorageE
 from gateway.models.files import FileObject
 from gateway.models.users import User as SpendUser
 from gateway.repositories.files import FileRepositories
+from gateway.repositories.files.file_repository import FileRepository
 from gateway.services.files import FileBackends, FileScope, FileService, NewFile, SweepBatch
 
 from .conftest import _to_async_url
@@ -278,6 +279,26 @@ async def test_the_claim_leaves_a_row_whose_upload_landed_since_the_select(
     async_db.expire_all()
     (stored,) = await _rows(async_db)
     assert (stored.deleted_at, stored.pending_since) == (None, None)
+
+
+async def test_a_row_the_claim_leaves_still_moves_the_scan_on(
+    async_db: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full batch that loses a row to an upload is still a full batch, so the pass does not end early."""
+    store = _LeakyStore(tmp_path)
+    service = await _refuse_an_upload(async_db, store)
+    store.deletable = True
+    await _age(async_db, timedelta(days=1))
+    (row,) = await _rows(async_db)
+
+    async def an_upload_took_it_back(self: FileRepository, *args: object, **kwargs: object) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(FileRepository, "claim", an_upload_took_it_back)
+    batch = await service.sweep(batch_size=1)
+
+    assert batch == SweepBatch(reclaimed=0, seen=1, cursor=(row.created_at, row.id))
+    assert (tmp_path / str(row.storage_ref)).exists()
 
 
 async def test_a_stored_upload_is_handed_back_as_stored(async_db: AsyncSession, tmp_path: Path) -> None:

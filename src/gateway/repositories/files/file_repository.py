@@ -258,8 +258,9 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
 
         Three kinds qualify: soft-deleted, served and expired, and pending since
         before ``pending_before``. A pending row is reclaimed only through its own
-        grace and never through expiry, because it may still be receiving its
-        bytes. ``pending_before`` has no default for the same reason.
+        grace and never through expiry or deletion, because it may still be
+        receiving its bytes; :meth:`claim` holds a deleted one back until then.
+        ``pending_before`` has no default for the same reason.
         ``after`` is the previous batch's last key: paging by key rather than from
         the top is what keeps a row whose blob keeps failing to delete from parking
         at the head and hiding everything behind it.
@@ -293,7 +294,9 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         write: it moves a row to the state every write refuses, so nothing can
         serve bytes about to go. A row is claimed only while it is still one the
         sweep selected: deleted, served and expired, or pending before
-        ``pending_before``. An upload whose bytes land in the gap clears
+        ``pending_before``. A row still pending is claimed only past that grace,
+        deleted or not, since its upload may still land bytes; a later sweep
+        takes it. An upload whose bytes land in the gap clears
         ``pending_since`` and takes its row out of the claim, rather than being
         deleted under a write that already succeeded.
         A claimed row is out of every read, which is what ``deleted_at`` already
