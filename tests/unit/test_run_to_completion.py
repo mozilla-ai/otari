@@ -11,7 +11,7 @@ from typing import Any
 import anyio
 import pytest
 
-from gateway.services.tools._run_to_completion import run_to_completion
+from gateway.core.run_to_completion import run_to_completion
 
 
 async def _held_work(hold: asyncio.Event, release: asyncio.Event, settled: list[str]) -> str:
