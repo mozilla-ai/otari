@@ -40,7 +40,6 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any
 
 from any_llm import LLMProvider
@@ -48,7 +47,6 @@ from fastapi import BackgroundTasks
 
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
-from gateway.core.metered_pricing import quantize_rate
 from gateway.core.provider_params import TENANT_ENDPOINT_PROVIDERS, tenant_client_args, unshaped_client_args
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.providers_exceptions import (
@@ -88,6 +86,7 @@ from gateway.services.catalog import (
 from gateway.services.model_catalog_service import cached_models_dev_catalog
 from gateway.services.model_discovery_service import ProviderDiscovery, test_provider_credentials
 from gateway.services.organization_pricing_service import EffectiveRate, OrganizationPricingService
+from gateway.services.pricing import DeploymentPricingService
 from gateway.services.pricing_service import normalize_effective_at
 from gateway.services.providers._model_kinds import page_by_kind
 from gateway.services.providers._owned_endpoint_network import (
@@ -149,13 +148,6 @@ _CLIENT_ARGS_UNSERVABLE = (
     "Replace the key's client settings, then try again."
 )
 
-_RATE_FIELDS = (
-    "input_price_per_million",
-    "output_price_per_million",
-    "cache_read_price_per_million",
-    "cache_write_price_per_million",
-)
-
 
 @dataclass(frozen=True)
 class _DialCredential:
@@ -178,25 +170,14 @@ class _Price:
     unit: PriceUnit = "token"
 
 
-def _quantized(value: Decimal | None) -> Decimal | None:
-    return None if value is None else quantize_rate(value)
-
-
 def _same_rates(stored: OrganizationModelPricing, default: ModelPricing) -> bool:
-    """Whether a stored rate still says what today's community default says, per the same unit.
+    """Whether a stored rate still says what today's community default says, per the same unit and cost block.
 
-    Compared at the rate column's own scale, because the stored value has been
-    through it and the freshly resolved one has not, so an exact comparison
-    would report a difference the database cannot hold and reprice every model
-    on every refresh. The unit counts: the same number per image and per token
-    are two prices.
+    The comparison is the deployment price list's own: the same number per
+    image and per token are two prices, and a price only the block carries
+    (a search, a per-second video) is a price a refresh must see move.
     """
-    for field in _RATE_FIELDS:
-        if _quantized(getattr(stored, field)) != _quantized(getattr(default, field)):
-            return False
-    if (stored.unit or "token") != (default.unit or "token"):
-        return False
-    return list(stored.pricing_tiers or []) == list(default.pricing_tiers or [])
+    return DeploymentPricingService.rates_match(stored, default)
 
 
 def _priced_by_deployment(rate: EffectiveRate | None) -> bool:
