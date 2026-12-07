@@ -15,7 +15,16 @@ import anyio
 import httpx2
 import pytest
 from mcp.shared._httpx_utils import request_within_origin
-from mcp.types import BlobResourceContents, CallToolResult, EmbeddedResource, TextContent, TextResourceContents
+from mcp.types import (
+    BlobResourceContents,
+    CallToolResult,
+    EmbeddedResource,
+    ListToolsResult,
+    PaginatedRequestParams,
+    TextContent,
+    TextResourceContents,
+    Tool,
+)
 
 from conftest import TaskGroupMcpTransport
 from gateway.exceptions.tools_exceptions import McpSessionsInterruptedError
@@ -968,3 +977,42 @@ async def test_an_attached_servers_retry_after_a_refused_token_stays_inside_its_
         assert pool.openai_tools == []
 
     assert asyncio.get_running_loop().time() - started < 1
+
+
+def _serve_pages(monkeypatch: pytest.MonkeyPatch, pages: dict[str | None, tuple[str, str | None]]) -> list[str | None]:
+    """Serve one tool per ``tools/list`` page, keyed by cursor, and record the cursors asked for."""
+    asked: list[str | None] = []
+
+    @asynccontextmanager
+    async def fake_transport(*args: Any, **kwargs: Any) -> AsyncIterator[tuple[object, object]]:
+        yield object(), object()
+
+    class PagedSession(_FakeSession):
+        async def list_tools(self, *, params: PaginatedRequestParams | None = None) -> ListToolsResult:  # type: ignore[override]
+            cursor = None if params is None else params.cursor
+            asked.append(cursor)
+            name, next_cursor = pages[cursor]
+            return ListToolsResult(tools=[Tool(name=name, input_schema={"type": "object"})], next_cursor=next_cursor)
+
+    monkeypatch.setattr("gateway.services.mcp_client.streamable_http_client", fake_transport)
+    monkeypatch.setattr("gateway.services.mcp_client.ClientSession", PagedSession)
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_the_pool_offers_the_tools_of_every_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = _serve_pages(monkeypatch, {None: ("list_issues", "2"), "2": ("get_repo", None)})
+
+    async with MCPClientPool([McpServerConfig(name="tools", url="https://93.184.216.34/mcp")]) as pool:
+        assert [tool["function"]["name"] for tool in pool.openai_tools] == ["list_issues", "get_repo"]
+        assert pool.owns_tool("get_repo") is True
+    assert asked == [None, "2"]
+
+
+@pytest.mark.asyncio
+async def test_the_pool_stops_paging_on_a_repeated_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = _serve_pages(monkeypatch, {None: ("list_issues", "2"), "2": ("get_repo", "2")})
+
+    async with MCPClientPool([McpServerConfig(name="tools", url="https://93.184.216.34/mcp")]) as pool:
+        assert [tool["function"]["name"] for tool in pool.openai_tools] == ["list_issues", "get_repo"]
+    assert asked == [None, "2"]
