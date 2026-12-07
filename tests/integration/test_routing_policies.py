@@ -20,6 +20,7 @@ import concurrent.futures
 import json
 import uuid
 from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -3257,6 +3258,91 @@ def test_a_messages_prompt_cache_key_keeps_its_provider(catalog_client: TestClie
         _price_catalog(catalog_client, openai=20, anthropic=2)
         assert turn("second").status_code == 200
     assert [c.kwargs["model"] for c in mock.await_args_list] == ["openai:m1-a", "openai:m1-a"]
+
+
+def test_a_messages_opening_keeps_its_provider(catalog_client: TestClient) -> None:
+    """The Messages route digests its separate ``system`` with the first message, as chat completions does."""
+    _create_user(catalog_client)
+    _price_catalog(catalog_client, openai=1, anthropic=2)
+
+    def turn(system: str, messages: list[dict[str, Any]]) -> Any:
+        body = {
+            "model": _CATALOG_ID,
+            "max_tokens": 16,
+            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            "messages": messages,
+            "metadata": {"user_id": "test-user"},
+        }
+        return catalog_client.post(f"{API_ROOT}/messages", json=body, headers=HEADERS)
+
+    opening = {"role": "user", "content": "Fix the bug."}
+    later = [opening, {"role": "assistant", "content": "Done."}, {"role": "user", "content": "Now test it."}]
+    mock = AsyncMock(return_value=_message_response())
+    with patch("gateway.api.routes.messages.amessages", new=mock):
+        assert turn("You are a coding agent.", [opening]).status_code == 200
+        _price_catalog(catalog_client, openai=20, anthropic=2)
+        assert turn("You are a coding agent.", later).status_code == 200
+        # Other instructions open another conversation, which the new prices send elsewhere.
+        assert turn("You are a reviewer.", [opening]).status_code == 200
+    assert [c.kwargs["model"] for c in mock.await_args_list] == ["openai:m1-a", "openai:m1-a", "anthropic:m1-b"]
+
+
+@contextmanager
+def _answering_responses(calls: list[str]) -> Generator[None]:
+    """Answer every Responses call, native or bridged, recording the offering each went to."""
+
+    async def answer(**kwargs: Any) -> Any:
+        from any_llm.types.responses import Response as ProviderResponse
+
+        calls.append(f"{kwargs['provider'].value}:{kwargs['model']}")
+        return ProviderResponse.model_construct(
+            id="resp-1", object="response", created_at=0, model="m1", output=[], usage=None
+        )
+
+    with (
+        patch("gateway.api.routes.responses.aresponses", new=answer),
+        patch("gateway.services.inference._responses_bridge.aresponses_via_chat_completions", new=answer),
+    ):
+        yield
+
+
+def test_a_responses_opening_keeps_its_provider(catalog_client: TestClient) -> None:
+    """The Responses route digests ``instructions`` with the first input item."""
+    _create_user(catalog_client)
+    _price_catalog(catalog_client, openai=1, anthropic=2)
+    calls: list[str] = []
+
+    def turn(instructions: str, items: list[dict[str, Any]]) -> Any:
+        body = {"model": _CATALOG_ID, "instructions": instructions, "input": items, "user": "test-user"}
+        return catalog_client.post(f"{API_ROOT}/responses", json=body, headers=HEADERS)
+
+    opening = {"role": "user", "content": [{"type": "input_text", "text": "Fix the bug."}]}
+    later = [
+        opening,
+        {"role": "assistant", "content": [{"type": "output_text", "text": "Done."}]},
+        {"role": "user", "content": [{"type": "input_text", "text": "Now test it."}]},
+    ]
+    with _answering_responses(calls):
+        assert turn("You are a coding agent.", [opening]).status_code == 200
+        _price_catalog(catalog_client, openai=20, anthropic=2)
+        assert turn("You are a coding agent.", later).status_code == 200
+        assert turn("You are a reviewer.", [opening]).status_code == 200
+    assert calls == ["openai:m1-a", "openai:m1-a", "anthropic:m1-b"]
+
+
+@pytest.mark.parametrize("stored", [{"previous_response_id": "resp-0"}, {"conversation": "conv_0"}])
+def test_a_responses_turn_on_stored_state_joins_no_opening(catalog_client: TestClient, stored: dict[str, str]) -> None:
+    """A turn continuing stored state sends only its new input, which is no conversation's opening."""
+    _create_user(catalog_client)
+    _price_catalog(catalog_client, openai=1, anthropic=2)
+    calls: list[str] = []
+    body = {"model": _CATALOG_ID, "instructions": "You are a coding agent.", "input": "hi", "user": "test-user"}
+    with _answering_responses(calls):
+        assert catalog_client.post(f"{API_ROOT}/responses", json=body, headers=HEADERS).status_code == 200
+        _price_catalog(catalog_client, openai=20, anthropic=2)
+        continued = catalog_client.post(f"{API_ROOT}/responses", json={**body, **stored}, headers=HEADERS)
+        assert continued.status_code == 200, continued.text
+    assert calls == ["openai:m1-a", "anthropic:m1-b"]
 
 
 def test_sticky_session_changes_region(catalog_client: TestClient) -> None:
