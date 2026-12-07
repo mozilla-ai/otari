@@ -700,11 +700,15 @@ class DirectFetchNotEnabledError(TenancyValidationError):
 
 
 class DirectFetchUrlRefusedError(TenancyValidationError):
-    """A direct fetch of a URL the gateway's own checks refuse: not a public http or https URL, or a private address."""
+    """A direct fetch of a URL the gateway's own checks refuse: not a public http or https URL, or a private address.
+
+    A host that does not resolve, or resolves to a private address, is refused the same way.
+    """
 
     def __init__(self) -> None:
         super().__init__(
-            "The URL cannot be fetched: it is not a valid public http or https URL, or it names a private address."
+            "The URL cannot be fetched: it is not a valid public http or https URL, "
+            "its host cannot be resolved, or it names a private address."
         )
 
 

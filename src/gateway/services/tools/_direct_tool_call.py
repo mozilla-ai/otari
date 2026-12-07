@@ -703,7 +703,9 @@ class DirectToolService:
                 failed, row_status, failure_headers = type(exc).__name__, HTTPStatus.BAD_GATEWAY, None
             await self._gates.record(usage(status="error", error_message=failed, status_code=row_status))
             await self._ledger.refund(hold)
-            logger.error("%s failed for tool '%s' (%s): %s", kind.capitalize(), tool.name, call.provider, failed)
+            # A provider's failure is answered with a 502 and a usage row, so it is not the deployment's error.
+            log = logger.warning if isinstance(exc, DirectToolFailedError) else logger.error
+            log("%s failed for tool '%s' (%s): %s", kind.capitalize(), tool.name, call.provider, failed)
             raise DirectToolCallError(
                 PASSTHROUGH_PROVIDER_ERROR_DETAIL, status_code=HTTPStatus.BAD_GATEWAY, headers=failure_headers
             ) from exc
