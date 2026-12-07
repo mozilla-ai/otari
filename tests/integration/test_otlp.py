@@ -311,6 +311,21 @@ def test_otlp_traces_backwards_span_duration_does_not_drop_the_usage(
     assert row.prompt_tokens == 1000 and row.completion_tokens == 50
 
 
+def test_otlp_log_with_an_unreadable_duration_skips_only_that_event(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    """A duration that is not a number costs its own event, not the rest of the export."""
+    headers = _exempt_key(client, master_key_header)
+    _seed_pricing(client, master_key_header)
+    records = _otlp(_api_request_record("req_bad_duration", duration_ms="fast"), _api_request_record("req_good"))
+
+    resp = client.post(_PATH, json=records, headers=headers)
+
+    assert resp.status_code == 200, resp.text
+    assert db_session.query(UsageLog).filter(UsageLog.source_event_id == "req_good").one()
+    assert db_session.query(UsageLog).filter(UsageLog.source_event_id == "req_bad_duration").first() is None
+
+
 def _genai_anthropic_export(scope: str, **attrs: Any) -> dict[str, Any]:
     """One Anthropic call an instrumentation library reported, with 300 tokens read from the cache."""
     attrs = {

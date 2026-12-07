@@ -406,9 +406,9 @@ def _build_event(
     label = str(session) if session else None
     if label and (len(label) > 256 or not re.fullmatch(_IDENT_PATTERN, label)):
         label = None
-    # A span whose end precedes its start reads as no duration rather than a negative one.
-    elapsed = max(0, int(duration)) if duration is not None else None
     try:
+        # A span whose end precedes its start reads as no duration rather than a negative one.
+        elapsed = max(0, int(duration)) if duration is not None else None
         event = ExternalUsageEvent(
             source_event_id=str(event_id),
             timestamp=timestamp,
