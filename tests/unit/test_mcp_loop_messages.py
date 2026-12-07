@@ -34,6 +34,7 @@ from any_llm.types.messages import (
 
 from any_search import SearchHit
 from gateway.api.routes.messages import _billable_messages_usage, _messages_stream_usage
+from gateway.core.metered_pricing import billable_usage_of
 from gateway.core.usage import cache_read_tokens_of, cache_write_1h_tokens_of, cache_write_tokens_of
 from gateway.log_config import logger
 from gateway.services import mcp_loop_messages as messages_loop_module
@@ -149,7 +150,12 @@ def _message_response(
     iterations: list[dict[str, Any]] | None = None,
     web_search_requests: int | None = None,
     cache_creation: CacheCreation | None = None,
+    cache_creation_input_tokens: int | None = None,
 ) -> MessageResponse:
+    if cache_creation_input_tokens is None and cache_creation is not None:
+        cache_creation_input_tokens = (cache_creation.ephemeral_5m_input_tokens or 0) + (
+            cache_creation.ephemeral_1h_input_tokens or 0
+        )
     return MessageResponse(
         id="msg_1",
         type="message",
@@ -162,7 +168,7 @@ def _message_response(
             {
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
-                "cache_creation_input_tokens": None,
+                "cache_creation_input_tokens": cache_creation_input_tokens,
                 "cache_read_input_tokens": None,
                 "cache_creation": cache_creation.model_dump() if cache_creation is not None else None,
                 "iterations": iterations,
@@ -559,7 +565,7 @@ async def test_loop_bills_one_hour_cache_writes_from_an_earlier_round(monkeypatc
         _message_response(stop_reason="end_turn", content=[_text_block("done")], input_tokens=12, output_tokens=5),
     )
 
-    assert cache_write_1h_tokens_of(billed) == one_hour
+    assert billable_usage_of(billed).cache_write_1h_tokens == one_hour
 
 
 @pytest.mark.asyncio
