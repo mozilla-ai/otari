@@ -425,7 +425,8 @@ export function TeamHome({
         run: () => {
           const home = row.workspaceIds?.[0]
           if (home) select(home)
-          void navigate({ to: "/keys" })
+          // Not the caller's own list, which the page opens on.
+          void navigate({ to: "/keys", search: { scope: "all" } })
         },
       })
     }

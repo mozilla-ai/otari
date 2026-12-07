@@ -316,7 +316,7 @@ export function MemberHome({
           ? "Disable, edit or regenerate it"
           : "See its details",
         icon: FiKey,
-        run: () => void navigate({ to: "/keys" }),
+        run: () => void navigate({ to: "/keys", search: { scope: "all" } }),
       })
     }
     return actions
