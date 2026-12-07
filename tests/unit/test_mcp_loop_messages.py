@@ -148,6 +148,7 @@ def _message_response(
     output_tokens: int = 1,
     iterations: list[dict[str, Any]] | None = None,
     web_search_requests: int | None = None,
+    cache_creation: CacheCreation | None = None,
 ) -> MessageResponse:
     return MessageResponse(
         id="msg_1",
@@ -163,6 +164,7 @@ def _message_response(
                 "output_tokens": output_tokens,
                 "cache_creation_input_tokens": None,
                 "cache_read_input_tokens": None,
+                "cache_creation": cache_creation.model_dump() if cache_creation is not None else None,
                 "iterations": iterations,
                 "server_tool_use": (
                     {"web_search_requests": web_search_requests, "web_fetch_requests": 0}
@@ -534,6 +536,30 @@ async def test_loop_bills_rounds_that_sent_no_iterations_once(monkeypatch: pytes
     )
 
     assert (billed.prompt_tokens, billed.completion_tokens) == (22, 9)
+
+
+@pytest.mark.asyncio
+async def test_loop_bills_one_hour_cache_writes_from_an_earlier_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A round's one-hour cache writes bill at the one-hour rate, and only the round that wrote them says so.
+
+    Settlement prices the usage's iterations in place of its totals, so an
+    earlier round's writes have to be in them with their one-hour split, or
+    they bill at the five-minute rate.
+    """
+    one_hour, five_minute = 400, 100
+    billed = await _two_rounds_billed(
+        monkeypatch,
+        _message_response(
+            stop_reason="tool_use",
+            content=[_tool_use("tu_1", "fetch_url", {})],
+            input_tokens=10,
+            output_tokens=4,
+            cache_creation=CacheCreation(ephemeral_5m_input_tokens=five_minute, ephemeral_1h_input_tokens=one_hour),
+        ),
+        _message_response(stop_reason="end_turn", content=[_text_block("done")], input_tokens=12, output_tokens=5),
+    )
+
+    assert cache_write_1h_tokens_of(billed) == one_hour
 
 
 @pytest.mark.asyncio
