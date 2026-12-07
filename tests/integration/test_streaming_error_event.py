@@ -659,6 +659,7 @@ def test_a_responses_stream_the_provider_reports_failing_is_its_failure_and_sett
     row = _usage_row(db_session_factory)
     assert row.status == "error"
     # The provider cut the answer after sending text, so the text it sent is billed on an estimate.
+    assert row.stream_cut_by == "provider"
     assert (row.completion_tokens or 0) > 0
     with db_session_factory() as db:
         user = db.get(User, _STREAM_USER)
