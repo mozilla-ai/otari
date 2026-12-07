@@ -138,16 +138,27 @@ mail links need. With it `false`:
 Otari links each provider account to one Otari account by the provider's ID for
 the person, not by address:
 
-- An account has at most one link per provider, so it can link one Google and
-  one GitHub account.
+- An account has one way in, so a second provider is refused rather than linked.
+  A different sign-in method is a different account, and because one address
+  belongs to one account, that second account needs a second address.
 - A linked sign-in keeps working after the address changes at the provider.
 - A second account at the same provider is refused, even with the same address.
-- There is no way to remove a link yet. A person whose provider account was
-  replaced signs in with a password or passkey instead.
+- There is no way to remove a link yet, so a person whose provider account was
+  replaced cannot sign in. The refusal names the account they already hold
+  rather than admitting the new identity.
 
-**First sign-in.** The provider account is linked to the Otari account holding
-the address the provider verified. If no account holds it, `open_signup`
-decides, as for [signup](#signup):
+**First sign-in.** An address is not a way in, so a first sign-in reaches an
+existing account only where this provider is already how that account signs in.
+That is an account nobody has claimed, meaning one an owner or admin added or
+invited that holds no password and no verified address, or an account that names
+this provider and holds no password, which is how a sign-in made before Otari
+stored the provider's ID left one. Any other account is refused, and the person
+is told which way that is, so most refusals need nobody else. See
+[When a provider sign-in is refused](provider-sign-in-refused.md) for the three
+it gives and the one case that has no repair yet.
+
+Where no account holds the address, `open_signup` decides, as for
+[signup](#signup):
 
 - Disabled: the sign-in is refused. So is one on an account an owner or admin
   added or invited whose address nobody has verified, unless it is still an
@@ -165,24 +176,23 @@ decides, as for [signup](#signup):
   credentials gets 502. Only a code the provider calls invalid, expired or
   spent gets 400.
 
-**What a first sign-in replaces.** On an address that is unverified, or one an
-organization supplied (see [Invitations](https://docs.otari.ai/guides/organize/members#invitations)), the
-first sign-in marks it verified and removes what was set up before: the
-password, any verification or reset link, sessions signed in with that
-password, and passkeys registered from one. On an unverified address it also
-replaces the signup display name with the provider's, and renames the
-organization signup created after it, unless someone else belongs to it.
-
-The callback response flags this (`password_removed`), and the dashboard warns
-the person before they continue. They can set a new password from their
-account page. A password on an already verified address is kept, with its
-sessions and passkeys.
+**What a first sign-in records.** On an address nobody has verified, or one an
+organization supplied (see [Invitations](https://docs.otari.ai/guides/organize/members#invitations)), the first
+sign-in marks it verified. On an unverified address it also replaces the signup
+display name with the provider's, and renames the organization signup created
+after it, unless someone else belongs to it. It removes no password, because an
+account that holds one is not an account it can reach, but it does clear any
+pending verification or reset link, end the sessions and delete the passkeys,
+since none of those was set up by somebody the provider has now vouched for.
 
 Later linked sign-ins leave the password and verification alone, unless the
 address has since lost its proof (an operator's
 [password link](#deployment-wide-account-administration) passed on rather than
 mailed does that). Then the sign-in proves the address again and removes what
-was set up through the passed-on link.
+was set up before it: the password, any verification or reset link, and **every**
+session, passkey and personal access token the account holds, whatever opened
+them. The callback response flags that (`password_removed`), and the dashboard
+warns the person before they continue.
 
 **Terms.** With `terms_url` set, a sign-in that creates an account, or is the
 first way in to one an owner or admin added or invited, needs the person to
@@ -219,6 +229,14 @@ can sign up with an address they do not hold:
 
 With `terms_url` set, signup is refused unless the terms are accepted, with the
 form or with a provider (see [OAuth sign-in](#oauth-sign-in-google-and-github)).
+
+A deployment can reject addresses from known disposable email domains during
+email signup, including for invited addresses. The API returns HTTP 400 with
+code `disposable_email_address`. The signup page displays “Try a different
+email address. This one appears to be temporary.” On otari.ai, contact support
+if you think your address was blocked by mistake. Existing accounts and Google
+or GitHub sign-in are unaffected. Standalone Otari imposes no additional
+address restriction by default.
 
 What an unknown address does depends on `open_signup`:
 

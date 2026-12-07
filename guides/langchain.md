@@ -103,6 +103,16 @@ for chunk in llm.stream("Say hello in one sentence."):
 print()
 ```
 
+## One session per run
+
+Send the same `Otari-Conversation-Id` header on every request of one run, and
+Otari groups them into one [session](sessions.md). Automatic routing also keeps
+the session's requests on the provider that served them, which keeps its prompt
+cache warm, until that provider fails or a budget or rate limit refuses it
+([how](https://docs.otari.ai/reference/gateway/models#automatic-provider-selection)). `ChatOtari` takes it like any `ChatOpenAI`
+header: `ChatOtari(model="openai:gpt-4o", default_headers={"Otari-Conversation-Id": "run-42"})`.
+Give each run its own id; without one, each request is a session of its own.
+
 ## One key per project
 
 Give each project its own key. Its usage is then reported separately, a

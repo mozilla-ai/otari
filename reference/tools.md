@@ -319,7 +319,10 @@ instance that read them, `builtin_fetch` included:
 - With `require_pricing` on, a search whose pages would be read through a
   fetch instance with no price is refused with `402` before it runs, the detail
   naming that instance's row.
-- `web_search_extract: false` turns the reading of pages off.
+- A search instance whose `fetch_tool` is `none`, or an organization search key
+  whose `fetch_tool` is `none`, reads no page: a result without page text keeps
+  its snippet, no page is billed, and no fetch price is needed for its searches.
+- `web_search_extract: false` turns the reading of pages off for every search.
 
 ### Searches a provider runs itself
 
@@ -866,6 +869,8 @@ that key instead. A search instance whose `fetch_tool` names a fetch instance
 the gateway serves is enriched by that instance whatever the key or the default
 say; when the name matches none, or any-fetch no longer serves its provider,
 enrichment falls back to the key, then the default, then the built-in fetcher.
+A search instance whose `fetch_tool` is `none`, in any case, reads no page,
+whatever the key or the default say.
 `POST /api/v1/search-tools/{name}/test` with a `url` tries an instance.
 
 On a fetch instance, the provider fetches the page and follows its redirects on
@@ -982,8 +987,10 @@ A result that comes without page text is enriched through the fetch instance the
 search instance names in `fetch_tool`, else the organization's
 [fetch key](#organization-search-keys), else `web_fetch_default_tool`, else the
 built-in fetcher, for the first 20 such results of a search; the rest show their
-snippets. Each page read is billed as a fetch on what read it, and the pages of
-one search are held against the caller's budgets together before any is read
+snippets. A search on a search instance or an organization search key whose
+`fetch_tool` is `none` enriches none of them, so each shows its snippet. Each
+page read is billed as a fetch on what read it, and the pages of one search are
+held against the caller's budgets together before any is read
 (see [Pricing a gateway-run tool](#pricing-a-gateway-run-tool)). The built-in
 fetcher's page replaces the result's snippet, as
 on the legacy settings below. A [fetch instance](#fetch-providers) is asked for
@@ -1097,8 +1104,10 @@ enrich its results on the deployment's fetch instance and account (see
 [Pricing a gateway-run tool](#pricing-a-gateway-run-tool)). A fetch key moves
 them to the organization's, except where the search runs on a search instance
 whose `fetch_tool` names a fetch instance: that instance reads them, on the
-deployment's account. `web_search_extract: false` reads none. Each key has a
-kind, fixed when it is added:
+deployment's account. A search key with `fetch_tool: none` reads none; that is
+the only value a key's `fetch_tool` takes, and a fetch key takes no `fetch_tool`.
+`web_search_extract: false` reads none. Each key has a kind, fixed when it is
+added:
 
 - a `search` key serves model-initiated search and a
   [direct search](#direct-search) that names no tool. Its provider is one
@@ -1537,7 +1546,7 @@ at, as [Fetch providers](#fetch-providers) says.
 | --- | --- |
 | A URL the domain lists disallow | `403`, before anything is held |
 | Not a public `http` or `https` URL, or a URL naming a private address | `400`, before anything is held |
-| A host the built-in fetcher cannot resolve, or that resolves to a private address | `502` (a provider tool resolves hosts on its own network, unchecked) |
+| A host the built-in fetcher cannot resolve, or that resolves to a private address | `400`, after the fetcher looks the host up; the hold is refunded (a provider tool resolves hosts on its own network, unchecked) |
 
 The request, the response and the errors are in the
 [API reference](api-reference.md#fetch).

@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/v0.64.0/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/v0.66.0/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -563,10 +563,11 @@ never guesses a provider's location from its brand. `region` accepts `us` or
 weight, default 1, not a limit. Use rate-limit rules for enforced limits, including
 `max_concurrent`. A sticky session falls back when those limits refuse its provider.
 
-Send `Otari-Conversation-Id` to reuse the provider and credential that served the
-conversation. `session_ttl_seconds` sets the inactivity expiry (1–86400 seconds,
-default 3600), refreshed by successful responses. Requests without a conversation
-ID are ranked independently.
+A conversation in a [session](https://docs.otari.ai/reference/gateway/sessions-reference), named by
+`Otari-Conversation-Id` or an agent harness's own session header, or outside one
+sharing a `prompt_cache_key` or its opening messages, reuses the provider and
+credential that served it. `session_ttl_seconds` sets the inactivity expiry
+(1–86400 seconds, default 3600), refreshed by successful responses.
 
 Both `country_header` and `default_region` are unset by default. With a trusted
 country header, US visitors prefer US endpoints and visitors in EU member
@@ -910,7 +911,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/v0.64.0/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/v0.66.0/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -1569,7 +1570,9 @@ Rules for instances:
   cannot be declared. A search instance's `fetch_tool` names the fetch instance that
   enriches its results; without one, `web_fetch_default_tool` does. Each page it
   reads is billed as a fetch on that instance, at the cost its provider reports, or
-  else at the instance's price.
+  else at the instance's price. A `fetch_tool` of `none`, in any case, reads no
+  page: a result without page text keeps its snippet, and no fetch price is
+  needed for the instance's searches.
 - A name contains no `/` or `:`, is not `builtin_fetch` or `none` in any case
   (`None` and `BUILTIN_FETCH` are reserved too), and is unique across both maps.
 - `options` are checked against the provider's options. A search instance may also
@@ -2022,7 +2025,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/v0.64.0/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/v0.66.0/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team

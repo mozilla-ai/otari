@@ -131,6 +131,16 @@ on a retryable failure. See
 [Listing available models](https://docs.otari.ai/reference/gateway/models#listing-available-models) and
 [Routing](https://docs.otari.ai/reference/gateway/routing).
 
+## One session per run
+
+Send the same `Otari-Conversation-Id` header on every request of one run, and
+Otari groups them into one [session](sessions.md). Automatic routing also keeps
+the session's requests on the provider that served them, which keeps its prompt
+cache warm, until that provider fails or a budget or rate limit refuses it
+([how](https://docs.otari.ai/reference/gateway/models#automatic-provider-selection)). Pass it per run as a model setting:
+`agent.run_sync(prompt, model_settings={"extra_headers": {"Otari-Conversation-Id": "run-42"}})`.
+Give each run its own id; without one, each request is a session of its own.
+
 ## One key per project
 
 Give each project its own key. Its usage is then reported separately, a

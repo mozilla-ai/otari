@@ -101,6 +101,13 @@ key.
 `web_fetch` runs on your machine, through dsh's own HTTP fetcher, which can
 reach local and private-network addresses.
 
+## Sessions
+
+dsh sends no session id on the provider this guide sets up, so each of its
+requests is a [session](sessions.md) of its own. The provider's `headers`
+setting can send `Otari-Conversation-Id`, but only a fixed value, which groups
+every run into one session until you change it.
+
 ## See also
 
 - [Hermes Agent](hermes.md)

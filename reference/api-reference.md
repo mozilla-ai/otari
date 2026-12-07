@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.64.0/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.66.0/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -796,7 +796,6 @@ A served search carries what it settled at in `Otari-Cost-USD` and
 | The tool named is not configured, or the call names none and there is no tool to pick (none configured, or several with no default) nor an organization search key to stand in | 400 | |
 | The tool cannot run as configured, such as a `searxng` tool with no address | 400 | |
 | A `provider_options` key the provider does not take from a request | 400 | |
-| `include_raw` or `provider_options` on a call that does not run on any-search yet | 400 | |
 | The master key without a `user` | 400 | |
 | The body fails schema validation, such as an `include_raw` that is not a boolean | 422 | `invalid_request` |
 | The workspace turned web search off | 403 | `web_access_disabled` |
@@ -870,7 +869,9 @@ completion; both are described in [Built-in tools](tools.md#direct-fetch).
 
 `web_fetch_enabled` governs this endpoint as it governs the `otari_web_fetch`
 tool, read on every request: while it is off, a call is refused with `400`.
-Search result enrichment follows `web_search_extract` instead.
+Search result enrichment follows `web_search_extract` and the `fetch_tool` of the
+search tool or [organization search key](tools.md#organization-search-keys)
+instead.
 
 **Which tool.** The path names the tool. On `POST /api/v1/fetch`, the body's
 `fetch_tool_name` does, else the deployment's `web_fetch_default_tool`, else
@@ -948,7 +949,7 @@ fetch carries what it settled at in `Otari-Cost-USD` and `Otari-Pricing-Source`
 | No credentials, or a key that is not valid | 401 | |
 | `web_fetch_enabled` is off | 400 | |
 | The tool named is not configured, or cannot run as configured | 400 | |
-| The URL is not a valid public `http` or `https` URL or names a private address, asked for or reported by a provider after a redirect | 400 | |
+| The URL is not a valid public `http` or `https` URL or names a private address, asked for or reported by a provider after a redirect; on the built-in fetcher, a host that cannot be resolved or resolves to a private address | 400 | |
 | A `provider_options` key the provider does not take from a request | 400 | |
 | The master key without a `user` | 400 | |
 | The body fails schema validation, such as a `max_chars` below 1 | 422 | `invalid_request` |
@@ -962,7 +963,7 @@ fetch carries what it settled at in `Otari-Cost-USD` and `Otari-Pricing-Source`
 | The tool runs on the deployment's account and the organization has no funds paid in | 402 | `insufficient_funds` |
 | A rate limit is full | 429 | `rate_limited` |
 | The workspace's organization fetch key cannot be used as it is | 502 | |
-| The provider, or the built-in fetcher, failed the fetch: the page answered an error status, timed out, could not be reached, has a content type the fetcher does not read, or could not be extracted; on the built-in fetcher, a host that cannot be resolved or resolves to a private address (`url_invalid`) | 502 | |
+| The provider, or the built-in fetcher, failed the fetch: the page answered an error status, timed out, could not be reached, has a content type the fetcher does not read, or could not be extracted | 502 | |
 | The workspace's stored web-access policy cannot be read | 503 | |
 
 A failed fetch is a 502 whose `detail` names no upstream detail; the failure's
@@ -970,7 +971,7 @@ safe fields ride as the same headers a [search](#search)'s 502 carries:
 `Otari-Error-Provider` (`builtin` for the gateway's own fetcher),
 `Otari-Error-Status` (the page's own HTTP status, when the fetcher reports one),
 `Otari-Error-Tag` (the provider's own tag, or the built-in fetcher's: `timeout`,
-`network`, `http_status`, `redirect`, `url_invalid`, `content_type`,
+`network`, `http_status`, `redirect`, `content_type`,
 `extraction`, `content_decoding`) and `Otari-Error-Retryable`. A fetch
 provider whose own API answers with a redirect fails with `http_error` and no
 `Otari-Error-Status`, since Otari's calls to a provider's API follow none; the
@@ -1260,8 +1261,14 @@ moderations, rerank) classify a provider failure the same way:
 | Rate limit | 429 | `upstream_rate_limited`; the provider's `Retry-After` when it sent one | | After waiting |
 | Refuses the gateway's own credential (its 401, or a 403 that is not a rejection of the request) | 424 | `provider_credential_rejected` | | No |
 | Timeout | 504 | | | Yes |
+| Overloaded (Anthropic's 529 `overloaded_error`), on Messages | 529 `overloaded_error` | | `The upstream provider is overloaded. Retry the request.` | Yes |
 | A non-streamed Chat Completions response with no choices | 502 | `provider_error` | `The provider returned a completion with no choices` | |
 | Any other failure | 502 (500 on Messages) | | What happened upstream and nothing more: `The provider failed the request with HTTP 500` (the provider's own status), `The provider closed the connection before answering`, or `The gateway could not connect to the provider`. A failure Otari cannot place keeps the fixed `LLM provider error` | Yes, unless `x-should-retry: false` (below) |
+
+Anthropic can also open a stream and fail it with an `error` event before any
+output. That counts as the status its `error.type` stands for (an
+`overloaded_error` is a 529), so it is classified like the same failure
+answered as an HTTP error.
 
 An OpenAI-compatible client does not retry a 400 or a 404 on its own. On Chat
 Completions, Messages and Responses, a timeout, a dropped connection or a
