@@ -81,7 +81,7 @@ def test_error_without_status_is_unknown_and_falls_through() -> None:
     ],
 )
 def test_a_statusless_any_llm_refusal_is_placed_rather_than_unknown(exc: Exception, expected_class: str) -> None:
-    """Bedrock refuses these with no HTTP status; ``unknown`` made an exhausted plan an error (OTARI-AI-BACKEND-45)."""
+    """Bedrock raises these before any HTTP status exists, so the status alone cannot place them."""
     assert classify_local_attempt_error(exc) == (True, expected_class)
 
 
