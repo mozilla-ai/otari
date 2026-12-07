@@ -15,6 +15,7 @@ from typing import Any, cast
 import pytest
 from any_llm.types.completion import CompletionUsage
 from fastapi import HTTPException, Request, Response
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import gateway.api.routes._pipeline as pipeline
@@ -23,6 +24,7 @@ from gateway.api.routes import chat
 from gateway.container import build_container
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.log_config import logger as gateway_logger
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.services import pricing_service
 from gateway.services.budgets import ReservationHandle, estimate_tokens
@@ -276,3 +278,29 @@ async def test_vision_side_calls_are_billed_when_normalization_fails_after_them(
     assert recorder.usage_logged[0]["usage_override"] == _VISION_USAGE
     assert recorder.reconciled == [0.01]
     assert recorder.refunded == 1
+
+
+@pytest.mark.asyncio
+async def test_a_database_error_billing_the_side_calls_is_logged_without_its_row(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The normalization error still propagates, and the log names the database error, never its parameters."""
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+
+    async def failing_log_usage(**kwargs: Any) -> float:
+        raise OperationalError("INSERT INTO usage_logs", {"api_key": "sk-leaked"}, Exception("sk-leaked"))
+
+    monkeypatch.setattr(pipeline, "log_usage", failing_log_usage)
+    gateway_logger.addHandler(caplog.handler)
+    try:
+        with pytest.raises(HTTPException) as exc_info:
+            await _resolve(_config(), _normalize_then_fail)
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    assert exc_info.value.status_code == 404
+    (record,) = [r for r in caplog.records if "vision describe calls" in r.getMessage()]
+    assert "OperationalError" in record.getMessage()
+    assert "sk-leaked" not in caplog.text
+    assert record.exc_info is None

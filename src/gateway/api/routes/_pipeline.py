@@ -3267,6 +3267,11 @@ async def resolve_request_context(
                 # The describe calls that ran are owed whatever failed after them.
                 try:
                     await _bill_vision_spent(target.vision_spend.usage())
+                except DATABASE_ERRORS as billing_error:
+                    logger.error(
+                        "Could not bill the vision describe calls of a request whose normalization failed: %s",
+                        describe_database_error(billing_error),
+                    )
                 except Exception:
                     logger.exception("Could not bill the vision describe calls of a request whose normalization failed")
                 raise
@@ -5252,7 +5257,8 @@ async def record_usage(
 
     provider_searches = provider_web_searches_of(usage_data) if usage_data else 0
     if provider_searches and provider:
-        tool_tally = tool_tally if tool_tally is not None else ToolUsageTally()
+        # On a copy, so a settlement retried after a failure does not count the provider's searches twice.
+        tool_tally = tool_tally.copy() if tool_tally is not None else ToolUsageTally()
         tool_tally.record_provider_searches(
             provider_type or provider_key(provider),
             billed_provider_searches(model, provider_searches),
@@ -5740,6 +5746,27 @@ async def _log_failure_and_refund(
             await reconcile_reservation(ctx.db, ctx.reservation, Decimal(0), actual_tokens=tokens)
         else:
             await refund_reservation(ctx.db, ctx.reservation)
+
+
+async def _settle_answer(
+    ctx: RequestContext, provider: Any, model: str, logged: LoggedUsage, usage: CompletionUsage | None
+) -> None:
+    """Charge and settle the answer ``logged`` recorded, in the transaction the reservation's settlement commits."""
+    if ctx.reservation is None:
+        return
+    await charge_deployment_paid(
+        ctx.deployment_charge,
+        ctx.db,
+        logged.deployment_paid_cost,
+        tools=logged.deployment_paid_tools,
+        provider=provider,
+        model=model,
+        expects_cost=True,
+        tool_funding=ctx.tool_funding,
+    )
+    await reconcile_reservation(
+        ctx.db, ctx.reservation, logged.cost or Decimal(0), actual_tokens=_settled_tokens(usage)
+    )
 
 
 async def _discard_uncommitted(ctx: RequestContext) -> None:
@@ -7569,6 +7596,8 @@ async def run_non_stream(
     # failure in between still owes for the answer, and one after it owes nothing more.
     served_usage: CompletionUsage | None = None
     settled = False
+    # The answer's row, once the writer has it: a failed settlement then charges it rather than writing another.
+    published: LoggedUsage | None = None
     try:
         if (
             ctx.plan is not None
@@ -7727,20 +7756,8 @@ async def run_non_stream(
                 prices=ctx.prices,
                 deployment_paid=ctx.deployment_charge is not None,
             )
-        if ctx.reservation is not None:
-            await charge_deployment_paid(
-                ctx.deployment_charge,
-                ctx.db,
-                logged.deployment_paid_cost,
-                tools=logged.deployment_paid_tools,
-                provider=provider,
-                model=model,
-                expects_cost=True,
-                tool_funding=ctx.tool_funding,
-            )
-            await reconcile_reservation(
-                ctx.db, ctx.reservation, logged.cost or Decimal(0), actual_tokens=_settled_tokens(usage_data)
-            )
+            published = logged
+        await _settle_answer(ctx, provider, model, logged, usage_data)
         settled = True
         if refused is not None:
             raise refused
@@ -7819,24 +7836,28 @@ async def run_non_stream(
         )
         failure = UpstreamFailure(e)
         usage = answered_rounds_usage(adapter, e)
-        if served_usage is not None and not settled:
+        if (served_usage is not None or published is not None) and not settled:
             # The provider answered and settling the answer failed here. What the
             # settlement wrote is uncommitted, so it is discarded and the answer
             # billed once below.
             await _discard_uncommitted(ctx)
             usage = served_usage
-        await _log_failure_and_refund(
-            ctx,
-            adapter,
-            provider,
-            model,
-            failure.logged_message,
-            failure.logged_status,
-            attribution=_failure_attribution(ctx),
-            # A settled request already paid for its tools and its answer.
-            tool_tally=None if settled else tool_ctx.tally,
-            usage=None if settled else usage,
-        )
+        if published is not None and not settled:
+            # The answer's row is already written and cannot be retracted, so only its charge is redone.
+            await _settle_answer(ctx, provider, model, published, served_usage)
+        else:
+            await _log_failure_and_refund(
+                ctx,
+                adapter,
+                provider,
+                model,
+                failure.logged_message,
+                failure.logged_status,
+                attribution=_failure_attribution(ctx),
+                # A settled request already paid for its tools and its answer.
+                tool_tally=None if settled else tool_ctx.tally,
+                usage=None if settled else usage,
+            )
         # codeql[py/clear-text-logging-sensitive-data]
         _failure_log(failure)("Provider call failed for %s:%s: %s", provider, model, e)
         raise with_provider_failure(

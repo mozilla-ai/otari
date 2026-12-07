@@ -180,7 +180,12 @@ class LoopRounds:
         """The rounds answered so far, in the form a failure carries them, or None before the first."""
         if self._strategy is None or self._answered is None:
             return None
-        return AnsweredRounds(events=tuple(self._strategy.terminal_events(*self._answered)))
+        return AnsweredRounds(events=_rendered(self._strategy, self._answered))
+
+
+def _rendered(strategy: StreamToolLoopStrategy[Any, Any, Any], answered: Any) -> tuple[Any, ...]:
+    """``answered``'s terminal events, rendered from a copy: rendering folds usage into the state it reads."""
+    return tuple(strategy.terminal_events(*copy.deepcopy(answered)))
 
 
 def _carry_answered(exc: BaseException, strategy: ToolLoopStrategy[Any, Any], answered: Any, acc: Any) -> None:
@@ -196,7 +201,7 @@ def _carry_answered_stream(exc: BaseException, strategy: StreamToolLoopStrategy[
     ``answered`` is that round's state and the usage of the rounds before it.
     """
     if answered is not None:
-        AnsweredRounds(events=tuple(strategy.terminal_events(*answered))).attach(exc)
+        AnsweredRounds(events=_rendered(strategy, answered)).attach(exc)
 
 
 async def _carrying_answered(

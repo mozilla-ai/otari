@@ -1455,6 +1455,30 @@ async def test_searches_the_provider_ran_are_billed_at_its_list_price(async_db: 
 
 
 @pytest.mark.asyncio
+async def test_an_answer_settled_again_bills_its_provider_searches_once(async_db: AsyncSession) -> None:
+    """A settlement retried after a failure hands over the request's tally again, which the first one left as it was."""
+    configure_default_pricing(True)
+    tally = ToolUsageTally()
+    writer = _Writer()
+
+    for _ in range(2):
+        await log_usage(
+            db=async_db,
+            log_writer=writer,
+            api_key_id=None,
+            model="claude-haiku-4-5",
+            provider="anthropic",
+            provider_type="anthropic",
+            endpoint="/v1/messages",
+            usage_override=_searched_usage(2),
+            tool_tally=tally,
+        )
+
+    assert [_search_line(row)["units"] for row in writer.logs] == [2, 2]
+    assert tally.is_empty()
+
+
+@pytest.mark.asyncio
 async def test_searches_openai_ran_on_responses_are_billed_at_the_models_rate(async_db: AsyncSession) -> None:
     """OpenAI bills its own web search per call, which the catalog prices beside the model at $10 per 1,000."""
     configure_default_pricing(True)

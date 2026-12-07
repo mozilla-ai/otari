@@ -80,6 +80,7 @@ from gateway.models.pricing import ModelPricing, PriceSource
 from gateway.models.tools import ResolvedCodeExecutionPolicy, ResolvedWebSearchConfig, WebTool
 from gateway.models.usage import PRICING_REFERENCE_MAX_LENGTH
 from gateway.rate_limit import RateLimitInfo
+from gateway.services._tool_loop import _carry_answered_stream
 from gateway.services.budgets import (
     EstimateInputs,
     ReservationHandle,
@@ -824,6 +825,33 @@ def test_a_new_run_of_the_loop_forgets_the_rounds_of_the_last() -> None:
     assert rounds.answered() is None
 
 
+class _FoldingStrategy:
+    """Folds the earlier rounds' prompt into the round it renders, as the chat loop's usage carrier does."""
+
+    @staticmethod
+    def terminal_events(state: dict[str, int], acc: dict[str, int]) -> list[ChatCompletionChunk]:
+        state["prompt"] += acc["prompt"]
+        prompt = state["prompt"]
+        return [_chunk(CompletionUsage(prompt_tokens=prompt, completion_tokens=0, total_tokens=prompt))]
+
+
+def test_the_rounds_read_the_same_however_often_they_are_rendered() -> None:
+    """A failure renders the kept rounds onto its exception, and a client leaving after it reads them again."""
+    strategy = cast(Any, _FoldingStrategy())
+    answered = ({"prompt": 20}, {"prompt": 10})
+    rounds = LoopRounds()
+    rounds.keep(strategy, answered)
+    failure = RuntimeError("round three failed")
+
+    _carry_answered_stream(failure, strategy, answered)
+
+    carried = AnsweredRounds.of(failure)
+    assert carried is not None
+    first, second = rounds.answered(), rounds.answered()
+    assert first is not None and second is not None
+    assert [event.usage.prompt_tokens for event in (*carried.events, *first.events, *second.events)] == [30, 30, 30]
+
+
 class _RollbackDb:
     def __init__(self) -> None:
         self.rolled_back = 0
@@ -858,6 +886,36 @@ async def test_an_answer_whose_settlement_fails_is_still_billed_once(monkeypatch
     assert settlement.reconciled == [Decimal("0.25")]
     billed = settlement.logged[-1]["usage_override"]
     assert (billed.prompt_tokens, billed.completion_tokens) == (120, 30)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_whose_settlement_fails_after_its_row_is_written_is_charged_on_that_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The writer already has the answer's priced row, which cannot be retracted, so no second one is written."""
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    attempts = 0
+
+    async def first_settlement_fails(db: Any, handle: Any, actual_cost: float, *, actual_tokens: int = 0) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("settlement commit failed")
+        settlement.reconciled.append(actual_cost)
+        settlement.settled_tokens.append(actual_tokens)
+
+    monkeypatch.setattr(pipeline, "reconcile_reservation", first_settlement_fails)
+    db = _RollbackDb()
+
+    with pytest.raises(HTTPException):
+        await _run_non_stream(monkeypatch, result=_completion(usage=_ANSWERED), reservation=_reservation(), db=db)
+
+    assert db.rolled_back == 1
+    assert len(settlement.logged) == 1
+    assert settlement.refunded == 0
+    assert settlement.reconciled == [Decimal("0.25")]
+    assert settlement.settled_tokens == [150]
 
 
 @pytest.mark.asyncio

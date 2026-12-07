@@ -25,7 +25,7 @@ return the sentinel as a normal value. A failed call is counted and never billed
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Protocol
 
@@ -207,6 +207,15 @@ class ToolUsageTally:
         totals = self._labels.setdefault((key, label, (label,), deployment_paid), _LabelTotals())
         totals.calls += searches
         totals.unreported_calls += searches
+
+    def copy(self) -> ToolUsageTally:
+        """An independent tally holding the same calls, under the same spend gate."""
+        clone = ToolUsageTally()
+        clone._counts = {tool: dict(entry) for tool, entry in self._counts.items()}
+        clone._labels = {key: replace(totals) for key, totals in self._labels.items()}
+        clone._overflowed = self._overflowed
+        clone.spend_gate = self.spend_gate
+        return clone
 
     def record_failure(self, tool: str) -> None:
         """Record a call that raised. Counted, never billed."""
