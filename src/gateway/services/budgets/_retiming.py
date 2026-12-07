@@ -11,6 +11,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.models.budgets import ScopedBudget
+from gateway.models.users import User
 from gateway.services.budgets._periods import period_window
 
 __all__ = ["cadence_of", "retime_ceilings_for_budget"]
@@ -58,5 +59,14 @@ async def retime_ceilings_for_budget(
         update(ScopedBudget)
         .where(ScopedBudget.budget_id == budget_id)
         .values(period_start=period_start, period_end=period_end)
+        .execution_options(synchronize_session=False)
+    )
+    user_values: dict[str, datetime | None] = {"next_budget_reset_at": period_end}
+    if period_start is not None:
+        user_values["budget_started_at"] = period_start
+    await db.execute(
+        update(User)
+        .where(User.budget_id == budget_id)
+        .values(**user_values)
         .execution_options(synchronize_session=False)
     )

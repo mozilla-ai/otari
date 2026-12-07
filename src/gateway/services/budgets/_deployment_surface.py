@@ -72,6 +72,9 @@ class _DeploymentSurface:
             await self._repositories.ceilings.retime_for_budget(
                 budget_id, period_start=period_start, period_end=period_end
             )
+            await self._repositories.budgets.retime_users_for_budget(
+                budget_id, budget_started_at=period_start, next_budget_reset_at=period_end
+            )
         user_count, total_spend, total_reserved = await budgets.usage(budget_id)
         return BudgetResponse.from_model(
             budget, user_count=user_count, total_spend=total_spend, total_reserved=total_reserved

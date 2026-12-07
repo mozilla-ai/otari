@@ -304,6 +304,9 @@ class _OrganizationSurface:
             await self._repositories.ceilings.retime_for_budget(
                 budget.budget_id, period_start=period_start, period_end=period_end
             )
+            await self._repositories.budgets.retime_users_for_budget(
+                budget.budget_id, budget_started_at=period_start, next_budget_reset_at=period_end
+            )
         return OrganizationBudgetPublic.from_model(
             budget,
             organization_id=organization.id,
