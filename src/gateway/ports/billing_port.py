@@ -215,7 +215,11 @@ class BillingPort(Protocol):
         exactly one release lands for it. A release rolled back with the
         caller's session never landed, and the caller releases that hold again,
         so an adapter writes the release on the session and nowhere a rollback
-        cannot reach.
+        cannot reach. A release of a hold the adapter does not hold (one it let
+        lapse, or one whose commit never landed) lands nothing: a caller that
+        cannot tell whether its hold committed releases it all the same.
+        Holds carry no identity, so an adapter may end any open hold of
+        ``amount`` on the organization; holds of one amount are interchangeable.
         """
         ...
 
