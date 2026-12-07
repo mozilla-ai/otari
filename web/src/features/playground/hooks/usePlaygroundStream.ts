@@ -33,6 +33,7 @@ export interface PlaygroundStream {
     model: string,
     turns: ChatTurn[],
     sessionId?: string,
+    toolsOverride?: ToolSelection,
   ) => Promise<void>
   /** Abort every reply in flight. Safe to call when none is. */
   stop: () => void
@@ -73,8 +74,9 @@ export function usePlaygroundStream(params: {
   workspaceId: string
   tools: ToolSelection
   capturePrompts: boolean
+  onError?: (error: unknown) => void
 }): PlaygroundStream {
-  const { workspaceId, tools, capturePrompts } = params
+  const { workspaceId, tools, capturePrompts, onError } = params
   const inFlightRef = useRef(new Map<AbortController, SetPanel>())
 
   useEffect(() => {
@@ -108,6 +110,7 @@ export function usePlaygroundStream(params: {
       model: string,
       turns: ChatTurn[],
       sessionId?: string,
+      toolsOverride?: ToolSelection,
     ) => {
       const controller = new AbortController()
       inFlightRef.current.set(controller, setPanel)
@@ -159,7 +162,7 @@ export function usePlaygroundStream(params: {
           workspaceId,
           model,
           messages: wireMessages(turns),
-          tools,
+          tools: toolsOverride ?? tools,
           capturePrompts,
           conversationId,
           signal: controller.signal,
@@ -195,11 +198,14 @@ export function usePlaygroundStream(params: {
           isAwaitingFirstToken: false,
           isStreaming: false,
         }))
+        if (!wasStopped) {
+          onError?.(error)
+        }
       } finally {
         inFlightRef.current.delete(controller)
       }
     },
-    [workspaceId, tools, capturePrompts],
+    [workspaceId, tools, capturePrompts, onError],
   )
 
   return { streamReply, stop, stopPanel }

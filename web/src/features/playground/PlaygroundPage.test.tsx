@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query"
 import {
   act,
   fireEvent,
@@ -407,6 +411,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  focusManager.setFocused(undefined)
   vi.restoreAllMocks()
   localStorage.clear()
 })
@@ -934,6 +939,189 @@ describe("sending a question", () => {
 
     const [, init] = stream.mock.calls[0] ?? []
     expect(JSON.parse(String(init?.body))).not.toHaveProperty("mcp_server_ids")
+  })
+
+  it("refreshes tools before sending so a newly disabled tool is neither sent nor kept checked", async () => {
+    let currentTools: PlaygroundTools = {
+      ...NO_TOOLS,
+      web_search: { configured: true, enabled: true, reason: null },
+    }
+    const { fetchSpy } = mockApi({ tools: currentTools })
+    const previous = fetchSpy.getMockImplementation()
+    fetchSpy.mockImplementation(async (path, init) => {
+      if (path.startsWith("/playground/tools")) {
+        return currentTools as never
+      }
+      return previous?.(path, init) as never
+    })
+
+    const stream = mockStream([delta("ok"), "[DONE]"])
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+
+    await user.click(await screen.findByRole("button", { name: "Add tools" }))
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Web search" }),
+    )
+    await user.keyboard("{Escape}")
+    expect(
+      screen.getByRole("button", { name: "Remove Web search" }),
+    ).toBeVisible()
+
+    // Admin disables web search in another tab without Playground reloading.
+    currentTools = {
+      ...NO_TOOLS,
+      web_search: {
+        configured: true,
+        enabled: false,
+        reason: "Turned off for this workspace.",
+      },
+    }
+
+    await user.type(await screen.findByLabelText("Message"), "hi")
+    await user.click(screen.getByRole("button", { name: "Send message" }))
+    await screen.findByText("ok")
+
+    const [, init] = stream.mock.calls[0] ?? []
+    expect(JSON.parse(String(init?.body))).not.toHaveProperty("tools")
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Remove Web search" }),
+      ).not.toBeInTheDocument(),
+    )
+    await user.click(await screen.findByRole("button", { name: "Add tools" }))
+    expect(
+      await screen.findByRole("checkbox", { name: "Web search" }),
+    ).toBeDisabled()
+  })
+
+  it("refreshes tools after a stream error when a pre-send refetch failed so Regenerate succeeds", async () => {
+    let toolsReadCount = 0
+    const enabledTools: PlaygroundTools = {
+      ...NO_TOOLS,
+      web_search: { configured: true, enabled: true, reason: null },
+    }
+    const disabledTools: PlaygroundTools = {
+      ...NO_TOOLS,
+      web_search: {
+        configured: true,
+        enabled: false,
+        reason: "Turned off for this workspace.",
+      },
+    }
+    const { fetchSpy } = mockApi({ tools: enabledTools })
+    const previous = fetchSpy.getMockImplementation()
+    let failToolsRead = false
+    let currentTools = enabledTools
+    fetchSpy.mockImplementation(async (path, init) => {
+      if (path.startsWith("/playground/tools")) {
+        toolsReadCount += 1
+        if (failToolsRead) {
+          failToolsRead = false
+          throw new apiClient.ApiError(503, "Temporary error")
+        }
+        return currentTools as never
+      }
+      return previous?.(path, init) as never
+    })
+
+    const streamSpy = vi
+      .spyOn(apiClient, "apiStream")
+      .mockRejectedValueOnce(
+        new apiClient.ApiError(
+          403,
+          "Web search is not enabled for this workspace.",
+          "web_access_disabled",
+        ),
+      )
+      .mockImplementationOnce(async (_path, init) =>
+        sseResponse([delta("recovered"), "[DONE]"], init?.signal),
+      )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+
+    await user.click(await screen.findByRole("button", { name: "Add tools" }))
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Web search" }),
+    )
+    await user.keyboard("{Escape}")
+
+    // Backend disabled web search and the immediate pre-send refetch fails once.
+    currentTools = disabledTools
+    failToolsRead = true
+    const readsBeforeSend = toolsReadCount
+
+    await user.type(await screen.findByLabelText("Message"), "hi")
+    await user.click(screen.getByRole("button", { name: "Send message" }))
+
+    expect(
+      await screen.findByText("Web search is not enabled for this workspace."),
+    ).toBeInTheDocument()
+    // Error callback triggers a follow-up /playground/tools read, clearing the chip.
+    await waitFor(() =>
+      expect(toolsReadCount).toBeGreaterThanOrEqual(readsBeforeSend + 2),
+    )
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Remove Web search" }),
+      ).not.toBeInTheDocument(),
+    )
+
+    await user.click(
+      screen.getByRole("button", { name: "Regenerate response" }),
+    )
+    await screen.findByText("recovered")
+
+    const [, retryInit] = streamSpy.mock.calls[1] ?? []
+    expect(JSON.parse(String(retryInit?.body))).not.toHaveProperty("tools")
+  })
+
+  it("refreshes tools when returning focus to the Playground tab", async () => {
+    let currentTools: PlaygroundTools = {
+      ...NO_TOOLS,
+      web_search: {
+        configured: true,
+        enabled: false,
+        reason: "Turned off for this workspace.",
+      },
+    }
+    const { fetchSpy } = mockApi({ tools: currentTools })
+    const previous = fetchSpy.getMockImplementation()
+    fetchSpy.mockImplementation(async (path, init) => {
+      if (path.startsWith("/playground/tools")) {
+        return currentTools as never
+      }
+      return previous?.(path, init) as never
+    })
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+
+    await user.click(await screen.findByRole("button", { name: "Add tools" }))
+    expect(
+      await screen.findByRole("checkbox", { name: "Web search" }),
+    ).toBeDisabled()
+    await user.keyboard("{Escape}")
+
+    currentTools = {
+      ...NO_TOOLS,
+      web_search: { configured: true, enabled: true, reason: null },
+    }
+    act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+
+    await user.click(await screen.findByRole("button", { name: "Add tools" }))
+    await waitFor(() =>
+      expect(
+        screen.getByRole("checkbox", { name: "Web search" }),
+      ).toBeEnabled(),
+    )
   })
 
   it("stops on request, keeping what had arrived and reporting no failure", async () => {

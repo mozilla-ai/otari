@@ -7,6 +7,7 @@ import { useCatalog } from "@/shared/api/models"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {
   fetchPlaygroundConversation,
+  type ToolSelection,
   useDeletePlaygroundComparison,
   useDeletePlaygroundConversation,
   useDeletePlaygroundFile,
@@ -51,7 +52,11 @@ import {
 } from "../helpers/playgroundView"
 import { readRememberedModel, rememberModel } from "../helpers/rememberedModel"
 import { usePlaygroundStream } from "./usePlaygroundStream"
-import { usePlaygroundToolSelection } from "./usePlaygroundToolSelection"
+import {
+  hasSelectedTools,
+  resolveToolSelection,
+  usePlaygroundToolSelection,
+} from "./usePlaygroundToolSelection"
 
 /** What the page asked for and is waiting on a retention grant to do. */
 export type PendingConsent =
@@ -103,7 +108,9 @@ export function usePlayground() {
   const canStoreComparisons = consent.data?.store_comparisons ?? false
 
   const tools = usePlaygroundTools(workspaceId)
-  const toolSelection = usePlaygroundToolSelection(tools.data)
+  const toolSelection = usePlaygroundToolSelection(tools.data, {
+    pauseReconciliation: tools.isFetching,
+  })
   const canAttachFiles = tools.data?.files.enabled ?? false
   const uploadFile = useUploadPlaygroundFile(workspaceId)
   const deleteFile = useDeletePlaygroundFile(workspaceId)
@@ -195,11 +202,50 @@ export function usePlayground() {
     string | undefined
   >(undefined)
 
+  const isResolvingToolsRef = useRef(false)
+
+  const handleStreamError = useCallback(() => {
+    if (
+      workspaceId !== undefined &&
+      hasSelectedTools(toolSelection.selection)
+    ) {
+      void tools.refetch({ cancelRefetch: false })
+    }
+  }, [workspaceId, toolSelection.selection, tools])
+
   const { streamReply, stop, stopPanel } = usePlaygroundStream({
     workspaceId: workspaceId ?? "",
     tools: toolSelection.selection,
     capturePrompts: canCapturePrompts && capturePrompts,
+    onError: handleStreamError,
   })
+
+  const resolveFreshToolsForSend =
+    useCallback(async (): Promise<ToolSelection> => {
+      if (!hasSelectedTools(toolSelection.selection)) {
+        return toolSelection.selection
+      }
+      const refreshed = await tools.refetch({ cancelRefetch: false })
+      if (!refreshed.data) {
+        return toolSelection.selection
+      }
+      return resolveToolSelection(
+        {
+          isWebSearchOn: toolSelection.isWebSearchOn,
+          isWebFetchOn: toolSelection.isWebFetchOn,
+          isCodeExecutionOn: toolSelection.isCodeExecutionOn,
+          selectedMcpIds: toolSelection.selectedMcpIds,
+        },
+        refreshed.data,
+      )
+    }, [
+      tools,
+      toolSelection.selection,
+      toolSelection.isWebSearchOn,
+      toolSelection.isWebFetchOn,
+      toolSelection.isCodeExecutionOn,
+      toolSelection.selectedMcpIds,
+    ])
 
   /** Anything that makes the on-screen exchange different from the saved one. */
   const invalidateSavedState = useCallback(() => {
@@ -369,7 +415,14 @@ export function usePlayground() {
       // The send *button* becomes Stop while a reply is in flight, so the only
       // way in here is the Enter key, and a second stream into the same panel
       // interleaves two replies into one turn.
-      if (isBusy || isUploading || (isComparing && !panelB.model)) return
+      if (
+        isBusy ||
+        isUploading ||
+        isResolvingToolsRef.current ||
+        (isComparing && !panelB.model)
+      ) {
+        return
+      }
       const sent: ChatAttachment[] = attachments.flatMap((attachment) =>
         attachment.status === "ready"
           ? [
@@ -392,6 +445,14 @@ export function usePlayground() {
       setUploadError(undefined)
       invalidateSavedState()
 
+      isResolvingToolsRef.current = true
+      let freshTools: ToolSelection
+      try {
+        freshTools = await resolveFreshToolsForSend()
+      } finally {
+        isResolvingToolsRef.current = false
+      }
+
       // Both comparison panels receive the same question and stream independently.
       await Promise.all([
         streamReply(
@@ -399,6 +460,7 @@ export function usePlayground() {
           panelA.model,
           [...panelA.turns, turn],
           panelA.sessionId,
+          freshTools,
         ),
         ...(isComparing && panelB.model
           ? [
@@ -407,6 +469,7 @@ export function usePlayground() {
                 panelB.model,
                 [...panelB.turns, turn],
                 panelB.sessionId,
+                freshTools,
               ),
             ]
           : []),
@@ -421,20 +484,36 @@ export function usePlayground() {
       isUploading,
       attachments,
       setAttachments,
+      resolveFreshToolsForSend,
       streamReply,
       invalidateSavedState,
     ],
   )
 
   const regenerate = useCallback(
-    (panel: PanelState, setPanel: typeof setPanelA) => {
-      if (!panel.model || panel.isStreaming) return
+    async (panel: PanelState, setPanel: typeof setPanelA) => {
+      if (!panel.model || panel.isStreaming || isResolvingToolsRef.current) {
+        return
+      }
       const base = turnsForRegenerate(panel.turns)
       if (base[base.length - 1]?.role !== "user") return
       invalidateSavedState()
-      void streamReply(setPanel, panel.model, base, panel.sessionId)
+      isResolvingToolsRef.current = true
+      let freshTools: ToolSelection
+      try {
+        freshTools = await resolveFreshToolsForSend()
+      } finally {
+        isResolvingToolsRef.current = false
+      }
+      await streamReply(
+        setPanel,
+        panel.model,
+        base,
+        panel.sessionId,
+        freshTools,
+      )
     },
-    [streamReply, invalidateSavedState],
+    [resolveFreshToolsForSend, streamReply, invalidateSavedState],
   )
 
   const submit = (event: FormEvent) => {

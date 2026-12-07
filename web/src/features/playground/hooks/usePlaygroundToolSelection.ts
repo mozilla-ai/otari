@@ -33,6 +33,40 @@ function attachableMcpIds(tools: PlaygroundTools): Set<string> {
   )
 }
 
+export interface RawToolSelection {
+  isWebSearchOn: boolean
+  isWebFetchOn: boolean
+  isCodeExecutionOn: boolean
+  selectedMcpIds: string[]
+}
+
+/** Narrow raw user tool toggles against a concrete `PlaygroundTools` answer. */
+export function resolveToolSelection(
+  raw: RawToolSelection,
+  tools: PlaygroundTools | undefined,
+): ToolSelection {
+  const mcpServerIds = tools
+    ? keepAttachableMcpIds(raw.selectedMcpIds, attachableMcpIds(tools))
+    : []
+  return {
+    isWebSearchOn: raw.isWebSearchOn && (tools?.web_search.enabled ?? false),
+    isWebFetchOn: raw.isWebFetchOn && (tools?.web_fetch.enabled ?? false),
+    isCodeExecutionOn:
+      raw.isCodeExecutionOn && (tools?.code_execution.enabled ?? false),
+    mcpServerIds,
+  }
+}
+
+/** True when at least one tool or MCP server is active in a resolved selection. */
+export function hasSelectedTools(selection: ToolSelection): boolean {
+  return (
+    selection.isWebSearchOn ||
+    selection.isWebFetchOn ||
+    selection.isCodeExecutionOn ||
+    selection.mcpServerIds.length > 0
+  )
+}
+
 export interface PlaygroundToolSelection {
   isWebSearchOn: boolean
   isWebFetchOn: boolean
@@ -60,6 +94,7 @@ export interface PlaygroundToolSelection {
  */
 export function usePlaygroundToolSelection(
   tools: PlaygroundTools | undefined,
+  { pauseReconciliation = false }: { pauseReconciliation?: boolean } = {},
 ): PlaygroundToolSelection {
   const [isWebSearchOn, setWebSearchOn] = useState(false)
   const [isWebFetchOn, setWebFetchOn] = useState(false)
@@ -86,7 +121,7 @@ export function usePlaygroundToolSelection(
   }, [])
 
   useEffect(() => {
-    if (!tools) return
+    if (!tools || pauseReconciliation) return
     if (isWebSearchOn && !tools.web_search.enabled) setWebSearchOn(false)
     if (isWebFetchOn && !tools.web_fetch.enabled) setWebFetchOn(false)
     if (isCodeExecutionOn && !tools.code_execution.enabled) {
@@ -94,17 +129,18 @@ export function usePlaygroundToolSelection(
     }
     const attachable = attachableMcpIds(tools)
     setSelectedMcpIds((prev) => keepAttachableMcpIds(prev, attachable))
-  }, [tools, isWebSearchOn, isWebFetchOn, isCodeExecutionOn])
+  }, [
+    tools,
+    pauseReconciliation,
+    isWebSearchOn,
+    isWebFetchOn,
+    isCodeExecutionOn,
+  ])
 
   // What is attached is what the current workspace's read allows: the chips, the
   // menu and the request all show it, so a choice made in another workspace is
   // neither sent nor shown while this one's read loads. The choice itself is
   // kept, and shows again once the read allows it.
-  const effectiveWebSearch =
-    isWebSearchOn && (tools?.web_search.enabled ?? false)
-  const effectiveWebFetch = isWebFetchOn && (tools?.web_fetch.enabled ?? false)
-  const effectiveCodeExecution =
-    isCodeExecutionOn && (tools?.code_execution.enabled ?? false)
   const effectiveMcpIds = useMemo(
     () =>
       tools
@@ -113,25 +149,24 @@ export function usePlaygroundToolSelection(
     [tools, selectedMcpIds],
   )
   const selection = useMemo<ToolSelection>(
-    () => ({
-      isWebSearchOn: effectiveWebSearch,
-      isWebFetchOn: effectiveWebFetch,
-      isCodeExecutionOn: effectiveCodeExecution,
-      mcpServerIds: effectiveMcpIds,
-    }),
-    [
-      effectiveWebSearch,
-      effectiveWebFetch,
-      effectiveCodeExecution,
-      effectiveMcpIds,
-    ],
+    () =>
+      resolveToolSelection(
+        {
+          isWebSearchOn,
+          isWebFetchOn,
+          isCodeExecutionOn,
+          selectedMcpIds: effectiveMcpIds,
+        },
+        tools,
+      ),
+    [isWebSearchOn, isWebFetchOn, isCodeExecutionOn, effectiveMcpIds, tools],
   )
 
   return {
-    isWebSearchOn: effectiveWebSearch,
-    isWebFetchOn: effectiveWebFetch,
-    isCodeExecutionOn: effectiveCodeExecution,
-    selectedMcpIds: effectiveMcpIds,
+    isWebSearchOn: selection.isWebSearchOn,
+    isWebFetchOn: selection.isWebFetchOn,
+    isCodeExecutionOn: selection.isCodeExecutionOn,
+    selectedMcpIds: selection.mcpServerIds,
     toggleWebSearch,
     toggleWebFetch,
     toggleCodeExecution,

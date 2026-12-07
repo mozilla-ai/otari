@@ -84,7 +84,8 @@ export function usePlaygroundTools(workspaceId: string | undefined) {
     queryFn: () =>
       apiFetch<PlaygroundTools>(`${ROOT}/tools${scope(workspaceId as string)}`),
     enabled: workspaceId !== undefined,
-    staleTime: 60_000,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   })
 }
 

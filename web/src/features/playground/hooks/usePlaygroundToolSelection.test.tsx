@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest"
 import type { PlaygroundTools } from "@/client"
 
 import {
+  hasSelectedTools,
   keepAttachableMcpIds,
+  resolveToolSelection,
   usePlaygroundToolSelection,
 } from "./usePlaygroundToolSelection"
 
@@ -295,5 +297,78 @@ describe("usePlaygroundToolSelection", () => {
 
     rerender({ available: tools() })
     expect(result.current.isWebSearchOn).toBe(true)
+  })
+
+  it("preserves checked tools across stale cached reads while pauseReconciliation is true", () => {
+    const staleDisabled = tools({
+      web_search: { configured: true, enabled: false, reason: "Off" },
+      web_fetch: { configured: true, enabled: false, reason: "Off" },
+      code_execution: { configured: true, enabled: false, reason: "Off" },
+      mcp_servers: [],
+    })
+    const { result, rerender } = renderHook(
+      ({ available, pause }: { available: PlaygroundTools; pause: boolean }) =>
+        usePlaygroundToolSelection(available, { pauseReconciliation: pause }),
+      { initialProps: { available: tools(), pause: false } },
+    )
+    act(() => {
+      result.current.toggleWebSearch(true)
+      result.current.toggleWebFetch(true)
+      result.current.toggleCodeExecution(true)
+      result.current.toggleMcpServer("srv-1", true)
+    })
+
+    // While a background refetch is in flight, a stale cached read says disabled:
+    // excluded from `selection` now, yet preserved so returning enabled restores it.
+    rerender({ available: staleDisabled, pause: true })
+    expect(result.current.selection).toEqual({
+      isWebSearchOn: false,
+      isWebFetchOn: false,
+      isCodeExecutionOn: false,
+      mcpServerIds: [],
+    })
+
+    rerender({ available: tools(), pause: false })
+    expect(result.current.isWebSearchOn).toBe(true)
+    expect(result.current.isWebFetchOn).toBe(true)
+    expect(result.current.isCodeExecutionOn).toBe(true)
+    expect(result.current.selectedMcpIds).toEqual(["srv-1"])
+
+    // Once settled (`pause: false`), a confirmed disabled read drops the toggles.
+    rerender({ available: staleDisabled, pause: false })
+    expect(result.current.isWebSearchOn).toBe(false)
+    rerender({ available: tools(), pause: false })
+    expect(result.current.isWebSearchOn).toBe(false)
+  })
+})
+
+describe("resolveToolSelection and hasSelectedTools", () => {
+  it("narrows raw toggles against concrete tools and detects active selections", () => {
+    const narrowed = resolveToolSelection(
+      {
+        isWebSearchOn: true,
+        isWebFetchOn: true,
+        isCodeExecutionOn: false,
+        selectedMcpIds: ["srv-1", "missing"],
+      },
+      tools({
+        web_fetch: { configured: true, enabled: false, reason: "Off" },
+      }),
+    )
+    expect(narrowed).toEqual({
+      isWebSearchOn: true,
+      isWebFetchOn: false,
+      isCodeExecutionOn: false,
+      mcpServerIds: ["srv-1"],
+    })
+    expect(hasSelectedTools(narrowed)).toBe(true)
+    expect(
+      hasSelectedTools({
+        isWebSearchOn: false,
+        isWebFetchOn: false,
+        isCodeExecutionOn: false,
+        mcpServerIds: [],
+      }),
+    ).toBe(false)
   })
 })
