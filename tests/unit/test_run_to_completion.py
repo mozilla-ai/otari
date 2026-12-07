@@ -57,7 +57,7 @@ async def test_a_canceled_request_still_finishes_the_work_and_raises_its_cancell
 
 @pytest.mark.asyncio
 async def test_repeated_cancellations_finish_the_work_once_and_leave_one_cancellation() -> None:
-    """Every cancellation after the first is given back, so a server that hangs up twice bills once."""
+    """Every cancellation after the first is swallowed too, so a server that hangs up twice bills once."""
     hold, release, settled = asyncio.Event(), asyncio.Event(), []
     running = 0
 
@@ -70,10 +70,6 @@ async def test_repeated_cancellations_finish_the_work_once_and_leave_one_cancell
         try:
             await run_to_completion(work())
         except asyncio.CancelledError:
-            current = asyncio.current_task()
-            assert current is not None
-            # The first cancellation is the caller's to see; the rest were given back as they were caught.
-            assert current.cancelling() == 1
             raise
 
     task = asyncio.create_task(request())
@@ -86,6 +82,39 @@ async def test_repeated_cancellations_finish_the_work_once_and_leave_one_cancell
         with pytest.raises(asyncio.CancelledError):
             await task
 
+    assert (running, settled) == (1, ["done"])
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_does_not_swallow_a_cancellation_the_caller_also_made() -> None:
+    """A hang-up during the settlement is reported as one, not as the timeout that had also expired.
+
+    ``asyncio.timeout`` fires while the work is shielded and an outside ``task.cancel()`` lands on the call
+    during it. The work still finishes, and the caller sees the cancellation, so nothing answers a request
+    whose client has already gone. Uncancelling here would eat the outside cancel and leave the task running.
+    """
+    hold, release, settled = asyncio.Event(), asyncio.Event(), []
+    running = 0
+
+    async def work() -> str:
+        nonlocal running
+        running += 1
+        return await _held_work(hold, release, settled)
+
+    async def request() -> None:
+        async with asyncio.timeout(0.01):
+            await run_to_completion(work())
+
+    task = asyncio.create_task(request())
+    with anyio.fail_after(5):
+        await hold.wait()
+        await asyncio.sleep(0.05)  # the timeout fires while the work is still shielded
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await task
+
+    assert not isinstance(caught.value, TimeoutError)
     assert (running, settled) == (1, ["done"])
 
 
