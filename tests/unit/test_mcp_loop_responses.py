@@ -1693,10 +1693,13 @@ async def test_stream_leaves_usage_unset_for_a_search_only_loop_that_reports_non
 ) -> None:
     """Every round of a search-only stream reports no usage; none may be invented for the terminal event."""
     fc = _function_call("call_1", "fetch_url", '{"u": "x"}')
-    hidden = _searched_terminal(1)
-    cast(Any, hidden).response.usage = None
-    final = _searched_terminal(1)
-    cast(Any, final).response.usage = None
+    hidden = cast(Any, _response_terminal("completed", output_tokens=1))
+    hidden.response.usage = None
+    hidden.response.output = [_provider_search("ws_1")]
+    final = cast(Any, _response_terminal("completed", output_tokens=1))
+    final.response.usage = None
+    final.response.output = [_provider_search("ws_2")]
+    assert provider_web_searches(hidden.response) == provider_web_searches(final.response) == 1
     iter_streams = iter(
         [
             _async_iter(
