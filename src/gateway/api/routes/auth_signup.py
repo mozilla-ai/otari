@@ -8,10 +8,10 @@ their whole proof of anything here.
 What signup may do depends on the invitation the request names and on
 ``open_signup``. An invitation that allows an account creates one whatever that
 setting says. With no invitation and the setting off, the default, signup only
-ever claims an identity an admin already added or invited by address, and
-creates nothing from nothing. With it on, an address nobody has added is
-registered instead, with an organization of its own. See
-``user_service.create_user_for_signup``'s own docstring.
+ever claims an identity an organization still wants, an active member or an
+invitee with a pending invitation, and creates nothing from nothing. With it on,
+an address no organization wants is registered instead, with an organization of
+its own. See ``user_service.create_user_for_signup``'s own docstring.
 
 Either way it is enumeration-safe the same way resend and reset-request are: the
 response never says whether the address was unknown, already claimed, or
@@ -75,8 +75,9 @@ class SignupRequest(BaseModel):
     email: str = Field(
         max_length=MAX_STORED_ADDRESS_LENGTH,
         description=(
-            "The address to sign in with. An address an admin added or invited where this "
-            "deployment keeps signup closed; any address where the bootstrap reports open_signup."
+            "The address to sign in with. Where this deployment keeps signup closed, an address an "
+            "organization still wants: an active member, or an invitee with a pending invitation. "
+            "Any address where the bootstrap reports open_signup."
         ),
     )
     password: str = Field(

@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
 from _mail_support import MAIL_CONFIGURED, RecordingTransport, token_in
+from _roster_support import seed_member_for_the_operator
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.main import create_app
 from gateway.services.tenancy import user_service
@@ -37,18 +38,16 @@ def _client(tmp_path: Path, **overrides: object) -> TestClient:
     return TestClient(create_app(_config(tmp_path, **overrides)))
 
 
-def _add_member(client: TestClient, *, email: str) -> None:
-    response = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": email, "role": "member"},
-        headers={"Otari-Key": MASTER_KEY},
+def _seed_member(client: TestClient, tmp_path: Path, *, email: str) -> None:
+    """Put a member in the operator's organization, holding the address and no way to sign in."""
+    seed_member_for_the_operator(
+        client, {"Otari-Key": MASTER_KEY}, f"sqlite:///{tmp_path / 'verification-test.db'}", email=email
     )
-    assert response.status_code == 201, response.text
 
 
-def _signed_up(client: TestClient, mail: RecordingTransport, *, email: str) -> str:
-    """Add the identity, sign it up, and return the verification token it was sent."""
-    _add_member(client, email=email)
+def _signed_up(client: TestClient, tmp_path: Path, mail: RecordingTransport, *, email: str) -> str:
+    """Seed the identity, sign it up, and return the verification token it was sent."""
+    _seed_member(client, tmp_path, email=email)
     response = client.post(f"{API_ROOT}/auth/signup", json={"email": email, "password": PASSWORD})
     assert response.status_code == 200, response.text
     return token_in(mail.last)
@@ -63,7 +62,7 @@ def _resend(client: TestClient, mail: RecordingTransport, *, email: str) -> tupl
 
 def test_a_valid_token_verifies_and_the_identity_can_sign_in(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        token = _signed_up(client, recorded_mail, email="ada@example.com")
+        token = _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
 
         response = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
         assert response.status_code == 200, response.text
@@ -75,7 +74,7 @@ def test_a_valid_token_verifies_and_the_identity_can_sign_in(tmp_path: Path, rec
 def test_a_reused_token_is_refused(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     """The concrete fix over the platform's reset token: a consumed token cannot be replayed."""
     with _client(tmp_path) as client:
-        token = _signed_up(client, recorded_mail, email="ada@example.com")
+        token = _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
 
         first = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
         assert first.status_code == 200
@@ -94,7 +93,7 @@ def test_an_unknown_token_is_refused(tmp_path: Path) -> None:
 
 def test_an_expired_token_is_refused(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        token = _signed_up(client, recorded_mail, email="ada@example.com")
+        token = _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
 
     engine = create_engine(f"sqlite:///{tmp_path / 'verification-test.db'}")
     with engine.begin() as connection:
@@ -115,7 +114,7 @@ def test_a_token_is_refused_once_the_identity_is_deactivated(tmp_path: Path, rec
     has to end every road back in, not just sign-in.
     """
     with _client(tmp_path) as client:
-        token = _signed_up(client, recorded_mail, email="ada@example.com")
+        token = _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
 
     engine = create_engine(f"sqlite:///{tmp_path / 'verification-test.db'}")
     with engine.begin() as connection:
@@ -138,7 +137,7 @@ def test_resend_for_an_address_that_never_signed_up_sends_nothing(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _add_member(client, email="grace@example.com")
+        _seed_member(client, tmp_path, email="grace@example.com")
 
         status_code, sent = _resend(client, recorded_mail, email="grace@example.com")
 
@@ -150,7 +149,7 @@ def test_resend_for_an_already_verified_address_sends_nothing(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        token = _signed_up(client, recorded_mail, email="grace@example.com")
+        token = _signed_up(client, tmp_path, recorded_mail, email="grace@example.com")
         assert (
             client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
         )
@@ -164,7 +163,7 @@ def test_resend_for_an_already_verified_address_sends_nothing(
 def test_resend_for_a_deactivated_identity_sends_nothing(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     """Deactivation closes this road too, the same as the redemption it would lead to."""
     with _client(tmp_path) as client:
-        _signed_up(client, recorded_mail, email="ada@example.com")
+        _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
 
         engine = create_engine(f"sqlite:///{tmp_path / 'verification-test.db'}")
         with engine.begin() as connection:
@@ -183,7 +182,7 @@ def test_resend_sends_a_fresh_link_for_a_genuinely_unverified_identity(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        first_token = _signed_up(client, recorded_mail, email="ada@example.com")
+        first_token = _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
 
         status_code, sent = _resend(client, recorded_mail, email="ada@example.com")
         assert (status_code, sent) == (200, 1)
@@ -203,7 +202,7 @@ def test_resend_sends_a_fresh_link_for_a_genuinely_unverified_identity(
 
 def test_resend_without_mail_configured_is_refused(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        _signed_up(client, recorded_mail, email="ada@example.com")
+        _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
 
     with _client(tmp_path, mail_transport="none", public_base_url=None) as client:
         response = client.post(f"{API_ROOT}/auth/resend-verification", json={"email": "ada@example.com"})
@@ -227,7 +226,7 @@ def test_a_link_verifies_only_with_the_password_chosen_at_signup(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        token = _signed_up(client, recorded_mail, email="ada@example.com")
+        token = _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
 
         wrong = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": "not-the-password"})
         assert wrong.status_code == 400
@@ -241,7 +240,7 @@ def test_a_dead_link_is_refused_without_mentioning_the_password(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        token = _signed_up(client, recorded_mail, email="ada@example.com")
+        token = _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
         assert (
             client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
         )
@@ -260,7 +259,7 @@ def test_a_link_minted_before_deactivation_stays_dead_after_reactivation(
 ) -> None:
     """Deactivating an account clears its pending links, so reactivating it does not bring one back."""
     with _client(tmp_path) as client:
-        token = _signed_up(client, recorded_mail, email="ada@example.com")
+        token = _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
         accounts = client.get(f"{API_ROOT}/admin/users", headers={"Otari-Key": MASTER_KEY}).json()["data"]
         account_id = next(row["id"] for row in accounts if row["email"] == "ada@example.com")
         for is_active in (False, True):
@@ -281,7 +280,7 @@ def test_a_stranger_who_signs_up_an_invited_address_cannot_have_its_owner_verify
     stranger_password = "chosen-by-a-stranger"  # pragma: allowlist secret
     owner_password = "chosen-by-the-owner"  # pragma: allowlist secret
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
         _, signup_mail = recorded_mail.sent_during(
             lambda: client.post(
                 f"{API_ROOT}/auth/signup", json={"email": "ada@example.com", "password": stranger_password}
@@ -380,7 +379,7 @@ def test_failed_sign_ins_do_not_lock_anyone_out_of_signing_up_or_verifying(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with TestClient(create_app(_config(tmp_path, dashboard_login_rate_limit_per_minute=2))) as client:
-        token = _signed_up(client, recorded_mail, email="ada@example.com")
+        token = _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
         for _ in range(3):
             client.post(f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": "a-typo-1234"})
         assert (
@@ -400,7 +399,7 @@ def test_failed_verifications_are_throttled_before_the_password_is_checked(
 ) -> None:
     """A held link cannot be used to guess its password, nor to make the gateway hash at will."""
     with TestClient(create_app(_config(tmp_path, dashboard_login_rate_limit_per_minute=2))) as client:
-        token = _signed_up(client, recorded_mail, email="ada@example.com")
+        token = _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
         for _ in range(2):
             wrong = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": "a-wrong-guess"})
             assert wrong.status_code == 400
@@ -424,8 +423,8 @@ def test_a_successful_verification_spends_none_of_the_failure_budget(
         return client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": password}).status_code
 
     with TestClient(create_app(_config(tmp_path, dashboard_login_rate_limit_per_minute=2))) as client:
-        first = _signed_up(client, recorded_mail, email="ada@example.com")
-        second = _signed_up(client, recorded_mail, email="grace@example.com")
+        first = _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
+        second = _signed_up(client, tmp_path, recorded_mail, email="grace@example.com")
 
         assert verify(client, first, "a-typo-1234") == 400
         assert verify(client, first, PASSWORD) == 200

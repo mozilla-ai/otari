@@ -6,8 +6,7 @@ anything here. Both routes therefore take no ``CurrentIdentity`` and are
 scoped to exactly the one invitation the token names.
 
 No session is minted on accept: accepting resolves the membership to
-``active``, the same place ``POST /me/members`` already lands a member added
-directly. An invitee who has never signed in can set a password in the same
+``active``. An invitee who has never signed in can set a password in the same
 call, which is the only way in on a deployment that sends no mail; without one,
 the identity stays password-less until ``POST /api/v1/auth/signup`` or a
 provider sign-in claims it.

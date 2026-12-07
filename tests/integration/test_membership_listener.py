@@ -14,10 +14,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
+from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.budgets import ScopedBudget, WorkspaceBudgetDefault
 from gateway.models.tenancy import (
-    ActiveOrganizationMemberCreateRequest,
+    InviteOrganizationMemberRequest,
     OrganizationMember,
     Workspace,
     WorkspaceAssignmentRequest,
@@ -32,6 +33,8 @@ from gateway.services.tenancy.provisioning_service import ensure_bootstrap_ident
 
 from .tenancy_helpers import (
     NO_BLOCKED_ADDRESSES,
+    NO_MAIL_LIMIT,
+    NO_TERMS,
     create_budget,
     create_member,
     create_organization,
@@ -40,6 +43,9 @@ from .tenancy_helpers import (
 )
 
 pytestmark = pytest.mark.asyncio
+
+# Closed signup and no mail, whatever the environment says, so an unsent accept link is always returned.
+_TEST_CONFIG = GatewayConfig().model_copy(update={"open_signup": False, "public_base_url": None})
 
 
 class _Case(NamedTuple):
@@ -227,11 +233,10 @@ async def test_workspace_assignment_announces_new_and_revived_members_only(async
     await async_db.commit()
     listener = RecordingListener()
 
-    await OrganizationService(
-        async_db, uow=UnitOfWork(async_db), membership_listener=listener
-    ).create_active_organization_member_for_user(
+    service = OrganizationService(async_db, uow=UnitOfWork(async_db), membership_listener=listener)
+    invited = await service.invite_active_organization_member_for_user(
         user=owner,
-        request=ActiveOrganizationMemberCreateRequest(
+        request=InviteOrganizationMemberRequest(
             email="target@example.test",
             role="member",
             workspace_assignments=[
@@ -239,8 +244,13 @@ async def test_workspace_assignment_announces_new_and_revived_members_only(async
                 for workspace_id in (fresh.id, revived.id, already.id)
             ],
         ),
-        open_signup=False,
+        config=_TEST_CONFIG,
+        mail_limit=NO_MAIL_LIMIT,
         blocked_addresses=NO_BLOCKED_ADDRESSES,
+    )
+    assert invited.accept_link is not None
+    await service.accept_invitation(
+        invited.accept_link.split("token=", 1)[1], claims=NO_TERMS, blocked_addresses=NO_BLOCKED_ADDRESSES
     )
 
     assert active.id not in listener.joined, "an already-active membership is not a join"
@@ -254,16 +264,24 @@ async def test_an_organization_service_without_a_listener_refuses_membership_cha
     owner = await create_member(async_db, organization, role="owner", full_name="Owner")
     workspace = await create_workspace(async_db, organization, name="Engineering", owner=owner)
 
+    invited = await OrganizationService(
+        async_db, **membership_writes(async_db)
+    ).invite_active_organization_member_for_user(
+        user=owner,
+        request=InviteOrganizationMemberRequest(
+            email="new-hire@example.test",
+            role="member",
+            workspace_assignments=[WorkspaceAssignmentRequest(workspace_id=workspace.id, role="member")],
+        ),
+        config=_TEST_CONFIG,
+        mail_limit=NO_MAIL_LIMIT,
+        blocked_addresses=NO_BLOCKED_ADDRESSES,
+    )
+    assert invited.accept_link is not None
+
     with pytest.raises(RuntimeError):
-        await OrganizationService(async_db, membership_listener=None).create_active_organization_member_for_user(
-            user=owner,
-            request=ActiveOrganizationMemberCreateRequest(
-                email="new-hire@example.test",
-                role="member",
-                workspace_assignments=[WorkspaceAssignmentRequest(workspace_id=workspace.id, role="member")],
-            ),
-            open_signup=False,
-            blocked_addresses=NO_BLOCKED_ADDRESSES,
+        await OrganizationService(async_db, membership_listener=None).accept_invitation(
+            invited.accept_link.split("token=", 1)[1], claims=NO_TERMS, blocked_addresses=NO_BLOCKED_ADDRESSES
         )
 
 

@@ -221,7 +221,7 @@ async def block_email(
 ) -> BlockedEmailCreatedPublic:
     """Block an address, or a domain and its subdomains, from holding an account on this deployment.
 
-    A blocked address cannot sign up, be added to or invited into an organization, or sign in by password,
+    A blocked address cannot sign up, be invited into an organization, or sign in by password,
     passkey or provider, and nothing is mailed to it for signup, verification or a password reset. Every
     existing account the entry matches has its dashboard sessions ended now, and its API keys are refused with 401
     while the entry stands. The account and its keys are kept, so removing the entry lets it sign in and its keys

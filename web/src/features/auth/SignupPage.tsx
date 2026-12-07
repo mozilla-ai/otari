@@ -37,12 +37,12 @@ import { rememberSignInAddress } from "./signInAddress"
 import { TermsNotice } from "./TermsNotice"
 
 /**
- * `/signup`: register an address, or claim one an admin already added.
+ * `/signup`: register an address, or claim one an organization already invited.
  *
  * Which of the two is the deployment's own posture, published as `open_signup`
  * in the bootstrap (otari-ai#2100). Closed, the default, `POST /v1/auth/signup`
- * only ever completes an identity `organization_service` already added or
- * invited by address and creates nothing from nothing, so the copy says so:
+ * only ever completes an identity `organization_service` already invited and
+ * creates nothing from nothing, so the copy says so:
  * a page reading as "create an account" would leave somebody who is not on the
  * roster waiting for an email that is never sent. Open, an address nobody has
  * added is registered with an organization of its own, and the same page is a
@@ -241,7 +241,7 @@ export function SignupPage({ route }: { route: string }) {
       description={
         open_signup
           ? "One account for every model."
-          : "Set a password for the address an admin invited or added. You will confirm the address by email before your first sign-in."
+          : "Set a password for the address your organization invited. You will confirm the address by email before your first sign-in."
       }
       footer={
         <div className="otari-auth-actions flex flex-wrap items-center justify-between gap-x-4">
@@ -298,7 +298,7 @@ export function SignupPage({ route }: { route: string }) {
                   ? "The address your invitation was sent to, which is the one it can claim."
                   : open_signup
                     ? undefined
-                    : "The address an admin added or invited. Another address has nothing to claim."
+                    : "The address your organization invited. Another address has nothing to claim."
               }
             />
             {/* Directly under the field rather than in the footer: this is the

@@ -95,7 +95,7 @@ TERMS_NOT_ACCEPTED = "terms_not_accepted"
 DISPOSABLE_EMAIL_ADDRESS = "disposable_email_address"
 # The deployment's signup challenge (a CAPTCHA) did not admit an email signup.
 SIGNUP_VERIFICATION_REQUIRED = "signup_verification_required"
-# An address only another organization recorded, so this one cannot add or invite it until its holder proves it.
+# An address only another organization recorded, so this one cannot invite it until its holder proves it.
 MEMBER_ADDRESS_UNPROVEN = "member_address_unproven"
 # A workspace with web access (fetch or search) turned off refused a request that declared a web tool.
 WEB_ACCESS_DISABLED = "web_access_disabled"

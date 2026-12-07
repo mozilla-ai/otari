@@ -25,7 +25,6 @@ from gateway.exceptions.organizations_exceptions import (
     WorkspaceNotFoundError,
 )
 from gateway.models.tenancy import (
-    ActiveOrganizationMemberCreateRequest,
     ActiveOrganizationMemberUpdateRequest,
     InviteOrganizationMemberRequest,
     Organization,
@@ -263,25 +262,6 @@ async def test_an_admin_cannot_promote_another_member_to_owner(async_db: AsyncSe
         )
 
 
-async def test_an_admin_cannot_add_a_new_owner(async_db: AsyncSession) -> None:
-    """Adding is the third way to write a role, and it takes the same rule.
-
-    Without it the update guard is decorative: an admin who cannot promote
-    anyone can still invite an owner, or their own second address as one.
-    """
-    organization = await _organization(async_db)
-    await _member(async_db, organization, role="owner", full_name="Owner")
-    admin = await _member(async_db, organization, role="admin", full_name="Admin")
-
-    with pytest.raises(MembershipUpdateError, match="grant the owner role"):
-        await OrganizationService(async_db, **membership_writes(async_db)).create_active_organization_member_for_user(
-            user=admin,
-            request=ActiveOrganizationMemberCreateRequest(email="ada@example.com", role="owner"),
-            open_signup=False,
-            blocked_addresses=NO_BLOCKED_ADDRESSES,
-        )
-
-
 async def test_an_owner_can_promote_someone_to_owner(async_db: AsyncSession) -> None:
     """The narrowing is on the actor's rank, not on the role itself."""
     organization = await _organization(async_db)
@@ -302,55 +282,30 @@ async def test_an_owner_can_promote_someone_to_owner(async_db: AsyncSession) -> 
     assert updated.role == "owner"
 
 
-async def test_a_plain_member_cannot_add_members(async_db: AsyncSession) -> None:
-    organization = await _organization(async_db)
-    member = await _member(async_db, organization, role="member", full_name="Member")
+async def test_an_invited_account_lands_in_the_inviting_organization_only(async_db: AsyncSession) -> None:
+    """A new account's active organization is the one that invited it, from the moment the invitation is written.
 
-    with pytest.raises(NotAuthorizedError):
-        await OrganizationService(async_db, **membership_writes(async_db)).create_active_organization_member_for_user(
-            user=member,
-            request=ActiveOrganizationMemberCreateRequest(email="ada@example.com"),
-            open_signup=False,
-            blocked_addresses=NO_BLOCKED_ADDRESSES,
-        )
-
-
-async def test_an_admin_can_add_members(async_db: AsyncSession) -> None:
-    organization = await _organization(async_db)
-    admin = await _member(async_db, organization, role="admin", full_name="Admin")
-
-    result = await OrganizationService(
-        async_db, **membership_writes(async_db)
-    ).create_active_organization_member_for_user(
-        user=admin,
-        request=ActiveOrganizationMemberCreateRequest(email="ada@example.com", role="member"),
-        open_signup=False,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
-    )
-
-    assert result.status == "active"
-    assert result.user_id is not None
-
-
-async def test_an_added_member_lands_in_the_adding_organization_only(async_db: AsyncSession) -> None:
-    """A new identity's active organization is the one it was added to."""
+    Nothing is accepted here. The organization is on the account before anyone
+    follows the link, so an account that is never claimed still belongs nowhere
+    else.
+    """
     organization = await _organization(async_db, slug="acme")
     elsewhere = await _organization(async_db, slug="globex")
     owner = await _member(async_db, organization, role="owner", full_name="Owner")
     service = OrganizationService(async_db, **membership_writes(async_db))
 
-    result = await service.create_active_organization_member_for_user(
+    await service.invite_active_organization_member_for_user(
         user=owner,
-        request=ActiveOrganizationMemberCreateRequest(email="ada@example.com"),
-        open_signup=False,
+        request=InviteOrganizationMemberRequest(email="ada@example.com"),
+        config=_TEST_CONFIG,
+        mail_limit=NO_MAIL_LIMIT,
         blocked_addresses=NO_BLOCKED_ADDRESSES,
     )
 
-    assert result.user_id is not None
-    added = await UserRepository(async_db).get(result.user_id)
-    assert added is not None
-    assert added.active_organization_id == organization.id
-    assert not await service.user_has_active_membership(organization_id=elsewhere.id, user_id=added.id)
+    invited = await UserRepository(async_db).get_by_email("ada@example.com")
+    assert invited is not None
+    assert invited.active_organization_id == organization.id
+    assert not await service.user_has_active_membership(organization_id=elsewhere.id, user_id=invited.id)
 
 
 async def test_an_owner_can_demote_another_owner(async_db: AsyncSession) -> None:
@@ -985,7 +940,7 @@ async def test_an_admin_can_invite(async_db: AsyncSession) -> None:
 
 
 async def test_an_admin_cannot_invite_an_owner(async_db: AsyncSession) -> None:
-    """The same rule ``create_active_organization_member_for_user`` enforces, on its twin."""
+    """Only an owner may grant the owner role, which an admin inviting one would do."""
     organization = await _organization(async_db)
     await _member(async_db, organization, role="owner", full_name="Owner")
     admin = await _member(async_db, organization, role="admin", full_name="Admin")
