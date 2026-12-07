@@ -53,11 +53,18 @@ from gateway.services.tools._web_fetch import FetchFailure, fetch_page, refused_
 from gateway.services.tools._web_fetch._builtin import DOMAIN_POLICY_TAG, URL_INVALID_TAG
 from gateway.services.tools._web_search._direct import direct_unpriced_detail
 from gateway.services.tools._web_search._resolve import ResolvedFetch, resolve_fetch, served_fetch_instances
-from gateway.services.tools._web_tool_failure import failed_text
+from gateway.services.tools._web_tool_failure import (
+    INTERNAL_ERROR_TAG,
+    MISSING_CREDENTIAL_TAG,
+    UNSUPPORTED_OPTION_TAG,
+    failed_text,
+)
 from gateway.services.web_retrieval_policy import DomainPolicy
 
 # The built-in fetcher's tags that refuse the URL for the gateway rather than report a failed fetch.
 _REFUSAL_TAGS = frozenset({DOMAIN_POLICY_TAG, URL_INVALID_TAG})
+# The tags fetch_page gives an exception it caught rather than a provider's own failure.
+_GATEWAY_SIDE_TAGS = frozenset({INTERNAL_ERROR_TAG, MISSING_CREDENTIAL_TAG, UNSUPPORTED_OPTION_TAG})
 
 
 @dataclass(frozen=True)
@@ -224,6 +231,7 @@ def _failed(resolved: ResolvedFetch, fetched: FetchFailure) -> Exception:
         failed_text(failure.provider, "fetch", failure.tag, fetched.status),
         headers=failure.as_headers(),
         upstream_status=fetched.status,
+        internal=failure.tag in _GATEWAY_SIDE_TAGS,
     )
 
 

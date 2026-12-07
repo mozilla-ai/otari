@@ -670,15 +670,20 @@ class DirectToolFailedError(TenancyError):
     ``message`` is the provider's own account, for the usage row and the log
     only, since it can quote the upstream body. ``headers`` carry the failure's
     safe fields for the caller (decision 67), and ``upstream_status`` is the
-    provider's HTTP status when it gave one.
+    provider's HTTP status when it gave one. ``internal`` marks a failure the
+    gateway's side raised rather than the provider's answer, such as an
+    unexpected exception in the fetcher or a missing credential.
     """
 
     status_code = status.HTTP_502_BAD_GATEWAY
 
-    def __init__(self, message: str, *, headers: dict[str, str], upstream_status: int | None) -> None:
+    def __init__(
+        self, message: str, *, headers: dict[str, str], upstream_status: int | None, internal: bool = False
+    ) -> None:
         super().__init__(message)
         self.headers = headers
         self.upstream_status = upstream_status
+        self.internal = internal
 
 
 class DirectSearchFailedError(DirectToolFailedError):

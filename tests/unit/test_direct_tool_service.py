@@ -471,6 +471,8 @@ async def test_a_host_the_builtin_fetcher_refuses_is_a_400_refusal_not_a_provide
     assert ledger.steps[-1] == ("refund", "hold")
     (row,) = gates.rows
     assert (row.status, row.status_code, row.cost, row.provider) == ("error", 400, None, "builtin")
+    # Refused after the funds were admitted, so the row is still the deployment's.
+    assert row.deployment_paid is True
     assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
 
@@ -502,3 +504,15 @@ async def test_a_failure_outside_the_provider_is_still_logged_as_an_error(caplog
     assert failed.value.status_code == 502
     (record,) = [record for record in caplog.records if "failed for tool" in record.getMessage()]
     assert (record.levelno, record.getMessage().endswith("RuntimeError")) == (logging.ERROR, True)
+
+
+@pytest.mark.asyncio
+async def test_an_exception_inside_the_fetcher_is_still_logged_as_an_error(caplog: pytest.LogCaptureFixture) -> None:
+    """fetch_page turns it into an ``internal_error`` failure: the gateway's side, not the provider's answer."""
+    with caplog.at_level(logging.WARNING, logger="gateway"), pytest.raises(DirectToolCallError) as failed:
+        await _fetch(options={"leak_url": True})
+
+    assert failed.value.status_code == 502
+    assert failed.value.headers is not None and failed.value.headers["Otari-Error-Tag"] == "internal_error"
+    (record,) = [record for record in caplog.records if "failed for tool" in record.getMessage()]
+    assert record.levelno == logging.ERROR
