@@ -7,12 +7,14 @@ cannot. The fetch therefore runs through the transport that admits only public
 addresses and connects to the address it checked, and it follows no redirect.
 
 One destination needs the provider's own download instead: Gemini's Files API
-answers only to a request carrying the provider's API key. ``google-genai`` reads
-the file name out of the URL it is given, so the output URL is passed as it is,
-and only when its host is Google's: any other host is the tenant's, and an output
-it reports is an ordinary URL.
+answers only to a request carrying the provider's API key, and the download has
+to go through the endpoint the instance is configured with. ``google-genai``
+reads the file name out of the URL it is given, so the output URL is passed as it
+is: for a Gemini instance the deployment configured, whatever ``api_base`` its
+proxy names, and for a tenant's Gemini only when the host is Google's. Any other
+host is the tenant's, and an output it reports is an ordinary URL.
 
-A provider the deployment itself configured is held to ``provider_allow_private_hosts``
+A provider only the deployment can run is held to ``provider_allow_private_hosts``
 instead, as every other operator-supplied endpoint is: a self-hosted server may
 answer with an address the gateway reaches and a tenant does not.
 """
@@ -44,9 +46,23 @@ _GOOGLE_FILES_PROVIDER = LLMProvider.GEMINI
 _TIMEOUT = httpx.Timeout(600.0, connect=5.0, pool=10.0)
 
 
-async def _google_files_output(provider: LLMProvider, api_base: str | None, output: VideoOutput) -> VideoOutput | None:
-    """The output for Gemini's own download, when its URL is on Google's host, else ``None``."""
-    if provider is not _GOOGLE_FILES_PROVIDER or api_base is not None or output.url is None:
+async def _google_files_output(
+    provider: LLMProvider, api_base: str | None, *, operator_instance: bool, output: VideoOutput
+) -> VideoOutput | None:
+    """The output for Gemini's own download, else ``None``.
+
+    An instance the deployment configured downloads whatever URL it reports,
+    because the SDK sends it to the instance's own endpoint and no tenant chose
+    either. A tenant's Gemini downloads only a URL on Google's host, which is the
+    one its own client is told to fetch.
+    """
+    if provider is not _GOOGLE_FILES_PROVIDER or output.url is None:
+        return None
+    if operator_instance:
+        if api_base is None:
+            await validate_retrieval_target(f"https://{GOOGLE_FILES_HOST}")
+        return output
+    if api_base is not None:
         return None
     try:
         if httpx.URL(output.url).host != GOOGLE_FILES_HOST:
@@ -86,20 +102,28 @@ class _VideoTransport(OwnedEndpointTransport):
 
 
 async def download_output(
-    output: VideoOutput, provider: LLMProvider, kwargs: dict[str, Any], *, allow_private_hosts: bool = False
+    output: VideoOutput,
+    provider: LLMProvider,
+    kwargs: dict[str, Any],
+    *,
+    allow_private_hosts: bool = False,
+    operator_instance: bool = False,
 ) -> bytes:
     """The output's bytes, through an address the gateway may reach.
 
     Inline data is decoded. A URL is fetched through the transport that admits only
-    public addresses, except a Gemini Files API output on Google's host, which the
-    provider's own download serves because it carries the provider's key. Only a
-    provider the deployment configured is trusted with ``allow_private_hosts``.
+    public addresses, except a Gemini Files output the provider's own download
+    serves because it carries the provider's key. Only a provider the deployment
+    configured is trusted with ``allow_private_hosts``, and ``operator_instance``
+    says whether this is a Gemini one of those rather than a tenant's.
     """
     if output.b64_data is not None:
         return base64.b64decode(output.b64_data)
     if output.url is None:
         raise InvalidRequestError("Video output has neither a URL nor inline data to download.")
-    if (ask := await _google_files_output(provider, _api_base(kwargs), output)) is not None:
+    api_base = _api_base(kwargs)
+    ask = await _google_files_output(provider, api_base, operator_instance=operator_instance, output=output)
+    if ask is not None:
         return await adownload_video(provider, ask, **kwargs)
     async with httpx.AsyncClient(
         transport=_VideoTransport(allow_private_hosts=allow_private_hosts),

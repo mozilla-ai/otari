@@ -175,6 +175,49 @@ async def test_a_google_files_output_is_asked_for_by_the_url_the_sdk_reads_its_n
 
 
 @pytest.mark.asyncio
+async def test_an_operator_gemini_instance_downloads_through_its_own_endpoint_whatever_its_api_base(
+    destinations: type[_Recorder],
+) -> None:
+    """A proxy the operator put in front of Gemini serves the Files download too, so the SDK is what fetches it."""
+    asked: list[VideoOutput] = []
+
+    async def fetch(_provider: Any, output: VideoOutput, **kwargs: Any) -> bytes:
+        asked.append(output)
+        assert kwargs["api_base"] == "https://gemini.acme.example"
+        return b"mp4"
+
+    with patch("gateway.services.inference._video_download.adownload_video", new=fetch):
+        content = await _download(
+            VideoOutput(url=_FILES_URL),
+            LLMProvider.GEMINI,
+            api_base="https://gemini.acme.example",
+            operator_instance=True,
+        )
+
+    assert content == b"mp4"
+    assert [output.url for output in asked] == [_FILES_URL]
+    assert destinations.hosts == []
+
+
+@pytest.mark.asyncio
+async def test_a_tenants_gemini_instance_does_not_reach_a_files_url_through_the_gateway(
+    destinations: type[_Recorder],
+) -> None:
+    """A tenant's proxy is not told to download by URL, so only Google's own host makes the gateway fetch one."""
+
+    async def fetch(*_args: Any, **_kwargs: Any) -> bytes:
+        raise AssertionError("the provider's own download must not be asked")
+
+    with patch("gateway.services.inference._video_download.adownload_video", new=fetch):
+        assert (
+            await _download(VideoOutput(url=_FILES_URL), LLMProvider.GEMINI, api_base="https://gemini.acme.example")
+            == b"mp4"
+        )
+
+    assert destinations.origins == [(_PUBLIC, None)]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provider", "api_base"),
     [
@@ -196,9 +239,18 @@ async def test_a_files_url_no_provider_download_serves_is_fetched_by_the_gateway
 
 
 async def _download(
-    output: VideoOutput, provider: LLMProvider, *, allow_private_hosts: bool = False, **kwargs: object
+    output: VideoOutput,
+    provider: LLMProvider,
+    *,
+    allow_private_hosts: bool = False,
+    operator_instance: bool = False,
+    **kwargs: object,
 ) -> bytes:
     kwargs.setdefault("api_key", "k")
     return await VideoJobService.download_output(
-        output, provider, dict(kwargs), allow_private_hosts=allow_private_hosts
+        output,
+        provider,
+        dict(kwargs),
+        allow_private_hosts=allow_private_hosts,
+        operator_instance=operator_instance,
     )

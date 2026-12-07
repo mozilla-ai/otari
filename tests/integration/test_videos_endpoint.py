@@ -1,7 +1,11 @@
 """The videos endpoint: a job starts under the budget, is read by its owner, and is billed once when it completes."""
 
+import asyncio
 import time
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -17,16 +21,32 @@ from any_llm.utils.exception_handler import convert_exception
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
+from sqlmodel import col
 
-from gateway.core.config import API_KEY_HEADER, API_ROOT
+from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.error_codes import ERROR_CODE_HEADER, PRICING_REQUIRED
 from gateway.models.inference import VideoJobRecord
+from gateway.models.tenancy import Organization, Workspace
+from gateway.models.tenancy import User as TenancyUser
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
+from gateway.repositories.tenancy import (
+    OrganizationMemberRepository,
+    UserRepository,
+)
+from gateway.schemas.providers import OrgProviderKeyCreateRequest
 from gateway.services.inference import VideoJobService
+from gateway.services.secret_box import generate_secret_key
+from gateway.services.tenancy import OrgProviderKeyService
+from gateway.services.tenancy.org_provider_key_service import (
+    cached_org_provider_kwargs,
+    refresh_org_provider_cache,
+)
+from gateway.services.tenancy.provisioning_service import DEFAULT_ORGANIZATION_SLUG, DEFAULT_WORKSPACE_NAME
 
-from .conftest import held_reservations
+from .conftest import _to_async_url, build_test_client, held_reservations
 
 _MODEL = "openai:sora-2"
 _OWNER = "video-owner"
@@ -901,7 +921,6 @@ def test_a_remembered_address_the_provider_cannot_replace_keeps_the_download_fai
 @pytest.mark.parametrize(
     "url",
     [
-        "http://169.254.169.254/latest/meta-data/",
         "http://127.0.0.1:8080/v.mp4",
         "http://[::1]/v.mp4",
         "http://10.0.0.7/v.mp4",
@@ -910,7 +929,7 @@ def test_a_remembered_address_the_provider_cannot_replace_keeps_the_download_fai
 def test_the_content_of_a_job_is_not_fetched_from_an_address_the_gateway_cannot_reach(
     client: TestClient, master_key_header: dict[str, str], url: str
 ) -> None:
-    """A provider's output URL is a tenant's to choose, so a private destination is refused, not fetched."""
+    """A private output URL on a provider this deployment holds is refused where its address is checked."""
     _per_second(client, master_key_header)
     headers = _user_key(client, master_key_header)
     assert _start(client, headers).status_code == 200
@@ -926,9 +945,186 @@ def test_the_content_of_a_job_is_not_fetched_from_an_address_the_gateway_cannot_
 
     assert response.status_code == 502, response.text
     assert url not in response.text
-    # A literal address is its own destination; a name would be connected to by the address it resolved to.
-    host = httpx.URL(url).host
-    assert set(_NoConnection.opened) <= {url, host}
+    # This refusal is the transport's, and the stub is what makes it: nothing was fetched, but a connection was
+    # attempted. What stops a tenant's own address being dialed at all is the tests below, which assert no attempt.
+
+
+_PRIVATE_OUTPUTS = [
+    "http://127.0.0.1:8080/v.mp4",
+    "http://[::1]/v.mp4",
+    "http://10.0.0.7/v.mp4",
+    "http://169.254.169.254/latest/meta-data/",
+]
+
+
+@contextmanager
+def _own_gateway(test_config: GatewayConfig, *, providers: dict[str, Any], private_hosts: bool) -> Iterator[TestClient]:
+    """A client on a config declaring ``providers``, holding ``provider_allow_private_hosts`` as given."""
+    config = test_config.model_copy(update={"providers": providers, "provider_allow_private_hosts": private_hosts})
+    yield from build_test_client(config)
+
+
+@pytest.fixture
+def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An organization's provider key is stored encrypted, so a test that seeds one needs the key box."""
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+
+
+@dataclass(frozen=True)
+class _Organization:
+    """What a test needs to act as an organization: its workspace, and the key it holds."""
+
+    workspace_id: uuid.UUID
+    key_id: uuid.UUID
+    owner_id: uuid.UUID
+    slug: str
+
+
+def _organization_with_a_workspace(postgres_url: str, provider: str, api_base: str | None) -> _Organization:
+    """An organization's workspace and its one ``provider`` key, which names ``api_base``."""
+
+    async def seed() -> _Organization:
+        engine = create_async_engine(_to_async_url(postgres_url), pool_pre_ping=True)
+        try:
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                # The organization and workspace the migration seeds, which a boot adapts, so the seeded key is what
+                # a key minted through the API lands beside.
+                organization = (
+                    await db.execute(select(Organization).where(col(Organization.slug) == DEFAULT_ORGANIZATION_SLUG))
+                ).scalar_one()
+                workspace = (
+                    await db.execute(
+                        select(Workspace).where(
+                            col(Workspace.organization_id) == organization.id,
+                            col(Workspace.name) == DEFAULT_WORKSPACE_NAME,
+                        )
+                    )
+                ).scalar_one()
+                owner = await UserRepository(db).create_local_identity(
+                    full_name="Owner", active_organization_id=organization.id
+                )
+                await OrganizationMemberRepository(db).create_membership(
+                    organization_id=organization.id, user_id=owner.id, role="owner"
+                )
+                key = await OrgProviderKeyService(db).create_key_for_user(
+                    user=owner,
+                    request=OrgProviderKeyCreateRequest(
+                        provider=provider, name="primary", api_key="sk-org-1234", api_base=api_base
+                    ),
+                )
+                await db.commit()
+                # What a boot does for this database, so the seeded key reaches the workspace its job runs in.
+                await refresh_org_provider_cache(db)
+                assert key.slug is not None
+                return _Organization(workspace_id=workspace.id, key_id=key.id, owner_id=owner.id, slug=key.slug)
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(seed())
+
+
+def _swap_org_key_for_one_with_no_endpoint(postgres_url: str, organization: _Organization) -> None:
+    """Move the organization's key to the provider's own endpoint, with no address of its own.
+
+    The key is archived, which frees the provider, and a plain one is minted
+    beside it, as an organization swaps an endpoint of its own for the vendor's.
+    A provider only a key can serve, with no address, has no slug of its own, so
+    a later call on the job reaches that key as ``openai``.
+    """
+
+    async def swap() -> None:
+        engine = create_async_engine(_to_async_url(postgres_url), pool_pre_ping=True)
+        try:
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                owner = await db.get(TenancyUser, organization.owner_id)
+                assert owner is not None
+                service = OrgProviderKeyService(db)
+                await service.archive_key_for_user(user=owner, key_id=organization.key_id)
+                replacement = await service.create_key_for_user(
+                    user=owner,
+                    request=OrgProviderKeyCreateRequest(provider="openai", name="plain", api_key="sk-org-9012"),
+                )
+                await db.commit()
+                await refresh_org_provider_cache(db)
+                assert replacement.slug is None
+                # The job's workspace serves this provider on a key with no address now.
+                assert cached_org_provider_kwargs(organization.workspace_id, "openai") == {"api_key": "sk-org-9012"}
+        finally:
+            await engine.dispose()
+
+    asyncio.run(swap())
+
+
+@contextmanager
+def _tenant_job(own: TestClient, model: str) -> Iterator[dict[str, str]]:
+    """A key's job on ``model``, started and accepted, and the headers that read it."""
+    master = {"Authorization": "Bearer test-master-key"}
+    # The job's slug and the record's own model are both what a later read bills, so both are priced.
+    for priced_as in dict.fromkeys((model, _MODEL)):
+        priced = own.post(
+            f"{API_ROOT}/pricing",
+            json={"model_key": priced_as, "rates": {"video": {"output": {"price": 0.1, "unit": "second"}}}},
+            headers=master,
+        )
+        assert priced.status_code == 200, priced.text
+    headers = _user_key(own, master, user_id=f"tenant-{uuid.uuid4().hex[:8]}")
+    started = _start(own, headers, model=model)
+    assert started.status_code == 200, started.text
+    yield headers
+
+
+def _content(own: TestClient, headers: dict[str, str], url: str) -> Any:
+    """The completed job's content at ``url``, with every connection the fetch opens recorded."""
+    done = _job(status="completed", seconds=3, outputs=[VideoOutput(url=url)])
+    _NoConnection.opened = []
+    with (
+        patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)),
+        patch("httpx.AsyncHTTPTransport", _NoConnection),
+    ):
+        return own.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+
+@pytest.mark.usefixtures("_secret_key")
+@pytest.mark.parametrize("url", _PRIVATE_OUTPUTS)
+def test_the_content_of_a_job_on_a_tenant_endpoint_is_never_dialed_privately(
+    test_config: GatewayConfig, postgres_url: str, url: str
+) -> None:
+    """An organization key's ``api_base`` makes the provider the tenant's, so a private output is refused unfetched."""
+    organization = _organization_with_a_workspace(postgres_url, "openai", "https://1.1.1.1/v1")
+
+    # The deployment itself allows private hosts, which a tenant's endpoint must not inherit.
+    with _own_gateway(test_config, providers={}, private_hosts=True) as own:
+        with _tenant_job(own, f"{organization.slug}:sora-2") as headers:
+            response = _content(own, headers, url)
+
+    assert response.status_code == 502, response.text
+    assert url not in response.text
+    # A connection the stub refused would read the same 502, so nothing dialed at all is the assertion.
+    assert _NoConnection.opened == []
+
+
+def test_the_content_of_a_job_on_the_deployments_own_provider_is_dialed_privately_with_private_hosts_on(
+    test_config: GatewayConfig,
+) -> None:
+    """An operator-configured provider follows ``provider_allow_private_hosts``: with it on, a private URL is dialed."""
+    with _own_gateway(test_config, providers={"openai": {"api_key": "sk-openai"}}, private_hosts=True) as own:
+        with _tenant_job(own, _MODEL) as headers:
+            response = _content(own, headers, "http://10.0.0.7/v.mp4")
+
+    assert response.status_code == 502, response.text
+    # Only the connection the stub refused keeps this a 502; it is made, which is what the operator's setting allows.
+    assert _NoConnection.opened == [httpx.URL("http://10.0.0.7/v.mp4")]
+
+
+def test_the_content_of_a_job_on_the_deployments_own_provider_is_refused_privately_with_private_hosts_off(
+    test_config: GatewayConfig,
+) -> None:
+    with _own_gateway(test_config, providers={"openai": {"api_key": "sk-openai"}}, private_hosts=False) as own:
+        with _tenant_job(own, _MODEL) as headers:
+            response = _content(own, headers, "http://10.0.0.7/v.mp4")
+
+    assert response.status_code == 502, response.text
+    assert _NoConnection.opened == []
 
 
 @pytest.mark.parametrize("job_status", ["queued", "in_progress", "failed"])

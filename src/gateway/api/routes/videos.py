@@ -76,7 +76,7 @@ from gateway.services.inference import (
 )
 from gateway.services.log_writer import LogWriter
 from gateway.services.pricing import PriceFacts, estimate_video_cost, video_rate
-from gateway.services.provider_kwargs import ResolvedProvider, tenant_supplied_api_base
+from gateway.services.provider_kwargs import ResolvedProvider, reaches_organization_key
 from gateway.services.upstream_redaction import redact_upstream_message
 from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
 from gateway.types.key_scope import KeyScope
@@ -559,9 +559,12 @@ async def retrieve_video_content(
         )
     output = job.outputs[0]
     provider_name = record.provider  # read before a write that can expire the record
-    private_hosts = config.provider_allow_private_hosts and _operator_endpoint(config, record, provider, kwargs)
+    operator_instance = _operator_instance(config, record, provider)
+    private_hosts = config.provider_allow_private_hosts and not reaches_organization_key(config, record.provider)
     try:
-        content = await jobs.download_output(output, provider, kwargs, allow_private_hosts=private_hosts)
+        content = await jobs.download_output(
+            output, provider, kwargs, allow_private_hosts=private_hosts, operator_instance=operator_instance
+        )
     except Exception as exc:
         # A record answered from memory may hold an address that has since expired.
         fresh = await _fresh_output(record, provider, kwargs, jobs) if record.completed_at is not None else None
@@ -570,26 +573,23 @@ async def retrieve_video_content(
             raise provider_call_failure(exc) from exc
         output = fresh
         try:
-            content = await jobs.download_output(output, provider, kwargs, allow_private_hosts=private_hosts)
+            content = await jobs.download_output(
+                output, provider, kwargs, allow_private_hosts=private_hosts, operator_instance=operator_instance
+            )
         except Exception as retry_exc:
             logger.error("Video download failed for %s (%s)", provider_name, type(retry_exc).__name__)
             raise provider_call_failure(retry_exc) from retry_exc
     return Response(content=content, media_type=output.mime_type)
 
 
-def _operator_endpoint(
-    config: GatewayConfig, record: VideoJobRecord, provider: LLMProvider, kwargs: dict[str, Any]
-) -> bool:
-    """Whether the job's provider is the deployment's own configuration rather than a tenant's.
+def _operator_instance(config: GatewayConfig, record: VideoJobRecord, provider: LLMProvider) -> bool:
+    """Whether the job's provider is Gemini as the deployment configured it, rather than a tenant's.
 
-    An instance the operator declared, or a key the deployment holds, answers with
-    an endpoint the operator chose, and ``provider_allow_private_hosts`` governs
-    it. An organization's key or an endpoint a workspace owns stays on the strict
-    transport however that setting reads, as every other call to one does.
+    Such an instance downloads its output through its own endpoint, whatever
+    ``api_base`` its proxy names, where a tenant's downloads only from Google's
+    host. Nothing else in the download treats the two differently.
     """
-    if tenant_supplied_api_base(config, provider, record.provider, workspace_id=record.workspace_id):
-        return False
-    return record.provider in config.providers or not kwargs.get("api_base")
+    return record.provider in config.providers and provider is LLMProvider.GEMINI
 
 
 async def _fresh_output(

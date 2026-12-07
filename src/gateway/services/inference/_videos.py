@@ -323,10 +323,25 @@ class VideoJobService:
 
     @staticmethod
     async def download_output(
-        output: VideoOutput, provider: LLMProvider, kwargs: dict[str, Any], *, allow_private_hosts: bool = False
+        output: VideoOutput,
+        provider: LLMProvider,
+        kwargs: dict[str, Any],
+        *,
+        allow_private_hosts: bool = False,
+        operator_instance: bool = False,
     ) -> bytes:
-        """The bytes of one output, fetched only from an address the gateway may reach."""
-        return await _download_output(output, provider, kwargs, allow_private_hosts=allow_private_hosts)
+        """The bytes of one output, fetched only from an address the gateway may reach.
+
+        ``operator_instance`` says the provider is a Gemini instance the
+        deployment configured, which downloads through its own endpoint.
+        """
+        return await _download_output(
+            output,
+            provider,
+            kwargs,
+            allow_private_hosts=allow_private_hosts,
+            operator_instance=operator_instance,
+        )
 
     async def settle_completed(
         self,

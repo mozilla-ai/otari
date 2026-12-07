@@ -106,19 +106,24 @@ address. A request that finds none free waits up to 10 seconds, then fails.
 A video job's output URL is chosen by whatever endpoint the job ran on, so
 `GET /api/v1/videos/{video_id}/content` fetches it under the same rule:
 
-- An endpoint a workspace or a user owns, or an organization's provider key,
-  is dialed only when the URL resolves to public addresses, whatever
-  `provider_allow_private_hosts` says. Otari connects to the address it checked.
-- A provider the deployment itself configured (a `providers:` or
-  `hosted-providers:` entry, or a key it holds) follows
+- A provider an organization's key can serve is the organization's, whatever
+  `api_base` that key names today, and its URL is dialed only when it resolves
+  to public addresses, whatever `provider_allow_private_hosts` says. That is
+  true of the key the job started on and of a key that replaced it since: the
+  job's record keeps the URL the endpoint reported, not the key that is current
+  when it is read. Every other endpoint a tenant chose is held the same way.
+- A provider no organization key reaches at all, which is a `providers:` or
+  `hosted-providers:` instance or a key only the deployment holds, follows
   `provider_allow_private_hosts`, the same setting that governs its endpoint
   elsewhere: with it on (the default), a URL on a private address is fetched,
   since a self-hosted model server may report one; with it off, a private
   address is refused.
-- A cloud metadata address, link-local address, `0.0.0.0` or a multicast
-  address is refused in every case.
-- Redirects are not followed, so a URL has to be the address of the bytes.
+- Either way, Otari connects to the address it checked, and a cloud metadata
+  address, link-local address, `0.0.0.0` or a multicast address is refused,
+  while redirects are not followed, so a URL has to be the address of the bytes.
 
-A Gemini Files API output on `generativelanguage.googleapis.com` is the one
-exception: it is downloaded by the provider's own client, because it needs the
-key, and the URL is passed to it unchanged.
+A Gemini Files API output is the one exception: it is downloaded by the
+provider's own client, because the request needs the key. An instance the
+deployment configured downloads through its own endpoint, whatever `api_base`
+a proxy in front of it names. A tenant's Gemini downloads this way only when
+the URL is on `generativelanguage.googleapis.com`.
