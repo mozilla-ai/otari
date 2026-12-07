@@ -27,7 +27,6 @@ from any_llm.types.messages import (
     BetaContextManagementResponse,
     ContentBlockStartEvent,
     ContentBlockStopEvent,
-    MessageIterationUsage,
 )
 
 from gateway.log_config import logger
@@ -240,30 +239,6 @@ class _MessagesUsageAccumulator(TypedDict):
     # final content by ``fold_usage``. Always present, only filled when the
     # strategy was built with native emission on.
     native_blocks: list[Any]
-
-
-def _settled_iteration(iteration: Any) -> Any:
-    """One usage iteration, as the model the provider spelled it in.
-
-    A figure is read off an iteration under the field names of the model that
-    holds it, so an iteration of another model loses what those names spell
-    differently. One the provider built is read as it stands; a plain mapping is
-    read as ``MessageIterationUsage``, the model of a round's own usage.
-    """
-    if isinstance(iteration, dict):
-        fields = {field: value for field, value in iteration.items() if value is not None}
-        return MessageIterationUsage.model_validate(fields)
-    return iteration
-
-
-def _settle_iterations(result: Any, iterations: list[Any]) -> None:
-    """Leave ``iterations`` on ``result`` as its own usage iterations, once settlement can price them."""
-    usage = result.usage
-    try:
-        settled = [_settled_iteration(iteration) for iteration in iterations]
-        result.usage = type(usage).model_validate({**usage.model_dump(), "iterations": settled})
-    except (AttributeError, TypeError, ValueError):
-        logger.warning("Could not add the tool loop's iterations to the response usage")
 
 
 def _fold_usage(result: MessageResponse, acc: _MessagesUsageAccumulator) -> None:
@@ -704,7 +679,7 @@ class _MessagesToolLoopStrategy:
     def fold_usage(self, result: MessageResponse, acc: _MessagesUsageAccumulator) -> None:
         _fold_usage(result, acc)
         if result.usage is not None and acc["iterations"]:
-            _settle_iterations(result, acc["iterations"])
+            result.usage.iterations = acc["iterations"]
         if self._container is not None:
             result.container = _beta_container(self._container)
         # Prepend the native blocks for the searches this loop ran. The loop consumed
