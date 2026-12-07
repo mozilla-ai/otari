@@ -236,12 +236,14 @@ def _holds_at(
     return wedged
 
 
-def _step_watchers(step: _StepHeld, ledger: _Ledger, gates: _Gates) -> dict[str, Callable[[], Awaitable[None]]]:
-    """The three settlement steps, each of which leaves the held one waiting on the test's release."""
+def _step_watchers(
+    dropped_at: str, step: _StepHeld, ledger: _Ledger, gates: _Gates
+) -> dict[str, Callable[[], Awaitable[None]]]:
+    """The three settlement steps; only the one at ``dropped_at`` waits on the test's release."""
     return {
-        "usage": _holds_at("usage", "usage", step, _Gates.record, gates),
-        "funding": _holds_at("funding", "funding", step, _Ledger.settle_funding, ledger),
-        "hold": _holds_at("hold", "hold", step, _Ledger.settle, ledger),
+        "usage": _holds_at(dropped_at, "usage", step, _Gates.record, gates),
+        "funding": _holds_at(dropped_at, "funding", step, _Ledger.settle_funding, ledger),
+        "hold": _holds_at(dropped_at, "hold", step, _Ledger.settle, ledger),
     }
 
 
@@ -256,7 +258,7 @@ class _Held:
 
     @contextlib.contextmanager
     def patched(self) -> Iterator[None]:
-        watchers = _step_watchers(self.step, self.ledger, self.gates)
+        watchers = _step_watchers(self.dropped_at, self.step, self.ledger, self.gates)
         with (
             pytest.MonkeyPatch.context() as patch,
             anyio.fail_after(5),  # a settlement that never finishes fails here instead of hanging the run
