@@ -363,7 +363,9 @@ manage stored policies through the Routing page or `/api/v1/routing/policies`.
 Stored policies belong to one workspace and can optionally be scoped to one
 user. The operator's list, like `/api/v1/aliases`, shows the stored entries of
 the workspaces in the operator's active organization, and the master key acts in
-the default organization.
+the default organization. A write accepts a `workspace_id` of that organization
+only and answers 404 for another organization's, as do the delete and the
+explain; omitting it writes into the organization's default workspace.
 
 An organization's owners and admins manage their own workspaces' policies and
 aliases through `/api/v1/organizations/me/routing-policies` and

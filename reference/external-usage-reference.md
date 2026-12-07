@@ -32,7 +32,7 @@ event takes:
 | --- | --- |
 | `source_event_id` | Required. The upstream id; with `source`, it makes the event unique. |
 | `timestamp` | Required. Picks the price in effect at that time. |
-| `provider`, `model` | Required. Pick the price. |
+| `provider`, `model` | Required. Pick the price. `model` takes the id the provider publishes, `@` included (`claude-sonnet-4-5@20250929`). |
 | `status` | `success` (default) or `error`. |
 | token fields | Input, output, cache read, cache write, and one-hour cache write. |
 | `cache_tokens_in_prompt` | Marks cache tokens as part of the input, as OpenAI counts them. |
@@ -42,7 +42,7 @@ event takes:
 
 Only metadata and token counts are accepted; prompt, completion and tool fields
 are rejected. The exact schema is in the
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/8592da0a4712f5e328d91b4e87f047e8d30daecc/docs/public/openapi.json).
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/684173f60b28eb71c15e81d88cf3ed174960efe0/docs/public/openapi.json).
 
 Sending a batch again is safe: events already stored come back as duplicates.
 When the database is busy or unreachable, this endpoint and the OTLP endpoints
