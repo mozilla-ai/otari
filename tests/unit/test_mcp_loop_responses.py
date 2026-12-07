@@ -520,8 +520,8 @@ async def test_loop_adds_every_rounds_provider_searches(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
-async def test_loop_leaves_usage_unset_when_the_final_round_reports_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Settlement bills a result with no usage through the missing-usage policy, so none may be invented."""
+async def test_loop_keeps_earlier_rounds_usage_when_the_final_round_omits_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The final round is the only usage report, so a round that omits it must not drop the rounds before."""
     first = _response(
         output=[_provider_search("ws_1"), _function_call("c1", "fetch_url", "{}")],
         input_tokens=10,
@@ -544,14 +544,18 @@ async def test_loop_leaves_usage_unset_when_the_final_round_reports_none(monkeyp
         max_iterations=5,
     )
 
-    assert out.usage is None
+    assert isinstance(out.usage, ResponseUsage)
+    assert out.usage.input_tokens == 10
+    assert out.usage.input_tokens_details.cached_tokens == 6
+    assert out.usage.output_tokens == 2
+    assert out.usage.output_tokens_details.reasoning_tokens == 1
+    assert out.usage.total_tokens == 12
+    assert provider_web_searches(out) == 1
 
 
 @pytest.mark.asyncio
-async def test_loop_leaves_usage_unset_for_a_search_only_loop_that_reports_none(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Every round of a search-only loop reports no usage; an all-zero report would hide that from settlement."""
+async def test_loop_keeps_the_searches_of_rounds_that_report_no_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Searches are billed apart from tokens, so rounds that report no usage at all still carry them."""
     first = _response(output=[_provider_search("ws_1"), _function_call("c1", "fetch_url", "{}")])
     first.usage = None
     final = _response(output=[_provider_search("ws_2")])
@@ -569,7 +573,7 @@ async def test_loop_leaves_usage_unset_for_a_search_only_loop_that_reports_none(
         max_iterations=5,
     )
 
-    assert out.usage is None
+    assert provider_web_searches(out) == 2
 
 
 @pytest.mark.asyncio

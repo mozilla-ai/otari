@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from openai.types.responses.response_output_item_added_event import ResponseOutputItemAddedEvent
 from openai.types.responses.response_output_item_done_event import ResponseOutputItemDoneEvent
-from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
+from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails, ResponseUsage
 
 from gateway.log_config import logger
 from gateway.services._tool_loop import (
@@ -235,6 +235,19 @@ def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
             "output_tokens_details": output_details.model_copy(update={"reasoning_tokens": counts["reasoning_tokens"]}),
             "total_tokens": counts["total_tokens"],
         }
+    )
+
+
+def _usage_from_counts(counts: dict[str, Any]) -> Any:
+    """A ``ResponseUsage`` reporting ``counts``, for a final round that reported no usage at all."""
+    return ResponseUsage(
+        input_tokens=counts["input_tokens"],
+        input_tokens_details=InputTokensDetails(
+            cached_tokens=counts["cached_tokens"], cache_write_tokens=counts["cache_write_tokens"]
+        ),
+        output_tokens=counts["output_tokens"],
+        output_tokens_details=OutputTokensDetails(reasoning_tokens=counts["reasoning_tokens"]),
+        total_tokens=counts["total_tokens"],
     )
 
 
@@ -464,11 +477,13 @@ class _ResponsesToolLoopStrategy:
     def fold_usage(self, result: Response, acc: dict[str, Any]) -> None:
         if result.usage is not None:
             result.usage = _with_usage(result.usage, acc)
+        elif any(acc[name] for name in _USAGE_COUNTS) or acc["provider_web_searches"]:
+            # A non-streamed result is settled from its usage alone, with no missing-usage
+            # policy, so a final round that omits usage would bill the hidden rounds as nothing.
+            result.usage = _usage_from_counts(acc)
+        if result.usage is not None and acc["provider_web_searches"]:
             # Each round reports its own searches, so the final one alone undercounts.
-            if acc["provider_web_searches"]:
-                result.usage = with_provider_web_searches(result.usage, acc["provider_web_searches"])
-        # A final round that reports no usage stays without one, so settlement applies
-        # ``stream_missing_usage_policy`` rather than billing nothing for the round.
+            result.usage = with_provider_web_searches(result.usage, acc["provider_web_searches"])
         # Prepend a native item per gateway-run search or execution. The loop
         # consumed the raw ``function_call`` items, so without this the caller has
         # no way to know the call happened; they come first because they did.
@@ -861,9 +876,8 @@ async def responses_tool_loop(
       returned ``output`` so the caller only sees the foreign ones.
 
     The returned ``Response`` reports the final round's usage, plus every hidden
-    round's tokens and every round's provider searches. A final round that
-    reports no usage is returned with none, so settlement bills it through the
-    missing-usage policy rather than reading zero tokens.
+    round's tokens and every round's provider searches. When the final round
+    reports no usage, the hidden rounds' counts are reported instead.
 
     ``on_first_response`` follows the provider lock-in contract documented on
     :func:`gateway.services._tool_loop.run_tool_loop`. Lock-in matters even
