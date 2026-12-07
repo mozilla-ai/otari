@@ -29,12 +29,12 @@ from gateway.api.deps import (
     IdentityServiceDep,
     MembershipOrganizationServiceDep,
     OrganizationServiceDep,
+    SignupAddressPortDep,
     SignupInvitePortDep,
     UnitOfWorkDep,
     get_config,
     get_db,
 )
-from gateway.api.deps.ports import SignupAddressPortDep
 from gateway.api.routes._public_auth import (
     count_failed_verification,
     mail_unavailable,
