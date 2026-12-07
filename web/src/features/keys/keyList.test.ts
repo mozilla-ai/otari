@@ -5,12 +5,16 @@ import {
   canAddWorkloadIdentity,
   compareRows,
   countLine,
+  emptyState,
   type KeyRow,
   keyAccess,
   keyMenu,
   keyRow,
   keyState,
+  keysInScope,
+  keysMatchingName,
   listsOtherPeoplesKeys,
+  parseScopeFilter,
   parseStateFilter,
   rowsInState,
 } from "@/features/keys/keyList"
@@ -127,6 +131,108 @@ describe("the State filter", () => {
       row({ id: "c", key_name: "c" }, 9),
     ].sort(compareRows)
     expect(sorted.map((r) => r.key.id)).toEqual(["c", "b", "a"])
+  })
+})
+
+describe("the Scope filter", () => {
+  const keys = [
+    key({ id: "mine", key_name: "my-laptop" }),
+    key({ id: "theirs", key_name: "their-ci", user_id: "wei" }),
+    key({
+      id: "service",
+      key_name: "org-svc",
+      user_id: "svc-owner",
+      is_organization_service_key: true,
+    }),
+  ]
+
+  it("opens on the caller's own keys, and falls back to it for a value it does not know", () => {
+    expect(parseScopeFilter("")).toBe("mine")
+    expect(parseScopeFilter("everything")).toBe("mine")
+    expect(parseScopeFilter("all")).toBe("all")
+  })
+
+  it("lists only the caller's own under Mine, and every key under All", () => {
+    expect(
+      ids(keysInScope(keys, { owner: "", scope: "mine", me: "me" })),
+    ).toEqual(["mine"])
+    expect(
+      ids(keysInScope(keys, { owner: "", scope: "all", me: "me" })),
+    ).toEqual(["mine", "theirs", "service"])
+  })
+
+  it("lists the person the Owner filter names, whatever the scope says", () => {
+    expect(
+      ids(keysInScope(keys, { owner: "wei", scope: "mine", me: "me" })),
+    ).toEqual(["theirs"])
+  })
+
+  it("holds nothing under Mine until it knows whose keys are the caller's", () => {
+    expect(
+      ids(keysInScope(keys, { owner: "", scope: "mine", me: "" })),
+    ).toEqual([])
+    expect(ids(keysInScope(keys, { owner: "", scope: "all", me: "" }))).toEqual(
+      ["mine", "theirs", "service"],
+    )
+  })
+})
+
+describe("searching by name", () => {
+  const keys = [
+    key({ id: "a", key_name: "claude-code on my laptop" }),
+    key({ id: "b", key_name: "CI-bot" }),
+    key({ id: "c", key_name: null }),
+  ]
+
+  it("keeps every key for a blank search", () => {
+    expect(ids(keysMatchingName(keys, ""))).toEqual(["a", "b", "c"])
+    expect(ids(keysMatchingName(keys, "   "))).toEqual(["a", "b", "c"])
+  })
+
+  it("keeps the keys whose name holds the term, ignoring case and edges", () => {
+    expect(ids(keysMatchingName(keys, " ci "))).toEqual(["b"])
+    expect(ids(keysMatchingName(keys, "LAPTOP"))).toEqual(["a"])
+    expect(ids(keysMatchingName(keys, "nothing like it"))).toEqual([])
+  })
+
+  it("searches the name the row shows, so an unnamed key answers to Unnamed", () => {
+    expect(ids(keysMatchingName(keys, "unnamed"))).toEqual(["c"])
+  })
+})
+
+describe("what an empty list says", () => {
+  const one = {
+    listed: [],
+    inScope: 0,
+    matched: 0,
+    total: 0,
+    isMine: true,
+  }
+
+  it("names nothing to show at all", () => {
+    expect(emptyState(one)).toBe("none")
+    expect(emptyState({ ...one, isMine: false })).toBe("none")
+  })
+
+  it("offers everyone else's keys when the caller has none of their own", () => {
+    expect(emptyState({ ...one, total: 3, isMine: true })).toBe("mine")
+    expect(emptyState({ ...one, total: 3, isMine: false })).toBe("none")
+  })
+
+  it("reports a search that matched nothing before a state that holds nothing", () => {
+    expect(emptyState({ ...one, inScope: 1, isMine: false })).toBe("search")
+    expect(emptyState({ ...one, inScope: 1, matched: 1 })).toBe("state")
+  })
+
+  it("blames the State filter, not the search, when the search found a key it hides", () => {
+    // Searching "legacy" finds a disabled key; Active then hides it.
+    expect(emptyState({ ...one, total: 2, inScope: 2, matched: 1 })).toBe(
+      "state",
+    )
+  })
+
+  it("says nothing when a row is listed", () => {
+    expect(emptyState({ ...one, listed: [1], inScope: 1 })).toBeNull()
   })
 })
 

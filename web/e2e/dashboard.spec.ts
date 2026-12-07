@@ -295,6 +295,14 @@ test.describe("dashboard core flows", () => {
     // The one-time reveal appears; acknowledge it.
     await page.getByRole("button", { name: /saved this key/i }).click()
 
+    // The list opens on the operator's own keys, and this one belongs to the
+    // user named above. The radio is hidden behind its label, which is what a
+    // person presses.
+    await page
+      .getByRole("radiogroup", { name: "Whose keys" })
+      .getByText("All keys", { exact: true })
+      .click()
+
     const row = page.getByRole("row", { name: /ci-bot/ })
     await expect(row).toBeVisible()
     // The key is owned by the named user, not an anonymous virtual one.

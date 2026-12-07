@@ -77,7 +77,8 @@ export function useMemberAttributionEmails(): ReadonlyMap<string, string> {
  * The owner id the signed-in person bills through, with whether it is still
  * being resolved. `ownerId` is "" while pending, for a member with no
  * attribution row, and when the roster could not be read (`isFailed`), so a
- * caller that must tell those apart reads the flags.
+ * caller that must tell those apart reads the flags. `error` is the failed
+ * read's, for a page that shows it.
  *
  * A failed roster read is settled from its first failure rather than after the
  * query's retries: a caller waiting on the owner id would otherwise hold its
@@ -87,6 +88,7 @@ export function useCurrentOwner(enabled = true): {
   ownerId: string
   isPending: boolean
   isFailed: boolean
+  error: unknown
 } {
   const context = useOrganizationContext()
   // The roster is asked once the context has answered: a caller it failed for
@@ -113,6 +115,7 @@ export function useCurrentOwner(enabled = true): {
       enabled &&
       (context.isPending || (rosterEnabled && members.isPending && !isFailed)),
     isFailed,
+    error: isFailed ? (members.error ?? members.failureReason) : null,
   }
 }
 

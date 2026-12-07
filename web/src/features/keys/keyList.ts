@@ -119,6 +119,87 @@ export function rowsInState(
   return filter === "all" ? [...rows] : rows.filter((r) => r.state === filter)
 }
 
+/** Which keys the list shows: the caller's own, or every key they may read. */
+export type ScopeFilter = "mine" | "all"
+
+export const SCOPE_FILTERS: { value: ScopeFilter; label: string }[] = [
+  { value: "mine", label: "My keys" },
+  { value: "all", label: "All keys" },
+]
+
+export function parseScopeFilter(value: string): ScopeFilter {
+  return value === "all" ? "all" : "mine"
+}
+
+/**
+ * The keys the Owner filter or the Scope shows. A person named in `owner` is
+ * the whole answer; otherwise Mine keeps the caller's own and All keeps every
+ * key the server listed to them.
+ *
+ * `me` is the caller's own id, and the empty string until the roster read
+ * answers. Mine then holds nothing rather than everything: the page waits for
+ * the roster while it is on its way, so this is the read that failed, and a
+ * scope labelled Mine must not list everyone's keys because of that. The empty
+ * table says so and offers All keys.
+ */
+export function keysInScope(
+  keys: readonly ApiKey[],
+  { owner, scope, me }: { owner: string; scope: ScopeFilter; me: string },
+): ApiKey[] {
+  if (owner) return keys.filter((key) => key.user_id === owner)
+  if (scope === "all") return [...keys]
+  return keys.filter((key) => key.user_id === me)
+}
+
+/**
+ * The keys whose name holds `query`, ignoring case and the term's own edges.
+ * A blank query keeps every key. The name is the one the row shows, so an
+ * unnamed key answers to "Unnamed".
+ */
+export function keysMatchingName(
+  keys: readonly ApiKey[],
+  query: string,
+): ApiKey[] {
+  const needle = query.trim().toLowerCase()
+  if (needle === "") return [...keys]
+  return keys.filter((key) => keyLabel(key).toLowerCase().includes(needle))
+}
+
+/** Why the table holds no row: nothing to read at all, none of the caller's
+ * own, a search that matched nothing, or a state that holds nothing. */
+export type KeysEmpty = "none" | "mine" | "search" | "state"
+
+/**
+ * The reason the table holds no row, or null when it holds one.
+ *
+ * Nothing at all to read comes first, then a scope that is empty because the
+ * caller has no keys of their own (`isMine` says whether to offer the rest),
+ * then a search that matched nothing, then a state that holds nothing.
+ */
+export function emptyState({
+  total,
+  inScope,
+  matched,
+  listed,
+  isMine,
+}: {
+  /** Every key the caller may read, before the Owner filter and the Scope. */
+  total: number
+  /** The keys the Owner filter and the Scope keep. */
+  inScope: number
+  /** Those of `inScope` the search keeps, before the State filter. */
+  matched: number
+  /** The rows left after the search and the State filter; only its length is read. */
+  listed: readonly unknown[]
+  /** The Scope is Mine and no person is named. */
+  isMine: boolean
+}): KeysEmpty | null {
+  if (listed.length > 0) return null
+  if (inScope === 0) return isMine && total > 0 ? "mine" : "none"
+  if (matched === 0) return "search"
+  return "state"
+}
+
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
 
 /** The figure at the right end of the toolbar. */
