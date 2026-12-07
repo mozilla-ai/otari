@@ -23,8 +23,11 @@ down_revision: str | Sequence[str] | None = "3f0fa63fb6d7"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-UNSETTLED_INDEX = "ix_video_jobs_unsettled_created_at"
-UNSETTLED_BATCHES_INDEX = "ix_batches_unsettled_created_at"
+UNSETTLED_INDEX = "ix_video_jobs_unsettled"
+UNSETTLED_BATCHES_INDEX = "ix_batches_unsettled"
+# The sweeps' order, never tried first: SQLite sorts NULLs first and refuses NULLS FIRST in an index.
+SWEEP_ORDER = ["settle_attempted_at", "created_at", "id"]
+SWEEP_ORDER_OPS = {"settle_attempted_at": "NULLS FIRST"}
 
 
 def upgrade() -> None:
@@ -35,7 +38,8 @@ def upgrade() -> None:
     op.create_index(
         UNSETTLED_INDEX,
         "video_jobs",
-        ["created_at"],
+        SWEEP_ORDER,
+        postgresql_ops=SWEEP_ORDER_OPS,
         postgresql_where=sa.text("accounted_at IS NULL AND ended_at IS NULL"),
         sqlite_where=sa.text("accounted_at IS NULL AND ended_at IS NULL"),
     )
@@ -46,7 +50,8 @@ def upgrade() -> None:
     op.create_index(
         UNSETTLED_BATCHES_INDEX,
         "batches",
-        ["created_at"],
+        SWEEP_ORDER,
+        postgresql_ops=SWEEP_ORDER_OPS,
         postgresql_where=sa.text("results_accounted_at IS NULL AND ended_at IS NULL"),
         sqlite_where=sa.text("results_accounted_at IS NULL AND ended_at IS NULL"),
     )

@@ -832,10 +832,13 @@ together cannot all pass on the same funds: one the remaining funds cannot
 cover is refused with `402` before the provider is called. A video job or a
 batch keeps its hold until it is charged, when a read finds it finished or,
 for one nobody reads back, when the gateway's settlement sweep does (every
-minute, `job_settlement_sweep_interval_sec`, for jobs up to a day old and
-batches up to two days old). A failed job gives its hold back uncharged. A
-batch the provider cancelled or let expire returns no results, so it is charged
-the share of its estimate its finished lines come to.
+minute, `job_settlement_sweep_interval_sec`). A job the sweep cannot settle
+within a week ends uncharged and is logged for an operator to reconcile. A
+failed job gives its hold back uncharged. A batch the provider cancelled or let
+expire is charged from the results the provider returns for it, or, where it
+returns none, the share of its estimate its finished lines come to; results
+read after that are not charged again. A read whose charge fails answers `503`
+and leaves the job to be charged by a later read or the sweep.
 
 ## Upgrading
 

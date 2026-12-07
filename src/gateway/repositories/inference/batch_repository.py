@@ -25,12 +25,18 @@ class BatchRepository(BaseRepository[BatchRecord, Never, Never]):
     async def claim_accounting(self, batch_id: str) -> bool:
         """Mark the batch accounted, returning True to the one caller that moves ``results_accounted_at`` off NULL.
 
-        The UPDATE takes the row lock, so a concurrent claim on the same batch
-        waits and then sees ``results_accounted_at`` set.
+        A batch already ended is not claimed: one stopped part way was charged
+        its finished share when it ended, which results read later would charge
+        again. The UPDATE takes the row lock, so a concurrent claim or end on
+        the same batch waits and then sees it taken.
         """
         statement = (
             update(BatchRecord)
-            .where(BatchRecord.id == batch_id, BatchRecord.results_accounted_at.is_(None))
+            .where(
+                BatchRecord.id == batch_id,
+                BatchRecord.results_accounted_at.is_(None),
+                BatchRecord.ended_at.is_(None),
+            )
             .values(results_accounted_at=datetime.now(UTC))
             .execution_options(synchronize_session=False)
         )

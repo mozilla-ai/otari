@@ -179,9 +179,13 @@ class BillingPort(Protocol):
         need no hold. Without one, every concurrent call passes the deposit gate
         on the same funds, so a call whose charge lands long after it is
         admitted (a video, a batch) could run up any amount before the first is
-        charged. ``lasts`` is how long the hold may stay claimed before an
-        adapter may release it as abandoned. ``billed``, ``actor_user_id`` and
-        ``api_key_id`` are as at :meth:`require_funds_on_deposit`.
+        charged. ``billed``, ``actor_user_id`` and ``api_key_id`` are as at
+        :meth:`require_funds_on_deposit`.
+
+        A hold its caller has not released within ``lasts`` is released by the
+        adapter, which then lands nothing for a :meth:`release_hold` of it that
+        arrives later. A caller that gives up on a call past ``lasts`` (the job
+        settlement sweeps do, after a week) leaves its hold to this rule.
 
         An adapter that does not override it holds nothing.
 

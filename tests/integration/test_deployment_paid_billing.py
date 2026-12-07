@@ -1105,6 +1105,77 @@ def test_a_video_its_provider_forgot_with_no_stored_completion_is_left_unsettled
     assert probe.HELD["amount"] == VIDEO_ESTIMATE
 
 
+def test_a_video_whose_charge_fails_on_a_read_is_refused_and_charged_on_the_next(
+    billed: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = billed
+    _price_video(client)
+    key = _key(client)
+    _start_video(client, key, "video_retried")
+    completed = _video("video_retried", "completed", seconds=8)
+
+    probe.FAULTS.add("charge")
+    refused = _read_video(client, key, completed)
+    probe.FAULTS.discard("charge")
+
+    assert refused.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, refused.text
+    assert _charges(probe) == []
+    assert probe.HELD["amount"] == VIDEO_ESTIMATE
+    with db_session_factory() as db:
+        assert db.scalar(select(VideoJobRecord.accounted_at).where(VideoJobRecord.id == "video_retried")) is None
+
+    read = _read_video(client, key, completed)
+
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert _charges(probe) == [VIDEO_ESTIMATE]
+    assert probe.HELD["amount"] == 0
+
+
+def test_a_video_whose_charge_fails_in_the_sweep_is_tried_again(billed: tuple[TestClient, ModuleType]) -> None:
+    client, probe = billed
+    _price_video(client)
+    key = _key(client)
+    _start_video(client, key, "video_sweep_retried")
+    completed = _video("video_sweep_retried", "completed", seconds=8)
+
+    with patch("gateway.api.routes._video_settlement.aretrieve_video", new=AsyncMock(return_value=completed)):
+        probe.FAULTS.add("charge")
+        failed = _sweep_videos(client)
+        probe.FAULTS.discard("charge")
+        settled = _sweep_videos(client)
+
+    assert (failed, settled) == (0, 1)
+    assert _charges(probe) == [VIDEO_ESTIMATE]
+    assert probe.HELD["amount"] == 0
+
+
+def test_a_completed_video_with_no_price_is_not_counted_as_settled_and_is_given_up_on(
+    billed: tuple[TestClient, ModuleType],
+    db_session_factory: Callable[[], Session],
+    gateway_logs: pytest.LogCaptureFixture,
+) -> None:
+    client, probe = billed
+    _price_video(client)
+    key = _key(client)
+    _start_video(client, key, "video_unpriced")
+    removed = client.delete(f"{API_ROOT}/pricing/{VIDEO_MODEL}", headers=MASTER)
+    assert removed.status_code == status.HTTP_204_NO_CONTENT, removed.text
+    completed = _video("video_unpriced", "completed", seconds=8)
+    week = _video_settlement.GIVE_UP_AFTER
+
+    with patch("gateway.api.routes._video_settlement.aretrieve_video", new=AsyncMock(return_value=completed)):
+        unpriced = _sweep_videos(client)
+        ended = _sweep_videos(client, after=week)
+
+    assert (unpriced, ended) == (0, 1)
+    assert _charges(probe) == []
+    with db_session_factory() as db:
+        assert db.scalar(select(VideoJobRecord.ended_at).where(VideoJobRecord.id == "video_unpriced")) is not None
+    assert any(
+        "video_unpriced" in record.getMessage() for record in gateway_logs.records if record.levelname == "ERROR"
+    )
+
+
 class _SupportsBatch:
     SUPPORTS_BATCH = True
 
@@ -1453,6 +1524,134 @@ def test_a_failed_batch_gives_its_hold_back_uncharged(billed: tuple[TestClient, 
     assert settled == 1
     assert _charges(probe) == []
     assert _held(probe) == 0
+
+
+def test_a_batch_whose_hold_does_not_commit_is_not_created(billed: tuple[TestClient, ModuleType]) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+
+    with patch("gateway.api.routes.batches.release_session", new=_commit_fails):
+        response, create = _create_batch(client, key, "batch_uncommitted")
+
+    assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.text
+    create.assert_not_called()
+    # Placed, never landed, and not released either.
+    assert [entry[0] for entry in probe.HOLDS] == ["hold"]
+    assert _held(probe) == 0
+    assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
+def _read_batch_results(client: TestClient, key: dict[str, Any], batch: Batch, result: BatchResult) -> Any:
+    with (
+        patch("gateway.api.routes.batches.aretrieve_batch", new=AsyncMock(return_value=batch)),
+        patch("gateway.api.routes.batches.aretrieve_batch_results", new=AsyncMock(return_value=result)),
+    ):
+        return client.get(f"{API_ROOT}/batches/{batch.id}/results?provider=openai", headers=_auth(key))
+
+
+def test_a_batch_whose_charge_fails_on_a_results_read_is_refused_and_charged_on_the_next(
+    billed: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    _create_batch(client, key, "batch_read_retried")
+    held = _held(probe)
+    completed = _batch("batch_read_retried", "completed")
+
+    probe.FAULTS.add("charge")
+    refused = _read_batch_results(client, key, completed, _batch_results())
+    probe.FAULTS.discard("charge")
+
+    assert refused.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, refused.text
+    assert _charges(probe) == []
+    assert _held(probe) == held
+    with db_session_factory() as db:
+        record = db.get(BatchRecord, "batch_read_retried")
+        assert record is not None
+        assert (record.results_accounted_at, record.held) == (None, held)
+        assert db.scalars(select(UsageLog).where(UsageLog.endpoint == "/v1/batches/results")).all() == []
+
+    read = _read_batch_results(client, key, completed, _batch_results())
+
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert _charges(probe) == [COST]
+    assert _held(probe) == 0
+
+
+def test_a_completed_batch_whose_charge_fails_in_the_sweep_is_tried_again(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    _create_batch(client, key, "batch_sweep_retried")
+
+    with (
+        patch(f"{BATCHES}.aretrieve_batch", new=AsyncMock(return_value=_batch("batch_sweep_retried", "completed"))),
+        patch(f"{BATCHES}.aretrieve_batch_results", new=AsyncMock(return_value=_batch_results())),
+    ):
+        probe.FAULTS.add("charge")
+        failed = _sweep_batches(client)
+        probe.FAULTS.discard("charge")
+        settled = _sweep_batches(client)
+
+    assert (failed, settled) == (0, 1)
+    assert _charges(probe) == [COST]
+    assert _held(probe) == 0
+    assert _user(client)["spend"] == pytest.approx(float(COST))
+
+
+def test_a_cancelled_batch_charged_its_share_is_not_charged_again_by_a_later_results_read(
+    billed: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    """Once ended, the batch's results are served and never accounted: its finished share was already charged."""
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    _create_batch(client, key, "batch_ended_then_read", lines=2)
+    stopped = _batch("batch_ended_then_read", "cancelled", total=2, completed=1)
+    with (
+        patch(f"{BATCHES}.aretrieve_batch", new=AsyncMock(return_value=stopped)),
+        patch(f"{BATCHES}.aretrieve_batch_results", new=_no_results("batch_ended_then_read")),
+    ):
+        _sweep_batches(client)
+    share = _charges(probe)
+
+    read = _read_batch_results(client, key, stopped, _batch_results())
+
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert [item["custom_id"] for item in read.json()["results"]] == ["r0"]
+    assert _charges(probe) == share
+    with db_session_factory() as db:
+        assert (
+            db.scalar(select(BatchRecord.results_accounted_at).where(BatchRecord.id == "batch_ended_then_read")) is None
+        )
+
+
+def test_a_cancelled_batchs_charge_is_recorded_and_folded_into_its_owners_spend(
+    billed: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    _create_batch(client, key, "batch_folded", lines=2)
+    stopped = _batch("batch_folded", "expired", total=2, completed=1)
+
+    with (
+        patch(f"{BATCHES}.aretrieve_batch", new=AsyncMock(return_value=stopped)),
+        patch(f"{BATCHES}.aretrieve_batch_results", new=_no_results("batch_folded")),
+    ):
+        _sweep_batches(client)
+
+    [share] = _charges(probe)
+    with db_session_factory() as db:
+        rows = db.scalars(select(UsageLog).where(UsageLog.endpoint == "/v1/batches/results")).all()
+    assert [(row.cost, row.user_id, row.deployment_paid, row.counts_toward_budget) for row in rows] == [
+        (share, "billed", True, True)
+    ]
+    assert _user(client)["spend"] == pytest.approx(float(share))
 
 
 # A gateway-run tool is charged by whose account ran it, whoever paid for the model call.

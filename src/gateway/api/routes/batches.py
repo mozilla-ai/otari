@@ -41,6 +41,7 @@ from gateway.api.routes._pipeline import (
     _raise_for_unresolvable_model,
 )
 from gateway.core.config import GatewayConfig
+from gateway.core.database import release_session
 from gateway.core.error_codes import INSUFFICIENT_FUNDS, MODEL_NOT_ALLOWED, USER_MISMATCH, error_headers
 from gateway.core.metered_pricing import allocate_rounded_total, calculate_token_cost
 from gateway.core.usage import cache_read_tokens_of
@@ -68,6 +69,7 @@ from gateway.services.budgets import (
 from gateway.services.inference import (
     BatchLineError,
     BatchResultsService,
+    DeferredChargeError,
     DeploymentCharge,
     UpstreamFailure,
     admit_deployment_paid,
@@ -596,6 +598,13 @@ async def create_batch(
                 describe_port_error(exc),
             )
 
+    # The hold lands before the provider is called, so a batch it accepts is never left without one.
+    if not await release_session(db) and held > 0:
+        # The hold went with the failed commit: nothing is released, and no batch is created without one.
+        logger.error("Could not commit a deployment-paid batch's hold: organization=%s", organization_id)
+        await refund_reservation(db, reservation)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
+
     # Stamp the billed user into the provider-side metadata so ownership can be
     # enforced on retrieve/cancel/results; a client-supplied value never wins.
     metadata = {**(request.metadata or {}), _OWNER_METADATA_KEY: user_id}
@@ -922,24 +931,30 @@ async def retrieve_batch_results(
         logger.error("Batch results retrieve failed for %s: %s", provider, e)
         raise provider_call_failure(e) from e
 
-    result_lines, _ = await account_batch_results(
-        result,
-        db=db,
-        record=record,
-        batch=batch,
-        batch_id=batch_id,
-        provider=provider,
-        provider_enum=provider_enum,
-        deployment_paid=deployment_paid,
-        origin_workspace_id=origin_workspace_id,
-        origin_organization_id=origin_organization_id,
-        user_id=user_id,
-        api_key_id=api_key_id,
-        batch_exempt=batch_exempt,
-        log_writer=log_writer,
-        batch_results=batch_results,
-        billing=billing_port_on(raw_request, db),
-    )
+    try:
+        result_lines, _ = await account_batch_results(
+            result,
+            db=db,
+            record=record,
+            batch=batch,
+            batch_id=batch_id,
+            provider=provider,
+            provider_enum=provider_enum,
+            deployment_paid=deployment_paid,
+            origin_workspace_id=origin_workspace_id,
+            origin_organization_id=origin_organization_id,
+            user_id=user_id,
+            api_key_id=api_key_id,
+            batch_exempt=batch_exempt,
+            log_writer=log_writer,
+            batch_results=batch_results,
+            billing=billing_port_on(raw_request, db),
+        )
+    except DeferredChargeError as exc:
+        # Nothing was accounted, so the batch is charged when the results are read again or by the sweep.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL
+        ) from exc
 
     return {
         "results": [
@@ -984,7 +999,12 @@ async def account_batch_results(
 
     Ends the hold the batch's creation claimed in the same transaction as its
     charge. Returns the priced lines, and False when billable tokens found no
-    price, which leaves the batch for a later read once one exists.
+    price, which leaves the batch for a later read once one exists. A batch
+    already ended is served its lines and not accounted.
+
+    Raises:
+        DeferredChargeError: If the charge fails, which leaves the batch unaccounted.
+
     """
 
     async def release_hold(held: Decimal) -> None:

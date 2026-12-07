@@ -2,7 +2,7 @@
 
 from gateway.services.inference._audio_length import audio_seconds
 from gateway.services.inference._batch_line_errors import BatchLineError
-from gateway.services.inference._batch_results import BatchResultsService
+from gateway.services.inference._batch_results import BatchResultsService, StoppedBatchCharge
 from gateway.services.inference._client_country import (
     CountryDatabaseError,
     client_country,
@@ -26,6 +26,7 @@ from gateway.services.inference._decisions import (
     resolve_decision_provider,
 )
 from gateway.services.inference._deployment_funding import (
+    DeferredChargeError,
     DeploymentCharge,
     WorkspaceFunding,
     actor_user_id_for,
@@ -168,6 +169,7 @@ __all__ = [
     "CountryDatabaseError",
     "DecisionProvider",
     "DecisionProviderError",
+    "DeferredChargeError",
     "DeploymentCharge",
     "TinfoilSettlement",
     "IdempotentRequest",
@@ -177,6 +179,7 @@ __all__ = [
     "ProviderErrorMapping",
     "Replay",
     "ReportedUsage",
+    "StoppedBatchCharge",
     "StillInFlight",
     "UnknownDecisionProviderError",
     "UnidentifiedEndUserError",

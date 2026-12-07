@@ -22,7 +22,7 @@ from gateway.core.settings.inference import (
     DEFAULT_OPEN_MODEL_FAMILIES,
 )
 from gateway.log_config import logger
-from gateway.ports.billing_port import BilledModel, BillingPort, ToolUse
+from gateway.ports.billing_port import NO_TOOLS, BilledModel, BillingPort, ToolUse
 from gateway.services.provider_kwargs import provider_key
 from gateway.types.closed_models import ClosedModels
 
@@ -77,6 +77,10 @@ def billed_model(provider: "str | LLMProvider", model: str) -> BilledModel:
     """
     wire_name = provider_key(provider)
     return BilledModel(provider=wire_name, model=model, open_weights=not is_closed_model(wire_name, model))
+
+
+class DeferredChargeError(Exception):
+    """A deferred job's charge failed, and its settlement is rolled back for a later try."""
 
 
 @dataclass(frozen=True)
@@ -155,6 +159,31 @@ class DeploymentCharge:
             actor_user_id=self.actor_user_id,
             api_key_id=self.api_key_id,
         )
+
+    async def charge_owed(self, cost: Decimal | None, *, model: str, description: str, expects_cost: bool) -> None:
+        """Charge what a deferred job's settled ``cost`` owes, raising when the charge fails.
+
+        For a job settled after its request returned (a batch, a video): its
+        caller rolls the settlement back with the charge, so the job stays
+        unsettled and a later read or sweep charges it.
+
+        Raises:
+            DeferredChargeError: If the port fails to charge.
+
+        """
+        amount = self.amount_due(cost, model=model, expects_cost=expects_cost)
+        if amount is None:
+            return
+        try:
+            await self.charge(amount, tools=NO_TOOLS, description=description)
+        except Exception as exc:
+            logger.error(
+                "Charge of %s for a deferred deployment-paid job failed; it is tried again: organization=%s: %s",
+                amount,
+                self.organization_id,
+                describe_port_error(exc),
+            )
+            raise DeferredChargeError from exc
 
     async def settle(
         self,

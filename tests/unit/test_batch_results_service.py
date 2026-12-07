@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.inference import BatchRecord
 from gateway.models.usage import UsageLog
-from gateway.services.inference import BatchResultsService, DeploymentCharge
+from gateway.services.inference import BatchResultsService, DeferredChargeError, DeploymentCharge, StoppedBatchCharge
 
 
 def _usage_row() -> UsageLog:
@@ -105,40 +105,98 @@ def _charge() -> AsyncMock:
     return AsyncMock(spec=DeploymentCharge)
 
 
+def _stopped(charge: AsyncMock, writer: AsyncMock, *, exempt: bool = False) -> StoppedBatchCharge:
+    return StoppedBatchCharge(
+        charge=charge,
+        amount=Decimal("0.5"),
+        description="openai:test-model",
+        log=_usage_row(),
+        writer=writer,
+        user_id="user-1",
+        batch_exempt=exempt,
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_stopped_batch_is_charged_its_amount_with_no_hold_to_release() -> None:
-    """A plan-funded batch holds nothing, and its finished lines are still charged."""
-    service, session, claim, _, _, _ = _service()
+    """A plan-funded batch holds nothing, and its finished lines are still charged, recorded and folded."""
+    service, session, claim, usage_logs, budgets, writer = _service()
     charge = _charge()
     release = AsyncMock()
 
-    ended = await service.end(
-        "batch-1", release_hold=release, charge=charge, amount=Decimal("0.5"), description="openai:test-model"
-    )
+    ended = await service.end("batch-1", release_hold=release, stopped=_stopped(charge, writer))
 
     assert ended is True
     release.assert_not_awaited()
     charge.charge.assert_awaited_once()
     assert charge.charge.await_args.args == (Decimal("0.5"),)
+    cast(AsyncMock, usage_logs.add_many).assert_awaited_once()
+    budgets.assert_awaited_once_with("user-1", Decimal("0.5"))
     cast(AsyncMock, session.commit).assert_awaited_once()
+    cast(AsyncMock, writer.after_commit).assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_batch_of_an_exempt_key_is_recorded_without_folding_spend() -> None:
+    service, _, _, usage_logs, budgets, writer = _service()
+
+    await service.end("batch-1", release_hold=None, stopped=_stopped(_charge(), writer, exempt=True))
+
+    cast(AsyncMock, usage_logs.add_many).assert_awaited_once()
+    budgets.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_a_stopped_batch_whose_charge_fails_is_not_ended() -> None:
-    """The end and the hold's release roll back with the charge, so the next sweep tries the batch again."""
-    service, session, claim, _, _, _ = _service()
+    """The end, the hold's release, the row and the spend roll back with the charge, so the next sweep tries again."""
+    service, session, claim, usage_logs, budgets, writer = _service()
     claim.take_hold.return_value = Decimal("2")
     charge = _charge()
     charge.charge.side_effect = RuntimeError("ledger down")
     release = AsyncMock()
 
     with pytest.raises(RuntimeError, match="ledger down"):
-        await service.end("batch-1", release_hold=release, charge=charge, amount=Decimal("0.5"))
+        await service.end("batch-1", release_hold=release, stopped=_stopped(charge, writer))
 
     claim.end.assert_awaited_once_with("batch-1")
     release.assert_awaited_once_with(Decimal("2"))
+    cast(AsyncMock, usage_logs.add_many).assert_not_awaited()
+    budgets.assert_not_awaited()
     cast(AsyncMock, session.commit).assert_not_awaited()
     cast(AsyncMock, session.rollback).assert_awaited_once()
+    cast(AsyncMock, writer.after_commit).assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_completed_batch_whose_charge_fails_is_left_unaccounted() -> None:
+    """The claim, rows and hold release roll back with the charge, so a later read or sweep charges the batch."""
+    service, session, claim, _, budgets, writer = _service()
+    claim.take_hold.return_value = Decimal("2")
+    charge = _charge()
+    charge.charge_owed.side_effect = DeferredChargeError()
+    release = AsyncMock()
+
+    with pytest.raises(DeferredChargeError):
+        await service.account(
+            batch_id="batch-1",
+            recorded=True,
+            logs=[_usage_row()],
+            writer=writer,
+            cost=Decimal("1.25"),
+            total_tokens=10,
+            user_id="user-1",
+            batch_exempt=False,
+            charge=charge,
+            model="test-model",
+            description="openai:test-model",
+            release_hold=release,
+        )
+
+    release.assert_awaited_once_with(Decimal("2"))
+    budgets.assert_not_awaited()
+    cast(AsyncMock, session.commit).assert_not_awaited()
+    cast(AsyncMock, session.rollback).assert_awaited_once()
+    cast(AsyncMock, writer.after_commit).assert_not_awaited()
 
 
 @pytest.mark.asyncio

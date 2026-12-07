@@ -25,6 +25,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 from gateway.models.base import Base, UtcDateTime
 from gateway.models.money import UsdCost
 
+# The settlement sweeps' order, never tried first. SQLite sorts NULLs first and
+# refuses NULLS FIRST in an index; PostgreSQL sorts them last unless told.
+SWEEP_ORDER_OPS = {"settle_attempted_at": "NULLS FIRST"}
+
 
 class BatchRecord(Base):
     """Ownership and accounting record for an asynchronous batch job.
@@ -72,7 +76,7 @@ class BatchRecord(Base):
     # not a later declaration. NULL for a batch not served by the deployment,
     # one served where nothing was declared, and one submitted before this column.
     data_location: Mapped[str | None] = mapped_column(String(16), default=None)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=lambda: datetime.now(UTC))
     # NULL until the first completed results retrieval, or the settlement sweep,
     # accounts the batch; the atomic NULL -> now transition is the idempotency
     # gate for billing/logging.
@@ -94,8 +98,11 @@ class BatchRecord(Base):
 
     __table_args__ = (
         Index(
-            "ix_batches_unsettled_created_at",
+            "ix_batches_unsettled",
+            "settle_attempted_at",
             "created_at",
+            "id",
+            postgresql_ops=SWEEP_ORDER_OPS,
             postgresql_where=text("results_accounted_at IS NULL AND ended_at IS NULL"),
             sqlite_where=text("results_accounted_at IS NULL AND ended_at IS NULL"),
         ),
@@ -141,7 +148,7 @@ class VideoJobRecord(Base):
     # Whether the job's cost folds into the owner's spend: false for a key exempt
     # from budgets, decided when the job starts, so a key revoked since cannot change it.
     counts_toward_budget: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=lambda: datetime.now(UTC))
     accounted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # What a completed job reported, kept because a provider that renders inside
     # the start call has no job to look up later: its length, what the provider
@@ -163,8 +170,11 @@ class VideoJobRecord(Base):
 
     __table_args__ = (
         Index(
-            "ix_video_jobs_unsettled_created_at",
+            "ix_video_jobs_unsettled",
+            "settle_attempted_at",
             "created_at",
+            "id",
+            postgresql_ops=SWEEP_ORDER_OPS,
             postgresql_where=text("accounted_at IS NULL AND ended_at IS NULL"),
             sqlite_where=text("accounted_at IS NULL AND ended_at IS NULL"),
         ),

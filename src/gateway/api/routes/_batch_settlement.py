@@ -6,10 +6,11 @@ batch that is neither accounted nor ended, least recently tried first: a
 completed one is accounted as a results read would, and a failed one ends with
 its hold. One the provider stopped part way (cancelled or expired) is accounted
 from its results where the provider returns them, and otherwise charged the
-share of its estimate its finished lines come to. A batch the sweep still
-cannot settle once it is older than ``GIVE_UP_AFTER`` ends uncharged and is
-logged for an operator to reconcile; its hold has lapsed on the billing port's
-own timer by then, so there is nothing left to release.
+share of its estimate its finished lines come to; once ended, results read
+later are served but never charged. A batch the sweep still cannot settle once
+it is older than ``GIVE_UP_AFTER`` ends uncharged and is logged for an operator
+to reconcile. Its hold is not released there: ``GIVE_UP_AFTER`` outlasts the
+hold, which the billing port releases once it lapses (``hold_for_call``).
 """
 
 from __future__ import annotations
@@ -24,14 +25,15 @@ from any_llm.exceptions import BatchNotCompleteError
 
 from gateway.api.deps import build_batch_results_service
 from gateway.api.routes._passthrough import resolve_provider_by_name
-from gateway.api.routes.batches import account_batch_results, created_exempt
+from gateway.api.routes.batches import USAGE_ENDPOINT_RESULTS, account_batch_results, created_exempt, log_batch_usage
 from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
+from gateway.core.metered_pricing import quantize_cost
 from gateway.core.unit_of_work import create_unit_of_work_with_session
 from gateway.log_config import logger
 from gateway.ports.billing_port import BillingPort
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.ports.usage_signal_port import UsageSignalPort
-from gateway.services.inference import deferred_charge
+from gateway.services.inference import StoppedBatchCharge, deferred_charge
 from gateway.services.log_writer import create_log_writer
 from gateway.services.workspace_scope import organization_for_workspace_id
 
@@ -44,7 +46,7 @@ if TYPE_CHECKING:
 
 # A batch younger than this is left to its creator, who rarely finishes one sooner.
 SETTLE_AFTER = timedelta(minutes=5)
-# Past any outage the sweep could catch up from, and past the batch's hold.
+# Past any outage the sweep could catch up from, and past the batch's hold (``BATCH_HOLD``).
 GIVE_UP_AFTER = timedelta(days=7)
 SWEEP_BATCH = 20
 _STOPPED = frozenset({"cancelled", "expired"})
@@ -128,28 +130,41 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Batch
             try:
                 result = await aretrieve_batch_results(provider=provider, batch_id=record.id, **kwargs)
             except BatchNotCompleteError:
-                # The provider returns no results for a batch it stopped, so its estimate stands in for them.
+                # No results to account, so the estimate stands in for the lines the provider finished.
                 result = None
             if result is None:
-                charge = None
-                amount = None
-                if deployment_paid and organization_id is not None:
-                    charge = deferred_charge(
-                        billing,
-                        organization_id=organization_id,
-                        api_key_id=record.api_key_id,
-                        creator_user_id=record.user_id,
-                        provider=provider,
-                        model=record.model,
+                amount = _finished_share(record, batch.request_counts)
+                stopped = None
+                if deployment_paid and organization_id is not None and amount is not None:
+                    stopped = StoppedBatchCharge(
+                        charge=deferred_charge(
+                            billing,
+                            organization_id=organization_id,
+                            api_key_id=record.api_key_id,
+                            creator_user_id=record.user_id,
+                            provider=provider,
+                            model=record.model,
+                        ),
+                        amount=amount,
+                        description=f"{record.provider}:{record.model}",
+                        log=await log_batch_usage(
+                            db=session,
+                            api_key_id=record.api_key_id,
+                            model=record.model,
+                            provider=record.provider,
+                            endpoint=USAGE_ENDPOINT_RESULTS,
+                            user_id=record.user_id,
+                            cost=amount,
+                            counts_toward_budget=not exempt,
+                            workspace_id=record.workspace_id,
+                            deployment_paid=True,
+                            data_location=record.data_location,
+                        ),
+                        writer=create_log_writer("single", container.resolve(UsageSignalPort, None)),
+                        user_id=record.user_id,
+                        batch_exempt=exempt,
                     )
-                    amount = _finished_share(record, batch.request_counts)
-                return await results.end(
-                    record.id,
-                    release_hold=release_hold,
-                    charge=charge,
-                    amount=amount,
-                    description=f"{record.provider}:{record.model}",
-                )
+                return await results.end(record.id, release_hold=release_hold, stopped=stopped)
         elif batch.status == "completed":
             result = await aretrieve_batch_results(provider=provider, batch_id=record.id, **kwargs)
         elif batch.status == "failed":
@@ -187,4 +202,4 @@ def _finished_share(record: BatchRecord, counts: BatchRequestCounts | None) -> D
     if record.estimate is None:
         return None
     share = Decimal(counts.completed) / Decimal(counts.total) if counts is not None and counts.total else Decimal("1")
-    return (record.estimate * share).quantize(Decimal("0.000001"))
+    return quantize_cost(record.estimate * share)

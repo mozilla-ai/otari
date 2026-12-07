@@ -5,9 +5,9 @@ it whether or not anyone reads it back. This sweep asks the provider about
 every job that is neither charged nor ended, least recently tried first, and
 settles it as a read would: a completed job is billed once, and a failed one
 ends with its hold. A job the sweep still cannot settle once it is older than
-``GIVE_UP_AFTER`` ends uncharged and is logged for an operator to reconcile:
-by then the provider has long forgotten it, and the hold has lapsed on the
-billing port's own timer, so there is nothing left to release.
+``GIVE_UP_AFTER`` ends uncharged and is logged for an operator to reconcile.
+Its hold is not released there: ``GIVE_UP_AFTER`` outlasts the hold, which the
+billing port releases once it lapses (``hold_for_call``).
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
 # A job younger than this is left to the caller polling it, who usually settles it first.
 SETTLE_AFTER = timedelta(minutes=2)
-# Past any outage the sweep could catch up from, and past the job's hold.
+# Past any outage the sweep could catch up from, and past the job's hold (``VIDEO_HOLD``).
 GIVE_UP_AFTER = timedelta(days=7)
 SWEEP_BATCH = 50
 
@@ -117,12 +117,9 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Video
                     raise
             if job.status == "completed":
                 await jobs.remember_completed(record, job)
-        if job.status not in ("completed", "failed"):
-            return False
-        await settle_job(
+        return await settle_job(
             record,
             job,
-            db=session,
             jobs=jobs,
             billing=container.resolve(BillingPort, session),
             provider=provider,
@@ -130,4 +127,3 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Video
             organization_id=organization_id,
             deployment_paid=deployment_paid,
         )
-        return True
