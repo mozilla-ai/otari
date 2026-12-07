@@ -18,6 +18,8 @@ what it needs as interfaces (:class:`DirectToolAccounts`, :class:`DirectToolLedg
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -304,6 +306,59 @@ def _inline_cost_headers(cost: Decimal, source: SettledSource | None) -> dict[st
 
 def _elapsed_ms(started_at: float) -> int:
     return round((time.monotonic() - started_at) * 1000)
+
+
+async def _settle_after_the_answer(
+    gates: DirectToolGates,
+    ledger: DirectToolLedger,
+    row: DirectToolUsage,
+    *,
+    hold: object,
+    funding: object | None,
+    cost: Decimal,
+    call: DirectToolCall[Any],
+    tool: ToolInstance,
+) -> None:
+    """Record the served call and settle what it owes, even when the request was dropped mid-way.
+
+    The provider already charged for this call, so each step runs to completion even
+    when the request is cancelled: a step interrupted this way is started again, and
+    one that fails otherwise fails as it always did.
+    """
+    steps: list[Callable[[], Awaitable[Any]]] = [lambda: gates.record(row)]
+    if funding is not None:
+        steps.append(
+            lambda: ledger.settle_funding(
+                funding,
+                cost,
+                tools={call.pricing_key: ToolUse(calls=1, amount=cost)},
+                model=tool.name,
+                description=f"{tool.provider}:{tool.name}",
+            )
+        )
+    steps.append(lambda: ledger.settle(hold, cost))
+    # The steps run on tasks of their own, waited on here one settlement task at a time,
+    # so a cancellation lands on this coroutine and never on the step that is running. A
+    # step cancelled part way through leaves its write unknown, so it is started again;
+    # the usage writer and the ledger both take the same row a second time without
+    # charging twice.
+    cancelled = False
+    for step in steps:
+        task = asyncio.ensure_future(step())
+        while True:
+            try:
+                await asyncio.shield(task)
+                break
+            except asyncio.CancelledError:
+                cancelled = True
+            if not task.done():
+                with contextlib.suppress(BaseException):
+                    await asyncio.wait([task])
+            if task.cancelled():
+                task = asyncio.ensure_future(step())
+        task.result()
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 class DirectToolService:
@@ -729,18 +784,10 @@ class DirectToolService:
         cost = quantize_cost(result.cost if result.cost is not None else unit_rate)
         # The call bills per request; there are no tokens to report, and a zero is
         # truthful where a null would read as "unknown".
-        await self._gates.record(
-            usage(status="success", prompt_tokens=0, completion_tokens=0, total_tokens=0, cost=cost)
+        row = usage(status="success", prompt_tokens=0, completion_tokens=0, total_tokens=0, cost=cost)
+        await _settle_after_the_answer(
+            self._gates, self._ledger, row, hold=hold, funding=funding, cost=cost, call=call, tool=tool
         )
-        if funding is not None:
-            await self._ledger.settle_funding(
-                funding,
-                cost,
-                tools={call.pricing_key: ToolUse(calls=1, amount=cost)},
-                model=tool.name,
-                description=f"{tool.provider}:{tool.name}",
-            )
-        await self._ledger.settle(hold, cost)
         # The body has no ``usage`` to carry the inline cost, so it rides headers, as speech's does.
         source: SettledSource | None = (
             REPORTED_SOURCE if result.cost is not None else rate.source if rate is not None else None

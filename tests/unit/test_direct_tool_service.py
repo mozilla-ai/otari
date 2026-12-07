@@ -364,6 +364,47 @@ async def test_a_canceled_call_is_refunded() -> None:
     assert ledger.steps[-1] == ("refund", "hold")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dropped_at", ["usage", "funding", "hold"], ids=["usage", "funding", "hold"])
+async def test_a_call_canceled_after_the_provider_answered_is_still_charged(dropped_at: str) -> None:
+    """The provider was paid, so a disconnect on any settlement step after its answer still bills the call."""
+    ledger, gates = _Ledger(), _Gates()
+    # Cancelled once, so the step the test stops at is the only one interrupted and the rest are its settlement.
+    cancel_next = True
+
+    def cancel_once() -> None:
+        nonlocal cancel_next
+        if cancel_next:
+            cancel_next = False
+            raise asyncio.CancelledError
+
+    async def record(usage: DirectToolUsage) -> None:
+        if usage.status == "success" and dropped_at == "usage":
+            cancel_once()
+        await _Gates.record(gates, usage)
+
+    async def settle_funding(*args: Any, **kwargs: Any) -> None:
+        if dropped_at == "funding":
+            cancel_once()
+        await _Ledger.settle_funding(ledger, *args, **kwargs)
+
+    async def settle(hold: object, cost: Decimal) -> None:
+        if dropped_at == "hold":
+            cancel_once()
+        await _Ledger.settle(ledger, hold, cost)
+
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(asyncio.CancelledError):
+        patch.setattr(gates, "record", record)
+        patch.setattr(ledger, "settle_funding", settle_funding)
+        patch.setattr(ledger, "settle", settle)
+        await _search(ledger=ledger, gates=gates)
+
+    assert ("settle_funding", "funding", Decimal("0.007")) in [step[:3] for step in ledger.steps], ledger.steps
+    assert ("settle", "hold", Decimal("0.007")) in ledger.steps, ledger.steps
+    assert ("refund", "hold") not in ledger.steps, ledger.steps
+    assert [row.status for row in gates.rows] == ["success"]
+
+
 async def _fetch(
     url: str = "https://example.com/article",
     *,
