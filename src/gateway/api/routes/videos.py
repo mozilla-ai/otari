@@ -26,7 +26,7 @@ from decimal import Decimal
 from typing import Annotated, Any
 
 from any_llm import AnyLLM, LLMProvider, adownload_video, aretrieve_video, avideo_generation
-from any_llm.types.video import VideoJob
+from any_llm.types.video import VideoJob, VideoOutput
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from gateway.api.deps import (
@@ -43,7 +43,7 @@ from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import country_gate_for, database_error
 from gateway.api.routes._passthrough import provider_call_failure, resolve_provider_by_name, run_passthrough
 from gateway.core.config import API_ROOT, GatewayConfig
-from gateway.core.database import DATABASE_ERRORS, release_session
+from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
 from gateway.core.error_codes import PRICING_REQUIRED, error_headers
 from gateway.inflight import track_request
 from gateway.log_config import logger
@@ -447,9 +447,37 @@ async def retrieve_video_content(
     try:
         content = await adownload_video(provider, output, **kwargs)
     except Exception as exc:
-        logger.error("Video download failed for %s (%s)", record.provider, type(exc).__name__)
-        raise provider_call_failure(exc) from exc
+        # A record answered from memory may hold an address that has since expired.
+        fresh = await _fresh_output(record, provider, kwargs, jobs) if record.completed_at is not None else None
+        if fresh is None:
+            logger.error("Video download failed for %s (%s)", record.provider, type(exc).__name__)
+            raise provider_call_failure(exc) from exc
+        output = fresh
+        try:
+            content = await adownload_video(provider, output, **kwargs)
+        except Exception as retry_exc:
+            logger.error("Video download failed for %s (%s)", record.provider, type(retry_exc).__name__)
+            raise provider_call_failure(retry_exc) from retry_exc
     return Response(content=content, media_type=output.mime_type)
+
+
+async def _fresh_output(
+    record: VideoJobRecord, provider: LLMProvider, kwargs: dict[str, Any], jobs: VideoJobService
+) -> VideoOutput | None:
+    """The video's address as the provider reports it now, kept on the record, or None when it gives no new one."""
+    try:
+        job = await aretrieve_video(provider, record.id, **kwargs)
+    except Exception as exc:
+        logger.warning("Video retrieve for a fresh address failed for %s (%s)", record.provider, type(exc).__name__)
+        return None
+    if job.status != "completed":
+        return None
+    try:
+        return await jobs.remember_output(record, job)
+    except DATABASE_ERRORS as exc:
+        # The fresh address still serves this download; a later one asks the provider again.
+        logger.warning("Could not keep a fresh video address: %s", describe_database_error(exc))
+        return next((item for item in job.outputs if item.url is not None and item.url != record.output_url), None)
 
 
 @router.get("", response_model=VideoJobList, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))

@@ -116,6 +116,15 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
             .execution_options(synchronize_session=False)
         )
 
+    async def remember_output(self, video_id: str, *, output_url: str, output_mime_type: str) -> None:
+        """Replace the video address a completed job's record keeps."""
+        await self.db.execute(
+            update(VideoJobRecord)
+            .where(VideoJobRecord.id == video_id)
+            .values(output_url=output_url, output_mime_type=output_mime_type)
+            .execution_options(synchronize_session=False)
+        )
+
     async def claim_accounting(self, video_id: str) -> bool:
         """Mark the job billed, returning True to the one caller that moves ``accounted_at`` off NULL.
 

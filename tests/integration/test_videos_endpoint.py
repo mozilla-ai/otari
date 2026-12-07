@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import httpx2
 import openai
 import pytest
@@ -682,6 +683,53 @@ def test_the_content_of_a_completed_job_is_served_in_its_media_type_and_bills_it
     (row,) = _rows(db_session_factory, "/v1/videos/completed", expected=1)
     assert row.cost == Decimal("0.3")
     assert _spend(client, master_key_header) == (0.3, 0.0)
+
+
+def test_a_remembered_address_that_expired_is_fetched_again_from_the_provider(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    _per_second(client, master_key_header)
+    headers = _user_key(client, master_key_header)
+    stale = VideoOutput(url="https://cdn.example/stale.mp4")
+    assert _start(client, headers, _job(status="completed", seconds=3, outputs=[stale]), seconds=3).status_code == 200
+    fresh = VideoOutput(url="https://cdn.example/fresh.mp4")
+    expired = httpx.HTTPStatusError(
+        "400",
+        request=httpx.Request("GET", stale.url),
+        response=httpx.Response(400, request=httpx.Request("GET", stale.url)),
+    )
+    download = AsyncMock(side_effect=[expired, b"mp4", b"mp4"])
+    retrieve = AsyncMock(return_value=_job(status="completed", seconds=3, outputs=[fresh]))
+
+    with (
+        patch("gateway.api.routes.videos.aretrieve_video", new=retrieve),
+        patch("gateway.api.routes.videos.adownload_video", new=download),
+    ):
+        first = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+        second = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert first.status_code == 200 and second.status_code == 200, (first.text, second.text)
+    assert [call.args[1].url for call in download.call_args_list] == [stale.url, fresh.url, fresh.url]
+    retrieve.assert_awaited_once()
+
+
+def test_a_remembered_address_the_provider_cannot_replace_keeps_the_download_failure(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    _per_second(client, master_key_header)
+    headers = _user_key(client, master_key_header)
+    done = _job(status="completed", seconds=3, outputs=[VideoOutput(url="https://cdn.example/v.mp4")])
+    assert _start(client, headers, done, seconds=3).status_code == 200
+    download = AsyncMock(side_effect=RuntimeError("down"))
+
+    with (
+        patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(side_effect=RuntimeError("forgotten"))),
+        patch("gateway.api.routes.videos.adownload_video", new=download),
+    ):
+        response = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert response.status_code == 502, response.text
+    download.assert_awaited_once()
 
 
 @pytest.mark.parametrize("job_status", ["queued", "in_progress", "failed"])
