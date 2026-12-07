@@ -690,13 +690,14 @@ def test_a_remembered_address_that_expired_is_fetched_again_from_the_provider(
 ) -> None:
     _per_second(client, master_key_header)
     headers = _user_key(client, master_key_header)
-    stale = VideoOutput(url="https://cdn.example/stale.mp4")
+    stale_url = "https://cdn.example/stale.mp4"
+    stale = VideoOutput(url=stale_url)
     assert _start(client, headers, _job(status="completed", seconds=3, outputs=[stale]), seconds=3).status_code == 200
     fresh = VideoOutput(url="https://cdn.example/fresh.mp4")
     expired = httpx.HTTPStatusError(
         "400",
-        request=httpx.Request("GET", stale.url),
-        response=httpx.Response(400, request=httpx.Request("GET", stale.url)),
+        request=httpx.Request("GET", stale_url),
+        response=httpx.Response(400, request=httpx.Request("GET", stale_url)),
     )
     download = AsyncMock(side_effect=[expired, b"mp4", b"mp4"])
     retrieve = AsyncMock(return_value=_job(status="completed", seconds=3, outputs=[fresh]))
@@ -709,7 +710,7 @@ def test_a_remembered_address_that_expired_is_fetched_again_from_the_provider(
         second = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
 
     assert first.status_code == 200 and second.status_code == 200, (first.text, second.text)
-    assert [call.args[1].url for call in download.call_args_list] == [stale.url, fresh.url, fresh.url]
+    assert [call.args[1].url for call in download.call_args_list] == [stale_url, fresh.url, fresh.url]
     retrieve.assert_awaited_once()
 
 
