@@ -112,7 +112,9 @@ async def test_a_deferred_charge_that_fails_raises_and_logs_no_detail(gateway_lo
     )
 
     with pytest.raises(DeferredChargeError):
-        await charge.charge_owed(Decimal("1"), model="gpt-4o", description="openai:gpt-4o", expects_cost=True)
+        await charge.charge_owed(
+            Decimal("1"), model="gpt-4o", description="openai:gpt-4o", expects_cost=True, key="batch:b1"
+        )
 
     records = [record for record in gateway_logs.records if "deferred" in record.getMessage()]
     assert records

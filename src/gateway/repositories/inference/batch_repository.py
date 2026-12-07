@@ -43,27 +43,27 @@ class BatchRepository(BaseRepository[BatchRecord, Never, Never]):
         result = cast("CursorResult[Any]", await self.db.execute(statement))
         return bool(result.rowcount)
 
-    async def take_hold(self, batch_id: str) -> Decimal | None:
-        """Clear the batch's hold, returning it to the one caller that clears it; None when none is left.
+    async def take_hold(self, batch_id: str) -> tuple[Decimal, str] | None:
+        """Clear the batch's hold, returning it and its name to the one caller that clears it; None when none is left.
 
         The read locks the row, so a concurrent caller waits and then finds it cleared.
         """
-        held = (
+        found = (
             await self.db.execute(
-                select(BatchRecord.held)
+                select(BatchRecord.held, BatchRecord.hold_id)
                 .where(BatchRecord.id == batch_id, BatchRecord.held.is_not(None))
                 .with_for_update()
             )
-        ).scalar_one_or_none()
-        if held is None:
+        ).one_or_none()
+        if found is None or found.held is None:
             return None
         await self.db.execute(
             update(BatchRecord)
             .where(BatchRecord.id == batch_id)
-            .values(held=None)
+            .values(held=None, hold_id=None)
             .execution_options(synchronize_session=False)
         )
-        return held
+        return found.held, found.hold_id or ""
 
     async def end(self, batch_id: str) -> bool:
         """Mark a batch with no results to account as ended, returning True to the one caller that does."""

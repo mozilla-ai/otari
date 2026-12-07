@@ -169,7 +169,7 @@ async def test_a_stopped_batch_of_an_exempt_key_is_recorded_without_folding_spen
 async def test_a_stopped_batch_whose_charge_fails_is_not_ended() -> None:
     """The end, the hold's release, the row and the spend roll back with the charge, so the next sweep tries again."""
     service, session, claim, usage_logs, budgets, writer = _service()
-    claim.take_hold.return_value = Decimal("2")
+    claim.take_hold.return_value = (Decimal("2"), "hold-1")
     charge = _charge()
     charge.charge.side_effect = RuntimeError("ledger down")
     release = AsyncMock()
@@ -178,7 +178,7 @@ async def test_a_stopped_batch_whose_charge_fails_is_not_ended() -> None:
         await service.end("batch-1", release_hold=release, stopped=_stopped(charge, writer))
 
     claim.end.assert_awaited_once_with("batch-1")
-    release.assert_awaited_once_with(Decimal("2"))
+    release.assert_awaited_once_with(Decimal("2"), "hold-1")
     cast(AsyncMock, usage_logs.add_many).assert_not_awaited()
     budgets.assert_not_awaited()
     cast(AsyncMock, session.commit).assert_not_awaited()
@@ -190,7 +190,7 @@ async def test_a_stopped_batch_whose_charge_fails_is_not_ended() -> None:
 async def test_a_completed_batch_whose_charge_fails_is_left_unaccounted() -> None:
     """The claim, rows and hold release roll back with the charge, so a later read or sweep charges the batch."""
     service, session, claim, _, budgets, writer = _service()
-    claim.take_hold.return_value = Decimal("2")
+    claim.take_hold.return_value = (Decimal("2"), "hold-1")
     charge = _charge()
     charge.charge_owed.side_effect = DeferredChargeError()
     release = AsyncMock()
@@ -211,7 +211,7 @@ async def test_a_completed_batch_whose_charge_fails_is_left_unaccounted() -> Non
             release_hold=release,
         )
 
-    release.assert_awaited_once_with(Decimal("2"))
+    release.assert_awaited_once_with(Decimal("2"), "hold-1")
     budgets.assert_not_awaited()
     cast(AsyncMock, session.commit).assert_not_awaited()
     cast(AsyncMock, session.rollback).assert_awaited_once()

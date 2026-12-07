@@ -163,13 +163,15 @@ class VideoJobService:
         created_at: datetime,
         deployment_paid: bool,
         held: Decimal | None = None,
+        hold_id: str | None = None,
     ) -> None:
         """Keep the record of a job the provider accepted, with what its price's rules may ask.
 
         ``created_at`` is when the request started, the time the job is billed at.
         ``deployment_paid`` says the deployment paid for the credential that
         started it, which its settlement charges by. ``held`` is the hold its
-        start claimed on its organization's funds, which its settlement ends.
+        start claimed on its organization's funds under ``hold_id``, which its
+        settlement ends.
 
         A write that fails is tried once more. One that fails again is logged
         with the job's id, workspace and hold, so an operator can reconcile the
@@ -196,6 +198,7 @@ class VideoJobService:
                         created_at=created_at,
                         deployment_paid=deployment_paid,
                         held=held if held else None,
+                        hold_id=hold_id if held else None,
                     )
             except DATABASE_ERRORS as exc:
                 if attempt == 2:
@@ -326,7 +329,7 @@ class VideoJobService:
         organization_id: uuid.UUID | None,
         deployment_paid: bool,
         charge_deployment: Callable[[Decimal | None], Awaitable[None]] | None = None,
-        release_hold: Callable[[Decimal], Awaitable[None]] | None = None,
+        release_hold: Callable[[Decimal, str], Awaitable[None]] | None = None,
     ) -> bool:
         """Bill a completed job once and tell whether this call did.
 
@@ -393,7 +396,7 @@ class VideoJobService:
         usage: CompletedVideoUsage,
         *,
         charge_deployment: Callable[[], Awaitable[None]] | None = None,
-        release_hold: Callable[[Decimal], Awaitable[None]] | None = None,
+        release_hold: Callable[[Decimal, str], Awaitable[None]] | None = None,
     ) -> bool:
         """Settle the job for the one caller that claims its accounting, and tell whether this caller did.
 
@@ -407,8 +410,8 @@ class VideoJobService:
         async with self._uow:
             if not await self._jobs.claim_accounting(video_id):
                 return False
-            if release_hold is not None and (held := await self._jobs.take_hold(video_id)) is not None:
-                await release_hold(held)
+            if release_hold is not None and (taken := await self._jobs.take_hold(video_id)) is not None:
+                await release_hold(*taken)
             if charge_deployment is not None:
                 await charge_deployment()
             await self._usage.record(usage)
@@ -418,7 +421,9 @@ class VideoJobService:
         await self._usage.recorded(usage)
         return True
 
-    async def end_uncharged(self, video_id: str, *, release_hold: Callable[[Decimal], Awaitable[None]] | None) -> bool:
+    async def end_uncharged(
+        self, video_id: str, *, release_hold: Callable[[Decimal, str], Awaitable[None]] | None
+    ) -> bool:
         """End a job that will not be charged, and the hold its start claimed, in one transaction.
 
         True to the one caller that ends it; False for a job already ended or charged.
@@ -426,8 +431,8 @@ class VideoJobService:
         async with self._uow:
             if not await self._jobs.end(video_id):
                 return False
-            if release_hold is not None and (held := await self._jobs.take_hold(video_id)) is not None:
-                await release_hold(held)
+            if release_hold is not None and (taken := await self._jobs.take_hold(video_id)) is not None:
+                await release_hold(*taken)
         return True
 
     async def due_for_settlement(self, *, started_before: datetime, limit: int, now: datetime) -> list[VideoJobRecord]:

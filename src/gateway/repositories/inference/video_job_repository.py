@@ -42,6 +42,7 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         created_at: datetime,
         deployment_paid: bool,
         held: Decimal | None = None,
+        hold_id: str | None = None,
     ) -> VideoJobRecord:
         """Stage the record of a job the provider accepted."""
         record = VideoJobRecord(
@@ -60,6 +61,7 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
             created_at=created_at,
             deployment_paid=deployment_paid,
             held=held,
+            hold_id=hold_id,
         )
         self.db.add(record)
         await self.db.flush()
@@ -150,27 +152,27 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         result = cast("CursorResult[Any]", await self.db.execute(statement))
         return bool(result.rowcount)
 
-    async def take_hold(self, video_id: str) -> Decimal | None:
-        """Clear the job's hold, returning it to the one caller that clears it; None when none is left.
+    async def take_hold(self, video_id: str) -> tuple[Decimal, str] | None:
+        """Clear the job's hold, returning it and its name to the one caller that clears it; None when none is left.
 
         The read locks the row, so a concurrent caller waits and then finds it cleared.
         """
-        held = (
+        found = (
             await self.db.execute(
-                select(VideoJobRecord.held)
+                select(VideoJobRecord.held, VideoJobRecord.hold_id)
                 .where(VideoJobRecord.id == video_id, VideoJobRecord.held.is_not(None))
                 .with_for_update()
             )
-        ).scalar_one_or_none()
-        if held is None:
+        ).one_or_none()
+        if found is None or found.held is None:
             return None
         await self.db.execute(
             update(VideoJobRecord)
             .where(VideoJobRecord.id == video_id)
-            .values(held=None)
+            .values(held=None, hold_id=None)
             .execution_options(synchronize_session=False)
         )
-        return held
+        return found.held, found.hold_id or ""
 
     async def end(self, video_id: str) -> bool:
         """Mark a job that will not be charged as ended, returning True to the one caller that does.

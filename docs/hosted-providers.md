@@ -847,6 +847,12 @@ neither is asked about again until the seven days run out. Results read after
 a stopped batch ends are not charged again. A read whose charge fails answers
 `503` and leaves the job to be charged by a later read or the sweep.
 
+Each hold and each charge carries a name of its own, so a settlement the gateway
+tries again, after a database commit whose outcome it could not read, ends the
+hold and charges the call once. A billing adapter written for an earlier release
+takes the hold's name in `hold`, `hold_for_call` and `release_hold`, and an
+`idempotency_key` in `charge`.
+
 ## Upgrading
 
 ### From a `providers:` block in config.yml

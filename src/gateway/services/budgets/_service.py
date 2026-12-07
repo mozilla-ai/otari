@@ -114,18 +114,6 @@ class BudgetService:
                 scope_type=SCOPE_API_TOKEN, scope_id=key_id, budget_id=budget_id, period_start=None, period_end=None
             )
 
-    async def reservation_settled(self, handle: ReservationHandle) -> bool | None:
-        """Whether a settlement of ``handle`` has committed, or None when it has no ledger row to tell by.
-
-        A caller whose settlement raised at its commit cannot tell from the error
-        whether the commit landed; the ledger row can. Only a settled row landed:
-        one the sweep reclaimed still owes the spend a second settlement records.
-        """
-        if handle.reservation_id is None:
-            return None
-        async with self._uow:
-            return await self._repositories.reservations.lock_settled(handle.reservation_id)
-
     async def list_deployment_budgets(self, organization_id: uuid.UUID, *, skip: int, limit: int) -> list[Budget]:
         """A page of the budgets the deployment owns and the operator's organization owns."""
         async with self._uow:

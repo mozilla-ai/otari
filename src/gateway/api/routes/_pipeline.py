@@ -5502,6 +5502,7 @@ async def charge_deployment_paid(
     model: str,
     expects_cost: bool,
     tool_funding: DeploymentCharge | None = None,
+    key: str | None = None,
 ) -> None:
     """Settle what the deployment's account ran on ``db``, before the request's reservation settles.
 
@@ -5512,7 +5513,8 @@ async def charge_deployment_paid(
     tool calls are charged whoever paid for the model call. ``expects_cost``
     speaks for the model alone, so a request whose model the organization pays for
     is never reported as unpriced. One charge per settled request: a tool loop's
-    rounds settle as one row, and so as one charge.
+    rounds settle as one row, and so as one charge. ``key`` is that charge's
+    idempotency key, for a caller that may settle it again.
     """
     funding = charge if charge is not None else tool_funding
     if funding is None:
@@ -5524,6 +5526,7 @@ async def charge_deployment_paid(
         description=f"{provider}:{model}",
         expects_cost=expects_cost and charge is not None,
         savepoint=db.begin_nested,
+        key=key,
     )
 
 
@@ -5689,6 +5692,7 @@ async def _log_failure_and_refund(
     attribution: RoutingAttribution | None = None,
     tool_tally: ToolUsageTally | None = None,
     usage: CompletionUsage | None = None,
+    charge_key: str | None = None,
 ) -> None:
     """Record a request-level failure and release its reservation.
 
@@ -5702,6 +5706,7 @@ async def _log_failure_and_refund(
     *without* writing spend, which would leave the cost visible on the row and
     absent from ``users.spend``. ``usage`` is settled the same way: the tokens
     of the tool-loop rounds the provider answered before the failure.
+    ``charge_key`` keys their charge, as at :func:`charge_deployment_paid`.
     """
     if ctx.rate_limit_grant is not None:
         await ctx.rate_limit_grant.settle(_settled_tokens(usage))
@@ -5742,6 +5747,7 @@ async def _log_failure_and_refund(
                 model=model,
                 expects_cost=False,
                 tool_funding=ctx.tool_funding,
+                key=charge_key,
             )
             await reconcile_reservation(ctx.db, ctx.reservation, cost, actual_tokens=_settled_tokens(usage))
         elif tokens := _settled_tokens(usage):
@@ -5752,9 +5758,12 @@ async def _log_failure_and_refund(
 
 
 async def _settle_answer(
-    ctx: RequestContext, provider: Any, model: str, logged: LoggedUsage, usage: CompletionUsage | None
+    ctx: RequestContext, provider: Any, model: str, logged: LoggedUsage, usage: CompletionUsage | None, *, key: str
 ) -> None:
-    """Charge and settle the answer ``logged`` recorded, in the transaction the reservation's settlement commits."""
+    """Charge and settle the answer ``logged`` recorded, in the transaction the reservation's settlement commits.
+
+    Charged under ``key``, so settling it again after a commit that raised charges it once.
+    """
     if ctx.reservation is None:
         return
     await charge_deployment_paid(
@@ -5766,6 +5775,7 @@ async def _settle_answer(
         model=model,
         expects_cost=True,
         tool_funding=ctx.tool_funding,
+        key=key,
     )
     await reconcile_reservation(
         ctx.db, ctx.reservation, logged.cost or Decimal(0), actual_tokens=_settled_tokens(usage)
@@ -7599,6 +7609,8 @@ async def run_non_stream(
     # failure in between still owes for the answer, and one after it owes nothing more.
     served_usage: CompletionUsage | None = None
     settled = False
+    # Keys the answer's charge, so a settlement retried after a commit that raised charges it once.
+    answer_key = str(uuid.uuid4())
     # The answer's row, once the writer has it: a failed settlement then charges it rather than writing another.
     published: LoggedUsage | None = None
     try:
@@ -7760,7 +7772,7 @@ async def run_non_stream(
                 deployment_paid=ctx.deployment_charge is not None,
             )
             published = logged
-        await _settle_answer(ctx, provider, model, logged, usage_data)
+        await _settle_answer(ctx, provider, model, logged, usage_data, key=answer_key)
         settled = True
         if refused is not None:
             raise refused
@@ -7847,7 +7859,7 @@ async def run_non_stream(
             usage = served_usage
         if published is not None and not settled:
             # The answer's row is already written and cannot be retracted, so only its charge is redone.
-            await _settle_answer(ctx, provider, model, published, served_usage)
+            await _settle_answer(ctx, provider, model, published, served_usage, key=answer_key)
         else:
             await _log_failure_and_refund(
                 ctx,
@@ -7860,6 +7872,7 @@ async def run_non_stream(
                 # A settled request already paid for its tools and its answer.
                 tool_tally=None if settled else tool_ctx.tally,
                 usage=None if settled else usage,
+                charge_key=answer_key,
             )
         # codeql[py/clear-text-logging-sensitive-data]
         _failure_log(failure)("Provider call failed for %s:%s: %s", provider, model, e)

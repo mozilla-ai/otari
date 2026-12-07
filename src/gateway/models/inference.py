@@ -95,6 +95,8 @@ class BatchRecord(Base):
     # creation, ended when its results are charged or it ends without them; NULL
     # once ended, and for a batch nobody holds for.
     held: Mapped[Decimal | None] = mapped_column(UsdCost())
+    # The name the billing port holds ``held`` under, which ends it.
+    hold_id: Mapped[str | None] = mapped_column(String(64))
     # What a deployment-paid batch's lines were estimated to cost, kept apart
     # from the hold, which a plan-funded batch never places: a batch the
     # provider stops part way is charged its finished share of this.
@@ -177,6 +179,8 @@ class VideoJobRecord(Base):
     # start, ended when the job is charged or ends uncharged; NULL once ended,
     # and for a job nobody holds for.
     held: Mapped[Decimal | None] = mapped_column(UsdCost())
+    # The name the billing port holds ``held`` under, which ends it.
+    hold_id: Mapped[str | None] = mapped_column(String(64))
     # Whether the deployment paid for the credential that started the job, so
     # its settlement charges as its start was funded whatever the provider's
     # config says later. NULL for a job recorded before this column, which

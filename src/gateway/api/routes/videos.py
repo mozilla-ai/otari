@@ -236,6 +236,7 @@ async def create_video(
             created_at=started,
             deployment_paid=outcome.resolved.deployment_paid,
             held=outcome.held,
+            hold_id=outcome.hold_id,
         )
     except DATABASE_ERRORS as exc:
         raise database_error("Recording the video job", exc) from exc
@@ -278,7 +279,7 @@ async def _settle(
     workspace_id: uuid.UUID,
     organization_id: uuid.UUID | None,
     deployment_charge: DeploymentCharge | None,
-    release_hold: Callable[[Decimal], Awaitable[None]] | None,
+    release_hold: Callable[[Decimal, str], Awaitable[None]] | None,
 ) -> bool:
     """Bill a completed job once through the service, ending its hold and charging the deployment where it paid.
 
@@ -292,8 +293,13 @@ async def _settle(
     if deployment_charge is not None:
 
         async def charge_deployment(cost: Decimal | None) -> None:
+            # Keyed by the job, so a settlement retried after a commit that raised charges it once.
             await deployment_charge.charge_owed(
-                cost, model=record.model, description=f"{record.provider}:{record.model}", expects_cost=True
+                cost,
+                model=record.model,
+                description=f"{record.provider}:{record.model}",
+                expects_cost=True,
+                key=f"video:{record.id}",
             )
 
     return await jobs.settle_completed(
@@ -439,9 +445,9 @@ async def settle_job(
 
     """
 
-    async def release_hold(held: Decimal) -> None:
+    async def release_hold(held: Decimal, hold_id: str) -> None:
         if organization_id is not None:
-            await billing.release_hold(organization_id=organization_id, amount=held)
+            await billing.release_hold(organization_id=organization_id, amount=held, hold_id=hold_id)
 
     if job.status == "failed":
         if record.ended_at is None and record.accounted_at is None:

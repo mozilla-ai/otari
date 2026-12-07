@@ -3,7 +3,7 @@
 import logging
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -244,9 +244,17 @@ class TestRecordBatch:
             deployment_paid=True,
         )
 
+    @staticmethod
+    def _session(*, landed: bool = False) -> AsyncMock:
+        session = AsyncMock(spec=AsyncSession)
+        found = MagicMock()
+        found.scalar_one_or_none.return_value = object() if landed else None
+        session.execute.return_value = found
+        return session
+
     @pytest.mark.asyncio
     async def test_a_write_that_fails_once_is_tried_again(self) -> None:
-        session = AsyncMock(spec=AsyncSession)
+        session = self._session()
         session.commit.side_effect = [OperationalError("INSERT", {}, Exception("down")), None]
 
         assert await self._record(session) is True
@@ -254,10 +262,18 @@ class TestRecordBatch:
         assert session.add.call_args.args[0].deployment_paid is True
 
     @pytest.mark.asyncio
+    async def test_a_write_whose_commit_landed_before_it_raised_is_not_written_again(self) -> None:
+        session = self._session(landed=True)
+        session.commit.side_effect = OperationalError("COMMIT", {}, Exception("connection lost"))
+
+        assert await self._record(session) is True
+        assert session.add.call_count == 1
+
+    @pytest.mark.asyncio
     async def test_a_write_that_fails_twice_is_reported_without_its_message(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        session = AsyncMock(spec=AsyncSession)
+        session = self._session()
         session.commit.side_effect = OperationalError("INSERT 'sk-leak'", {}, Exception("sk-leak"))
         # The gateway logger does not propagate, so caplog sees it only with its handler attached.
         gateway_logger.addHandler(caplog.handler)

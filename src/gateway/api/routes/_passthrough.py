@@ -378,6 +378,8 @@ class PassthroughOutcome(Generic[ResultT]):
     """How a deployment-paid request is charged, for work the route settles after this call, or ``None``."""
     held: Decimal = Decimal("0")
     """What ``keep_hold`` left held on the organization's funds, which the caller now ends."""
+    hold_id: str = ""
+    """The name ``held`` is held under, which ends it."""
 
 
 # How long a deployment-paid call's hold may stay claimed: past any call this scaffold makes.
@@ -1017,9 +1019,12 @@ async def run_passthrough(
     # The estimate is held on the organization's funds, so concurrent calls
     # cannot all pass the deposit gate on the same money.
     held = ZERO
+    # Names the call's hold and keys its charge, so a release or a settlement retried
+    # after a commit whose outcome is unknown lands once.
+    call_key = str(uuid.uuid4())
     if deployment_charge is not None and estimate is not None:
         try:
-            held = await deployment_charge.hold(estimate(pricing), lasts=keep_hold or CALL_HOLD)
+            held = await deployment_charge.hold(estimate(pricing), lasts=keep_hold or CALL_HOLD, hold_id=call_key)
         except InsufficientFundsError as exc:
             raise await _refuse(
                 reservation,
@@ -1047,7 +1052,7 @@ async def run_passthrough(
         amount, held = held, ZERO
         try:
             async with db.begin_nested():
-                await deployment_charge.release(amount)
+                await deployment_charge.release(amount, hold_id=call_key)
         except Exception as exc:
             logger.error(
                 "Could not end a hold of %s on organization %s; it stays claimed until it lapses: %s",
@@ -1099,12 +1104,13 @@ async def run_passthrough(
     # image generation or a long transcription outlasts a completion, so this
     # path reaches the pool ceiling sooner rather than later.
     if not await release_session(db) and held > 0:
-        # The hold went with the failed commit: the call is not dispatched without one, and nothing is released.
+        # A commit that raised may still have landed, so the hold is ended by its name either way.
         logger.error(
             "Could not commit a deployment-paid call's hold: organization=%s request_id=%s",
             deployment_charge.organization_id if deployment_charge is not None else None,
             request_id,
         )
+        await _end_hold()
         raise await _refuse(reservation, resolved, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL)
 
     track_request(
@@ -1193,6 +1199,7 @@ async def run_passthrough(
                 description=f"{resolved.instance}:{resolved.model}",
                 expects_cost=not billing.bills_on_completion,
                 savepoint=db.begin_nested,
+                key=call_key,
             )
         record_attempt(
             resolved.instance,
@@ -1258,6 +1265,7 @@ async def run_passthrough(
                     description=f"{resolved.instance}:{resolved.model}",
                     expects_cost=True,
                     savepoint=db.begin_nested,
+                    key=call_key,
                 )
             await reconcile_reservation(db, reservation, owed, actual_tokens=0)
         else:
@@ -1319,6 +1327,7 @@ async def run_passthrough(
         charge=charge,
         deployment_charge=deployment_charge,
         held=held,
+        hold_id=call_key,
     )
 
 
@@ -1722,10 +1731,13 @@ async def run_decision(
         )
 
     funding: _Funding | None = None
+    # Names the decision's hold and keys its charge, so settling it again after a
+    # commit whose outcome is unknown releases and charges it once.
+    call_key = str(uuid.uuid4())
     if quote.charge is not None and organization_id is not None:
         funding = _Funding(organization_id=organization_id, hold=quote.charge)
         try:
-            await billing.hold(organization_id=funding.organization_id, amount=funding.hold)
+            await billing.hold(organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key)
         except InsufficientFundsError as exc:
             await refund_reservation(db, reservation)
             await log_rejection(exc.public_message, row_model=model, row_provider=provider_name, status_code=402)
@@ -1742,7 +1754,7 @@ async def run_decision(
                 api_key_id=api_key_id,
             )
             if funding.hold > 0:
-                await billing.hold(organization_id=organization_id, amount=funding.hold)
+                await billing.hold(organization_id=organization_id, amount=funding.hold, hold_id=call_key)
         except InsufficientFundsError as exc:
             await refund_reservation(db, reservation)
             await log_rejection(exc.public_message, row_model=model, row_provider=provider_name, status_code=402)
@@ -1767,17 +1779,18 @@ async def run_decision(
         """Give back what the request holds: the billing hold, then the budget reservation.
 
         The session is rolled back first. The port commits nothing, so whatever
-        it wrote before the failure (a release that raised midway, a charge the
-        request will not keep) goes with the rollback, and the release here
-        starts from the hold as it was committed and lands in the refund's
-        commit. The refund runs even when the release fails, and a hold still
-        claimed after that is logged for releasing by hand.
+        it wrote before the failure goes with the rollback, and the release here
+        lands in the refund's commit; one already released lands nothing. The
+        refund runs even when the release fails, and a hold still claimed after
+        that is logged for releasing by hand.
         """
         await db.rollback()
         try:
             if funding is not None and funding.hold > 0:
                 try:
-                    await billing.release_hold(organization_id=funding.organization_id, amount=funding.hold)
+                    await billing.release_hold(
+                        organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key
+                    )
                 except BaseException:
                     logger.exception(
                         "The hold of %s on organization %s is still claimed; release it by hand",
@@ -1809,10 +1822,19 @@ async def run_decision(
 
     # As in run_passthrough: nothing else runs on the session before settlement.
     if not await release_session(db) and funding is not None and funding.hold > 0:
-        # The hold went with the failed commit: the call is not dispatched without one, and nothing is released.
+        # A commit that raised may still have landed, so the hold is ended by its name either way.
         logger.error(
             "Could not commit a decision's hold: organization=%s request_id=%s", funding.organization_id, request_id
         )
+        try:
+            await billing.release_hold(organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key)
+        except Exception as exc:
+            logger.error(
+                "Could not end a decision's hold of %s on organization %s; it stays claimed until it lapses: %s",
+                funding.hold,
+                funding.organization_id,
+                describe_port_error(exc),
+            )
         await refund_reservation(db, reservation)
         await log_rejection(
             FUNDS_CHECK_UNAVAILABLE_DETAIL, row_model=model, row_provider=provider_name, status_code=503
@@ -1842,15 +1864,20 @@ async def run_decision(
 
     # Set once the writer has the row, so settling again never publishes a second priced one.
     published = False
-    # Set once the budget's settlement starts, whose commit may land even when it raises.
-    committing = False
 
     async def settle(row: UsageLog, cost: Decimal | None) -> None:
-        """End the hold, charge, record and settle the budget, whose commit lands them all."""
-        nonlocal published, committing
+        """End the hold, charge, record and settle the budget, whose commit lands them all.
+
+        The release and the charge land once however often it runs, keyed by
+        ``call_key``, and so does the budget's settlement where the request holds
+        a reservation row; a request with none has its spend counted again.
+        """
+        nonlocal published
         if funding is not None:
             if funding.hold > 0:
-                await billing.release_hold(organization_id=funding.organization_id, amount=funding.hold)
+                await billing.release_hold(
+                    organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key
+                )
             if cost is None:
                 logger.warning(
                     "Decision on %s:%s settled with no price; organization %s is not charged (request_id=%s)",
@@ -1867,10 +1894,10 @@ async def run_decision(
                 tools=NO_TOOLS,
                 description=f"{provider_name}:{model}",
                 api_key_id=api_key_id,
+                idempotency_key=call_key,
             )
         if not published:
             published = await log_writer.put(row)
-        committing = True
         await reconcile_reservation(
             db,
             reservation,
@@ -1914,9 +1941,10 @@ async def run_decision(
     try:
         await settle(row, cost)
     except Exception as exc:
-        # The provider answered and billed the call, so it is settled again from
-        # the committed hold rather than undone. The port commits nothing, so the
-        # rollback takes whatever the failed attempt wrote.
+        # The provider answered and billed the call, so it is settled again rather
+        # than undone. The port commits nothing, so the rollback takes whatever the
+        # failed attempt wrote, and a commit that landed before it raised makes the
+        # second settlement land nothing.
         logger.error(
             "Settling a served decision on %s:%s failed (%s); settling it again",
             provider_name,
@@ -1926,42 +1954,20 @@ async def run_decision(
         # Shielded, so a cancellation cannot stop the request between its two
         # settlements with its hold claimed and nothing charged.
         with anyio.CancelScope(shield=True):
-            # A failure at the budget's commit may have landed the charge with it:
-            # the ledger row says whether it did, and a landed one is not charged
-            # again. A request holding no budget has no row; a commit that raised
-            # almost always rolled back, so it is settled again.
             try:
                 await db.rollback()
-                landed = await budgets.reservation_settled(reservation) if committing else False
-            except Exception as check_error:
-                # Charging again or releasing could each be wrong, so neither is done.
+                await settle(row, cost)
+            except BaseException as retry_error:
                 logger.error(
-                    "Could not tell whether a served decision on %s:%s settled (%s); "
-                    "reconcile request_id=%s organization=%s by hand",
+                    "Charge for %s:%s failed after the call was served; it goes unanswered: %s",
                     provider_name,
                     model,
-                    describe_database_error(check_error)
-                    if isinstance(check_error, DATABASE_ERRORS)
-                    else type(check_error).__name__,
-                    request_id,
-                    funding.organization_id if funding is not None else None,
+                    describe_database_error(retry_error)
+                    if isinstance(retry_error, DATABASE_ERRORS)
+                    else type(retry_error).__name__,
                 )
+                await undo()
                 raise
-            if not landed:
-                committing = False
-                try:
-                    await settle(row, cost)
-                except BaseException as retry_error:
-                    logger.error(
-                        "Charge for %s:%s failed after the call was served; it goes unanswered: %s",
-                        provider_name,
-                        model,
-                        describe_database_error(retry_error)
-                        if isinstance(retry_error, DATABASE_ERRORS)
-                        else type(retry_error).__name__,
-                    )
-                    await undo()
-                    raise
     except BaseException:
         await undo()
         raise

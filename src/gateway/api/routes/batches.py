@@ -558,6 +558,8 @@ async def create_batch(
     # charged, so batches created together cannot all pass on the same funds.
     held = Decimal("0")
     estimate: Decimal | None = None
+    # Names the hold, which the batch's record keeps for whoever ends it.
+    hold_id = str(uuid.uuid4())
     if deployment_charge is not None:
         pricing = await find_model_pricing(
             db, resolved.instance, model, organization_id=organization_id, deployment_paid=True
@@ -566,7 +568,7 @@ async def create_batch(
             pricing, request.requests, default_output_tokens=config.budget_estimate_default_output_tokens
         )
         try:
-            held = await deployment_charge.hold(estimate, lasts=BATCH_HOLD)
+            held = await deployment_charge.hold(estimate, lasts=BATCH_HOLD, hold_id=hold_id)
         except InsufficientFundsError as exc:
             await refund_reservation(db, reservation)
             raise HTTPException(
@@ -591,7 +593,7 @@ async def create_batch(
         if deployment_charge is None or held <= 0:
             return
         try:
-            await deployment_charge.release(held)
+            await deployment_charge.release(held, hold_id)
             await db.commit()
         except Exception as exc:
             with contextlib.suppress(*DATABASE_ERRORS):
@@ -696,6 +698,7 @@ async def create_batch(
             workspace_id=workspace_id,
             budget_exempt=budget_exempt,
             held=held,
+            hold_id=hold_id,
             estimate=estimate,
         )
     if not recorded and deployment_charge is not None:
@@ -752,12 +755,35 @@ async def _record_accepted_batch(
     workspace_id: uuid.UUID,
     budget_exempt: bool,
     held: Decimal,
+    hold_id: str,
     estimate: Decimal | None,
 ) -> bool:
-    """Write the submission's usage row, settle its reservation and record the batch; whether the record landed."""
+    """Record the batch, then write the submission's usage row and settle its reservation; whether the record landed.
+
+    The record goes first: it is what settles the batch, so a failure writing the
+    row or the reservation after it leaves the batch still chargeable.
+    """
     # Read once, as the credential that took the batch declared it, for the
     # submission's row now and the result rows the record keeps it for.
     served_location = _served_location(resolved)
+    # Persist the ownership record so results accounting can be made idempotent,
+    # spend can be folded once, and ownership enforced without depending on the
+    # provider round-tripping the metadata marker. Best-effort: the batch already
+    # exists upstream, so a persistence failure must not fail the request.
+    recorded = await record_batch(
+        db,
+        batch_id=batch.id,
+        provider=resolved.instance,
+        user_id=user_id,
+        api_key_id=api_key_id,
+        model=model,
+        workspace_id=workspace_id,
+        data_location=served_location,
+        held=held,
+        hold_id=hold_id,
+        estimate=estimate,
+        deployment_paid=resolved.deployment_paid,
+    )
     await log_writer.put(
         await log_batch_usage(
             db=db,
@@ -775,24 +801,7 @@ async def _record_accepted_batch(
         )
     )
     await reconcile_reservation(db, reservation, 0.0)
-
-    # Persist the ownership record so results accounting can be made idempotent,
-    # spend can be folded once, and ownership enforced without depending on the
-    # provider round-tripping the metadata marker. Best-effort: the batch already
-    # exists upstream, so a persistence failure must not fail the request.
-    return await record_batch(
-        db,
-        batch_id=batch.id,
-        provider=resolved.instance,
-        user_id=user_id,
-        api_key_id=api_key_id,
-        model=model,
-        workspace_id=workspace_id,
-        data_location=served_location,
-        held=held,
-        estimate=estimate,
-        deployment_paid=resolved.deployment_paid,
-    )
+    return recorded
 
 
 @router.get("/{batch_id}", response_model=None, openapi_extra=key_scope(KeyScope.BATCHES_READ))
@@ -1102,9 +1111,9 @@ async def account_batch_results(
 
     """
 
-    async def release_hold(held: Decimal) -> None:
+    async def release_hold(held: Decimal, hold_id: str) -> None:
         if origin_organization_id is not None:
-            await billing.release_hold(organization_id=origin_organization_id, amount=held)
+            await billing.release_hold(organization_id=origin_organization_id, amount=held, hold_id=hold_id)
 
     # Extract model from the first successful result if available. Recorded
     # error-only batches still have the submitted model on their local record.

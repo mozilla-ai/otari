@@ -137,9 +137,9 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Batch
         batch = await aretrieve_batch(provider, record.id, **kwargs)
         billing = container.resolve(BillingPort, session)
 
-        async def release_hold(held: Decimal) -> None:
+        async def release_hold(held: Decimal, hold_id: str) -> None:
             if organization_id is not None:
-                await billing.release_hold(organization_id=organization_id, amount=held)
+                await billing.release_hold(organization_id=organization_id, amount=held, hold_id=hold_id)
 
         result: BatchResult | None
         if batch.status in _STOPPED:

@@ -36,6 +36,7 @@ async def record_batch(
     workspace_id: uuid.UUID | None = None,
     data_location: str | None = None,
     held: Decimal | None = None,
+    hold_id: str | None = None,
     estimate: Decimal | None = None,
     deployment_paid: bool,
 ) -> bool:
@@ -43,21 +44,26 @@ async def record_batch(
 
     ``data_location`` is where the hosted credential that took the batch
     declared it keeps data, kept for the usage rows its results write.
-    ``held`` is the hold its creation claimed on its organization's funds,
-    ``estimate`` what a deployment-paid batch's lines were estimated to cost,
+    ``held`` is the hold its creation claimed on its organization's funds
+    under ``hold_id``, ``estimate`` what a deployment-paid batch's lines were estimated to cost,
     and ``deployment_paid`` whether the deployment paid for its credential,
     which its settlement charges by.
 
     Best-effort: the provider has already accepted the batch, so a failure to
     persist the record must not fail the request. A write that fails is tried
-    once more. Ownership then degrades to the metadata-anchored fallback (the
+    once more, unless the first write's commit landed before it raised.
+    Ownership then degrades to the metadata-anchored fallback (the
     ``otari_user_id`` marker) for that batch.
 
     ``workspace_id`` anchors which workspace's organization-scoped provider key
     (otari#643) later lifecycle calls (retrieve/cancel/results) should resolve
     credentials from, rather than the retriever's own current workspace.
     """
-    for _ in range(2):
+    for attempt in (1, 2):
+        if attempt == 2:
+            with contextlib.suppress(*DATABASE_ERRORS):
+                if await get_batch_record(db, batch_id) is not None:
+                    return True
         db.add(
             BatchRecord(
                 id=batch_id,
@@ -68,6 +74,7 @@ async def record_batch(
                 workspace_id=workspace_id,
                 data_location=data_location,
                 held=held if held else None,
+                hold_id=hold_id if held else None,
                 estimate=estimate,
                 deployment_paid=deployment_paid,
             )

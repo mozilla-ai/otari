@@ -36,8 +36,8 @@ from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.database import create_session
 from gateway.log_config import logger as gateway_logger
 from gateway.models.budgets import RESERVATION_EXPIRED
-from gateway.services.budgets import BudgetService, reconcile_reservation
 from gateway.services.budgets import _ledger as ledger
+from gateway.services.budgets import reconcile_reservation
 
 from .conftest import ALL_KEY_SCOPES, build_test_client
 
@@ -91,6 +91,11 @@ class ProbeBilling:
     def write(self, entry):
         PENDING.setdefault(id(self.session), []).append(entry)
 
+    def written(self, kind, key):
+        # Whether an entry of ``kind`` under ``key`` has landed, or waits on this session's commit.
+        entries = LEDGER + PENDING.get(id(self.session), [])
+        return any(entry[0] == kind and entry[-1] == key for entry in entries)
+
     async def apply_due_credit(self, *, organization_id):
         pass
 
@@ -100,24 +105,37 @@ class ProbeBilling:
     async def concurrency_limit(self, *, organization_id, billed, actor_user_id):
         return LIMIT["concurrency"]
 
-    async def hold(self, *, organization_id, amount):
+    async def hold(self, *, organization_id, amount, hold_id):
         if FUNDS["available"] < amount:
             raise InsufficientFundsError(FUNDS["available"])
-        self.write(("hold", str(organization_id), amount))
+        self.write(("hold", str(organization_id), amount, hold_id))
 
-    async def release_hold(self, *, organization_id, amount):
+    async def release_hold(self, *, organization_id, amount, hold_id):
         RELEASES.append(amount)
+        if self.written("release", hold_id):
+            return
         # A faulted release has written before it raises, as a port that fails midway would.
-        self.write(("release", str(organization_id), amount))
+        self.write(("release", str(organization_id), amount, hold_id))
         if "release" in FAULTS or ("release-once" in FAULTS and len(RELEASES) == 1):
             raise RuntimeError("ledger down")
 
     async def charge(
-        self, *, organization_id, amount, billed, tools, description=None, actor_user_id=None, api_key_id=None
+        self,
+        *,
+        organization_id,
+        amount,
+        billed,
+        tools,
+        description=None,
+        actor_user_id=None,
+        api_key_id=None,
+        idempotency_key=None,
     ):
         if "charge" in FAULTS:
             raise RuntimeError("ledger down")
-        self.write(("charge", str(organization_id), amount, description, api_key_id))
+        if idempotency_key is not None and self.written("charge", idempotency_key):
+            return
+        self.write(("charge", str(organization_id), amount, description, api_key_id, idempotency_key))
 
 
 def register(container: Container) -> None:
@@ -259,7 +277,7 @@ def test_the_bound_recommender_answers_at_the_price_it_quotes(rebound: tuple[Tes
         ("charge", Decimal("0.0015")),
     ]
     assert len({entry[1] for entry in probe.LEDGER}) == 1
-    assert probe.LEDGER[2][3:] == ("probe:recommender", key["id"])
+    assert probe.LEDGER[2][3:5] == ("probe:recommender", key["id"])
 
 
 def test_no_funds_is_refused_before_the_recommender_is_asked(rebound: tuple[TestClient, ModuleType]) -> None:
@@ -366,19 +384,20 @@ def test_a_charge_past_the_quote_is_charged_as_the_quote(rebound: tuple[TestClie
     assert user["spend"] == pytest.approx(0.002)
 
 
+@pytest.mark.parametrize("with_budget", [True, False], ids=["budget", "no-budget"])
 def test_a_settlement_whose_commit_landed_before_it_raised_is_not_charged_again(
-    rebound: tuple[TestClient, ModuleType],
+    rebound: tuple[TestClient, ModuleType], with_budget: bool
 ) -> None:
-    """A lost commit acknowledgement leaves a settled reservation, which the retry reads instead of charging twice."""
+    """A lost commit acknowledgement is settled again, and its keyed release and charge land nothing the second time."""
     client, probe = rebound
     key = _key(client)
-    # A budget gives the reservation the ledger row that says whether its settlement committed.
-    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=MASTER)
-    assert budget.status_code == status.HTTP_200_OK, budget.text
-    assigned = client.patch(
-        f"{API_ROOT}/users/{key['user_id']}", json={"budget_id": budget.json()["budget_id"]}, headers=MASTER
-    )
-    assert assigned.status_code == status.HTTP_200_OK, assigned.text
+    if with_budget:
+        budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=MASTER)
+        assert budget.status_code == status.HTTP_200_OK, budget.text
+        assigned = client.patch(
+            f"{API_ROOT}/users/{key['user_id']}", json={"budget_id": budget.json()["budget_id"]}, headers=MASTER
+        )
+        assert assigned.status_code == status.HTTP_200_OK, assigned.text
     real = reconcile_reservation
     raised: list[bool] = []
 
@@ -398,8 +417,10 @@ def test_a_settlement_whose_commit_landed_before_it_raised_is_not_charged_again(
         ("charge", Decimal("0.0015")),
     ]
     assert len(_usage_rows(client, key["user_id"])) == 1
-    user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
-    assert user["spend"] == pytest.approx(0.0015)
+    if with_budget:
+        # Without a budget there is no ledger row to settle once by, so the user's spend is counted again.
+        user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
+        assert user["spend"] == pytest.approx(0.0015)
 
 
 def test_a_settlement_the_sweep_reclaimed_before_its_retry_is_charged_once(
@@ -435,36 +456,6 @@ def test_a_settlement_the_sweep_reclaimed_before_its_retry_is_charged_once(
     assert len(_usage_rows(client, key["user_id"])) == 1
     user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
     assert user["spend"] == pytest.approx(0.0015)
-
-
-def test_a_settlement_whose_outcome_cannot_be_read_is_neither_charged_again_nor_released(
-    rebound: tuple[TestClient, ModuleType], gateway_logs: pytest.LogCaptureFixture
-) -> None:
-    """Charging again or releasing could each be wrong, so the request is left for reconciling by hand."""
-    client, probe = rebound
-    key = _key(client)
-    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=MASTER)
-    assigned = client.patch(
-        f"{API_ROOT}/users/{key['user_id']}", json={"budget_id": budget.json()["budget_id"]}, headers=MASTER
-    )
-    assert assigned.status_code == status.HTTP_200_OK, assigned.text
-
-    async def failing_reconcile(*args: Any, **kwargs: Any) -> None:
-        raise OperationalError("COMMIT", {}, Exception("connection lost"))
-
-    unreadable = AsyncMock(side_effect=OperationalError("SELECT", {"secret": "sk-leak"}, Exception("sk-leak")))
-    with (
-        patch.object(_passthrough, "reconcile_reservation", failing_reconcile),
-        patch.object(BudgetService, "reservation_settled", unreadable),
-        pytest.raises(OperationalError),
-    ):
-        client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
-
-    assert len(probe.RELEASES) == 1
-    assert [entry[0] for entry in probe.LEDGER] == ["hold"]
-    (logged,) = [record for record in gateway_logs.records if "by hand" in record.getMessage()]
-    assert logged.exc_info is None
-    assert "sk-leak" not in gateway_logs.text
 
 
 @contextmanager

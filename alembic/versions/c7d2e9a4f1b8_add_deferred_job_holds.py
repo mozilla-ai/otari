@@ -43,6 +43,7 @@ SWEPT_BATCHES = (
 def upgrade() -> None:
     """Upgrade schema."""
     op.add_column("video_jobs", sa.Column("held", sa.Numeric(18, 6), nullable=True))
+    op.add_column("video_jobs", sa.Column("hold_id", sa.String(64), nullable=True))
     op.add_column("video_jobs", sa.Column("deployment_paid", sa.Boolean(), nullable=True))
     op.add_column("video_jobs", sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True))
     op.add_column("video_jobs", sa.Column("settle_attempted_at", sa.DateTime(timezone=True), nullable=True))
@@ -55,6 +56,7 @@ def upgrade() -> None:
         sqlite_where=sa.text(SWEPT_VIDEO_JOBS),
     )
     op.add_column("batches", sa.Column("held", sa.Numeric(18, 6), nullable=True))
+    op.add_column("batches", sa.Column("hold_id", sa.String(64), nullable=True))
     op.add_column("batches", sa.Column("estimate", sa.Numeric(18, 6), nullable=True))
     op.add_column("batches", sa.Column("deployment_paid", sa.Boolean(), nullable=True))
     op.add_column("batches", sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True))
@@ -76,9 +78,11 @@ def downgrade() -> None:
     op.drop_column("batches", "ended_at")
     op.drop_column("batches", "deployment_paid")
     op.drop_column("batches", "estimate")
+    op.drop_column("batches", "hold_id")
     op.drop_column("batches", "held")
     op.drop_index(UNSETTLED_INDEX, table_name="video_jobs")
     op.drop_column("video_jobs", "settle_attempted_at")
     op.drop_column("video_jobs", "ended_at")
     op.drop_column("video_jobs", "deployment_paid")
+    op.drop_column("video_jobs", "hold_id")
     op.drop_column("video_jobs", "held")

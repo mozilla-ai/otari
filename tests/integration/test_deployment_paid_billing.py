@@ -100,7 +100,10 @@ FUNDS = {"available": Decimal("10")}
 FAULTS = set()
 LIMIT = {"concurrency": None}
 HELD = {"amount": Decimal("0")}  # What is held on the organization's funds now, as committed.
-HELD_PENDING = {}  # Hold changes written on a session, by its id, until it commits, rolls back or closes.
+HELD_PENDING = {}  # (hold id, change) pairs written on a session, by its id, until it commits, rolls back or closes.
+OPEN = set()  # The ids of the holds open now, as committed.
+KEYS = set()  # The idempotency keys charged, as committed.
+KEYS_PENDING = {}  # Keys charged on a session, by its id, until it commits, rolls back or closes.
 HOLDS = []  # Every hold placed and ended, in order.
 FUNDING = {"plan": False}  # A plan pays for each call, so nothing is held for it.
 
@@ -144,39 +147,59 @@ class ProbeBilling:
         return LIMIT["concurrency"]
 
     def _unheld(self):
-        return FUNDS["available"] - HELD["amount"] - sum(HELD_PENDING.get(id(self.session), []))
+        return FUNDS["available"] - HELD["amount"] - sum(change for _, change in HELD_PENDING.get(id(self.session), []))
 
-    def _stage_hold(self, amount):
-        HELD_PENDING.setdefault(id(self.session), []).append(amount)
+    def _stage_hold(self, hold_id, amount):
+        HELD_PENDING.setdefault(id(self.session), []).append((hold_id, amount))
 
-    async def hold(self, *, organization_id, amount):
+    def _open(self, hold_id):
+        is_open = hold_id in OPEN
+        for staged, change in HELD_PENDING.get(id(self.session), []):
+            if staged == hold_id:
+                is_open = change > 0
+        return is_open
+
+    async def hold(self, *, organization_id, amount, hold_id):
         if self._unheld() < amount:
             raise InsufficientFundsError(self._unheld())
-        self._stage_hold(amount)
+        self._stage_hold(hold_id, amount)
         HOLDS.append(("hold", amount))
 
-    async def hold_for_call(self, *, organization_id, amount, billed, actor_user_id, api_key_id, lasts):
+    async def hold_for_call(self, *, organization_id, amount, billed, actor_user_id, api_key_id, lasts, hold_id):
         if FUNDING["plan"]:
             return Decimal("0")
         if self._unheld() < amount:
             raise InsufficientFundsError(self._unheld())
-        self._stage_hold(amount)
+        self._stage_hold(hold_id, amount)
         HOLDS.append(("hold", amount, lasts))
         return amount
 
-    async def release_hold(self, *, organization_id, amount):
-        # A release of a hold that is not there lands nothing.
-        if HELD["amount"] + sum(HELD_PENDING.get(id(self.session), [])) < amount:
+    async def release_hold(self, *, organization_id, amount, hold_id):
+        # A release of a hold that is not open lands nothing.
+        if not self._open(hold_id):
             HOLDS.append(("release", amount, "nothing held"))
             return
-        self._stage_hold(-amount)
+        self._stage_hold(hold_id, -amount)
         HOLDS.append(("release", amount))
 
     async def charge(
-        self, *, organization_id, amount, billed, tools, description=None, actor_user_id=None, api_key_id=None
+        self,
+        *,
+        organization_id,
+        amount,
+        billed,
+        tools,
+        description=None,
+        actor_user_id=None,
+        api_key_id=None,
+        idempotency_key=None,
     ):
         if "charge" in FAULTS:
             raise RuntimeError("ledger down")
+        if idempotency_key is not None:
+            if idempotency_key in KEYS or idempotency_key in KEYS_PENDING.get(id(self.session), set()):
+                return
+            KEYS_PENDING.setdefault(id(self.session), set()).add(idempotency_key)
         BILLED.append(("charge", billed))
         TOOLS.append(dict(tools))
         entry = ("charge", str(organization_id), amount, description, api_key_id)
@@ -211,17 +234,23 @@ def _session_ledger(probe: ModuleType) -> Iterator[None]:
         await commit(self)
         if any(self is session for session in probe.SESSIONS):
             probe.LEDGER.extend(probe.PENDING.pop(id(self), []))
-            probe.HELD["amount"] += sum(probe.HELD_PENDING.pop(id(self), []))
+            for hold_id, change in probe.HELD_PENDING.pop(id(self), []):
+                probe.HELD["amount"] += change
+                (probe.OPEN.add if change > 0 else probe.OPEN.discard)(hold_id)
+            probe.KEYS.update(probe.KEYS_PENDING.pop(id(self), set()))
+
+    def dropped(self: AsyncSession) -> None:
+        probe.PENDING.pop(id(self), None)
+        probe.HELD_PENDING.pop(id(self), None)
+        probe.KEYS_PENDING.pop(id(self), None)
 
     async def rolled_back(self: AsyncSession) -> None:
         await rollback(self)
-        probe.PENDING.pop(id(self), None)
-        probe.HELD_PENDING.pop(id(self), None)
+        dropped(self)
 
     async def closed(self: AsyncSession) -> None:
         await close(self)
-        probe.PENDING.pop(id(self), None)
-        probe.HELD_PENDING.pop(id(self), None)
+        dropped(self)
 
     with (
         patch.object(AsyncSession, "commit", committed),
@@ -839,6 +868,34 @@ async def _commit_fails(session: AsyncSession) -> bool:
     return False
 
 
+async def _commit_lands_then_fails(session: AsyncSession) -> bool:
+    """``release_session`` when its commit lands but reports a failure, as a lost acknowledgement does."""
+    await session.commit()
+    return False
+
+
+def test_an_embedding_whose_hold_commit_landed_unacknowledged_is_released(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed
+    _price(client, "openai:text-embedding-3-small")
+    key = _key(client)
+
+    with (
+        patch("gateway.api.routes._passthrough.release_session", new=_commit_lands_then_fails),
+        patch("gateway.api.routes.embeddings.aembedding", new=AsyncMock()) as call,
+    ):
+        response = client.post(
+            f"{API_ROOT}/embeddings", json={"model": "openai:text-embedding-3-small", "input": "hi"}, headers=_auth(key)
+        )
+
+    assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.text
+    call.assert_not_called()
+    assert [entry[0] for entry in probe.HOLDS] == ["hold", "release"]
+    assert probe.HOLDS[-1] == ("release", probe.HOLDS[0][1])
+    assert probe.HELD["amount"] == 0
+
+
 def test_an_embedding_whose_hold_does_not_commit_is_not_served(billed: tuple[TestClient, ModuleType]) -> None:
     client, probe = billed
     _price(client, "openai:text-embedding-3-small")
@@ -854,8 +911,8 @@ def test_an_embedding_whose_hold_does_not_commit_is_not_served(billed: tuple[Tes
 
     assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.text
     call.assert_not_called()
-    # Placed, never landed, and not released either.
-    assert [entry[0] for entry in probe.HOLDS] == ["hold"]
+    # The hold is ended by its name in case the commit landed; this one did not, so the release lands nothing.
+    assert probe.HOLDS[1:] == [("release", probe.HOLDS[0][1], "nothing held")]
     assert probe.HELD["amount"] == 0
     assert probe.LEDGER == []
     assert _user(client)["reserved"] == pytest.approx(0.0)
@@ -1808,12 +1865,6 @@ def test_a_batch_whose_hold_does_not_commit_is_not_created(billed: tuple[TestCli
     assert _user(client)["reserved"] == pytest.approx(0.0)
 
 
-async def _commit_lands_then_fails(session: AsyncSession) -> bool:
-    """``release_session`` when its commit lands but the acknowledgement is lost."""
-    await session.commit()
-    return False
-
-
 def test_a_batch_whose_hold_commit_is_unconfirmed_is_not_created_and_its_hold_is_ended(
     billed: tuple[TestClient, ModuleType], gateway_logs: pytest.LogCaptureFixture
 ) -> None:
@@ -2518,7 +2569,8 @@ def test_a_decision_whose_hold_does_not_commit_is_not_served(billed_decisions: t
 
     assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.text
     upstream.assert_not_called()
-    assert [entry[0] for entry in probe.HOLDS] == ["hold"]
+    # The hold is ended by its name in case the commit landed; this one did not, so the release lands nothing.
+    assert probe.HOLDS[1:] == [("release", probe.HOLDS[0][1], "nothing held")]
     assert probe.HELD["amount"] == 0
     assert probe.LEDGER == []
     assert _user(client)["reserved"] == pytest.approx(0.0)

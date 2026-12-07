@@ -221,16 +221,6 @@ class ReservationRepository(BaseRepository[BudgetReservation, Never, Never]):
         )
         return result.scalar_one_or_none() is not None
 
-    async def lock_settled(self, reservation_id: str) -> bool:
-        """Lock this row until the transaction ends, and report whether a settlement has claimed it.
-
-        An expired row was reclaimed by the sweep, not settled, so it reads false like an active one.
-        """
-        result = await self.db.execute(
-            select(BudgetReservation.status).where(BudgetReservation.id == reservation_id).with_for_update()
-        )
-        return result.scalar_one_or_none() == RESERVATION_SETTLED
-
     async def move_lines(
         self, reservation_id: str, *, dropped: Sequence[str], added: Sequence[str], held: HeldAmounts
     ) -> None:

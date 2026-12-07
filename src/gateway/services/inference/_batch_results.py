@@ -10,7 +10,7 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.inference import BatchRecord
 from gateway.models.usage import UsageLog
 from gateway.ports.billing_port import NO_TOOLS
-from gateway.services.inference._deployment_funding import DeploymentCharge
+from gateway.services.inference._deployment_funding import DeploymentCharge, batch_charge_key
 
 
 class _BatchUsageWriter(Protocol):
@@ -22,7 +22,7 @@ class _BatchUsageWriter(Protocol):
 class _BatchClaim(Protocol):
     async def claim_accounting(self, batch_id: str) -> bool: ...
 
-    async def take_hold(self, batch_id: str) -> Decimal | None: ...
+    async def take_hold(self, batch_id: str) -> tuple[Decimal, str] | None: ...
 
     async def end(self, batch_id: str) -> bool: ...
 
@@ -82,7 +82,7 @@ class BatchResultsService:
         charge: DeploymentCharge | None,
         model: str,
         description: str,
-        release_hold: Callable[[Decimal], Awaitable[None]] | None = None,
+        release_hold: Callable[[Decimal, str], Awaitable[None]] | None = None,
     ) -> bool:
         """Account a batch once, keeping claim, rows and settlement in one UoW block.
 
@@ -102,11 +102,17 @@ class BatchResultsService:
         async with self._uow:
             if not await self._batches.claim_accounting(batch_id):
                 return False
-            if release_hold is not None and (held := await self._batches.take_hold(batch_id)) is not None:
-                await release_hold(held)
+            if release_hold is not None and (taken := await self._batches.take_hold(batch_id)) is not None:
+                await release_hold(*taken)
             await self._usage_logs.add_many(logs)
             if charge is not None:
-                await charge.charge_owed(cost, model=model, description=description, expects_cost=bool(total_tokens))
+                await charge.charge_owed(
+                    cost,
+                    model=model,
+                    description=description,
+                    expects_cost=bool(total_tokens),
+                    key=batch_charge_key(batch_id),
+                )
             if cost and user_id and not batch_exempt:
                 await self._fold_spend(user_id, cost)
 
@@ -117,7 +123,7 @@ class BatchResultsService:
         self,
         batch_id: str,
         *,
-        release_hold: Callable[[Decimal], Awaitable[None]] | None,
+        release_hold: Callable[[Decimal, str], Awaitable[None]] | None,
         stopped: StoppedBatchCharge | None = None,
     ) -> bool:
         """End a batch with no results to account, once, and the hold its creation claimed.
@@ -130,10 +136,12 @@ class BatchResultsService:
         async with self._uow:
             if not await self._batches.end(batch_id):
                 return False
-            if release_hold is not None and (held := await self._batches.take_hold(batch_id)) is not None:
-                await release_hold(held)
+            if release_hold is not None and (taken := await self._batches.take_hold(batch_id)) is not None:
+                await release_hold(*taken)
             if due is not None:
-                await due.charge.charge(due.amount, tools=NO_TOOLS, description=due.description)
+                await due.charge.charge(
+                    due.amount, tools=NO_TOOLS, description=due.description, key=batch_charge_key(batch_id)
+                )
                 await self._usage_logs.add_many([due.log])
                 if due.user_id and not due.batch_exempt:
                     await self._fold_spend(due.user_id, due.amount)
