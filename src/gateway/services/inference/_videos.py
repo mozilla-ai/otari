@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from any_llm.types.video import VideoJob, VideoOutput
 
@@ -16,10 +16,13 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.inference_exceptions import VideoJobNotFoundError
 from gateway.log_config import logger
 from gateway.repositories.inference import VideoJobRepository
+from gateway.services.inference._video_download import download_output as _download_output
 from gateway.services.pricing import PriceFacts, charged_as_reported, price_video, reported_video_cost
 
 if TYPE_CHECKING:
     import uuid
+
+    from any_llm import LLMProvider
 
     from gateway.models.inference import VideoJobRecord
     from gateway.services.pricing import UsageCharge
@@ -317,6 +320,13 @@ class VideoJobService:
             seconds=record.completed_seconds,
             cost=None if record.completed_cost is None else float(record.completed_cost),
         )
+
+    @staticmethod
+    async def download_output(
+        output: VideoOutput, provider: LLMProvider, kwargs: dict[str, Any], *, allow_private_hosts: bool = False
+    ) -> bytes:
+        """The bytes of one output, fetched only from an address the gateway may reach."""
+        return await _download_output(output, provider, kwargs, allow_private_hosts=allow_private_hosts)
 
     async def settle_completed(
         self,

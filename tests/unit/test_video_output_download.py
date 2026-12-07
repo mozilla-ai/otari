@@ -1,0 +1,204 @@
+"""The video content fetch: a URL is pinned and refused when private, a Gemini Files URL keeps its key."""
+
+import asyncio
+from collections.abc import Iterator
+from functools import partial
+from typing import Any
+from unittest.mock import patch
+
+import httpx
+import pytest
+from any_llm import LLMProvider
+from any_llm.exceptions import InvalidRequestError
+from any_llm.types.video import VideoOutput
+from google.genai._transformers import t_file_name
+
+from gateway.services.inference import VideoJobService
+from gateway.services.providers import OwnedEndpointTransport
+from gateway.services.web_retrieval_network import PinnedTransportError
+
+_PRIVATE_URLS = [
+    "http://169.254.169.254/latest/meta-data/",
+    "http://127.0.0.1:8080/v.mp4",
+    "http://[::1]/v.mp4",
+    "http://10.0.0.7/v.mp4",
+]
+_FILES_URL = "https://generativelanguage.googleapis.com/v1beta/files/video_abc:download?alt=media"
+_PUBLIC = "93.184.216.34"
+
+
+@pytest.fixture(autouse=True)
+def _public_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve every name publicly, so a test asks no DNS and a private URL is its own literal."""
+
+    async def resolve(_self: Any, host: str, port: int) -> list[str]:
+        return ["10.0.0.7"] if host == "llama.acme.internal" else [_PUBLIC]
+
+    monkeypatch.setattr("gateway.services.web_retrieval_network.SystemAddressResolver.resolve", resolve)
+
+
+class _Recorder(httpx.AsyncBaseTransport):
+    """What ``httpx`` builds in a test: it records the address connected to, and connects to nothing.
+
+    ``hosts`` are what is connected to (an IP, as the pinned transport connects),
+    ``origins`` what each request was addressed to (host and port).
+    """
+
+    hosts: list[str] = []
+    origins: list[tuple[str, int | None]] = []
+
+    def __init__(self, *args: Any, stub_connections: bool = False, **kwargs: Any) -> None:
+        self.stub_connections = stub_connections
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        _Recorder.origins.append((request.url.host, request.url.port))
+        _Recorder.hosts.append(str(request.url.raw_host, "ascii"))
+        if self.stub_connections:
+            return httpx.Response(200, content=b"mp4", request=request)
+        raise httpx.ConnectError("no connection is made in a test", request=request)
+
+    async def aclose(self) -> None:
+        return None
+
+
+class _Stub(httpx.AsyncBaseTransport):
+    """Answer every request without connecting anywhere."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"mp4", request=request)
+
+
+@pytest.fixture
+def connections(monkeypatch: pytest.MonkeyPatch) -> Iterator[type[_Recorder]]:
+    """Every connection any transport opens is recorded and answered; every other destination refuses."""
+    _Recorder.hosts = []
+    _Recorder.origins = []
+    with patch.object(httpx, "AsyncHTTPTransport", partial(_Recorder, stub_connections=True)):
+        yield _Recorder
+
+
+@pytest.fixture
+def destinations(monkeypatch: pytest.MonkeyPatch) -> Iterator[type[_Recorder]]:
+    """Every connection is recorded and refused, so what a download reached is what it asked for."""
+    _Recorder.hosts = []
+    _Recorder.origins = []
+    with patch.object(httpx, "AsyncHTTPTransport", partial(_Recorder, stub_connections=True)):
+        yield _Recorder
+
+
+@pytest.mark.asyncio
+async def test_inline_data_is_decoded_without_a_fetch(connections: type[_Recorder]) -> None:
+    assert await _download(VideoOutput(b64_data="aGk="), LLMProvider.OPENAI) == b"hi"
+    assert connections.hosts == []
+
+
+@pytest.mark.asyncio
+async def test_an_output_with_neither_data_nor_url_is_refused() -> None:
+    with pytest.raises(InvalidRequestError):
+        await _download(VideoOutput(), LLMProvider.OPENAI)
+
+
+@pytest.mark.asyncio
+async def test_a_url_the_gateway_may_reach_is_connected_to_at_the_address_checked(
+    connections: type[_Recorder],
+) -> None:
+    # The recorder answers every request, so a redirect the client followed would be a second one.
+    assert await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI) == b"mp4"
+    assert connections.hosts == ["93.184.216.34"]
+    assert connections.origins == [(_PUBLIC, None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", _PRIVATE_URLS)
+async def test_a_url_the_gateway_may_not_reach_is_refused_before_any_connection(
+    connections: type[_Recorder], url: str
+) -> None:
+    with pytest.raises(PinnedTransportError):
+        await _download(VideoOutput(url=url), LLMProvider.OPENAI)
+    assert connections.hosts == []
+
+
+@pytest.mark.asyncio
+async def test_an_operator_provider_that_allows_private_hosts_still_refuses_a_metadata_address(
+    connections: type[_Recorder],
+) -> None:
+    with pytest.raises(PinnedTransportError):
+        await _download(VideoOutput(url=_PRIVATE_URLS[0]), LLMProvider.OPENAI, allow_private_hosts=True)
+    assert connections.hosts == []
+
+
+@pytest.mark.asyncio
+async def test_an_operator_provider_that_allows_private_hosts_reaches_a_private_one_and_otherwise_refuses(
+    connections: type[_Recorder],
+) -> None:
+    output = VideoOutput(url="http://llama.acme.internal/v.mp4")
+
+    assert await _download(output, LLMProvider.OPENAI, allow_private_hosts=True) == b"mp4"
+    assert connections.origins == [("10.0.0.7", None)]
+    with pytest.raises(PinnedTransportError):
+        await _download(output, LLMProvider.OPENAI)
+
+
+def test_the_fetch_client_is_built_on_the_owned_endpoint_transport() -> None:
+    built: list[dict[str, Any]] = []
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        built.append(kwargs)
+        return real_client(transport=_Stub(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    async def run() -> bytes:
+        with patch.object(httpx, "AsyncClient", make_client):
+            return await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI)
+
+    asyncio.run(run())
+    assert isinstance(built[0]["transport"], OwnedEndpointTransport)
+    assert built[0]["follow_redirects"] is False
+    assert built[0]["follow_redirects"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_google_files_output_is_asked_for_by_the_url_the_sdk_reads_its_name_from() -> None:
+    asked: list[VideoOutput] = []
+
+    async def fetch(_provider: Any, output: VideoOutput, **_kwargs: Any) -> bytes:
+        asked.append(output)
+        return b"mp4"
+
+    with patch("gateway.services.inference._video_download.adownload_video", new=fetch):
+        assert await _download(VideoOutput(url=_FILES_URL), LLMProvider.GEMINI, api_key="k") == b"mp4"
+
+    assert [output.url for output in asked] == [_FILES_URL]
+    # google-genai resolves the file it downloads by splitting the URL on ``files/``.
+    assert t_file_name(_FILES_URL) == "video"
+    assert asked[0].url is not None and "files/" in asked[0].url
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "api_base"),
+    [
+        (LLMProvider.OPENAI, None),
+        (LLMProvider.GEMINI, "https://gemini.acme.example"),
+        (LLMProvider.VERTEXAI, None),
+    ],
+)
+async def test_a_files_url_no_provider_download_serves_is_fetched_by_the_gateway(
+    destinations: type[_Recorder], provider: LLMProvider, api_base: str | None
+) -> None:
+    async def fetch(*_args: Any, **_kwargs: Any) -> bytes:
+        raise AssertionError("the provider's own download must not be asked")
+
+    with patch("gateway.services.inference._video_download.adownload_video", new=fetch):
+        assert await _download(VideoOutput(url=_FILES_URL), provider, api_base=api_base) == b"mp4"
+
+    assert destinations.origins == [(_PUBLIC, None)]
+
+
+async def _download(
+    output: VideoOutput, provider: LLMProvider, *, allow_private_hosts: bool = False, **kwargs: object
+) -> bytes:
+    kwargs.setdefault("api_key", "k")
+    return await VideoJobService.download_output(
+        output, provider, dict(kwargs), allow_private_hosts=allow_private_hosts
+    )

@@ -550,6 +550,22 @@ def org_key_slug_provider(name: str, workspace_id: uuid.UUID | None) -> LLMProvi
     return LLMProvider(implementation) if implementation is not None else None
 
 
+def tenant_supplied_api_base(
+    config: GatewayConfig, provider: LLMProvider, instance: str | None = None, *, workspace_id: uuid.UUID | None = None
+) -> bool:
+    """Whether the endpoint this call dials is a tenant's rather than the operator's.
+
+    The same three sources ``get_provider_kwargs`` reads, in its order: an
+    organization key, then, only where no instance answers, the provider's.
+    """
+    lookup = instance if instance is not None else provider.value
+    if config.providers.get(lookup) is None and workspace_id is not None:
+        named = lookup if cached_org_slug_provider(workspace_id, lookup) is not None else provider.value
+        configured = cached_org_provider_kwargs(workspace_id, named)
+        return bool(configured and configured.get("api_base"))
+    return False
+
+
 def get_provider_kwargs(
     config: GatewayConfig,
     provider: LLMProvider,

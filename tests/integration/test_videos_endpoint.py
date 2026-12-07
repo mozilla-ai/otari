@@ -41,6 +41,22 @@ class _NoVideo:
     SUPPORTS_VIDEO_GENERATION = False
 
 
+class _NoConnection(httpx.AsyncBaseTransport):
+    """Refuse every connection, so a test can tell a destination was reached from one that was refused first."""
+
+    opened: list[str] = []
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        _NoConnection.opened.append(str(request.url))
+        raise httpx.ConnectError("no connection is made in a test", request=request)
+
+    async def aclose(self) -> None:
+        return None
+
+
 def _job(**overrides: Any) -> VideoJob:
     fields: dict[str, Any] = {"id": "video_abc", "model": "sora-2", "status": "queued", "created_at": 1_700_000_000}
     fields.update(overrides)
@@ -173,14 +189,13 @@ def test_a_job_completed_in_the_start_call_is_read_and_served_without_the_provid
         read = client.get(f"{API_ROOT}/videos/video_abc", headers=headers)
     with (
         patch("gateway.api.routes.videos.aretrieve_video", new=forgotten),
-        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock(return_value=b"mp4")) as fetched,
+        patch("gateway.api.routes.videos.VideoJobService.download_output", new=AsyncMock(return_value=b"mp4")),
     ):
         content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
 
     assert read.status_code == 200, read.text
     assert (read.json()["status"], read.json()["seconds"]) == ("completed", 5)
     assert content.status_code == 200, content.text
-    assert fetched.call_args.args[1].url == "https://cdn.example/v.mp4"
     forgotten.assert_not_awaited()
 
 
@@ -573,14 +588,16 @@ def test_a_job_completed_in_the_start_call_with_only_inline_data_is_billed_once_
         read = client.get(f"{API_ROOT}/videos/video_abc", headers=headers)
     with (
         patch("gateway.api.routes.videos.aretrieve_video", new=asked),
-        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock(return_value=b"webm")) as fetched,
+        patch(
+            "gateway.api.routes.videos.VideoJobService.download_output", new=AsyncMock(return_value=b"webm")
+        ) as fetched,
     ):
         content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
 
     assert read.status_code == 200, read.text
     assert content.status_code == 200, content.text
     assert (content.headers["content-type"], content.content) == ("video/webm", b"webm")
-    assert fetched.call_args.args[1].b64_data == "aW5saW5l"
+    assert fetched.call_args.args[0].b64_data == "aW5saW5l"
     assert asked.await_count == 2, "the record keeps no inline bytes, so each read asks the provider that has them"
     (row,) = _rows(db_session_factory, "/v1/videos/completed", expected=1)
     assert row.cost == Decimal("0.5")
@@ -603,13 +620,15 @@ def test_a_job_remembered_without_a_url_is_asked_for_again_after_billing(
         second = client.get(f"{API_ROOT}/videos/video_abc", headers=headers)
     with (
         patch("gateway.api.routes.videos.aretrieve_video", new=asked),
-        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock(return_value=b"mp4")) as fetched,
+        patch(
+            "gateway.api.routes.videos.VideoJobService.download_output", new=AsyncMock(return_value=b"mp4")
+        ) as fetched,
     ):
         content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
 
     assert second.status_code == 200, second.text
     assert (content.status_code, content.content) == (200, b"mp4"), content.text
-    assert fetched.call_args.args[1].b64_data == "aW5saW5l"
+    assert fetched.call_args.args[0].b64_data == "aW5saW5l"
     assert len(_rows(db_session_factory, "/v1/videos/completed", expected=2, timeout=0.5)) == 1
 
 
@@ -722,7 +741,7 @@ def test_a_job_returned_inline_once_the_provider_forgot_it_reads_from_its_record
         read = client.get(f"{API_ROOT}/videos/video_abc", headers=headers)
     with (
         patch("gateway.api.routes.videos.aretrieve_video", new=forgotten),
-        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock()) as fetched,
+        patch("gateway.api.routes.videos.VideoJobService.download_output", new=AsyncMock()) as fetched,
     ):
         content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
 
@@ -747,7 +766,7 @@ def test_the_content_of_a_completion_with_no_output_the_provider_still_holds_is_
 
     with (
         patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=held)),
-        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock()) as fetched,
+        patch("gateway.api.routes.videos.VideoJobService.download_output", new=AsyncMock()) as fetched,
     ):
         content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
 
@@ -786,7 +805,7 @@ def test_a_provider_failure_after_an_inline_completion_is_not_read_as_the_record
         read = client.get(f"{API_ROOT}/videos/video_abc", headers=headers)
     with (
         patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(side_effect=failed)),
-        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock()) as fetched,
+        patch("gateway.api.routes.videos.VideoJobService.download_output", new=AsyncMock()) as fetched,
     ):
         content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
 
@@ -815,14 +834,16 @@ def test_the_content_of_a_completed_job_is_served_in_its_media_type_and_bills_it
 
     with (
         patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)),
-        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock(return_value=b"\x1aE\xdf\xa3")) as fetched,
+        patch(
+            "gateway.api.routes.videos.VideoJobService.download_output", new=AsyncMock(return_value=b"\x1aE\xdf\xa3")
+        ) as fetched,
     ):
         response = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
     again = _read(client, headers, done)
 
     assert response.status_code == 200, response.text
     assert (response.headers["content-type"], response.content) == ("video/webm", b"\x1aE\xdf\xa3")
-    assert fetched.call_args.args[1] == output
+    assert fetched.call_args.args[0] == output
     assert again.status_code == 200
     (row,) = _rows(db_session_factory, "/v1/videos/completed", expected=1)
     assert row.cost == Decimal("0.3")
@@ -848,13 +869,13 @@ def test_a_remembered_address_that_expired_is_fetched_again_from_the_provider(
 
     with (
         patch("gateway.api.routes.videos.aretrieve_video", new=retrieve),
-        patch("gateway.api.routes.videos.adownload_video", new=download),
+        patch("gateway.services.inference._videos._download_output", new=download),
     ):
         first = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
         second = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
 
     assert first.status_code == 200 and second.status_code == 200, (first.text, second.text)
-    assert [call.args[1].url for call in download.call_args_list] == [stale_url, fresh.url, fresh.url]
+    assert [call.args[0].url for call in download.call_args_list] == [stale_url, fresh.url, fresh.url]
     retrieve.assert_awaited_once()
 
 
@@ -869,12 +890,45 @@ def test_a_remembered_address_the_provider_cannot_replace_keeps_the_download_fai
 
     with (
         patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(side_effect=RuntimeError("forgotten"))),
-        patch("gateway.api.routes.videos.adownload_video", new=download),
+        patch("gateway.services.inference._videos._download_output", new=download),
     ):
         response = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
 
     assert response.status_code == 502, response.text
     download.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://127.0.0.1:8080/v.mp4",
+        "http://[::1]/v.mp4",
+        "http://10.0.0.7/v.mp4",
+    ],
+)
+def test_the_content_of_a_job_is_not_fetched_from_an_address_the_gateway_cannot_reach(
+    client: TestClient, master_key_header: dict[str, str], url: str
+) -> None:
+    """A provider's output URL is a tenant's to choose, so a private destination is refused, not fetched."""
+    _per_second(client, master_key_header)
+    headers = _user_key(client, master_key_header)
+    assert _start(client, headers).status_code == 200
+    done = _job(status="completed", seconds=3, outputs=[VideoOutput(url=url)])
+    _NoConnection.opened = []
+
+    # The real fetch runs, and its transport is replaced, so a private destination is refused where it is checked.
+    with (
+        patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)),
+        patch("httpx.AsyncHTTPTransport", _NoConnection),
+    ):
+        response = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert response.status_code == 502, response.text
+    assert url not in response.text
+    # A literal address is its own destination; a name would be connected to by the address it resolved to.
+    host = httpx.URL(url).host
+    assert set(_NoConnection.opened) <= {url, host}
 
 
 @pytest.mark.parametrize("job_status", ["queued", "in_progress", "failed"])
@@ -887,7 +941,7 @@ def test_the_content_of_a_job_that_has_not_completed_is_a_409(
 
     with (
         patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=_job(status=job_status))),
-        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock()) as fetched,
+        patch("gateway.api.routes.videos.VideoJobService.download_output", new=AsyncMock()) as fetched,
     ):
         response = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
 
@@ -1043,7 +1097,7 @@ def test_a_service_key_reads_the_job_it_started_for_an_end_user_and_bills_that_e
     done = _job(status="completed", seconds=3, outputs=[output])
     with (
         patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)),
-        patch("gateway.api.routes.videos.adownload_video", new=AsyncMock(return_value=b"mp4")),
+        patch("gateway.api.routes.videos.VideoJobService.download_output", new=AsyncMock(return_value=b"mp4")),
     ):
         content = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
 

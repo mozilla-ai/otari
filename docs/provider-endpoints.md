@@ -100,3 +100,25 @@ compose network, is a hosted provider instead, where
 
 Each gateway worker holds at most 100 concurrent requests open to one endpoint
 address. A request that finds none free waits up to 10 seconds, then fails.
+
+## Downloading a generated video
+
+A video job's output URL is chosen by whatever endpoint the job ran on, so
+`GET /api/v1/videos/{video_id}/content` fetches it under the same rule:
+
+- An endpoint a workspace or a user owns, or an organization's provider key,
+  is dialed only when the URL resolves to public addresses, whatever
+  `provider_allow_private_hosts` says. Otari connects to the address it checked.
+- A provider the deployment itself configured (a `providers:` or
+  `hosted-providers:` entry, or a key it holds) follows
+  `provider_allow_private_hosts`, the same setting that governs its endpoint
+  elsewhere: with it on (the default), a URL on a private address is fetched,
+  since a self-hosted model server may report one; with it off, a private
+  address is refused.
+- A cloud metadata address, link-local address, `0.0.0.0` or a multicast
+  address is refused in every case.
+- Redirects are not followed, so a URL has to be the address of the bytes.
+
+A Gemini Files API output on `generativelanguage.googleapis.com` is the one
+exception: it is downloaded by the provider's own client, because it needs the
+key, and the URL is passed to it unchanged.
