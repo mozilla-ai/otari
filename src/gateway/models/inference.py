@@ -73,9 +73,26 @@ class BatchRecord(Base):
     # one served where nothing was declared, and one submitted before this column.
     data_location: Mapped[str | None] = mapped_column(String(16), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
-    # NULL until the first completed results retrieval accounts the batch; the
-    # atomic NULL -> now transition is the idempotency gate for billing/logging.
+    # NULL until the first completed results retrieval, or the settlement sweep,
+    # accounts the batch; the atomic NULL -> now transition is the idempotency
+    # gate for billing/logging.
     results_accounted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The hold a deployment-paid batch claims on its organization's funds from its
+    # creation, ended when its results are charged or it ends without them; NULL
+    # once ended, and for a batch nobody holds for.
+    held: Mapped[Decimal | None] = mapped_column(UsdCost())
+    # When the batch ended without results to account (failed, cancelled or
+    # expired), so the sweep stops asking.
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index(
+            "ix_batches_unsettled_created_at",
+            "created_at",
+            postgresql_where=text("results_accounted_at IS NULL AND ended_at IS NULL"),
+            sqlite_where=text("results_accounted_at IS NULL AND ended_at IS NULL"),
+        ),
+    )
 
 
 VIDEO_JOBS_TABLE = "video_jobs"

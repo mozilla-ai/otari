@@ -60,6 +60,7 @@ from gateway.api.deps.auth import (
     verify_master_key,
     verify_service_key,
 )
+from gateway.api.deps.batches import BatchResultsServiceDep, build_batch_results_service, get_batch_results_service
 from gateway.api.deps.budgets import (
     BudgetServiceDep,
     build_budget_service,
@@ -286,10 +287,7 @@ from gateway.repositories.tools import (
     WorkspaceMcpServerRepository,
 )
 from gateway.repositories.update_check import UpdateCheckStateRepository
-from gateway.repositories.usage_and_telemetry import UsageLogRepository
 from gateway.repositories.users_repository import get_active_user
-from gateway.services.batch_service import claim_batch_accounting
-from gateway.services.budgets import record_external_spend
 from gateway.services.catalog import ModelMetadataOverrideService
 from gateway.services.code_execution import SandboxContainerRegistry
 from gateway.services.feedback import FeedbackService
@@ -297,7 +295,6 @@ from gateway.services.files import FileBackends, FileService, SandboxFileBridge,
 from gateway.services.health_checks import HealthCheckService, UnavailableModelListener
 from gateway.services.identity import AccountDeletionService
 from gateway.services.inference import (
-    BatchResultsService,
     InferenceService,
     UnavailableModelReporter,
     WorkspaceFunding,
@@ -1008,33 +1005,6 @@ def get_automatic_router(request: Request) -> AutomaticRouter:
     return router
 
 
-class _BatchAccountingClaim:
-    """Claims a recorded batch's one-time results accounting on the request's session."""
-
-    def __init__(self, db: AsyncSession) -> None:
-        self._db = db
-
-    async def claim_accounting(self, batch_id: str) -> bool:
-        return await claim_batch_accounting(self._db, batch_id)
-
-
-def get_batch_results_service(db: PortSessionDep, uow: UnitOfWorkDep) -> BatchResultsService:
-    """Build the batch-results accounting service on the request's Unit of Work.
-
-    The claim, the usage rows and the spend fold land on the request's session,
-    in one commit, as a video job's settlement does.
-    """
-    return BatchResultsService(
-        uow,
-        _BatchAccountingClaim(db),
-        UsageLogRepository(uow),
-        fold_spend=partial(record_external_spend, db),
-    )
-
-
-BatchResultsServiceDep = Annotated[BatchResultsService, Depends(get_batch_results_service)]
-
-
 def get_routing_service(
     uow: UnitOfWorkDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
@@ -1292,6 +1262,7 @@ __all__ = [
     "build_personal_access_token_service",
     "build_search_tool_refresh",
     "build_search_tool_service",
+    "build_batch_results_service",
     "build_trace_service",
     "build_video_job_service",
     "build_unavailable_model_reporter",
@@ -1363,6 +1334,7 @@ __all__ = [
     "get_trace_service",
     "get_unavailable_model_reporter",
     "get_unit_of_work",
+    "get_batch_results_service",
     "get_usage_row_builder",
     "get_video_job_service",
     "get_user_access",

@@ -960,7 +960,6 @@ COMPOSITION_ROOT_SCOPE = "gateway/api/deps"
 # the list only shrinks. Four of them hold a raw session and cannot move until the
 # session-taking service functions take a Unit of Work instead.
 COMPOSITION_ROOT_BEHAVIOR_BASELINE: tuple[tuple[str, str], ...] = (
-    ("gateway/api/deps/__init__.py", "_BatchAccountingClaim"),
     ("gateway/api/deps/tools.py", "_CodeExecutionEnvironmentPrices"),
     ("gateway/api/deps/tools.py", "_DirectToolAccounts"),
     ("gateway/api/deps/tools.py", "_DirectToolGates"),
@@ -1424,7 +1423,7 @@ COMPOSITION_ROOT_MODULE = "gateway/api/deps/__init__.py"
 # back three hundred lines of what a split had moved out. A fall must be recorded
 # here, so the room made cannot be spent again. The count says nothing about where
 # a builder belongs, which is a judgment no check can make.
-COMPOSITION_ROOT_SIZE_BASELINE = 84
+COMPOSITION_ROOT_SIZE_BASELINE = 81
 
 
 def _module_scope_statements(body: Iterable[ast.stmt]) -> Iterator[ast.stmt]:

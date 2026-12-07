@@ -89,7 +89,7 @@ from gateway.api.routes import (
 )
 
 # Re-exported for the entrypoint, which starts it as a lifespan worker and may not import a route module.
-from gateway.api.routes._video_settlement import run_video_settlement_sweeper
+from gateway.api.routes._job_settlement import run_job_settlement_sweeper
 from gateway.container import Container
 from gateway.core.config import API_ROOT, OTLP_ROOT, GatewayConfig
 from gateway.core.feature import CoreFeature
@@ -291,4 +291,5 @@ def _register_core_routers(api: APIRouter, config: GatewayConfig, enabled_featur
         for feature_router in feature.routers(config):
             api.include_router(feature_router)
 
-__all__ = ["register_routers", "run_video_settlement_sweeper"]
+
+__all__ = ["register_routers", "run_job_settlement_sweeper"]

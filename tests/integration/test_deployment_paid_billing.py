@@ -22,13 +22,12 @@ from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
+from typing import Any, Literal, cast
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
-from any_llm.types.batch import Batch
-from any_llm.types.video import VideoJob
+from any_llm.types.batch import Batch, BatchResult, BatchResultItem
 from any_llm.types.completion import (
     ChatCompletion,
     ChatCompletionChunk,
@@ -43,13 +42,16 @@ from any_llm.types.completion import (
     Function,
     Usage,
 )
+from any_llm.types.video import VideoJob
 from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
+from openai.types.batch_request_counts import BatchRequestCounts
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from gateway.api.deps import get_web_provider_client
+from gateway.api.routes import _batch_settlement
 from gateway.api.routes import _pipeline as pipeline
 from gateway.api.routes._video_settlement import SETTLE_AFTER, sweep_unsettled_videos
 from gateway.core.config import API_KEY_HEADER, API_ROOT, COST_USD_HEADER, PRICING_SOURCE_HEADER, GatewayConfig
@@ -809,7 +811,9 @@ def _price_video(client: TestClient) -> None:
     assert response.status_code == status.HTTP_200_OK, response.text
 
 
-def _video(video_id: str, video_status: str = "queued", **fields: Any) -> VideoJob:
+def _video(
+    video_id: str, video_status: Literal["queued", "in_progress", "completed", "failed"] = "queued", **fields: Any
+) -> VideoJob:
     return VideoJob(id=video_id, model="sora-2", status=video_status, created_at=1_700_000_000, **fields)
 
 
@@ -947,6 +951,158 @@ def test_a_batch_on_a_deployment_paid_credential_is_refused_without_funds(
     assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
     assert response.headers[ERROR_CODE_HEADER] == INSUFFICIENT_FUNDS
     create.assert_not_called()
+
+
+def _batch(
+    batch_id: str,
+    batch_status: Literal["validating", "in_progress", "completed", "failed", "cancelled"] = "validating",
+    *,
+    total: int = 1,
+    completed: int = 0,
+) -> Batch:
+    return Batch(
+        id=batch_id,
+        completion_window="24h",
+        created_at=1714502400,
+        endpoint="/v1/chat/completions",
+        input_file_id="file-1",
+        object="batch",
+        status=batch_status,
+        request_counts=BatchRequestCounts(total=total, completed=completed, failed=0),
+    )
+
+
+def _create_batch(client: TestClient, key: dict[str, Any], batch_id: str, *, lines: int = 1) -> tuple[Any, AsyncMock]:
+    body = {
+        "model": "openai:gpt-4o",
+        "requests": [
+            {"custom_id": f"r{n}", "body": {"messages": [{"role": "user", "content": "Hi"}]}} for n in range(lines)
+        ],
+    }
+    create = AsyncMock(return_value=_batch(batch_id))
+    with (
+        patch("gateway.api.routes.batches.AnyLLM.get_provider_class", return_value=_SupportsBatch),
+        patch("gateway.api.routes.batches.acreate_batch", new=create),
+    ):
+        response = client.post(f"{API_ROOT}/batches", json=body, headers=_auth(key))
+    return response, create
+
+
+def _batch_results() -> BatchResult:
+    return BatchResult(results=[BatchResultItem(custom_id="r0", result=_completion("gpt-4o"), error=None)])
+
+
+def _held(probe: ModuleType) -> Decimal:
+    return cast(Decimal, probe.HELD["amount"])
+
+
+def test_a_deployment_paid_batch_holds_its_estimate_until_its_results_are_charged(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+
+    created, _ = _create_batch(client, key, "batch_held")
+
+    assert created.status_code == status.HTTP_200_OK, created.text
+    assert [entry[0] for entry in probe.HOLDS] == ["hold"]
+    assert _held(probe) > 0
+    assert _charges(probe) == []
+
+    with (
+        patch(
+            "gateway.api.routes.batches.aretrieve_batch", new=AsyncMock(return_value=_batch("batch_held", "completed"))
+        ),
+        patch("gateway.api.routes.batches.aretrieve_batch_results", new=AsyncMock(return_value=_batch_results())),
+    ):
+        read = client.get(f"{API_ROOT}/batches/batch_held/results?provider=openai", headers=_auth(key))
+
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert probe.HOLDS[-1][0] == "release"
+    assert _held(probe) == 0
+    assert _charges(probe) == [COST]
+
+
+def test_batches_created_together_cannot_all_pass_on_the_same_funds(billed: tuple[TestClient, ModuleType]) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    _create_batch(client, key, "batch_first")
+    # Room for half of another batch like the first.
+    probe.FUNDS["available"] = _held(probe) * Decimal("1.5")
+
+    second, create = _create_batch(client, key, "batch_second")
+
+    assert second.status_code == status.HTTP_402_PAYMENT_REQUIRED, second.text
+    assert second.headers[ERROR_CODE_HEADER] == INSUFFICIENT_FUNDS
+    create.assert_not_called()
+
+
+def _sweep_batches(client: TestClient) -> int:
+    app = cast(FastAPI, client.app)
+    later = datetime.now(UTC) + _batch_settlement.SETTLE_AFTER + timedelta(seconds=1)
+    sweep = partial(_batch_settlement.sweep_unsettled_batches, app.state.config, app.state.container, now=later)
+    portal = client.portal
+    assert portal is not None
+    return portal.call(sweep)
+
+
+def test_a_batch_nobody_reads_back_is_charged_by_the_settlement_sweep(billed: tuple[TestClient, ModuleType]) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    _create_batch(client, key, "batch_unread")
+    module = "gateway.api.routes._batch_settlement"
+
+    with patch(f"{module}.aretrieve_batch", new=AsyncMock(return_value=_batch("batch_unread", "in_progress"))):
+        running = _sweep_batches(client)
+    with (
+        patch(f"{module}.aretrieve_batch", new=AsyncMock(return_value=_batch("batch_unread", "completed"))),
+        patch(f"{module}.aretrieve_batch_results", new=AsyncMock(return_value=_batch_results())),
+    ):
+        settled = _sweep_batches(client)
+        settled_again = _sweep_batches(client)
+
+    assert (running, settled, settled_again) == (0, 1, 0)
+    assert _charges(probe) == [COST]
+    assert _held(probe) == 0
+
+
+def test_a_cancelled_batch_is_charged_the_share_of_its_hold_its_finished_lines_come_to(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    """The provider billed the lines it finished, and returns no results for a batch it stopped."""
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    _create_batch(client, key, "batch_cancelled", lines=2)
+    held = _held(probe)
+    stopped = _batch("batch_cancelled", "cancelled", total=2, completed=1)
+
+    with patch("gateway.api.routes._batch_settlement.aretrieve_batch", new=AsyncMock(return_value=stopped)):
+        settled = _sweep_batches(client)
+
+    assert settled == 1
+    assert _charges(probe) == [(held / 2).quantize(Decimal("0.000001"))]
+    assert _held(probe) == 0
+
+
+def test_a_failed_batch_gives_its_hold_back_uncharged(billed: tuple[TestClient, ModuleType]) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    _create_batch(client, key, "batch_failed")
+
+    with patch(
+        "gateway.api.routes._batch_settlement.aretrieve_batch",
+        new=AsyncMock(return_value=_batch("batch_failed", "failed")),
+    ):
+        settled = _sweep_batches(client)
+
+    assert settled == 1
+    assert _charges(probe) == []
+    assert _held(probe) == 0
 
 
 # A gateway-run tool is charged by whose account ran it, whoever paid for the model call.

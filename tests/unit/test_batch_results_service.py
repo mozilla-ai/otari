@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import cast
 from unittest.mock import AsyncMock
@@ -18,6 +18,8 @@ def _usage_row() -> UsageLog:
 @dataclass
 class _BatchClaim:
     claim_accounting: AsyncMock
+    take_hold: AsyncMock = field(default_factory=lambda: AsyncMock(return_value=None))
+    end: AsyncMock = field(default_factory=lambda: AsyncMock(return_value=True))
 
 
 def _service() -> tuple[BatchResultsService, AsyncSession, _BatchClaim, AsyncMock, AsyncMock, AsyncMock]:

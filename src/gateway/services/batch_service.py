@@ -20,6 +20,7 @@ from gateway.models.inference import BatchRecord
 if TYPE_CHECKING:
     import uuid
     from collections.abc import Iterable
+    from decimal import Decimal
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,11 +35,13 @@ async def record_batch(
     model: str,
     workspace_id: uuid.UUID | None = None,
     data_location: str | None = None,
-) -> None:
-    """Persist an ownership record for a newly created batch.
+    held: Decimal | None = None,
+) -> bool:
+    """Persist an ownership record for a newly created batch, returning whether it landed.
 
     ``data_location`` is where the hosted credential that took the batch
     declared it keeps data, kept for the usage rows its results write.
+    ``held`` is the hold its creation claimed on its organization's funds.
 
     Best-effort: the provider has already accepted the batch, so a failure to
     persist the record must not fail the request. Ownership then degrades to the
@@ -57,6 +60,7 @@ async def record_batch(
             model=model,
             workspace_id=workspace_id,
             data_location=data_location,
+            held=held if held else None,
         )
     )
     try:
@@ -64,6 +68,8 @@ async def record_batch(
     except SQLAlchemyError as e:
         await db.rollback()
         logger.warning("Failed to persist batch record for '%s': %s", batch_id, e)
+        return False
+    return True
 
 
 async def get_batch_record(db: AsyncSession, batch_id: str) -> BatchRecord | None:
@@ -105,3 +111,69 @@ async def claim_batch_accounting(db: AsyncSession, batch_id: str) -> bool:
     # getattr with a default: mypy sees .execute() as Result (no rowcount);
     # rowcount lives on CursorResult. Matches reserve_budget/_cas_reset_user_budget.
     return bool(getattr(result, "rowcount", 0))
+
+
+async def take_batch_hold(db: AsyncSession, batch_id: str) -> Decimal | None:
+    """Clear the batch's hold, returning it to the one caller that clears it; None when none is left.
+
+    The read locks the row, so a concurrent caller waits and then finds it cleared.
+    """
+    held = (
+        await db.execute(
+            select(BatchRecord.held).where(BatchRecord.id == batch_id, BatchRecord.held.is_not(None)).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if held is None:
+        return None
+    await db.execute(
+        update(BatchRecord)
+        .where(BatchRecord.id == batch_id)
+        .values(held=None)
+        .execution_options(synchronize_session=False)
+    )
+    return held
+
+
+async def end_batch(db: AsyncSession, batch_id: str) -> bool:
+    """Mark a batch with no results to account as ended, returning True to the one caller that does."""
+    result = await db.execute(
+        update(BatchRecord)
+        .where(BatchRecord.id == batch_id, BatchRecord.ended_at.is_(None), BatchRecord.results_accounted_at.is_(None))
+        .values(ended_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
+    return bool(getattr(result, "rowcount", 0))
+
+
+async def unsettled_batches(
+    db: AsyncSession, *, created_before: datetime, created_after: datetime, limit: int
+) -> list[BatchRecord]:
+    """The oldest ``limit`` batches created in the window that are neither accounted nor ended."""
+    statement = (
+        select(BatchRecord)
+        .where(
+            BatchRecord.results_accounted_at.is_(None),
+            BatchRecord.ended_at.is_(None),
+            BatchRecord.created_at < created_before,
+            BatchRecord.created_at > created_after,
+        )
+        .order_by(BatchRecord.created_at, BatchRecord.id)
+        .limit(limit)
+    )
+    return list((await db.execute(statement)).scalars().all())
+
+
+class BatchAccountingClaim:
+    """Claims a recorded batch's one-time results accounting, its hold, and its end, on ``db``."""
+
+    def __init__(self, db: AsyncSession) -> None:
+        self._db = db
+
+    async def claim_accounting(self, batch_id: str) -> bool:
+        return await claim_batch_accounting(self._db, batch_id)
+
+    async def take_hold(self, batch_id: str) -> Decimal | None:
+        return await take_batch_hold(self._db, batch_id)
+
+    async def end(self, batch_id: str) -> bool:
+        return await end_batch(self._db, batch_id)

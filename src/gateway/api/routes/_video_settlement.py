@@ -11,7 +11,7 @@ timer.
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from any_llm import aretrieve_video
@@ -36,21 +36,6 @@ SETTLE_AFTER = timedelta(minutes=2)
 # How far back the sweep looks. A provider keeps a job about a day, and the hold lasts past this.
 SETTLE_WITHIN = timedelta(hours=24)
 SWEEP_BATCH = 50
-
-
-async def run_video_settlement_sweeper(interval: float, config: GatewayConfig, container: Container) -> None:
-    """Settle unsettled video jobs until shutdown, retrying failures on the next tick."""
-    while True:
-        await asyncio.sleep(interval)
-        try:
-            settled = await sweep_unsettled_videos(config, container, now=datetime.now(UTC))
-            if settled:
-                logger.info("Video settlement sweep settled or ended %d jobs", settled)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            # An escaping error would end this worker, and nothing restarts it.
-            logger.warning("Video settlement sweep failed; retrying in %ss", interval, exc_info=True)
 
 
 async def sweep_unsettled_videos(

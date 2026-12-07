@@ -5,14 +5,14 @@ import os
 import tempfile
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any
 
 from any_llm import AnyLLM, LLMProvider
 from any_llm.api import acancel_batch, acreate_batch, alist_batches, aretrieve_batch, aretrieve_batch_results
 from any_llm.exceptions import AnyLLMError, BatchNotCompleteError, MissingApiKeyError
-from any_llm.types.batch import Batch
+from any_llm.types.batch import Batch, BatchResult
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,8 +47,9 @@ from gateway.core.usage import cache_read_tokens_of
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
 from gateway.models.inference import BatchRecord
+from gateway.models.pricing import ModelPricing
 from gateway.models.usage import UsageLog
-from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, InsufficientFundsError
+from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, BillingPort, InsufficientFundsError
 from gateway.ports.model_provider_port import HostedAccessDeniedError
 from gateway.rate_limit import check_rate_limit, rate_limit_headers
 from gateway.services.api_keys import USER_MISMATCH_DETAIL, resolve_user_id
@@ -59,12 +60,15 @@ from gateway.services.batch_service import (
 )
 from gateway.services.budgets import (
     BudgetScopeRequest,
+    estimate_cost,
     reconcile_reservation,
     refund_reservation,
     reserve_budget,
 )
 from gateway.services.inference import (
     BatchLineError,
+    BatchResultsService,
+    DeploymentCharge,
     UpstreamFailure,
     admit_deployment_paid,
     billed_model,
@@ -140,6 +144,30 @@ class CreateBatchRequest(BaseModel):
     completion_window: str = "24h"
     metadata: dict[str, str] | None = None
     user: str | None = None
+
+
+# How long a deployment-paid batch's hold on its estimate lasts: past the
+# 24 hour completion window, and past the settlement sweep's window.
+BATCH_HOLD = timedelta(hours=50)
+
+
+def batch_estimate(
+    pricing: ModelPricing | None, items: list[BatchRequestItem], *, default_output_tokens: int
+) -> Decimal:
+    """What a batch's lines are estimated to cost, each as a request the budget estimate would price."""
+    total = Decimal("0")
+    for item in items:
+        body = item.body
+        prompt = body.get("messages", body.get("input", ""))
+        declared = body.get("max_completion_tokens", body.get("max_tokens"))
+        total += estimate_cost(
+            pricing,
+            prompt_chars=len(json.dumps(prompt, default=str)),
+            max_output_tokens=declared if isinstance(declared, int) and declared >= 0 else None,
+            default_output_tokens=default_output_tokens,
+            facts=PriceFacts(batch=True),
+        )
+    return total
 
 
 # ---------------------------------------------------------------------------
@@ -460,11 +488,12 @@ async def create_batch(
         raise country_not_supported(exc.gate, request.model) from exc
     except Exception as exc:
         raise hosted_credential_unusable(resolved.instance, exc) from exc
+    deployment_charge: DeploymentCharge | None = None
     if served is not None:
         resolved, provider = served, served.provider
         try:
             # Gated at creation; the results are charged when they are accounted.
-            await admit_deployment_paid(
+            deployment_charge = await admit_deployment_paid(
                 billing_port_on(raw_request, db),
                 deployment_paid=True,
                 organization_id=organization_id,
@@ -519,6 +548,53 @@ async def create_batch(
         organization_id=organization_id,
     )
 
+    # The estimate is held on the organization's funds until the results are
+    # charged, so batches created together cannot all pass on the same funds.
+    held = Decimal("0")
+    if deployment_charge is not None:
+        pricing = await find_model_pricing(
+            db, resolved.instance, model, organization_id=organization_id, deployment_paid=True
+        )
+        estimate = batch_estimate(
+            pricing, request.requests, default_output_tokens=config.budget_estimate_default_output_tokens
+        )
+        try:
+            held = await deployment_charge.hold(estimate, lasts=BATCH_HOLD)
+        except InsufficientFundsError as exc:
+            await refund_reservation(db, reservation)
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail=exc.public_message,
+                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+            ) from exc
+        except Exception as exc:
+            logger.error(
+                "BillingPort failed to hold a deployment-paid batch's estimate: organization=%s: %s",
+                organization_id,
+                describe_port_error(exc),
+            )
+            await db.rollback()
+            await refund_reservation(db, reservation)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL
+            ) from exc
+
+    async def end_hold() -> None:
+        """Give the hold back when no batch was created, or none was recorded to end it later."""
+        if deployment_charge is None or held <= 0:
+            return
+        try:
+            await deployment_charge.release(held)
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            logger.error(
+                "Could not end a batch's hold of %s on organization %s; it stays claimed until it lapses: %s",
+                held,
+                organization_id,
+                describe_port_error(exc),
+            )
+
     # Stamp the billed user into the provider-side metadata so ownership can be
     # enforced on retrieve/cancel/results; a client-supplied value never wins.
     metadata = {**(request.metadata or {}), _OWNER_METADATA_KEY: user_id}
@@ -545,9 +621,11 @@ async def create_batch(
             **provider_kwargs,
         )
     except HTTPException:
+        await end_hold()
         await refund_reservation(db, reservation)
         raise
     except Exception as e:
+        await end_hold()
         await log_writer.put(
             await log_batch_usage(
                 db=db,
@@ -597,7 +675,7 @@ async def create_batch(
     # spend can be folded once, and ownership enforced without depending on the
     # provider round-tripping the metadata marker. Best-effort: the batch already
     # exists upstream, so a persistence failure must not fail the request.
-    await record_batch(
+    recorded = await record_batch(
         db,
         batch_id=batch.id,
         provider=resolved.instance,
@@ -606,7 +684,10 @@ async def create_batch(
         model=model,
         workspace_id=workspace_id,
         data_location=served_location,
+        held=held,
     )
+    if not recorded:
+        await end_hold()
 
     if rate_limit_info:
         for key, value in rate_limit_headers(rate_limit_info).items():
@@ -817,10 +898,7 @@ async def retrieve_batch_results(
     # Budget exemption follows the key that CREATED the batch (billing attributes to
     # its owner), not the retriever. Resolve it from the stored record; a deleted
     # originating key (api_key_id NULL) defaults to enforced, the conservative choice.
-    batch_exempt = False
-    if record is not None and record.api_key_id is not None:
-        origin_key = await db.get(APIKey, record.api_key_id)
-        batch_exempt = origin_key is not None and origin_key.exclude_from_budget
+    batch_exempt = await created_exempt(db, record)
 
     try:
         result = await aretrieve_batch_results(
@@ -841,6 +919,73 @@ async def retrieve_batch_results(
     except Exception as e:
         logger.error("Batch results retrieve failed for %s: %s", provider, e)
         raise provider_call_failure(e) from e
+
+    result_lines = await account_batch_results(
+        result,
+        db=db,
+        record=record,
+        batch=batch,
+        batch_id=batch_id,
+        provider=provider,
+        provider_enum=provider_enum,
+        deployment_paid=deployment_paid,
+        origin_workspace_id=origin_workspace_id,
+        origin_organization_id=origin_organization_id,
+        user_id=user_id,
+        api_key_id=api_key_id,
+        batch_exempt=batch_exempt,
+        log_writer=log_writer,
+        batch_results=batch_results,
+        billing=billing_port_on(raw_request, db),
+    )
+
+    return {
+        "results": [
+            {
+                "custom_id": item.custom_id,
+                "result": item.result.model_dump() if item.result else None,
+                "error": line.error.public if line.error is not None else None,
+            }
+            for item, line in zip(result.results, result_lines, strict=True)
+        ]
+    }
+
+
+async def created_exempt(db: AsyncSession, record: BatchRecord | None) -> bool:
+    """Whether the key that created the batch is exempt from budgets; a deleted one is not."""
+    if record is None or record.api_key_id is None:
+        return False
+    origin_key = await db.get(APIKey, record.api_key_id)
+    return origin_key is not None and origin_key.exclude_from_budget
+
+
+async def account_batch_results(
+    result: BatchResult,
+    *,
+    db: AsyncSession,
+    record: BatchRecord | None,
+    batch: Batch,
+    batch_id: str,
+    provider: str,
+    provider_enum: LLMProvider,
+    deployment_paid: bool,
+    origin_workspace_id: uuid.UUID,
+    origin_organization_id: uuid.UUID | None,
+    user_id: str | None,
+    api_key_id: str | None,
+    batch_exempt: bool,
+    log_writer: LogWriter,
+    batch_results: BatchResultsService,
+    billing: BillingPort,
+) -> list[_BatchResultLine]:
+    """Price a completed batch's results and account them once, for a results read or the settlement sweep.
+
+    Ends the hold the batch's creation claimed in the same transaction as its charge.
+    """
+
+    async def release_hold(held: Decimal) -> None:
+        if origin_organization_id is not None:
+            await billing.release_hold(organization_id=origin_organization_id, amount=held)
 
     # Extract model from the first successful result if available. Recorded
     # error-only batches still have the submitted model on their local record.
@@ -1001,7 +1146,7 @@ async def retrieve_batch_results(
         charge = None
         if deployment_paid and record is not None and origin_organization_id is not None:
             charge = deferred_charge(
-                billing_port_on(raw_request, db),
+                billing,
                 organization_id=origin_organization_id,
                 api_key_id=record.api_key_id,
                 creator_user_id=record.user_id,
@@ -1020,15 +1165,6 @@ async def retrieve_batch_results(
             charge=charge,
             model=batch_model,
             description=f"{provider}:{batch_model}",
+            release_hold=release_hold,
         )
-
-    return {
-        "results": [
-            {
-                "custom_id": item.custom_id,
-                "result": item.result.model_dump() if item.result else None,
-                "error": line.error.public if line.error is not None else None,
-            }
-            for item, line in zip(result.results, result_lines, strict=True)
-        ]
-    }
+    return result_lines
