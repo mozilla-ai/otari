@@ -345,7 +345,7 @@ async def _classify(
         return resolved.source(_CONTAINER) if resolved else None
 
     # --- image blocks ---------------------------------------------------
-    if (fmt in ("openai", "responses") and btype in ("image_url", "input_image")) or (
+    if (fmt in ("openai", "responses") and btype in ("image_url", "input_image", "computer_screenshot")) or (
         fmt == "anthropic" and btype == "image"
     ):
         if fmt == "anthropic":
@@ -380,6 +380,13 @@ async def _classify(
     ):
         if fmt == "anthropic":
             src = block.get("source", {})
+            if not isinstance(src, dict):
+                return None
+            if src.get("type") == "content":
+                # A document woven from images, which is those images: their files resolve here.
+                return await _from_document_content(
+                    src, fmt, files=files, user_id=user_id, may_read_files=may_read_files, workspace_id=workspace_id
+                )
             if src.get("type") == "text":
                 return _Source(_DOCUMENT, str(src.get("data", "")).encode("utf-8"), "text/plain", None, None)
             if src.get("type") == "base64":
@@ -722,15 +729,45 @@ async def _normalize_block(
 # Content parts the Responses API also accepts as bare ``input`` items.
 _RESPONSES_ITEM_TYPES = frozenset({"input_file", "input_image"})
 
-# Fields whose value is a list of content blocks the provider reads, under a
-# block the top-level walk does not descend into. Anthropic's ``tool_result``
-# nests them, and so does a Responses ``function_call_output`` whose output is
-# a list rather than the usual string.
-_NESTED_CONTENT_FIELDS = frozenset({"tool_result", "function_call_output"})
+
+async def _from_document_content(
+    source: dict[str, Any],
+    fmt: WireFormat,
+    *,
+    files: FileService | None,
+    user_id: str | None,
+    may_read_files: bool,
+    workspace_id: uuid.UUID | None,
+) -> _Source | None:
+    """What a document built from content is, from the first of its blocks that is an image or a document.
+
+    Those blocks name their own files, so each is resolved as it is at the top
+    level, and the first that resolves stands for the document as a whole.
+    """
+    parts = source.get("content")
+    for part in parts if isinstance(parts, list) else []:
+        if isinstance(part, dict):
+            found = await _classify(
+                part, fmt, files=files, user_id=user_id, may_read_files=may_read_files, workspace_id=workspace_id
+            )
+            if found is not None:
+                return found
+    return None
+
+
+# Fields whose value nests blocks the provider reads, under a block the walk does
+# not itself resolve: Anthropic's ``tool_result`` and the responses' outputs,
+# which hold a list of parts or a single one.
+_NESTED_CONTENT_FIELDS = {
+    "tool_result": "content",
+    "function_call_output": "output",
+    "custom_tool_call_output": "output",
+    "computer_call_output": "output",
+}
 
 # Top-level Responses items the normalizer walks: the content parts it rewrites,
 # and the outputs that nest the same parts.
-_RESPONSES_WALKED_ITEM_TYPES = _RESPONSES_ITEM_TYPES | _NESTED_CONTENT_FIELDS
+_RESPONSES_WALKED_ITEM_TYPES = _RESPONSES_ITEM_TYPES | _NESTED_CONTENT_FIELDS.keys()
 
 
 def _wrap_bare_responses_item(item: Any) -> Any:
@@ -789,7 +826,8 @@ async def normalize_messages(
     Messages whose ``content`` is a plain string are returned untouched (the
     common, zero-overhead path). Only list-content messages are walked, plus, on
     the Responses format, a file or image item placed directly in ``input``
-    rather than inside a message.
+    rather than inside a message. A tool result or an output nests content one
+    level down, and what lies deeper is forwarded as it came.
 
     The Responses endpoint accepts a bare-string ``input``; iterating that would
     walk it character-by-character, so non-list ``messages`` are returned as-is.
@@ -819,29 +857,65 @@ async def normalize_messages(
             inline_limit=inline_limit,
         )
 
-    async def _blocks(blocks: list[Any]) -> list[Any]:
-        """Normalize a list of blocks, descending into the ones that nest their own."""
-        out: list[Any] = []
-        for block in blocks:
-            rewritten = await _block(block)
-            if isinstance(rewritten, dict) and rewritten.get("type") in _NESTED_CONTENT_FIELDS:
-                field = "content" if rewritten["type"] == "tool_result" else "output"
-                nested = rewritten.get(field)
-                if isinstance(nested, list):
-                    rewritten = {**rewritten, field: await _blocks(nested)}
-            out.append(rewritten)
-        return out
+    nested_fields = dict(_NESTED_CONTENT_FIELDS)
+    if fmt == "anthropic":
+        nested_fields["document"] = "source"
 
-    out: list[dict[str, Any]] = []
-    for message in messages:
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, list):
-            if fmt == "responses" and isinstance(message, dict) and message.get("type") in _RESPONSES_WALKED_ITEM_TYPES:
-                out.append(_wrap_bare_responses_item((await _blocks([message]))[0]))
-            else:
-                out.append(message)
-            continue
-        out.append({**message, "content": await _blocks(content)})
+    async def _blocks(blocks: list[Any]) -> list[Any]:
+        """Normalize a list of blocks, descending one level into the ones that nest their own."""
+        return [await _one_level(block) for block in blocks]
+
+    async def _one_level(block: Any) -> Any:
+        """Normalize ``block`` and what it nests, one level down and no further.
+
+        A tool result is never itself a tool result, so content nested past that
+        depth is left as it came rather than walked into again.
+        """
+        rewritten = await _block(block)
+        if not isinstance(rewritten, dict):
+            return rewritten
+        field = nested_fields.get(str(rewritten.get("type")))
+        if field is None:
+            return rewritten
+        holder = rewritten.get(field)
+        inner = None
+        if isinstance(holder, dict) and holder.get("type") == "content":
+            # A document built from content nests its blocks one level further down.
+            inner, holder = "content", holder.get("content")
+        nested = holder if isinstance(holder, list) else [holder]
+        walked = [await _block(item) for item in nested]
+        # The block stays, holding what its parts became; a field that held one item
+        # still holds one, as a computer screenshot's output does.
+        if inner is not None:
+            return {**rewritten, field: {**rewritten[field], inner: walked}}
+        return {**rewritten, field: walked if isinstance(rewritten[field], list) else walked[0]}
+
+    try:
+        out: list[dict[str, Any]] = []
+        for message in messages:
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, list):
+                if (
+                    fmt == "responses"
+                    and isinstance(message, dict)
+                    and str(message.get("type")) in _RESPONSES_WALKED_ITEM_TYPES
+                ):
+                    out.append(_wrap_bare_responses_item((await _blocks([message]))[0]))
+                else:
+                    out.append(message)
+                continue
+            out.append({**message, "content": await _blocks(content)})
+    except (
+        AttachedFileUnavailableError,
+        KeyScopeMissingError,
+        InlineAttachmentsTooLargeError,
+        ProviderUploadFailedError,
+    ):
+        raise
+    except Exception as exc:
+        # Messages left as they arrived would carry a file ID Otari never resolved
+        # to the provider, whatever stopped the walk.
+        raise ProviderUploadFailedError from exc
 
     if stats.touched:
         logger.info(

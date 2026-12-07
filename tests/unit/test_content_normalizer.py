@@ -742,6 +742,45 @@ async def test_nested_text_is_rendered_in_the_format_of_the_block_that_holds_it(
                 "output": [{"type": "input_file", "file_id": "file-nope"}],
             },
         ),
+        (
+            "responses",
+            {
+                "type": "custom_tool_call_output",
+                "call_id": "call_1",
+                "output": [{"type": "input_file", "file_id": "file-nope"}],
+            },
+        ),
+        (
+            "responses",
+            {
+                "type": "custom_tool_call_output",
+                "call_id": "call_1",
+                "output": [{"type": "input_image", "file_id": "file-nope"}],
+            },
+        ),
+        (
+            "responses",
+            {
+                "type": "computer_call_output",
+                "call_id": "call_1",
+                "output": {"type": "computer_screenshot", "file_id": "file-nope"},
+            },
+        ),
+        (
+            "anthropic",
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "document",
+                        "source": {
+                            "type": "content",
+                            "content": [{"type": "image", "source": {"type": "file", "file_id": "file-nope"}}],
+                        },
+                    }
+                ],
+            },
+        ),
     ],
 )
 async def test_a_file_id_inside_a_tool_result_refuses(fmt: Any, message: dict[str, Any]) -> None:
@@ -756,6 +795,75 @@ async def test_a_file_id_inside_a_tool_result_refuses(fmt: Any, message: dict[st
             user_id="u",
             may_read_files=True,
         )
+
+
+@pytest.mark.asyncio
+async def test_a_deeply_nested_file_id_is_still_walked() -> None:
+    """A payload nested until the walk would run out of stack cannot hide the file that follows it."""
+    block: Any = {"type": "function_call_output", "call_id": "call_1", "output": [{"type": "text", "text": "deep"}]}
+    for _ in range(1200):
+        block = {"type": "function_call_output", "call_id": "call_1", "output": [block]}
+
+    with pytest.raises(AttachedFileUnavailableError, match="file-nope"):
+        await normalize_messages(
+            [
+                {"type": "function_call_output", "call_id": "call_0", "output": [block]},
+                {"role": "user", "content": [{"type": "input_file", "file_id": "file-nope"}]},
+            ],
+            config=GatewayConfig(),
+            caps=_TEXT_ONLY,
+            fmt="responses",
+            files=_files(_stored()),
+            user_id="u",
+            may_read_files=True,
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_computer_screenshot_naming_a_stored_file_is_resolved() -> None:
+    files = _files(_stored("file-shot", "shot.png", "image/png"), data=b"\x89PNG\r\n\x1a\n")
+    msgs = [
+        {
+            "type": "computer_call_output",
+            "call_id": "call_1",
+            "output": {"type": "computer_screenshot", "file_id": "file-shot"},
+        }
+    ]
+
+    out, _ = await normalize_messages(
+        msgs, config=GatewayConfig(), caps=_NATIVE, fmt="responses", files=files, user_id="u", may_read_files=True
+    )
+
+    assert out[0]["output"]["type"] == "input_image"
+    assert out[0]["output"]["image_url"].startswith("data:image/png;base64,")
+
+
+@pytest.mark.asyncio
+async def test_a_document_built_from_a_stored_image_is_resolved() -> None:
+    """A document whose content is one image is that image, so the file it names must resolve."""
+    files = _files(_stored("file-pic", "pic.png", "image/png"), data=b"\x89PNG\r\n\x1a\n")
+    msgs = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "document",
+                    "source": {
+                        "type": "content",
+                        "content": [{"type": "image", "source": {"type": "file", "file_id": "file-pic"}}],
+                    },
+                }
+            ],
+        }
+    ]
+
+    out, _ = await normalize_messages(
+        msgs, config=GatewayConfig(), caps=_NATIVE, fmt="anthropic", files=files, user_id="u", may_read_files=True
+    )
+
+    rewritten = out[0]["content"][0]
+    assert rewritten["type"] == "image"
+    assert rewritten["source"] == {"type": "base64", "media_type": "image/png", "data": _PNG_B64}
 
 
 @pytest.mark.asyncio

@@ -115,9 +115,14 @@ answers 404, not 403, and a request that attaches a `file_id` it cannot see is
 refused with a 400 that names the ID, never forwarded to the provider. That
 covers every turn the request carries, so a conversation that still attaches a
 deleted or expired file is refused until the client drops that block. It covers
-a file block placed inside a tool result too: Anthropic's `tool_result.content`
-and a Responses `function_call_output.output` are resolved the same way, so a
-provider file ID passed back from a tool cannot ride through to the provider.
+a file block placed inside a tool result or an output too: Anthropic's
+`tool_result.content`, and the `output` of a Responses `function_call_output`,
+`custom_tool_call_output` or `computer_call_output`, are resolved the same way,
+as are the images a `document` with a `content` source is built from. A provider
+file ID passed back from a tool cannot ride through to the provider, and neither
+does one hidden under a payload nested deeper than a tool result: the walk reads
+one level down, forwards what lies deeper as it came, and refuses the request
+rather than forward it if it cannot finish.
 
 A [service key](end-users.md) that sends `user` naming one of its end users acts
 as that end user on every verb: the upload is theirs, and the listing, the
