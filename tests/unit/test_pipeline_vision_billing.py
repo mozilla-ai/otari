@@ -14,6 +14,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
+from any_llm import LLMProvider
 from any_llm.types.completion import CompletionUsage
 from fastapi import HTTPException, Request, Response
 from sqlalchemy.exc import OperationalError
@@ -24,12 +25,16 @@ from _unavailable_model_support import reporter_with_null_listener
 from gateway.api.routes import chat
 from gateway.container import build_container
 from gateway.core.config import API_ROOT, GatewayConfig
+from gateway.core.error_codes import BUDGET_EXCEEDED, error_headers
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.log_config import logger as gateway_logger
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.services import pricing_service
 from gateway.services.budgets import ReservationHandle, estimate_tokens
+from gateway.services.catalog import ModelLimits
+from gateway.services.routing import CompiledPlan
 from gateway.services.tools import WorkspaceCodeExecutionPolicies
+from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScopeSet
 from gateway.types.normalization_target import NormalizationTarget
 
@@ -45,7 +50,9 @@ class _Recorder:
         self.reconciled: list[float] = []
         self.refunded = 0
 
-    def install(self, monkeypatch: pytest.MonkeyPatch, *, topup_status: int | None) -> None:
+    def install(
+        self, monkeypatch: pytest.MonkeyPatch, *, topup_status: int | None, refuse_first_reserve: bool = False
+    ) -> None:
         async def fake_verify(*args: Any, **kwargs: Any) -> tuple[Any, bool]:
             # allowed_models mirrors the real APIKey column (None = unrestricted); the
             # pipeline's model-access check reads it. workspace_id mirrors the
@@ -80,6 +87,8 @@ class _Recorder:
 
         async def fake_reserve(*args: Any, **kwargs: Any) -> ReservationHandle:
             self.reserve_calls.append(kwargs)
+            if refuse_first_reserve and len(self.reserve_calls) == 1:
+                raise HTTPException(status_code=403, detail="budget exceeded", headers=error_headers(BUDGET_EXCEEDED))
             return ReservationHandle(
                 user_id="user-1", estimate=Decimal(0), reserved=True, strategy="for_update", scope_ceilings=()
             )
@@ -262,6 +271,42 @@ async def test_reservation_uses_the_resolved_provider_for_pricing(monkeypatch: p
     # and bill to the key that authenticated the request.
     assert scope.provider_instance == "openai"
     assert scope.api_key is not None and scope.api_key.id == "key-1"
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_head_is_held_at_its_own_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Automatic routing replaces a refused head, and the replacement's token hold is its own.
+
+    The dollar estimate is repriced for the candidate, and the token count is what a token ceiling is gated
+    on: keeping the refused head's count gates the replacement against a size it never had, and a model the
+    catalog gives a smaller output is charged for output it cannot write.
+    """
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None, refuse_first_reserve=True)
+    limits = {"gpt-4": 4_096, "gpt-5": 64}
+
+    def fake_limits(_config: Any, _catalog: Any, model_key: str, _organization_id: Any = None, **_kwargs: Any) -> Any:
+        _provider, _, model_id = model_key.partition(":")
+        return ModelLimits(context_window=None, max_output_tokens=limits.get(model_id))
+
+    plan = CompiledPlan(
+        policy_name="catalog",
+        attempts=[
+            Attempt(position=1, instance="openai", provider=LLMProvider.OPENAI, model="gpt-4"),
+            Attempt(position=2, instance="openai", provider=LLMProvider.OPENAI, model="gpt-5"),
+        ],
+        automatic=cast(Any, SimpleNamespace(forget=lambda _head: None)),
+    )
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=fake_limits))
+    monkeypatch.setattr(pipeline, "AutomaticRouter", SimpleNamespace(accepts=lambda *_args: False))
+    monkeypatch.setattr(pipeline, "_compile_request_plan", AsyncMock(return_value=plan))
+
+    ctx = await _resolve(_config())
+
+    assert [call["model"] for call in recorder.reserve_calls] == ["gpt-4", "gpt-5"]
+    # The second hundred-character prompt, twenty-five tokens, plus the replacement's own sixty-four.
+    assert recorder.reserve_calls[1]["estimated_tokens"] == 25 + 64
+    assert ctx.reservation is not None
 
 
 @pytest.mark.asyncio

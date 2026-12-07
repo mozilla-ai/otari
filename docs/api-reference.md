@@ -426,6 +426,14 @@ To tag a request with a free-form end-user ID, put it in `metadata`
 - The gateway still records and bills the tokens the provider reported
   before the stream ended (an Anthropic stream reports its input tokens in
   `message_start`). The request is not treated as free.
+- A successful answer the provider returned without usage data, streamed or
+  not, settles per `stream_missing_usage_policy`. A model priced per token is
+  charged the estimate of what the request itself used, priced from its prompt
+  and output limit, under `estimate` (the default) and under `fail`, whose row
+  is recorded as an error, and nothing under `allow_free`. The estimate is the
+  same whether or not the request held a budget, so an unbudgeted user is
+  billed too. A model priced per request is charged its flat rate whatever the
+  answer reports.
 - A stream the client abandoned before the provider reported any usage, and
   that ran no gateway tools, writes no usage row under the `fail` and
   `allow_free` policies. Under `estimate` (the default of

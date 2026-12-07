@@ -63,9 +63,17 @@ from gateway.services.budgets._reservation_moves import (
     ReservationMove,
     _ReservationMoves,
 )
-from gateway.services.budgets._reservations import EstimateInputs, ReservationHandle, _normalize_strategy
+from gateway.services.budgets._reservations import (
+    EstimateInputs,
+    MissingUsageSettlement,
+    RequestSize,
+    ReservationHandle,
+    _normalize_strategy,
+    missing_usage_settlement,
+)
 from gateway.services.budgets._scopes import ScopeOwnership, lock_workspace_for_scope
 from gateway.services.organizations import UserAccess
+from gateway.services.pricing import NO_FACTS
 from gateway.services.tenancy.authorization import WorkspaceAccess
 from gateway.services.tenancy.organization_service import OrganizationService
 from gateway.types.attempt import Attempt
@@ -476,6 +484,43 @@ class BudgetService:
             else:
                 found = await self._key_limits.read(api_key)
         return found.model_copy(update={"end_users": end_users})
+
+    async def missing_usage_settlement(
+        self,
+        policy: str,
+        *,
+        instance: str,
+        model: str,
+        estimate_inputs: EstimateInputs | None,
+        price_of: PricingLookup,
+    ) -> MissingUsageSettlement:
+        """How a successful answer the provider returned without usage settles, per ``policy``.
+
+        The amount is the request's own estimate, priced from ``estimate_inputs`` here rather than read from
+        a budget hold: a request holds nothing for a user with no per-user budget, only scoped ceilings, an
+        exempt key, or a deployment that disables its budget strategy, and that zero is not what it cost.
+        ``price_of`` is the request's rate lookup, so the amount is priced at the rate the candidate serves
+        at, for the payer the request was admitted on. The output it prices is what ``estimate_inputs``
+        bounds, the same figure admission held, so a declared ``max_tokens`` beyond what the model serves
+        is not charged.
+        """
+        pricing = await price_of(instance, model) if estimate_inputs is not None else None
+        return missing_usage_settlement(
+            policy,
+            pricing=pricing,
+            size=(
+                RequestSize(
+                    prompt_chars=estimate_inputs.prompt_chars,
+                    max_output_tokens=estimate_inputs.max_output_tokens,
+                    default_output_tokens=estimate_inputs.default_output_tokens,
+                    model_output_limit=estimate_inputs.model_output_limit,
+                )
+                if estimate_inputs is not None
+                else None
+            ),
+            cache_write_ttl=estimate_inputs.cache_write_ttl if estimate_inputs is not None else None,
+            facts=estimate_inputs.facts if estimate_inputs is not None else NO_FACTS,
+        )
 
     async def minute_limits(self, user_id: str, *, strategy: str | None) -> BudgetMinuteLimits | None:
         """The user's own budget and its per-minute limits, or None when the user is on none or budgets are disabled."""

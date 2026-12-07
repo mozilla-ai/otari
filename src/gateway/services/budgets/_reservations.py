@@ -370,6 +370,89 @@ def _normalize_strategy(strategy: str | None) -> str:
     return normalized
 
 
+@dataclass(frozen=True)
+class MissingUsageSettlement:
+    """How to bill a successful response whose provider reported no usage, per ``stream_missing_usage_policy``."""
+
+    # The model's charge. ``None`` leaves the row what it has, which for a token-priced model is nothing.
+    cost_override: Decimal | None
+    # What the row records as its failure, when the policy treats the answer as an error.
+    error: str | None
+    allow_free: bool
+    # The tokens the token ceiling settles at: the request's own size, which a per-user hold may not have bound.
+    settled_tokens: int = 0
+
+
+@dataclass(frozen=True)
+class RequestSize:
+    """The request's own size, which an estimate is priced from whatever budget it holds against."""
+
+    prompt_chars: int
+    max_output_tokens: int | None
+    default_output_tokens: int
+    # The largest output the model serves, when the catalog knows it. A client cannot ask for more than the
+    # model can produce, so this is what bounds the output an estimate assumes.
+    model_output_limit: int | None = None
+
+    def estimated_output_tokens(self) -> int:
+        """The output tokens an estimate assumes: what the request asked for, up to what the model serves."""
+        output_tokens = self.max_output_tokens if self.max_output_tokens is not None else self.default_output_tokens
+        return clamp_output_tokens(output_tokens, self.model_output_limit)
+
+    def estimated_tokens(self) -> int:
+        """The request's token total: its prompt plus the output the estimate assumes."""
+        return estimate_prompt_tokens(self.prompt_chars) + self.estimated_output_tokens()
+
+
+def missing_usage_settlement(
+    policy: str,
+    *,
+    pricing: ModelPricing | None,
+    size: RequestSize | None,
+    cache_write_ttl: Literal["5m", "1h"] | None = None,
+    facts: PriceFacts = NO_FACTS,
+) -> MissingUsageSettlement:
+    """How to bill a successful response whose provider reported no usage, per ``stream_missing_usage_policy``.
+
+    ``estimate`` and ``fail`` both charge what the request is estimated to have cost, since an answer that
+    certainly used tokens must not settle at zero; ``fail`` also records the request as errored.
+    ``allow_free`` charges the model nothing. A model priced per request is billed by the request, not by
+    the usage it reports, and a caller settles it as an ordinary success rather than asking this.
+
+    The amount comes from ``size`` and ``pricing``, never from a budget hold: a user with no per-user
+    budget, only scoped budgets, a budget-exempt key, or a deployment that disables ``budget_strategy``
+    holds nothing, and the hold is zero there for every request whatever it will cost. The output it
+    prices is the same :meth:`RequestSize.estimated_output_tokens` a hold prices, so the amount charged for
+    an answer without usage is the amount the same request would have been admitted on. A request whose
+    size or rate is unknown settles at nothing, and a rate no completion meter reads holds nothing.
+
+    Streamed and non-streamed answers share this, so a policy cannot mean one thing on a stream and
+    another on a whole response.
+    """
+    if policy == "allow_free":
+        return MissingUsageSettlement(cost_override=None, error=None, allow_free=True)
+    estimated = (
+        estimate_cost(
+            pricing,
+            prompt_chars=size.prompt_chars,
+            max_output_tokens=size.max_output_tokens,
+            default_output_tokens=size.default_output_tokens,
+            cache_write_ttl=cache_write_ttl,
+            facts=facts,
+            output_token_limit=size.model_output_limit,
+        )
+        if size is not None
+        else None
+    )
+    return MissingUsageSettlement(
+        cost_override=estimated,
+        error="completed without usage data" if policy == "fail" else None,
+        allow_free=False,
+        # A user whose only ceiling is scoped holds nothing on its own row, so the hold is not what this used.
+        settled_tokens=size.estimated_tokens() if size is not None else 0,
+    )
+
+
 @dataclass
 class ReservationHandle:
     """Tracks a budget reservation so it can be reconciled or released.
@@ -425,9 +508,46 @@ class EstimateInputs:
     prompt_chars: int
     max_output_tokens: int | None
     default_output_tokens: int
+    # The largest output the model serving the request is known to produce, when the catalog knows it. A
+    # client cannot be charged output the model could not write, so this bounds what every estimate assumes.
+    model_output_limit: int | None = None
     cache_write_ttl: Literal["5m", "1h"] | None = None
     # What the request says about itself that a price's rules ask.
     facts: PriceFacts = NO_FACTS
+
+    def estimated_output_tokens(self) -> int:
+        """The output tokens an estimate assumes: the declared cap or default, up to what the model serves."""
+        output_tokens = self.max_output_tokens if self.max_output_tokens is not None else self.default_output_tokens
+        return clamp_output_tokens(output_tokens, self.model_output_limit)
+
+    def estimate(self, pricing: ModelPricing | None) -> Decimal:
+        """The request's own cost at ``pricing``, bounded by what the model serving it can write."""
+        return estimate_cost(
+            pricing,
+            prompt_chars=self.prompt_chars,
+            max_output_tokens=self.max_output_tokens,
+            default_output_tokens=self.default_output_tokens,
+            cache_write_ttl=self.cache_write_ttl,
+            facts=self.facts,
+            output_token_limit=self.model_output_limit,
+        )
+
+    def estimated_tokens(self) -> int:
+        """The request's token hold, bounded by the same output figure its dollar estimate prices."""
+        return (
+            estimate_tokens(prompt_chars=self.prompt_chars, max_output_tokens=0, default_output_tokens=0)
+            + self.estimated_output_tokens()
+        )
+
+    def bounded_output(self, written: int | None) -> int:
+        """The output tokens of one round, capped at what the model serves and never negative.
+
+        ``written`` is what that round reported writing, or ``None`` where it reported no usage and the
+        request's own output limit stands. Priced and counted by one figure, so the two axes agree.
+        """
+        if written is None:
+            return self.estimated_output_tokens()
+        return clamp_output_tokens(written, self.model_output_limit)
 
     def get_reserved_output_tokens(self, pricing: ModelPricing | None) -> int | None:
         """Return the output tokens an estimate on ``pricing`` assumes, or None where a lower limit cannot shrink it."""
@@ -435,7 +555,14 @@ class EstimateInputs:
             return None
         if pricing.output_price_per_million <= 0:
             return None
-        return self.max_output_tokens if self.max_output_tokens is not None else self.default_output_tokens
+        return self.estimated_output_tokens()
+
+
+def clamp_output_tokens(output_tokens: int, model_output_limit: int | None) -> int:
+    """``output_tokens`` floored at zero and capped at what the model serves, where the catalog knows that."""
+    if model_output_limit is not None:
+        output_tokens = min(output_tokens, model_output_limit)
+    return max(output_tokens, 0)
 
 
 def estimate_tokens(
@@ -606,6 +733,7 @@ def estimate_cost(
     default_output_tokens: int,
     cache_write_ttl: Literal["5m", "1h"] | None = None,
     facts: PriceFacts = NO_FACTS,
+    output_token_limit: int | None = None,
 ) -> Decimal:
     """Estimate request cost up front for budget pre-debit.
 
@@ -619,7 +747,10 @@ def estimate_cost(
     any prompt token could become a cache write. The estimate is reconciled to
     actual usage on completion. A rate in a unit no completion meter reads
     settles unpriced, so it holds nothing. The rate is priced at the rules
-    ``facts`` meet, its context the estimated prompt.
+    ``facts`` meet, its context the estimated prompt. ``output_token_limit`` caps
+    the assumed output at what the model serves, where the catalog knows it: a
+    client that asks for a million tokens of a model that writes eight thousand
+    cannot cost a million tokens.
     """
     if pricing is None or not has_completion_meter(pricing):
         return ZERO
@@ -631,11 +762,11 @@ def estimate_cost(
     # output" bound and must not fall through to the default cap. Clamp negatives
     # so a hostile max_output_tokens can't produce a negative estimate.
     output_tokens = max_output_tokens if max_output_tokens is not None else default_output_tokens
-    output_tokens = max(output_tokens, 0)
+    output_tokens = clamp_output_tokens(output_tokens, output_token_limit)
     # Stays ``Decimal``: the estimate is an upper bound reconciled against an
-    # exact settlement and so *could* be narrowed here, but on the
-    # stream-without-usage path it is what ``log_usage`` settles the row at
-    # (``cost_override=reservation.estimate``), which makes it accounting after
+    # exact settlement and so *could* be narrowed here, but on an answer the
+    # provider returned without usage it is what the row settles at
+    # (:func:`missing_usage_settlement`), which makes it accounting after
     # all. Keeping it exact also means the amount released is the amount held
     # (mozilla-ai/otari#691).
     return estimate_metered_cost(
