@@ -700,30 +700,3 @@ def _operator_writes_row(
         return client.post(path, json=body)
     finally:
         client.cookies.clear()
-
-
-def _operator_writes_row(
-    client: TestClient,
-    master_key_header: dict[str, str],
-    world: _World,
-    *,
-    path: str,
-    body: dict[str, Any],
-) -> Any:
-    """Seed a routing row as a deployment operator whose session acts in Alpha.
-
-    The deployment-wide writers are open to the header master key, whose session
-    acts in the default organization. Alpha's rows are written here by an
-    operator on Alpha's roster instead, so the seeding step does not depend on
-    which organization that key points at. It is a seeding step and not an answer
-    under test: the unknowns it leaves are what each test narrows.
-    """
-    users = {body["user_id"]} if "user_id" in body else set()
-    for user_id in sorted(users):
-        created = client.post(f"{API_ROOT}/users", json={"user_id": user_id}, headers=master_key_header)
-        assert created.status_code == status.HTTP_200_OK, created.text
-    client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_operator"])
-    try:
-        return client.post(path, json=body)
-    finally:
-        client.cookies.clear()

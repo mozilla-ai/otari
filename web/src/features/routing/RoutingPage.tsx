@@ -307,9 +307,8 @@ export function RoutingPage() {
           }
           // Unreachable: Delete is rendered behind `canEdit`, which for a
           // tenant admin already requires a selected workspace, and a stored row
-          // always carries its own. An operator with neither writes deployment
-          // wide, which is the branch above.
-          if (!rowWorkspace) return
+          // always carries its own.
+          if (rowWorkspace === null) return
           const scoped = {
             name: pendingDelete.name,
             workspaceId: rowWorkspace,

@@ -40,7 +40,7 @@ from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.log_config import logger
 from gateway.models.providers import ModelAlias
-from gateway.repositories.users_repository import get_active_user
+from gateway.repositories.users_repository import get_active_user, owned_by_organization
 from gateway.services.alias_service import all_alias_names, list_stored_aliases, refresh_alias_cache
 from gateway.services.policy_store import all_policy_names
 from gateway.services.providers import hosted_implementation
@@ -157,8 +157,8 @@ def _validate(config: GatewayConfig, name: str, target: str, user_id: str | None
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
-async def _require_user(db: AsyncSession, user_id: str) -> None:
-    """404 unless ``user_id`` names a live user.
+async def _require_user(db: AsyncSession, user_id: str, organization_id: uuid.UUID) -> None:
+    """404 unless ``user_id`` names a live user the caller's organization can name.
 
     Unknown ids have to be caught here: the column is a foreign key, so one would
     otherwise surface as an opaque 500 from the commit (or, on SQLite without
@@ -166,8 +166,12 @@ async def _require_user(db: AsyncSession, user_id: str) -> None:
     rejected for the same reason every other user-scoped route uses
     ``get_active_user``: they cannot authenticate, so the alias would be dead on
     arrival.
+
+    The scope answers the same 404 rather than a 403, for the reason every by-id
+    route on ``/users`` does: otherwise this write reports which ids another
+    organization holds.
     """
-    if await get_active_user(db, user_id) is None:
+    if await get_active_user(db, user_id) is None or not await owned_by_organization(db, user_id, organization_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
 
 
@@ -221,6 +225,7 @@ async def upsert_alias_in_workspace(
     db: AsyncSession,
     config: GatewayConfig,
     *,
+    organization_id: uuid.UUID,
     workspace_id: uuid.UUID,
 ) -> AliasResponse:
     """Create or update a stored alias in an already-resolved workspace.
@@ -232,7 +237,7 @@ async def upsert_alias_in_workspace(
     (``organization_routing``, otari-ai#1969).
     """
     if request.user_id is not None:
-        await _require_user(db, request.user_id)
+        await _require_user(db, request.user_id, organization_id)
     await refresh_alias_cache(db)
     own_prefixes = await OrgProviderKeyService(db, config).get_workspace_byo_providers(workspace_id=workspace_id)
     _validate(config, request.name, request.target, request.user_id, own_prefixes)
@@ -288,6 +293,7 @@ async def set_alias(
         request,
         db,
         config,
+        organization_id=organization_id,
         workspace_id=await resolve_managed_workspace_id(db, organization_id, request.workspace_id),
     )
 

@@ -65,8 +65,11 @@ from gateway.core.error_codes import (
     PROVIDER_ERROR,
     UPSTREAM_RATE_LIMITED,
 )
+from gateway.models.api_keys import APIKey
+from gateway.models.providers import ModelAlias
 from gateway.models.routing import RoutingConfig, RoutingPolicy
 from gateway.models.tenancy import Organization, Workspace
+from gateway.models.users import User
 from gateway.services import catalog as selectors
 from gateway.services.tenancy.provisioning_service import DEFAULT_ORGANIZATION_SLUG
 
@@ -1170,6 +1173,103 @@ def test_an_operator_cannot_write_a_policy_into_another_organizations_workspace(
         session.close()
     assert [(name, user_id) for name, user_id, _ in stored] == [("beta-fast", None)]
     assert stored[0][2]["select"] == [{"default": "openai:gpt-5-mini"}], "neither retargeted nor deleted"
+
+
+def test_an_operator_cannot_write_an_alias_into_another_organizations_workspace(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The alias sibling of the policy test above, over the same two verbs and the same 404.
+
+    An alias resolves before a policy, so overwriting one here would change what
+    callers get served just as surely, and deleting another organization's alias
+    breaks their callers outright.
+    """
+    assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == status.HTTP_200_OK
+
+    beta = _a_second_organization(client, db_session_factory)
+    session = db_session_factory()
+    try:
+        session.add(
+            ModelAlias(id=str(uuid.uuid4()), name="beta-cheap", target="openai:gpt-5-mini", workspace_id=beta.workspace)
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    listed = client.get(f"{API_ROOT}/aliases", headers=master_key_header)
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    assert beta.workspace not in {row["workspace_id"] for row in listed.json()}
+
+    overwritten = client.post(
+        f"{API_ROOT}/aliases",
+        json={"name": "beta-cheap", "target": "anthropic:claude-haiku-4-5", "workspace_id": beta.workspace},
+        headers=master_key_header,
+    )
+    assert overwritten.status_code == status.HTTP_404_NOT_FOUND, overwritten.text
+
+    deleted = client.delete(
+        f"{API_ROOT}/aliases/beta-cheap", params={"workspace_id": beta.workspace}, headers=master_key_header
+    )
+    assert deleted.status_code == status.HTTP_404_NOT_FOUND, deleted.text
+
+    session = db_session_factory()
+    try:
+        stored = [
+            (row.name, row.target)
+            for row in session.scalars(select(ModelAlias).where(ModelAlias.workspace_id == uuid.UUID(beta.workspace)))
+        ]
+    finally:
+        session.close()
+    assert stored == [("beta-cheap", "openai:gpt-5-mini")], "neither retargeted nor deleted"
+
+
+def test_an_operator_cannot_scope_a_policy_or_alias_to_another_organizations_user(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The user scope is a deployment-wide id, and naming a foreign one answers the unknown-id 404.
+
+    A 403 here, or a 200, would tell the operator which ids another organization
+    holds, so both answers are the 404 an id naming nobody gets. The user in
+    question holds a key in Beta, which is what puts it in Beta's reach alone.
+    """
+    assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == status.HTTP_200_OK
+    beta = _a_second_organization(client, db_session_factory)
+    session = db_session_factory()
+    try:
+        session.add(User(user_id="beta-person", alias="Beta person"))
+        session.add(
+            APIKey(
+                id=str(uuid.uuid4()),
+                workspace_id=uuid.UUID(beta.workspace),
+                key_hash="hash-beta-person",
+                key_prefix="gw-beta",
+                user_id="beta-person",
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    workspace = f"{API_ROOT}/workspaces"
+    default_workspace = client.get(workspace, headers=master_key_header).json()["data"][0]["id"]
+    for path, body in (
+        (
+            f"{API_ROOT}/routing/policies",
+            {"name": "borrowed", "spec": _spec("openai:gpt-5-mini")},
+        ),
+        (f"{API_ROOT}/aliases", {"name": "borrowed-alias", "target": "openai:gpt-5-mini"}),
+    ):
+        foreign = client.post(
+            path, json={**body, "user_id": "beta-person", "workspace_id": default_workspace}, headers=master_key_header
+        )
+        assert foreign.status_code == status.HTTP_404_NOT_FOUND, foreign.text
+        unknown = client.post(
+            path,
+            json={**body, "user_id": "nobody-at-all", "workspace_id": default_workspace},
+            headers=master_key_header,
+        )
+        assert unknown.status_code == status.HTTP_404_NOT_FOUND, unknown.text
+        assert unknown.json() == {"detail": "User 'nobody-at-all' not found"}, "the same answer either way"
 
 
 def test_the_operators_own_organization_is_still_writable(
