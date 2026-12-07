@@ -5,11 +5,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Never, cast
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.engine import CursorResult
 
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.inference import VideoJobRecord
+from gateway.models.inference import SWEPT_VIDEO_JOBS, VideoJobRecord
 from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.users_repository import live_end_user_ids_of
 
@@ -40,6 +40,9 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         input_video: bool | None,
         generate_audio: bool | None,
         created_at: datetime,
+        deployment_paid: bool,
+        held: Decimal | None = None,
+        hold_id: str | None = None,
     ) -> VideoJobRecord:
         """Stage the record of a job the provider accepted."""
         record = VideoJobRecord(
@@ -56,6 +59,9 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
             input_video=input_video,
             generate_audio=generate_audio,
             created_at=created_at,
+            deployment_paid=deployment_paid,
+            held=held,
+            hold_id=hold_id,
         )
         self.db.add(record)
         await self.db.flush()
@@ -128,14 +134,88 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
     async def claim_accounting(self, video_id: str) -> bool:
         """Mark the job billed, returning True to the one caller that moves ``accounted_at`` off NULL.
 
-        The UPDATE takes the row lock, so a concurrent claim on the same job
-        waits and then sees ``accounted_at`` set.
+        A job already ended is not claimed, so one the sweep gave up on and an
+        operator reconciled is never charged again. The UPDATE takes the row
+        lock, so a concurrent claim or end on the same job waits and then sees
+        it taken.
         """
         statement = (
             update(VideoJobRecord)
-            .where(VideoJobRecord.id == video_id, VideoJobRecord.accounted_at.is_(None))
+            .where(
+                VideoJobRecord.id == video_id,
+                VideoJobRecord.accounted_at.is_(None),
+                VideoJobRecord.ended_at.is_(None),
+            )
             .values(accounted_at=datetime.now(UTC))
             .execution_options(synchronize_session=False)
         )
         result = cast("CursorResult[Any]", await self.db.execute(statement))
         return bool(result.rowcount)
+
+    async def take_hold(self, video_id: str) -> tuple[Decimal, str] | None:
+        """Clear the job's hold, returning it and its name to the one caller that clears it; None when none is left.
+
+        The read locks the row, so a concurrent caller waits and then finds it cleared.
+        """
+        found = (
+            await self.db.execute(
+                select(VideoJobRecord.held, VideoJobRecord.hold_id)
+                .where(VideoJobRecord.id == video_id, VideoJobRecord.held.is_not(None))
+                .with_for_update()
+            )
+        ).one_or_none()
+        if found is None or found.held is None:
+            return None
+        await self.db.execute(
+            update(VideoJobRecord)
+            .where(VideoJobRecord.id == video_id)
+            .values(held=None, hold_id=None)
+            .execution_options(synchronize_session=False)
+        )
+        return found.held, found.hold_id or ""
+
+    async def end(self, video_id: str) -> bool:
+        """Mark a job that will not be charged as ended, returning True to the one caller that does.
+
+        A job already charged is not ended, so the sweep stops asking about it either way.
+        """
+        statement = (
+            update(VideoJobRecord)
+            .where(
+                VideoJobRecord.id == video_id,
+                VideoJobRecord.ended_at.is_(None),
+                VideoJobRecord.accounted_at.is_(None),
+            )
+            .values(ended_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False)
+        )
+        result = cast("CursorResult[Any]", await self.db.execute(statement))
+        return bool(result.rowcount)
+
+    async def unsettled(self, *, started_before: datetime, limit: int) -> list[VideoJobRecord]:
+        """Up to ``limit`` deployment-paid jobs started before ``started_before``, neither charged nor ended.
+
+        The least recently tried come first, a job never tried before any, so a
+        job that keeps failing leaves room for the rest. ``SWEPT_VIDEO_JOBS`` is
+        also the predicate of the index that serves this.
+        """
+        statement = (
+            select(VideoJobRecord)
+            .where(text(SWEPT_VIDEO_JOBS), VideoJobRecord.created_at < started_before)
+            .order_by(
+                VideoJobRecord.settle_attempted_at.asc().nulls_first(), VideoJobRecord.created_at, VideoJobRecord.id
+            )
+            .limit(limit)
+        )
+        return list((await self.db.execute(statement)).scalars().all())
+
+    async def mark_attempted(self, video_ids: list[str], *, at: datetime) -> None:
+        """Record that the settlement sweep picked these jobs at ``at``."""
+        if not video_ids:
+            return
+        await self.db.execute(
+            update(VideoJobRecord)
+            .where(VideoJobRecord.id.in_(video_ids))
+            .values(settle_attempted_at=at)
+            .execution_options(synchronize_session=False)
+        )

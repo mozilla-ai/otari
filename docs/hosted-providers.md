@@ -787,8 +787,10 @@ through `BillingPort` (a build may also rebind `ModelProviderPort` through
   and refused with `402` (`insufficient_funds`) when it has no funds paid in.
 - When the request settles, its cost, including the cost an abandoned or failed
   request still owes, is charged to the organization.
-- No funds are held while the request runs, so concurrent requests can take an
-  organization below zero.
+- A call with an estimate (a pass-through call, a video or a batch) holds that
+  estimate while it runs, so calls started together cannot all pass on the same
+  funds. Other requests, and calls a subscription plan covers, hold nothing, so
+  concurrent ones can still take an organization below zero.
 
 In the open-source build the billing adapter does nothing: a hosted-provider
 request is served and recorded as deployment-paid on its usage row, and no
@@ -824,8 +826,32 @@ because the provider's schema requires it.
 This covers every provider path: Chat Completions, Messages, Responses, the
 Playground, the pass-through endpoints (embeddings, images, audio, rerank,
 moderations) and batches. Each routing or fallback candidate is checked as it
-is reached, so one the organization cannot fund is skipped. A batch is admitted
-when created and charged when its results are accounted.
+is reached, so one the organization cannot fund is skipped.
+
+A call with an estimate (a pass-through call, a video or a batch) holds that
+estimate on the organization's funds while it runs, unless a subscription plan
+covers it, in which case it holds nothing: one the remaining funds cannot cover
+is refused with `402` before the provider is called. A video job or a batch
+that holds funds keeps its hold until it is charged, when a read finds it finished or,
+for one nobody reads back, when the gateway's settlement sweep does. The sweep
+runs every minute by default (`job_settlement_sweep_interval_sec`). A hold
+lapses on its own after 26 hours for a video and 50 hours for a batch, so funds
+are not held through a long billing outage; the job is still charged after
+that. Charging has a separate deadline: a job the sweep cannot settle within
+seven days ends uncharged and is logged for an operator to reconcile. A failed
+job gives its hold back uncharged. A batch the provider cancelled or let expire
+is charged from the results the provider returns for it, or, where it returns
+none, the share of its estimate its finished lines come to. One whose provider
+reports that no line finished ends uncharged, and one whose provider says
+neither is asked about again until the seven days run out. Results read after
+a stopped batch ends are not charged again. A read whose charge fails answers
+`503` and leaves the job to be charged by a later read or the sweep.
+
+Each hold and each charge carries a name of its own, so a settlement the gateway
+tries again, after a database commit whose outcome it could not read, ends the
+hold and charges the call once. A billing adapter written for an earlier release
+takes the hold's name in `hold`, `hold_for_call` and `release_hold`, and an
+`idempotency_key` in `charge`.
 
 ## Upgrading
 

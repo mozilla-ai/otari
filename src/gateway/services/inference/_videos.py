@@ -161,15 +161,23 @@ class VideoJobService:
         input_video: bool | None,
         generate_audio: bool | None,
         created_at: datetime,
+        deployment_paid: bool,
+        held: Decimal | None = None,
+        hold_id: str | None = None,
     ) -> None:
         """Keep the record of a job the provider accepted, with what its price's rules may ask.
 
         ``created_at`` is when the request started, the time the job is billed at.
+        ``deployment_paid`` says the deployment paid for the credential that
+        started it, which its settlement charges by. ``held`` is the hold its
+        start claimed on its organization's funds under ``hold_id``, which its
+        settlement ends.
 
         A write that fails is tried once more. One that fails again is logged
-        with the job's id, so an operator can reconcile the job upstream, and
-        raised: a job the gateway cannot find again must not be handed to the
-        caller as started.
+        with the job's id, workspace and hold, so an operator can reconcile the
+        job upstream, and raised: a job the gateway cannot find again must not
+        be handed to the caller as started. Its hold is kept until it lapses,
+        since the provider still renders the job.
         """
         for attempt in (1, 2):
             try:
@@ -188,13 +196,21 @@ class VideoJobService:
                         input_video=input_video,
                         generate_audio=generate_audio,
                         created_at=created_at,
+                        deployment_paid=deployment_paid,
+                        held=held if held else None,
+                        hold_id=hold_id if held else None,
                     )
             except DATABASE_ERRORS as exc:
                 if attempt == 2:
                     logger.error(
-                        "The record of video job '%s' on %s could not be written; the job runs upstream unrecorded: %s",
+                        "The record of video job '%s' on %s could not be written; the job runs upstream unrecorded, "
+                        "uncharged, with its hold of %s left to lapse (workspace=%s deployment_paid=%s). "
+                        "Reconcile it upstream: %s",
                         video_id,
                         provider,
+                        held,
+                        workspace_id,
+                        deployment_paid,
                         describe_database_error(exc),
                     )
                     raise
@@ -313,6 +329,7 @@ class VideoJobService:
         organization_id: uuid.UUID | None,
         deployment_paid: bool,
         charge_deployment: Callable[[Decimal | None], Awaitable[None]] | None = None,
+        release_hold: Callable[[Decimal, str], Awaitable[None]] | None = None,
     ) -> bool:
         """Bill a completed job once and tell whether this call did.
 
@@ -324,7 +341,8 @@ class VideoJobService:
         bills it once a rate exists. A rate's price far from what the provider
         charged is warned of, since the rate is then likely stale or wrong.
         ``charge_deployment`` is given the cost before the row is written,
-        where the deployment paid for the job.
+        where the deployment paid for the job, and ``release_hold`` ends the
+        hold its start claimed first.
         """
         if record.accounted_at is not None:
             return False
@@ -370,7 +388,7 @@ class VideoJobService:
             pricing=found,
         )
         charge_cost = None if charge_deployment is None else partial(charge_deployment, usage.cost)
-        return await self.settle_once(record.id, usage, charge_deployment=charge_cost)
+        return await self.settle_once(record.id, usage, charge_deployment=charge_cost, release_hold=release_hold)
 
     async def settle_once(
         self,
@@ -378,6 +396,7 @@ class VideoJobService:
         usage: CompletedVideoUsage,
         *,
         charge_deployment: Callable[[], Awaitable[None]] | None = None,
+        release_hold: Callable[[Decimal, str], Awaitable[None]] | None = None,
     ) -> bool:
         """Settle the job for the one caller that claims its accounting, and tell whether this caller did.
 
@@ -385,11 +404,14 @@ class VideoJobService:
         settlement that fails leaves the job unclaimed for a later caller, and
         no caller sees a claimed job without its row. ``charge_deployment``
         charges a deployment-paid job's cost to its organization first, where
-        there is an organization to charge.
+        there is an organization to charge, after ``release_hold`` ends the
+        hold its start claimed.
         """
         async with self._uow:
             if not await self._jobs.claim_accounting(video_id):
                 return False
+            if release_hold is not None and (taken := await self._jobs.take_hold(video_id)) is not None:
+                await release_hold(*taken)
             if charge_deployment is not None:
                 await charge_deployment()
             await self._usage.record(usage)
@@ -398,3 +420,24 @@ class VideoJobService:
                 await self._fold_spend(usage.user_id, cost)
         await self._usage.recorded(usage)
         return True
+
+    async def end_uncharged(
+        self, video_id: str, *, release_hold: Callable[[Decimal, str], Awaitable[None]] | None
+    ) -> bool:
+        """End a job that will not be charged, and the hold its start claimed, in one transaction.
+
+        True to the one caller that ends it; False for a job already ended or charged.
+        """
+        async with self._uow:
+            if not await self._jobs.end(video_id):
+                return False
+            if release_hold is not None and (taken := await self._jobs.take_hold(video_id)) is not None:
+                await release_hold(*taken)
+        return True
+
+    async def due_for_settlement(self, *, started_before: datetime, limit: int, now: datetime) -> list[VideoJobRecord]:
+        """The jobs the settlement sweep asks about next, marked as tried at ``now`` in the same commit."""
+        async with self._uow:
+            records = await self._jobs.unsettled(started_before=started_before, limit=limit)
+            await self._jobs.mark_attempted([record.id for record in records], at=now)
+        return records

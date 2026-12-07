@@ -11,10 +11,12 @@ import uuid
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from any_llm.types.completion import CompletionUsage
 from fastapi import HTTPException, Request, Response
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import gateway.api.routes._pipeline as pipeline
@@ -23,6 +25,7 @@ from gateway.api.routes import chat
 from gateway.container import build_container
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.log_config import logger as gateway_logger
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.services import pricing_service
 from gateway.services.budgets import ReservationHandle, estimate_tokens
@@ -119,7 +122,17 @@ async def _normalize_with_vision(target: NormalizationTarget) -> tuple[int, Comp
     return 5000, _VISION_USAGE
 
 
-async def _resolve(config: GatewayConfig) -> pipeline.RequestContext:
+async def _normalize_then_fail(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
+    """Captions an image, then fails on a later attachment, as a file the caller cannot read does."""
+    target.vision_spend.add(_VISION_USAGE)
+    raise HTTPException(status_code=404, detail="file not found")
+
+
+async def _resolve(
+    config: GatewayConfig,
+    normalize: Any = _normalize_with_vision,
+    db: Any = None,
+) -> pipeline.RequestContext:
     app = SimpleNamespace(
         state=SimpleNamespace(
             container=build_container(config=GatewayConfig()), unavailable_model_reporter=reporter_with_null_listener()
@@ -138,7 +151,7 @@ async def _resolve(config: GatewayConfig) -> pipeline.RequestContext:
         adapter=chat._ADAPTER,
         raw_request=request,
         response=Response(),
-        db=cast(AsyncSession, object()),
+        db=cast(AsyncSession, object() if db is None else db),
         uow=cast(UnitOfWork, object()),
         config=config,
         log_writer=cast(Any, object()),
@@ -150,7 +163,7 @@ async def _resolve(config: GatewayConfig) -> pipeline.RequestContext:
         user_forbidden_detail="forbidden",
         code_execution_policies=cast(WorkspaceCodeExecutionPolicies, object()),
         model_provider=cast(ModelProviderPort, object()),
-        normalize_messages=_normalize_with_vision,
+        normalize_messages=normalize,
         declared=pipeline.DeclaredTools(
             guardrails=None,
             guardrail_targets=tuple,
@@ -249,3 +262,51 @@ async def test_reservation_uses_the_resolved_provider_for_pricing(monkeypatch: p
     # and bill to the key that authenticated the request.
     assert scope.provider_instance == "openai"
     assert scope.api_key is not None and scope.api_key.id == "key-1"
+
+
+@pytest.mark.asyncio
+async def test_vision_side_calls_are_billed_when_normalization_fails_after_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A describe call that ran is owed even when the attachment after it refuses the request."""
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _resolve(_config(), _normalize_then_fail)
+
+    assert exc_info.value.status_code == 404
+    assert len(recorder.usage_logged) == 1
+    assert recorder.usage_logged[0]["usage_override"] == _VISION_USAGE
+    assert recorder.reconciled == [0.01]
+    assert recorder.refunded == 1
+
+
+@pytest.mark.asyncio
+async def test_a_database_error_billing_the_side_calls_is_logged_without_its_row(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The normalization error still propagates, and the log names the database error, never its parameters."""
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+
+    async def failing_log_usage(**kwargs: Any) -> float:
+        raise OperationalError("INSERT INTO usage_logs", {"api_key": "sk-leaked"}, Exception("sk-leaked"))
+
+    monkeypatch.setattr(pipeline, "log_usage", failing_log_usage)
+    db = SimpleNamespace(rollback=AsyncMock())
+    gateway_logger.addHandler(caplog.handler)
+    try:
+        with pytest.raises(HTTPException) as exc_info:
+            await _resolve(_config(), _normalize_then_fail, db=db)
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    assert exc_info.value.status_code == 404
+    # The aborted transaction is rolled back, so the refund that follows can run.
+    db.rollback.assert_awaited_once()
+    assert recorder.refunded == 1
+    (record,) = [r for r in caplog.records if "vision describe calls" in r.getMessage()]
+    assert "OperationalError" in record.getMessage()
+    assert "sk-leaked" not in caplog.text
+    assert record.exc_info is None

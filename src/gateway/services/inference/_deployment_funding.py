@@ -1,15 +1,17 @@
 """The funding rule for a completion served on a credential the deployment pays for.
 
 Such a request is admitted only when its organization has funds paid in, and
-its settled cost is charged to the organization afterwards. No hold is placed:
-concurrent requests can pass on the same funds, the charge allows the overdraft
-that leaves, and the next request is refused.
+its settled cost is charged to the organization afterwards. A call with an
+estimate holds it (:meth:`DeploymentCharge.hold`), so concurrent calls cannot
+all pass on the same funds; the charge still allows the overdraft a call that
+outruns its estimate leaves, and the next request is refused.
 """
 
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -20,7 +22,7 @@ from gateway.core.settings.inference import (
     DEFAULT_OPEN_MODEL_FAMILIES,
 )
 from gateway.log_config import logger
-from gateway.ports.billing_port import BilledModel, BillingPort, ToolUse
+from gateway.ports.billing_port import NO_TOOLS, BilledModel, BillingPort, ToolUse
 from gateway.services.provider_kwargs import provider_key
 from gateway.types.closed_models import ClosedModels
 
@@ -77,6 +79,15 @@ def billed_model(provider: "str | LLMProvider", model: str) -> BilledModel:
     return BilledModel(provider=wire_name, model=model, open_weights=not is_closed_model(wire_name, model))
 
 
+def batch_charge_key(batch_id: str) -> str:
+    """The idempotency key a batch is charged under, whether for its results or as stopped."""
+    return f"batch:{batch_id}"
+
+
+class DeferredChargeError(Exception):
+    """A deferred job's charge failed, and its settlement is rolled back for a later try."""
+
+
 @dataclass(frozen=True)
 class DeploymentCharge:
     """Who an admitted deployment-paid request is charged to, and the port that charges them.
@@ -116,10 +127,37 @@ class DeploymentCharge:
             return None
         return cost
 
-    async def charge(self, amount: Decimal, *, tools: Mapping[str, ToolUse], description: str) -> None:
+    async def hold(self, amount: Decimal, *, lasts: timedelta, hold_id: str) -> Decimal:
+        """Hold ``amount``, the call's estimate, on the organization's funds under ``hold_id``; returns what was held.
+
+        Zero, and nothing held, for a call with no estimate or no model, or one
+        the port funds without a hold. Raises ``InsufficientFundsError`` when
+        the unheld funds cannot cover it.
+        """
+        if amount <= 0 or self.billed is None:
+            return Decimal("0")
+        return await self.billing.hold_for_call(
+            organization_id=self.organization_id,
+            amount=amount,
+            billed=self.billed,
+            actor_user_id=self.actor_user_id,
+            api_key_id=self.api_key_id,
+            lasts=lasts,
+            hold_id=hold_id,
+        )
+
+    async def release(self, held: Decimal, hold_id: str) -> None:
+        """End the hold :meth:`hold` placed under ``hold_id``, on the session whose commit lands it."""
+        if held > 0:
+            await self.billing.release_hold(organization_id=self.organization_id, amount=held, hold_id=hold_id)
+
+    async def charge(
+        self, amount: Decimal, *, tools: Mapping[str, ToolUse], description: str, key: str | None = None
+    ) -> None:
         """Charge ``amount`` to the organization, attributed to the request's key and user.
 
-        ``tools`` is the gateway-run tool calls ``amount`` pays for, as at :meth:`BillingPort.charge`.
+        ``tools`` is the gateway-run tool calls ``amount`` pays for, and ``key``
+        the charge's idempotency key, as at :meth:`BillingPort.charge`.
         """
         await self.billing.charge(
             organization_id=self.organization_id,
@@ -129,7 +167,35 @@ class DeploymentCharge:
             description=description,
             actor_user_id=self.actor_user_id,
             api_key_id=self.api_key_id,
+            idempotency_key=key,
         )
+
+    async def charge_owed(
+        self, cost: Decimal | None, *, model: str, description: str, expects_cost: bool, key: str
+    ) -> None:
+        """Charge what a deferred job's settled ``cost`` owes, raising when the charge fails.
+
+        For a job settled after its request returned (a batch, a video): its
+        caller rolls the settlement back with the charge, so the job stays
+        unsettled and a later read or sweep charges it, under the same ``key``.
+
+        Raises:
+            DeferredChargeError: If the port fails to charge.
+
+        """
+        amount = self.amount_due(cost, model=model, expects_cost=expects_cost)
+        if amount is None:
+            return
+        try:
+            await self.charge(amount, tools=NO_TOOLS, description=description, key=key)
+        except Exception as exc:
+            logger.error(
+                "Charge of %s for a deferred deployment-paid job failed; it is tried again: organization=%s: %s",
+                amount,
+                self.organization_id,
+                describe_port_error(exc),
+            )
+            raise DeferredChargeError from exc
 
     async def settle(
         self,
@@ -140,6 +206,7 @@ class DeploymentCharge:
         description: str,
         expects_cost: bool,
         savepoint: Callable[[], AbstractAsyncContextManager[Any]],
+        key: str | None = None,
     ) -> None:
         """Charge what a settled ``cost`` owes, and the ``tools`` it pays for, inside ``savepoint``.
 
@@ -147,13 +214,15 @@ class DeploymentCharge:
         the budget and the organization's funds move together. Never raises: the
         response has already been served, so a failed charge is discarded with its
         savepoint and logged, and the settlement that follows still lands.
+        ``key`` is the charge's idempotency key, for a caller that may settle
+        the request again after a commit whose outcome it cannot read.
         """
         amount = self.amount_due(cost, model=model, expects_cost=expects_cost)
         if amount is None:
             return
         try:
             async with savepoint():
-                await self.charge(amount, tools=tools, description=description)
+                await self.charge(amount, tools=tools, description=description, key=key)
         except Exception as exc:
             logger.error(
                 "Charge of %s for a served deployment-paid request failed; it goes uncharged: "

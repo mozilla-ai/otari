@@ -281,6 +281,14 @@ class InferenceSettings(BaseModel):
         ge=1,
         description="How often expired idempotency records are deleted.",
     )
+    job_settlement_sweep_interval_sec: Annotated[int, OMITTED] = Field(
+        default=60,
+        ge=1,
+        description=(
+            "How often video jobs and batches nobody has read back are asked about and billed. The provider "
+            "charges for them whether or not anyone fetches the result, so this cannot be off."
+        ),
+    )
 
     @field_validator("client_country_header", "client_country_database")
     @classmethod

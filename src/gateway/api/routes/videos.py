@@ -10,11 +10,14 @@ Billing follows the batch pattern. Starting a job runs the pass-through
 scaffold (auth, rate limit, model access, the budget reservation, the hosted
 credential ladder, the usage row) with the estimate for the length asked for at
 the model's per-second video rate, and settles at no cost: the length is known
-only when the job completes. The first retrieval that finds the job completed
-bills it once through the video job service, which owns the length, the price
-and the claim: a job whose length nobody states is billed what the provider
-charged, else the length the estimate assumed. A model with no per-second video
-rate is refused before the job starts.
+only when the job completes. On a credential the deployment pays for, that
+estimate is held on the organization's funds until the job is charged or
+fails, so concurrent jobs cannot all start on the same funds. The first
+retrieval, or the settlement sweep (``_video_settlement``), that finds the job
+completed bills it once through the video job service, which owns the length,
+the price and the claim: a job whose length nobody states is billed what the
+provider charged, else the length the estimate assumed. A model with no
+per-second video rate is refused before the job starts.
 
 A completed job is remembered on its record, so a later read answers from it
 even where the provider keeps no job to look up, as DeepInfra does. A record
@@ -23,7 +26,8 @@ does not answer a read: the provider is asked again.
 """
 
 import uuid
-from datetime import UTC, datetime
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -46,14 +50,14 @@ from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import country_gate_for, database_error
 from gateway.api.routes._passthrough import provider_call_failure, resolve_provider_by_name, run_passthrough
 from gateway.core.config import API_ROOT, GatewayConfig
-from gateway.core.database import DATABASE_ERRORS, release_session
+from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
 from gateway.core.error_codes import PRICING_REQUIRED, error_headers
 from gateway.inflight import track_request
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
 from gateway.models.inference import VideoJobRecord
 from gateway.models.pricing import ModelPricing
-from gateway.ports.billing_port import NO_TOOLS
+from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, BillingPort
 from gateway.schemas.inference import (
     VideoError,
     VideoGenerationRequest,
@@ -65,6 +69,7 @@ from gateway.services.budgets import BudgetService
 from gateway.services.inference import (
     ESTIMATED_VIDEO_SECONDS,
     VIDEO_BILLING,
+    DeferredChargeError,
     DeploymentCharge,
     VideoJobService,
     deferred_charge,
@@ -82,6 +87,10 @@ router = APIRouter(prefix="/videos", tags=["videos"])
 # completion is billed.
 USAGE_ENDPOINT = "/v1/videos"
 USAGE_ENDPOINT_COMPLETED = "/v1/videos/completed"
+
+# How long a deployment-paid job's hold on its estimate lasts: past any render,
+# with room for the settlement sweep to end it first.
+VIDEO_HOLD = timedelta(hours=26)
 
 ConfigDep = Annotated[GatewayConfig, Depends(get_config)]
 LogWriterDep = Annotated[LogWriter, Depends(get_log_writer)]
@@ -207,6 +216,7 @@ async def create_video(
         refuse_model=refuse_model,
         refuse_unpriced=refuse_unpriced,
         relabel=False,
+        keep_hold=VIDEO_HOLD,
     )
     job = outcome.result
     try:
@@ -224,25 +234,40 @@ async def create_video(
             input_video=input_video,
             generate_audio=request.generate_audio,
             created_at=started,
+            deployment_paid=outcome.resolved.deployment_paid,
+            held=outcome.held,
+            hold_id=outcome.hold_id,
         )
     except DATABASE_ERRORS as exc:
         raise database_error("Recording the video job", exc) from exc
-    if job.status == "completed":
+    if job.status == "failed":
+        charge = outcome.deployment_charge
+        try:
+            await jobs.end_uncharged(job.id, release_hold=None if charge is None else charge.release)
+        except DATABASE_ERRORS as exc:
+            # The job stays recorded with its hold, so a read or the sweep ends it.
+            logger.warning("Could not end failed video job %s: %s", job.id, describe_database_error(exc))
+    elif job.status == "completed":
         # A provider that renders inside the start call reports the length now,
         # and may have no job to read back later, so the result is kept and the
         # bill lands here.
         record = await jobs.find(job.id)
         if record is not None:
             await jobs.remember_completed(record, job)
-            await _settle(
-                record,
-                job,
-                db=db,
-                jobs=jobs,
-                workspace_id=outcome.workspace_id,
-                organization_id=await organization_for_workspace_id(db, outcome.workspace_id),
-                deployment_charge=outcome.deployment_charge,
-            )
+            charge = outcome.deployment_charge
+            try:
+                await _settle(
+                    record,
+                    job,
+                    jobs=jobs,
+                    workspace_id=outcome.workspace_id,
+                    organization_id=await organization_for_workspace_id(db, outcome.workspace_id),
+                    deployment_charge=charge,
+                    release_hold=None if charge is None else charge.release,
+                )
+            except DeferredChargeError:
+                # The job is recorded unsettled, so a read or the sweep charges it.
+                pass
     return job_response(job, provider=outcome.resolved.instance)
 
 
@@ -250,27 +275,34 @@ async def _settle(
     record: VideoJobRecord,
     job: VideoJob,
     *,
-    db: PortSessionDep,
     jobs: VideoJobService,
     workspace_id: uuid.UUID,
     organization_id: uuid.UUID | None,
     deployment_charge: DeploymentCharge | None,
-) -> None:
-    """Bill a completed job once through the service, charging the deployment first where it paid."""
+    release_hold: Callable[[Decimal, str], Awaitable[None]] | None,
+) -> bool:
+    """Bill a completed job once through the service, ending its hold and charging the deployment where it paid.
+
+    True when this call billed it, as at :meth:`VideoJobService.settle_completed`.
+
+    Raises:
+        DeferredChargeError: If the charge fails, which leaves the job unbilled.
+
+    """
     charge_deployment = None
     if deployment_charge is not None:
 
         async def charge_deployment(cost: Decimal | None) -> None:
-            await deployment_charge.settle(
+            # Keyed by the job, so a settlement retried after a commit that raised charges it once.
+            await deployment_charge.charge_owed(
                 cost,
-                tools=NO_TOOLS,
                 model=record.model,
                 description=f"{record.provider}:{record.model}",
                 expects_cost=True,
-                savepoint=db.begin_nested,
+                key=f"video:{record.id}",
             )
 
-    await jobs.settle_completed(
+    return await jobs.settle_completed(
         record,
         reported_seconds=job.seconds,
         reported_cost=job.cost,
@@ -279,6 +311,7 @@ async def _settle(
         organization_id=organization_id,
         deployment_paid=deployment_charge is not None,
         charge_deployment=charge_deployment,
+        release_hold=release_hold,
     )
 
 
@@ -370,27 +403,81 @@ async def _retrieve(
             raise provider_call_failure(exc) from exc
         if job.status == "completed":
             await jobs.remember_completed(record, job)
-    if job.status == "completed" and record.accounted_at is None:
-        deployment_charge = None
-        if deployment_paid and organization_id is not None:
-            deployment_charge = deferred_charge(
-                billing_port_on(raw_request, db),
-                organization_id=organization_id,
-                api_key_id=record.api_key_id,
-                creator_user_id=record.user_id,
-                provider=provider,
-                model=record.model,
-            )
-        await _settle(
+    try:
+        await settle_job(
             record,
             job,
-            db=db,
             jobs=jobs,
+            billing=billing_port_on(raw_request, db),
+            provider=provider,
             workspace_id=workspace_id,
             organization_id=organization_id,
-            deployment_charge=deployment_charge,
+            deployment_paid=deployment_paid,
         )
+    except DeferredChargeError as exc:
+        # Nothing was billed, so the job is charged when it is read again or by the sweep.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL
+        ) from exc
     return record, job, provider, kwargs
+
+
+async def settle_job(
+    record: VideoJobRecord,
+    job: VideoJob,
+    *,
+    jobs: VideoJobService,
+    billing: BillingPort,
+    provider: LLMProvider,
+    workspace_id: uuid.UUID,
+    organization_id: uuid.UUID | None,
+    deployment_paid: bool,
+) -> bool:
+    """Bill a job the provider reports completed, once, or end one it reports failed; either ends its hold.
+
+    True once the job is billed or ended. A job still running, or completed
+    with no price to bill it at, is left for a later read or the settlement sweep.
+    ``deployment_paid`` is the provider's funding now, which counts only for a
+    job recorded before its start's funding was kept.
+
+    Raises:
+        DeferredChargeError: If the charge fails, which leaves the job unbilled.
+
+    """
+
+    async def release_hold(held: Decimal, hold_id: str) -> None:
+        if organization_id is not None:
+            await billing.release_hold(organization_id=organization_id, amount=held, hold_id=hold_id)
+
+    if job.status == "failed":
+        if record.ended_at is None and record.accounted_at is None:
+            await jobs.end_uncharged(record.id, release_hold=release_hold)
+        return True
+    if job.status != "completed":
+        return False
+    if record.accounted_at is not None:
+        return True
+    if record.deployment_paid is not None:
+        deployment_paid = record.deployment_paid
+    deployment_charge = None
+    if deployment_paid and organization_id is not None:
+        deployment_charge = deferred_charge(
+            billing,
+            organization_id=organization_id,
+            api_key_id=record.api_key_id,
+            creator_user_id=record.user_id,
+            provider=provider,
+            model=record.model,
+        )
+    return await _settle(
+        record,
+        job,
+        jobs=jobs,
+        workspace_id=workspace_id,
+        organization_id=organization_id,
+        deployment_charge=deployment_charge,
+        release_hold=release_hold,
+    )
 
 
 @router.get("/{video_id}", response_model=VideoJobResponse, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))

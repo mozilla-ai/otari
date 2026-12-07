@@ -2,13 +2,41 @@
 
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from any_llm import LLMProvider
+from any_llm.types.completion import CompletionUsage
 
 from gateway.models.tools import CodeExecutor
 from gateway.types.country_gate import CountryGate
 from gateway.types.provider_account import ResolvedCredential
+
+
+@dataclass(slots=True)
+class VisionSpend:
+    """The tokens the vision describe side-calls spent while a request's attachments were normalized.
+
+    Kept apart from the normalizer's result because the calls are paid for as
+    they run: a normalization that fails afterwards still owes them.
+    """
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+    def add(self, usage: CompletionUsage) -> None:
+        """Count one describe call's usage."""
+        self.prompt_tokens += usage.prompt_tokens or 0
+        self.completion_tokens += usage.completion_tokens or 0
+
+    def usage(self) -> CompletionUsage | None:
+        """The summed usage, or ``None`` when no describe call reported any."""
+        if not (self.prompt_tokens or self.completion_tokens):
+            return None
+        return CompletionUsage(
+            prompt_tokens=self.prompt_tokens,
+            completion_tokens=self.completion_tokens,
+            total_tokens=self.prompt_tokens + self.completion_tokens,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +61,8 @@ class NormalizationTarget:
     ``file_user_id`` is the user whose stored files a ``file_id`` resolves among,
     and ``None`` for a request with no resolved user, which owns none.
     ``may_read_files`` is whether the caller may resolve one at all.
+    ``vision_spend`` collects what the describe side-calls spend, which the
+    request owes whether or not normalization then succeeds.
     """
 
     file_user_id: str | None
@@ -47,3 +77,4 @@ class NormalizationTarget:
     upstream_user: str | None
     hosted_credential: Callable[[], Awaitable[ResolvedCredential | None]] | None = None
     country_gate: CountryGate | None = None
+    vision_spend: VisionSpend = field(default_factory=VisionSpend)

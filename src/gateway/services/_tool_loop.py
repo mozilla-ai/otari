@@ -152,6 +152,42 @@ class AnsweredRounds:
         return getattr(exc, _ANSWERED_ROUNDS, None)
 
 
+class LoopRounds:
+    """The rounds a streaming tool loop has answered, kept where a request abandoned mid-loop can read them.
+
+    A client that disconnects closes the loop at a ``yield`` with nothing raised
+    to carry the rounds on, as :class:`AnsweredRounds` does for a failure, and a
+    round the loop continued past forwards no usage: it reaches the caller only
+    with the final terminal events. The provider billed those rounds all the
+    same, so the request's settlement reads them here.
+    """
+
+    __slots__ = ("_answered", "_strategy")
+
+    def __init__(self) -> None:
+        self._strategy: StreamToolLoopStrategy[Any, Any, Any] | None = None
+        self._answered: Any = None
+
+    def start(self) -> None:
+        """Forget the rounds of a previous run, such as a fallover candidate the request did not end on."""
+        self._strategy, self._answered = None, None
+
+    def keep(self, strategy: StreamToolLoopStrategy[Any, Any, Any], answered: Any) -> None:
+        """Keep the last round the loop continued past, with the usage of the rounds before it."""
+        self._strategy, self._answered = strategy, answered
+
+    def answered(self) -> AnsweredRounds | None:
+        """The rounds answered so far, in the form a failure carries them, or None before the first."""
+        if self._strategy is None or self._answered is None:
+            return None
+        return AnsweredRounds(events=_rendered(self._strategy, self._answered))
+
+
+def _rendered(strategy: StreamToolLoopStrategy[Any, Any, Any], answered: Any) -> tuple[Any, ...]:
+    """``answered``'s terminal events, rendered from a copy: rendering folds usage into the state it reads."""
+    return tuple(strategy.terminal_events(*copy.deepcopy(answered)))
+
+
 def _carry_answered(exc: BaseException, strategy: ToolLoopStrategy[Any, Any], answered: Any, acc: Any) -> None:
     """Fold the rounds answered so far onto the last of them, and leave it on ``exc``."""
     if answered is not None:
@@ -165,7 +201,7 @@ def _carry_answered_stream(exc: BaseException, strategy: StreamToolLoopStrategy[
     ``answered`` is that round's state and the usage of the rounds before it.
     """
     if answered is not None:
-        AnsweredRounds(events=tuple(strategy.terminal_events(*answered))).attach(exc)
+        AnsweredRounds(events=_rendered(strategy, answered)).attach(exc)
 
 
 async def _carrying_answered(
@@ -704,6 +740,7 @@ async def run_tool_loop_stream(
     on_first_response: Callable[[], None] | None = None,
     round_gate: RoundGate | None = None,
     use_budget: ToolUseBudget | None = None,
+    rounds: LoopRounds | None = None,
 ) -> AsyncGenerator[ChunkT, None]:
     """Streaming tool loop, generic over the wire format.
 
@@ -733,8 +770,11 @@ async def run_tool_loop_stream(
     :func:`run_tool_loop` invokes it: a round can run the gateway's tools without
     forwarding anything, so this, not the first forwarded event, is the lock-in.
 
-    ``use_budget`` shapes each round as in :func:`run_tool_loop`.
+    ``use_budget`` shapes each round as in :func:`run_tool_loop`. ``rounds``
+    keeps the rounds answered so far, for a request abandoned before the loop ends.
     """
+    if rounds is not None:
+        rounds.start()
     transcript, merged_tools, user_tools, base = _prepare(
         strategy.transcript_key,
         strategy.coerce_transcript,
@@ -829,6 +869,8 @@ async def run_tool_loop_stream(
 
         before = strategy.stream_output_tokens(acc)
         answered = (state, copy.deepcopy(acc))
+        if rounds is not None:
+            rounds.keep(strategy, answered)
         strategy.accumulate_stream_usage(acc, state)
         written = _written(before, strategy.stream_output_tokens(acc))
         advancing = strategy.advance_stream_transcript(transcript, state, pool, acc)

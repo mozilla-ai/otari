@@ -156,6 +156,20 @@ def test_the_tally_counts_provider_searches_under_their_own_label() -> None:
     assert provider.deployment_paid is False
 
 
+def test_a_copy_of_the_tally_counts_on_its_own() -> None:
+    tally = ToolUsageTally()
+    tally.record_success("web_search")
+
+    copied = tally.copy()
+    copied.record_provider_searches("anthropic", 2, deployment_paid=False)
+
+    assert [(call.label, call.calls) for call in tally.label_calls()] == [(None, 1)]
+    assert sorted((call.label or "", call.calls) for call in copied.label_calls()) == [
+        ("", 1),
+        ("anthropic:web_search", 2),
+    ]
+
+
 def test_whose_overrides_price_a_provider_search_follows_the_call_not_the_label() -> None:
     """A search on a tenant's own Anthropic key takes the tenant's override.
 

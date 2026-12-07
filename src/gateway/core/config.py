@@ -1437,6 +1437,16 @@ class GatewayConfig(
             "only. Does not apply to the remote guardrails service."
         ),
     )
+    organization_guardrails_need_own_credentials: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
+        default=False,
+        description=(
+            "Refuse an organization's guardrail definition that leaves a credential to this deployment's "
+            "environment (LAKERA_API_KEY, OPENAI_API_KEY, WATSONX_APIKEY and the like), so no organization's "
+            "checks run on the operator's vendor accounts. Off, a definition may leave a credential to the "
+            "environment unless it names its own endpoint. A definition stored before it was turned on stops "
+            "running until it is given its credentials."
+        ),
+    )
     tools_header: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
         default=None,
         description=(

@@ -32,6 +32,7 @@ from gateway.models.guardrails import OrganizationGuardrailDefinition
 from gateway.services.guardrails import GuardrailsNotReachableError, InProcessGuardrail
 from gateway.services.secret_box import encrypt_secret, generate_secret_key
 from gateway.services.tenancy import organization_guardrail_runner as runner
+from gateway.services.tenancy.organization_guardrail_definition_service import stored_arguments_problem
 
 ORGANIZATION_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
 VENDOR_KEY = "lakera-key-nobody-should-see"
@@ -518,6 +519,23 @@ async def test_a_load_starts_from_nothing_held(monkeypatch: pytest.MonkeyPatch) 
     await runner.load_guardrail_runner_at_startup()
 
     assert runner.build_state(ORGANIZATION_ID, stale.id, stale.updated_at) == "pending"
+
+
+@pytest.mark.asyncio
+async def test_startup_judges_definitions_by_whether_the_deployment_needs_own_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _nothing() -> None:
+        return None
+
+    monkeypatch.setattr(runner, "_refresh_on_a_session_of_its_own", _nothing)
+
+    try:
+        await runner.load_guardrail_runner_at_startup(own_credentials_required=True)
+        assert await stored_arguments_problem("lakera_guard", {}) is not None
+    finally:
+        await runner.load_guardrail_runner_at_startup()
+    assert await stored_arguments_problem("lakera_guard", {}) is None
 
 
 def test_the_pool_is_four_threads_wide_unless_a_deployment_says_otherwise(

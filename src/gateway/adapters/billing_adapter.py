@@ -55,10 +55,10 @@ class NullBillingAdapter(BillingPort):
     ) -> int | None:
         return None
 
-    async def hold(self, *, organization_id: uuid.UUID, amount: Decimal) -> None:
+    async def hold(self, *, organization_id: uuid.UUID, amount: Decimal, hold_id: str) -> None:
         return None
 
-    async def release_hold(self, *, organization_id: uuid.UUID, amount: Decimal) -> None:
+    async def release_hold(self, *, organization_id: uuid.UUID, amount: Decimal, hold_id: str) -> None:
         return None
 
     async def charge(
@@ -71,5 +71,6 @@ class NullBillingAdapter(BillingPort):
         description: str | None = None,
         actor_user_id: uuid.UUID | None = None,
         api_key_id: str | None = None,
+        idempotency_key: str | None = None,
     ) -> None:
         return None

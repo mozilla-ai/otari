@@ -60,6 +60,7 @@ from gateway.api.deps.auth import (
     verify_master_key,
     verify_service_key,
 )
+from gateway.api.deps.batches import BatchResultsServiceDep, build_batch_results_service, get_batch_results_service
 from gateway.api.deps.budgets import (
     BudgetServiceDep,
     build_budget_service,
@@ -227,6 +228,7 @@ from gateway.api.deps.usage_and_telemetry import (
     get_usage_row_builder,
     get_usage_service,
 )
+from gateway.api.deps.videos import VideoJobServiceDep, build_video_job_service, get_video_job_service
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import get_db
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
@@ -238,7 +240,6 @@ from gateway.ports.entitlement_port import EntitlementPort
 from gateway.ports.file_storage_port import FileStoragePort
 from gateway.ports.model_provider_port import HostedModels
 from gateway.ports.provider_file_port import ProviderFilePort
-from gateway.ports.usage_signal_port import UsageSignalPort
 from gateway.repositories.catalog import ModelMetadataOverrideRepository
 from gateway.repositories.files import FileRepositories
 from gateway.repositories.health_checks import (
@@ -286,10 +287,7 @@ from gateway.repositories.tools import (
     WorkspaceMcpServerRepository,
 )
 from gateway.repositories.update_check import UpdateCheckStateRepository
-from gateway.repositories.usage_and_telemetry import UsageLogRepository
 from gateway.repositories.users_repository import get_active_user
-from gateway.services.batch_service import claim_batch_accounting
-from gateway.services.budgets import record_external_spend
 from gateway.services.catalog import ModelMetadataOverrideService
 from gateway.services.code_execution import SandboxContainerRegistry
 from gateway.services.feedback import FeedbackService
@@ -297,11 +295,8 @@ from gateway.services.files import FileBackends, FileService, SandboxFileBridge,
 from gateway.services.health_checks import HealthCheckService, UnavailableModelListener
 from gateway.services.identity import AccountDeletionService
 from gateway.services.inference import (
-    BatchResultsService,
     InferenceService,
     UnavailableModelReporter,
-    VideoJobService,
-    VideoRateLookup,
     WorkspaceFunding,
 )
 from gateway.services.mail import Mailer
@@ -313,7 +308,7 @@ from gateway.services.organizations import AccountRelease
 from gateway.services.overview import OverviewService
 from gateway.services.pricing import DeploymentPricingService
 from gateway.services.pricing_refresh_service import ModelsDevPriceUpdates
-from gateway.services.pricing_service import RequestPrices, ResolvedPricing, resolve_model_pricing
+from gateway.services.pricing_service import RequestPrices
 from gateway.services.providers import (
     HostedCatalogUpdate,
     HostedProviderService,
@@ -355,7 +350,6 @@ from gateway.services.tools import (
     McpWorkspaceServers,
 )
 from gateway.services.update_check import UpdateCheckService
-from gateway.services.usage_and_telemetry import VideoUsageWriter
 from gateway.services.workspace_scope import default_workspace_id, organization_for_workspace_id
 from gateway.types.traces import (
     ContentReader,
@@ -1011,33 +1005,6 @@ def get_automatic_router(request: Request) -> AutomaticRouter:
     return router
 
 
-class _BatchAccountingClaim:
-    """Claims a recorded batch's one-time results accounting on the request's session."""
-
-    def __init__(self, db: AsyncSession) -> None:
-        self._db = db
-
-    async def claim_accounting(self, batch_id: str) -> bool:
-        return await claim_batch_accounting(self._db, batch_id)
-
-
-def get_batch_results_service(db: PortSessionDep, uow: UnitOfWorkDep) -> BatchResultsService:
-    """Build the batch-results accounting service on the request's Unit of Work.
-
-    The claim, the usage rows and the spend fold land on the request's session,
-    in one commit, as a video job's settlement does.
-    """
-    return BatchResultsService(
-        uow,
-        _BatchAccountingClaim(db),
-        UsageLogRepository(uow),
-        fold_spend=partial(record_external_spend, db),
-    )
-
-
-BatchResultsServiceDep = Annotated[BatchResultsService, Depends(get_batch_results_service)]
-
-
 def get_routing_service(
     uow: UnitOfWorkDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
@@ -1070,37 +1037,6 @@ def require_capability(capability: str) -> Callable[[EntitlementPort], Awaitable
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
 
     return _require
-
-
-def _video_rate_lookup(db: AsyncSession) -> VideoRateLookup:
-    """The rate a video job settles at, read on the request's session."""
-
-    async def rate(
-        provider: str, model: str, *, organization_id: uuid.UUID | None, deployment_paid: bool
-    ) -> ResolvedPricing | None:
-        return await resolve_model_pricing(
-            db, provider, model, organization_id=organization_id, deployment_paid=deployment_paid
-        )
-
-    return rate
-
-
-def get_video_job_service(request: Request, uow: UnitOfWorkDep, db: PortSessionDep) -> VideoJobService:
-    """Build the video job service on the request's Unit of Work.
-
-    Its settlement row and the spend it folds land on the request's session, in
-    the commit that claims the job.
-    """
-    return VideoJobService(
-        uow,
-        InferenceRepositories.on(uow).video_jobs,
-        usage=VideoUsageWriter(uow, get_container(request).resolve(UsageSignalPort, db)),
-        fold_spend=partial(record_external_spend, db),
-        rate=_video_rate_lookup(db),
-    )
-
-
-VideoJobServiceDep = Annotated[VideoJobService, Depends(get_video_job_service)]
 
 
 def get_file_store(request: Request) -> FileStoragePort:
@@ -1212,6 +1148,7 @@ def get_feedback_service() -> FeedbackService:
 
 
 __all__ = [
+    "VideoJobServiceDep",
     "AUTH_FAILURES",
     "AccountDeletionServiceDep",
     "AgentModelRecommenderPortDep",
@@ -1325,7 +1262,9 @@ __all__ = [
     "build_personal_access_token_service",
     "build_search_tool_refresh",
     "build_search_tool_service",
+    "build_batch_results_service",
     "build_trace_service",
+    "build_video_job_service",
     "build_unavailable_model_reporter",
     "build_update_check_service",
     "build_mcp_server_fold",
@@ -1395,7 +1334,9 @@ __all__ = [
     "get_trace_service",
     "get_unavailable_model_reporter",
     "get_unit_of_work",
+    "get_batch_results_service",
     "get_usage_row_builder",
+    "get_video_job_service",
     "get_user_access",
     "get_visible_workspaces",
     "get_mcp_tool_listings",

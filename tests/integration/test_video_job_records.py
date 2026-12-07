@@ -79,6 +79,7 @@ async def _record(service: VideoJobService, video_id: str, **overrides: Any) -> 
         "input_video": None,
         "generate_audio": None,
         "created_at": datetime.now(UTC),
+        "deployment_paid": False,
     }
     fields.update(overrides)
     await service.record(video_id=video_id, **fields)
@@ -191,6 +192,41 @@ async def test_a_settlement_that_fails_leaves_the_job_for_a_later_caller(async_d
 
     assert unclaimed is not None and unclaimed.accounted_at is None
     service._usage.recorded.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_job_a_read_already_charged_is_not_ended_uncharged(async_db: AsyncSession) -> None:
+    service = await _service(async_db)
+    workspace_id = await default_workspace_id(async_db)
+    await _record(service, "video_done", seconds=4)
+    await service.settle_once("video_done", _usage(workspace_id, charge=UsageCharge(Decimal("0.4"), {}, [])))
+
+    ended = await service.end_uncharged("video_done", release_hold=None)
+    record = await service.find("video_done")
+
+    assert ended is False
+    assert record is not None and record.ended_at is None
+
+
+@pytest.mark.asyncio
+async def test_a_job_ended_uncharged_is_never_charged_by_a_later_read(async_db: AsyncSession) -> None:
+    service = await _service(async_db)
+    workspace_id = await default_workspace_id(async_db)
+    await _record(service, "video_done", seconds=4)
+    charge_deployment = AsyncMock()
+
+    first_end = await service.end_uncharged("video_done", release_hold=None)
+    second_end = await service.end_uncharged("video_done", release_hold=None)
+    settled = await service.settle_once(
+        "video_done",
+        _usage(workspace_id, charge=UsageCharge(Decimal("0.4"), {}, [])),
+        charge_deployment=charge_deployment,
+    )
+    record = await service.find("video_done")
+
+    assert (first_end, second_end, settled) == (True, False, False)
+    charge_deployment.assert_not_awaited()
+    assert record is not None and record.accounted_at is None
 
 
 @pytest.mark.asyncio

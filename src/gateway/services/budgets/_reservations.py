@@ -1206,6 +1206,19 @@ async def reconcile_reservation(
     reservation). Runs inline in the request, not in the (possibly batched) log
     writer, so the next request's reservation sees fresh totals.
     """
+    await _stage_settlement(db, handle, actual_cost, actual_tokens=actual_tokens)
+    # One commit for the claim, the ceilings and the user row: a claim committed
+    # alone could leave the row terminal with its hold held and its spend
+    # unrecorded, which no sweep revisits. A lost claim commits its empty
+    # transaction too, since ``rollback()`` expires every ORM instance in the
+    # session and the caller's next attribute read would then be sync IO.
+    await db.commit()
+
+
+async def _stage_settlement(
+    db: AsyncSession, handle: ReservationHandle, actual_cost: Decimal | float, *, actual_tokens: int
+) -> None:
+    """Write what :func:`reconcile_reservation` settles, in the caller's transaction, without committing it."""
     # The settled cost reaches ``users.spend`` unchanged: both are exact to the
     # micro-dollar, so the sum of a user's rows is the counter a 403 is decided
     # against. A caller still holding a float (an imported amount, a platform
@@ -1226,11 +1239,6 @@ async def reconcile_reservation(
         # of the sum of that user's rows, which is the counter a 403 is decided
         # against.
         if not await ledger.try_settle_reclaimed(db, handle.reservation_id):
-            # Commit rather than roll back the empty transaction: the guarded UPDATE
-            # matched nothing, so there is nothing to undo, and ``rollback()`` expires
-            # every ORM instance in the session regardless of ``expire_on_commit``,
-            # turning the caller's next attribute read into sync IO on an async session.
-            await db.commit()
             return
         reclaimed_early = True
         logger.warning(
@@ -1297,10 +1305,6 @@ async def reconcile_reservation(
         counts_toward_budget=handle.counts_toward_budget,
         commit=False,
     )
-    # One commit for the claim, the ceilings and the user row. Committing the
-    # claim on its own would mean a failure below left the row terminal with its
-    # hold still held and its spend unrecorded, which no sweep would ever revisit.
-    await db.commit()
 
 
 async def record_external_spend(db: AsyncSession, user_id: str, cost: Decimal | float) -> None:
@@ -1310,8 +1314,11 @@ async def record_external_spend(db: AsyncSession, user_id: str, cost: Decimal | 
     reservation has already been reconciled and no live hold exists at the point
     the cost becomes known. This deliberately does not enforce the budget: the
     spend has already happened upstream at the provider, so it is recorded, not
-    gated. Writing goes through :func:`reconcile_reservation` (with an empty
-    handle) so ``users.spend`` still has a single writer.
+    gated. Writing goes through :func:`reconcile_reservation`'s settlement (with
+    an empty handle) so ``users.spend`` still has a single writer.
+
+    **Never commits**: its callers fold the spend inside a Unit of Work block
+    beside the charge and the usage rows it pays for, which commits them once.
 
     Scoped ceilings are deliberately not touched here. The handle that held them
     was reconciled when the batch was created, and this path has no request scope
@@ -1326,7 +1333,7 @@ async def record_external_spend(db: AsyncSession, user_id: str, cost: Decimal | 
     a window to count over, not passing a token count through it.
     """
     handle = ReservationHandle(user_id=user_id, estimate=ZERO, reserved=False, strategy="disabled", scope_ceilings=())
-    await reconcile_reservation(db, handle, cost)
+    await _stage_settlement(db, handle, cost, actual_tokens=0)
 
 
 async def refund_reservation(db: AsyncSession, handle: ReservationHandle) -> None:
