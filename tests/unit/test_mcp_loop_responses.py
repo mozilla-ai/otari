@@ -521,14 +521,7 @@ async def test_loop_adds_every_rounds_provider_searches(monkeypatch: pytest.Monk
 
 def _with_tool_usage(usage: Any, tool_usage: Any) -> Any:
     """``usage`` as it arrives from an upstream that sent a ``tool_usage`` extra, which the SDK does not declare."""
-    return ResponseUsage(
-        input_tokens=usage.input_tokens,
-        input_tokens_details=usage.input_tokens_details,
-        output_tokens=usage.output_tokens,
-        output_tokens_details=usage.output_tokens_details,
-        total_tokens=usage.total_tokens,
-        tool_usage=tool_usage,
-    )
+    return ResponseUsage.model_validate({**usage.model_dump(), "tool_usage": tool_usage})
 
 
 @pytest.mark.asyncio
