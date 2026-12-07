@@ -27,6 +27,7 @@ from any_llm.types.messages import (
     BetaContextManagementResponse,
     ContentBlockStartEvent,
     ContentBlockStopEvent,
+    MessageIterationUsage,
 )
 
 from gateway.log_config import logger
@@ -241,6 +242,30 @@ class _MessagesUsageAccumulator(TypedDict):
     native_blocks: list[Any]
 
 
+def _settled_iteration(iteration: Any) -> Any:
+    """One usage iteration, as the model the provider spelled it in.
+
+    A figure is read off an iteration under the field names of the model that
+    holds it, so an iteration of another model loses what those names spell
+    differently. One the provider built is read as it stands; a plain mapping is
+    read as ``MessageIterationUsage``, the model of a round's own usage.
+    """
+    if isinstance(iteration, dict):
+        fields = {field: value for field, value in iteration.items() if value is not None}
+        return MessageIterationUsage.model_validate(fields)
+    return iteration
+
+
+def _settle_iterations(result: Any, iterations: list[Any]) -> None:
+    """Leave ``iterations`` on ``result`` as its own usage iterations, once settlement can price them."""
+    usage = result.usage
+    try:
+        settled = [_settled_iteration(iteration) for iteration in iterations]
+        result.usage = type(usage).model_validate({**usage.model_dump(), "iterations": settled})
+    except (AttributeError, TypeError, ValueError):
+        logger.warning("Could not add the tool loop's iterations to the response usage")
+
+
 def _fold_usage(result: MessageResponse, acc: _MessagesUsageAccumulator) -> None:
     """Replace ``result.usage`` token counts with the loop's running totals.
 
@@ -348,34 +373,25 @@ def _fold_round_usage(event: Any, state: _MessagesStreamState, acc: _MessagesStr
     acc["web_fetch_requests"] += fetches or start_fetches
     sent = (getattr(usage, "iterations", None) or []) or (getattr(start, "iterations", None) or [])
     acc["iterations"].extend(sent)
-    acc["rounds"].append(
-        (
-            list(sent) or None,
-            (input_tokens, getattr(usage, "output_tokens", 0) or 0, cache_read, cache_write, one_hour),
-        )
-    )
+    round_output = getattr(usage, "output_tokens", 0) or 0
+    acc["rounds"].append((list(sent) or None, (input_tokens, round_output, cache_read, cache_write, one_hour)))
 
 
-def _settled_iterations(
-    rounds: list[tuple[list[Any] | None, tuple[int, int, int, int, int]]], output_tokens: int
-) -> list[Any]:
+def _settled_iterations(rounds: list[tuple[list[Any] | None, tuple[int, int, int, int, int]]]) -> list[Any]:
     """The iterations settlement prices the delta from, one contribution per round.
 
     Settlement prices a usage's iterations in place of its totals, so the list has
     to add up to what the rounds spent. A round that sent iterations of its own is
-    priced from those; any other round is priced from the delta's own figures
-    where it is the last, and written out here otherwise. When every round's
-    iterations are its own, or none sends any and none needs writing out, the list
-    is exactly what the rounds sent, as without the loop.
+    priced from those, at its own output. Every other round is written out at its
+    own figures, which the delta cannot carry for it once an earlier round sent
+    iterations, or once a round writes one-hour cache that the delta aggregates.
+    When no round sends any and none writes one-hour cache, the list is empty and
+    settlement prices the delta's totals, as without the loop.
     """
-    last = len(rounds) - 1
-    needs_entry = any(
-        sent is None and (index < last or one_hour) for index, (sent, (_, _, _, _, one_hour)) in enumerate(rounds)
-    )
-    if not needs_entry:
-        return [entry for sent, _ in rounds for entry in sent or []]
+    if all(sent is None and not one_hour for sent, (_, _, _, _, one_hour) in rounds):
+        return []
     entries: list[Any] = []
-    for index, (sent, (input_tokens, round_output, cache_read, cache_write, one_hour)) in enumerate(rounds):
+    for sent, (input_tokens, output_tokens, cache_read, cache_write, one_hour) in rounds:
         if sent is not None:
             entries.extend(sent)
             continue
@@ -383,7 +399,7 @@ def _settled_iterations(
             {
                 "type": "message",
                 "input_tokens": input_tokens,
-                "output_tokens": round_output if index < last else output_tokens,
+                "output_tokens": output_tokens,
                 "cache_read_input_tokens": cache_read,
                 "cache_creation_input_tokens": cache_write,
                 "cache_creation": {
@@ -415,7 +431,7 @@ def _maybe_fold_message_delta(event: Any, state: _MessagesStreamState, acc: _Mes
             web_search_requests=acc["web_search_requests"],
             web_fetch_requests=acc["web_fetch_requests"],
         )
-    iterations = _settled_iterations(acc["rounds"], acc["output_tokens"])
+    iterations = _settled_iterations(acc["rounds"])
     event_update: dict[str, Any] = {}
     if iterations:
         usage_update["iterations"] = iterations
@@ -688,7 +704,7 @@ class _MessagesToolLoopStrategy:
     def fold_usage(self, result: MessageResponse, acc: _MessagesUsageAccumulator) -> None:
         _fold_usage(result, acc)
         if result.usage is not None and acc["iterations"]:
-            result.usage.iterations = acc["iterations"]
+            _settle_iterations(result, acc["iterations"])
         if self._container is not None:
             result.container = _beta_container(self._container)
         # Prepend the native blocks for the searches this loop ran. The loop consumed

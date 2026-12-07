@@ -37,7 +37,7 @@ from gateway.api.routes.messages import _messages_stream_usage
 from gateway.core.usage import cache_read_tokens_of, cache_write_1h_tokens_of, cache_write_tokens_of
 from gateway.log_config import logger
 from gateway.services import mcp_loop_messages as messages_loop_module
-from gateway.services._tool_loop import FINAL_ROUND_NOTE, INVALID_ARGUMENTS_ERROR
+from gateway.services._tool_loop import FINAL_ROUND_NOTE, INVALID_ARGUMENTS_ERROR, AnsweredRounds
 from gateway.services.mcp_client import MCPToolCallOutcome
 from gateway.services.mcp_loop_messages import (
     anthropic_tool_loop,
@@ -1921,15 +1921,67 @@ def _settled_figures(events: list[MessageStreamEvent]) -> tuple[int, int, int]:
     return usage.prompt_tokens, usage.completion_tokens, cache_write_tokens_of(usage)
 
 
-def _iteration(input_tokens: int, output_tokens: int) -> dict[str, Any]:
+def _settled_all(events: list[MessageStreamEvent]) -> tuple[int, int, int, int, int]:
+    usage = _settled_stream_usage(events)
+    return (
+        usage.prompt_tokens,
+        usage.completion_tokens,
+        cache_read_tokens_of(usage),
+        cache_write_tokens_of(usage),
+        cache_write_1h_tokens_of(usage),
+    )
+
+
+def _iteration(input_tokens: int, output_tokens: int, cache_read: int = 0, cache_write: int = 0) -> dict[str, Any]:
     return {
         "type": "message",
         "model": "fake",
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
-        "cache_creation_input_tokens": 0,
-        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": cache_write,
+        "cache_read_input_tokens": cache_read,
+        "cache_creation": {"ephemeral_5m_input_tokens": cache_write, "ephemeral_1h_input_tokens": 0},
     }
+
+
+def _tool_use_round(start: MessageStartEvent, delta: MessageDeltaEvent) -> AsyncIterator[MessageStreamEvent]:
+    """A round that calls the gateway's fetch, from its start through its terminal events."""
+    return _async_iter(
+        start,
+        _tool_use_block_start(0, "tu", "fetch_url"),
+        _input_json_delta(0, "{}"),
+        _content_block_stop(0),
+        delta,
+        _msg_stop_event(),
+    )
+
+
+def _answer_round(start: MessageStartEvent, delta: MessageDeltaEvent) -> AsyncIterator[MessageStreamEvent]:
+    """A round that answers, from its start through its terminal events."""
+    return _async_iter(
+        start, _text_block_start(0), _text_delta(0, "done"), _content_block_stop(0), delta, _msg_stop_event()
+    )
+
+
+async def _stream_rounds(
+    monkeypatch: pytest.MonkeyPatch, *rounds: AsyncIterator[MessageStreamEvent]
+) -> list[MessageStreamEvent]:
+    """Run ``rounds`` through the loop, calling the gateway's fetch by default, and return what the client sees."""
+    streams = iter(rounds)
+
+    async def fake_amessages(**kwargs: Any) -> AsyncIterator[MessageStreamEvent]:
+        return next(streams)
+
+    monkeypatch.setattr(messages_loop_module, "amessages", fake_amessages)
+    pool = _FakePool(tool_names=["fetch_url"], results={"fetch_url": "ok"})
+    return [
+        event
+        async for event in anthropic_tool_loop_stream(
+            completion_kwargs={"model": "fake", "messages": [{"role": "user", "content": "go"}], "max_tokens": 100},
+            pool=cast(Any, pool),
+            max_iterations=5,
+        )
+    ]
 
 
 async def _stream_answering_after_one_fetch_round(
@@ -1951,25 +2003,30 @@ async def test_streamed_tool_rounds_settle_their_cache_writes_with_real_iteratio
     events = await _stream_one_round(
         monkeypatch,
         _round_start(1_000, cache_read=0, cache_write=200),
-        _msg_delta_event("end_turn", output_tokens=25, iterations=[_iteration(1_000, 25)]),
+        _msg_delta_event("end_turn", output_tokens=25, iterations=[_iteration(1_000, 25, cache_write=200)]),
     )
 
     assert _settled_figures(events) == (1_000, 25, 200)
 
 
 @pytest.mark.asyncio
-async def test_streamed_tool_rounds_settle_two_cache_writing_rounds_with_real_iterations(
+async def test_streamed_tool_rounds_settle_each_cache_writing_rounds_own_iterations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two answering rounds, each with its real iteration and its cache writes, settle as the sum of the rounds."""
-    events = await _stream_answering_after_one_fetch_round(
+    """Two rounds that each write 200 and each send their own iteration settle at 400 cache writes."""
+    events = await _stream_rounds(
         monkeypatch,
-        _round_start(1_000, cache_read=0, cache_write=200),
-        _msg_delta_event("end_turn", output_tokens=25, iterations=[_iteration(1_000, 25)]),
+        _tool_use_round(
+            _round_start(1_000, cache_read=0, cache_write=200),
+            _msg_delta_event("tool_use", output_tokens=15, iterations=[_iteration(1_000, 15, cache_write=200)]),
+        ),
+        _answer_round(
+            _round_start(1_000, cache_read=0, cache_write=200),
+            _msg_delta_event("end_turn", output_tokens=25, iterations=[_iteration(1_000, 25, cache_write=200)]),
+        ),
     )
 
-    # The answering round writes no cache of its own, so its 0 is one of the two writes.
-    assert _settled_figures(events) == (2_000, 40, 200)
+    assert _settled_all(events) == (2_000, 40, 0, 400, 0)
 
 
 @pytest.mark.asyncio
@@ -1987,7 +2044,7 @@ async def test_streamed_tool_round_settles_real_iterations_without_cache_as_one_
 
 
 @pytest.mark.asyncio
-async def test_streamed_tool_rounds_settle_only_their_final_rounds_real_iterations(
+async def test_streamed_tool_rounds_settle_every_round_when_only_the_last_sends_iterations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Every round is owed for, whether or not it sent iterations: the list holds each round's contribution."""
@@ -1998,6 +2055,128 @@ async def test_streamed_tool_rounds_settle_only_their_final_rounds_real_iteratio
     )
 
     assert _settled_figures(events) == (2_000, 40, 0)
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_rounds_settle_every_rounds_own_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two rounds of 15 and 25 output settle at 40, each entry at its own round's output rather than the sum."""
+    events = await _stream_rounds(
+        monkeypatch,
+        _tool_use_round(
+            _round_start(1_000, cache_read=100, cache_write=40), _msg_delta_event("tool_use", output_tokens=15)
+        ),
+        _answer_round(
+            _round_start(2_500, cache_read=800, cache_write=10), _msg_delta_event("end_turn", output_tokens=25)
+        ),
+    )
+
+    assert _settled_all(events) == (3_500, 40, 900, 50, 0)
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_rounds_settle_three_rounds_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rounds of 15, 7 and 25 output settle at 47, not the sum of the rounds before the last."""
+    events = await _stream_rounds(
+        monkeypatch,
+        _tool_use_round(
+            _round_start(1_000, cache_read=100, cache_write=40), _msg_delta_event("tool_use", output_tokens=15)
+        ),
+        _tool_use_round(
+            _round_start(2_000, cache_read=300, cache_write=20), _msg_delta_event("tool_use", output_tokens=7)
+        ),
+        _answer_round(
+            _round_start(2_500, cache_read=800, cache_write=10), _msg_delta_event("end_turn", output_tokens=25)
+        ),
+    )
+
+    assert _settled_all(events) == (5_500, 47, 1_200, 70, 0)
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_rounds_settle_a_last_round_that_sent_no_iterations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An earlier round's iterations do not overwrite the last round's share, which is owed in full."""
+    events = await _stream_rounds(
+        monkeypatch,
+        _tool_use_round(
+            _round_start(1_000, cache_read=100, cache_write=40),
+            _msg_delta_event("tool_use", output_tokens=15, iterations=[_iteration(1_000, 15, 100, 40)]),
+        ),
+        _answer_round(
+            _round_start(2_500, cache_read=800, cache_write=10), _msg_delta_event("end_turn", output_tokens=25)
+        ),
+    )
+
+    assert _settled_all(events) == (3_500, 40, 900, 50, 0)
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_rounds_settle_a_compaction_round_beside_a_plain_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first round whose iterations include a compaction is owed for both, and the plain round after it too."""
+    compaction = {
+        "type": "compaction",
+        "input_tokens": 5_000,
+        "output_tokens": 300,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+    }
+    events = await _stream_rounds(
+        monkeypatch,
+        _tool_use_round(
+            _round_start(1_000, cache_read=0, cache_write=0),
+            _msg_delta_event("tool_use", output_tokens=15, iterations=[compaction, _iteration(1_000, 15)]),
+        ),
+        _answer_round(_round_start(2_500, cache_read=0, cache_write=0), _msg_delta_event("end_turn", output_tokens=25)),
+    )
+
+    settled = _settled_all(events)
+    assert settled[:2] == (8_500, 340)
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_rounds_settle_the_output_of_a_failed_loops_answered_rounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A loop that fails after two answered rounds bills their own outputs, 22, not the earlier round alone."""
+    answered: AnsweredRounds | None = None
+
+    async def upstream_fails() -> AsyncIterator[MessageStreamEvent]:
+        raise RuntimeError("upstream died")
+        yield  # pragma: no cover
+
+    streams = iter(
+        [
+            _tool_use_round(
+                _round_start(1_000, cache_read=0, cache_write=0), _msg_delta_event("tool_use", output_tokens=15)
+            ),
+            _tool_use_round(
+                _round_start(2_000, cache_read=0, cache_write=0), _msg_delta_event("tool_use", output_tokens=7)
+            ),
+            upstream_fails(),
+        ]
+    )
+
+    async def fake_amessages(**kwargs: Any) -> AsyncIterator[MessageStreamEvent]:
+        return next(streams)
+
+    monkeypatch.setattr(messages_loop_module, "amessages", fake_amessages)
+    pool = _FakePool(tool_names=["fetch_url"], results={"fetch_url": "ok"})
+    try:
+        async for _ in anthropic_tool_loop_stream(
+            completion_kwargs={"model": "fake", "messages": [{"role": "user", "content": "go"}], "max_tokens": 100},
+            pool=cast(Any, pool),
+            max_iterations=5,
+        ):
+            pass
+    except RuntimeError as exc:
+        answered = AnsweredRounds.of(exc)
+
+    assert answered is not None
+    settled = next(usage for usage in (_messages_stream_usage(event) for event in reversed(answered.events)) if usage)
+    assert settled.completion_tokens == 22
 
 
 def _settled_without_loop(start: MessageStartEvent, delta: MessageDeltaEvent) -> CompletionUsage:
