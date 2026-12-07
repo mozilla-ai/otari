@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.users import User
 from gateway.repositories.base_repository import BaseRepository
+from gateway.repositories.users_repository import live_end_user_conditions
 
 
 class EndUserRepository(BaseRepository[User, Never, Never]):
@@ -152,11 +153,7 @@ class EndUserRepository(BaseRepository[User, Never, Never]):
 def _live_end_users(
     owner_user_id: str, *, external_id: str | None, budget_id: str | None, blocked: bool | None
 ) -> list[ColumnElement[bool]]:
-    conditions = [
-        User.parent_user_id == owner_user_id,
-        User.external_id.is_not(None),
-        User.deleted_at.is_(None),
-    ]
+    conditions = live_end_user_conditions(owner_user_id)
     if external_id is not None:
         conditions.append(User.external_id == external_id)
     if budget_id is not None:
