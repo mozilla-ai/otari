@@ -31,13 +31,11 @@ from gateway.adapters.signup_address_adapter import NullSignupAddressAdapter
 from gateway.adapters.signup_invite_adapter import NullSignupInviteAdapter
 from gateway.api.deps import get_api_key_service, get_user_access
 from gateway.api.deps.usage_and_telemetry import get_usage_service
-from gateway.api.routes.keys import UpdateKeyRequest, update_key
 from gateway.api.routes.scoped_budgets import create_scoped_budget
 from gateway.auth.models import hash_key
 from gateway.core.config import GatewayConfig
 from gateway.core.tokens import generate_token, hash_token
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.exceptions.api_keys_exceptions import ServiceKeyHasEndUsersError
 from gateway.exceptions.budget_exceptions import NotAServiceKeyError, OrganizationScopeNotFoundError
 from gateway.exceptions.identity_exceptions import (
     CurrentPasswordIncorrectError,
@@ -116,7 +114,6 @@ from gateway.services.password_service import (
 )
 from gateway.services.tenancy import OrganizationService, WorkspaceService, user_service
 from gateway.services.tenancy.authorization import WorkspaceAccess
-from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService
 from gateway.services.tenancy.organization_service import SignupRegistration
 from gateway.services.tenancy.provisioning_service import (
     BOOTSTRAP_IDENTITY_KEY,
@@ -130,7 +127,6 @@ from gateway.services.tenancy.workspace_activation_service import (
 )
 from gateway.services.traces import TraceService
 from gateway.services.workspace_scope import default_workspace_id
-from gateway.types.key_scope import KeyScopeSet
 
 from .tenancy_helpers import (
     NO_BLOCKED_ADDRESSES,

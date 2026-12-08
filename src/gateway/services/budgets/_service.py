@@ -603,7 +603,7 @@ class BudgetService:
             await self._end_users.require_owner(api_key)
 
     async def refuse_demotion_with_live_end_users(self, key: APIKey) -> None:
-        """Make ``key`` a plain key, or refuse while its owner has a live end user, holding both rows until this commits.
+        """Make ``key`` a plain key, or refuse while its owner has a live end user, holding both rows to the commit.
 
         Locking, counting and the write are one block, so the commit that releases the locks is the commit that writes
         the flag, and no end user is admitted between the count and the key losing what makes it one. The key's row is
