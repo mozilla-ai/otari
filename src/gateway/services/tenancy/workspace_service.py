@@ -163,8 +163,15 @@ class WorkspaceService:
         a demotion that held it has committed by the time a waiter is granted it. The caller's
         memberships were read before that wait, and this session's copies of them predate it, so both
         are read from the rows here: the role the caller acted on may be gone.
+
+        An organization membership that is no longer active is refused outright. Suspending someone
+        ends their place in the organization but leaves their workspace rows active, and the workspace
+        role those rows carry reaches the organization's workspaces only through that place.
         """
-        if await self.organizations.members.active_role(workspace.organization_id, user.id) in MANAGEMENT_ROLES:
+        organization_role = await self.organizations.members.active_role(workspace.organization_id, user.id)
+        if organization_role is None:
+            raise NotAuthorizedError
+        if organization_role in MANAGEMENT_ROLES:
             return
         if await self.members.active_role(workspace.id, user.id) in MANAGEMENT_ROLES:
             return

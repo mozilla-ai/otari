@@ -77,7 +77,6 @@ from gateway.models.tenancy import (
     WorkspaceCreate,
     WorkspaceMember,
     WorkspaceMemberActivationState,
-    WorkspaceMemberUpdate,
     WorkspacePublic,
 )
 from gateway.models.usage import UsageLog
@@ -909,20 +908,58 @@ async def test_a_creator_cannot_finish_deleting_a_workspace_once_demoted_from_th
     assert surviving is not None and surviving.id == target.id
 
 
+# The ways an actor loses the authority these writes were authorized by. A suspension ends their
+# place in the organization, so it refuses even where their own workspace row still manages the
+# workspace; a demotion leaves that place, so the workspace row it keeps still admits them.
+_REVOCATIONS = pytest.mark.parametrize(
+    ("revocation", "refused"),
+    [({"role": "member"}, False), ({"status": "suspended"}, True)],
+    ids=["demoted-to-member", "suspended"],
+)
+
+
+async def _end_the_actor(
+    db: AsyncSession,
+    organization_id: uuid.UUID,
+    actor_membership_id: uuid.UUID,
+    revocation: dict[str, str],
+) -> None:
+    """Take the actor's management away by demoting them or by suspending them. Staged, not committed.
+
+    A suspension ends their place in the organization and leaves their workspace rows active, which
+    is where a read of the workspace role alone would still admit them.
+    """
+    membership = await OrganizationMemberRepository(db).get_by_id_and_organization(
+        actor_membership_id, organization_id, refresh=True
+    )
+    assert membership is not None
+    await OrganizationMemberRepository(db).update_membership(membership, revocation)
+    # What the real path tells the other domains, which leaves the workspace rows themselves alone.
+    listener = membership_writes(db)["membership_listener"]
+    await listener.organization_member_changed(
+        membership, await WorkspaceRepository(db).get_ids_by_organization(organization_id)
+    )
+
+
+@_REVOCATIONS
 async def test_a_workspace_member_add_is_refused_once_its_actor_stops_managing_before_the_lock(
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
+    revocation: dict[str, str],
+    refused: bool,
 ) -> None:
-    """A manager demoted while their add waits must not grant the role they read their authority from."""
+    """A suspended actor's waiting add must be refused; a demoted one still manages through their own workspace row."""
     organization, owner = await _seed_owner(async_db)
     users = UserRepository(async_db)
     actor = await users.create_local_identity(full_name="Actor", active_organization_id=organization.id)
     joiner = await users.create_local_identity(full_name="Joiner", active_organization_id=organization.id)
     actor_id, joiner_id = actor.id, joiner.id
-    await OrganizationMemberRepository(async_db).create_membership(
-        organization_id=organization.id, user_id=actor_id, role="member"
-    )
+    actor_membership_id = (
+        await OrganizationMemberRepository(async_db).create_membership(
+            organization_id=organization.id, user_id=actor_id, role="member"
+        )
+    ).id
     await OrganizationMemberRepository(async_db).create_membership(
         organization_id=organization.id, user_id=joiner_id, role="member"
     )
@@ -956,13 +993,13 @@ async def test_a_workspace_member_add_is_refused_once_its_actor_stops_managing_b
             async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
                 await actor_read.wait()
             async with sessions() as demoter:
-                demoters = WorkspaceMemberRepository(demoter)
-                acting = await demoters.get_by_workspace_and_user(workspace_id, actor_id)
-                assert acting is not None
-                await demoters.update(acting, WorkspaceMemberUpdate(role="member"))
+                await _end_the_actor(demoter, organization.id, actor_membership_id, revocation)
                 await demoter.commit()
             resume.set()
-            with pytest.raises(NotAuthorizedError):
+            if refused:
+                with pytest.raises(NotAuthorizedError):
+                    await pending
+            else:
                 await pending
         finally:
             # Reached unfinished only when the body raised, and that failure is the one to report.
@@ -974,25 +1011,31 @@ async def test_a_workspace_member_add_is_refused_once_its_actor_stops_managing_b
 
     async_db.expire_all()
     granted = await WorkspaceMemberRepository(async_db).get_by_workspace_and_user(workspace_id, joiner_id)
-    assert granted is None
-    demoted = await WorkspaceMemberRepository(async_db).get_by_workspace_and_user(workspace_id, actor_id)
-    assert demoted is not None and demoted.role == "member"
+    if refused:
+        assert granted is None
+    else:
+        assert granted is not None and granted.role == "owner"
 
 
+@_REVOCATIONS
 async def test_a_workspace_member_role_change_is_refused_once_its_actor_stops_managing_before_the_lock(
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
+    revocation: dict[str, str],
+    refused: bool,
 ) -> None:
-    """A manager demoted while their role change waits must not promote the member they were told to."""
+    """A suspended actor's waiting role change must be refused, and a demoted one may still make it."""
     organization, owner = await _seed_owner(async_db)
     users = UserRepository(async_db)
     actor = await users.create_local_identity(full_name="Actor", active_organization_id=organization.id)
     target = await users.create_local_identity(full_name="Target", active_organization_id=organization.id)
     actor_id, target_id = actor.id, target.id
-    await OrganizationMemberRepository(async_db).create_membership(
-        organization_id=organization.id, user_id=actor_id, role="member"
-    )
+    actor_membership_id = (
+        await OrganizationMemberRepository(async_db).create_membership(
+            organization_id=organization.id, user_id=actor_id, role="member"
+        )
+    ).id
     await OrganizationMemberRepository(async_db).create_membership(
         organization_id=organization.id, user_id=target_id, role="member"
     )
@@ -1027,13 +1070,13 @@ async def test_a_workspace_member_role_change_is_refused_once_its_actor_stops_ma
             async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
                 await actor_read.wait()
             async with sessions() as demoter:
-                demoters = WorkspaceMemberRepository(demoter)
-                acting = await demoters.get_by_workspace_and_user(workspace_id, actor_id)
-                assert acting is not None
-                await demoters.update(acting, WorkspaceMemberUpdate(role="member"))
+                await _end_the_actor(demoter, organization.id, actor_membership_id, revocation)
                 await demoter.commit()
             resume.set()
-            with pytest.raises(NotAuthorizedError):
+            if refused:
+                with pytest.raises(NotAuthorizedError):
+                    await pending
+            else:
                 await pending
         finally:
             # Reached unfinished only when the body raised, and that failure is the one to report.
@@ -1044,24 +1087,29 @@ async def test_a_workspace_member_role_change_is_refused_once_its_actor_stops_ma
                     await pending
 
     async_db.expire_all()
-    unchanged = await WorkspaceMemberRepository(async_db).get_by_workspace_and_user(workspace_id, target_id)
-    assert unchanged is not None and unchanged.role == "member"
+    changed = await WorkspaceMemberRepository(async_db).get_by_workspace_and_user(workspace_id, target_id)
+    assert changed is not None and changed.role == ("member" if refused else "owner")
 
 
+@_REVOCATIONS
 async def test_a_workspace_member_removal_is_refused_once_its_actor_stops_managing_before_the_lock(
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
+    revocation: dict[str, str],
+    refused: bool,
 ) -> None:
-    """A manager demoted while their removal waits must not take a member's access away."""
+    """A suspended actor's waiting removal must be refused, and a demoted one may still make it."""
     organization, owner = await _seed_owner(async_db)
     users = UserRepository(async_db)
     actor = await users.create_local_identity(full_name="Actor", active_organization_id=organization.id)
     target = await users.create_local_identity(full_name="Target", active_organization_id=organization.id)
     actor_id, target_id = actor.id, target.id
-    await OrganizationMemberRepository(async_db).create_membership(
-        organization_id=organization.id, user_id=actor_id, role="member"
-    )
+    actor_membership_id = (
+        await OrganizationMemberRepository(async_db).create_membership(
+            organization_id=organization.id, user_id=actor_id, role="member"
+        )
+    ).id
     await OrganizationMemberRepository(async_db).create_membership(
         organization_id=organization.id, user_id=target_id, role="member"
     )
@@ -1096,13 +1144,13 @@ async def test_a_workspace_member_removal_is_refused_once_its_actor_stops_managi
             async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
                 await actor_read.wait()
             async with sessions() as demoter:
-                demoters = WorkspaceMemberRepository(demoter)
-                acting = await demoters.get_by_workspace_and_user(workspace_id, actor_id)
-                assert acting is not None
-                await demoters.update(acting, WorkspaceMemberUpdate(role="member"))
+                await _end_the_actor(demoter, organization.id, actor_membership_id, revocation)
                 await demoter.commit()
             resume.set()
-            with pytest.raises(NotAuthorizedError):
+            if refused:
+                with pytest.raises(NotAuthorizedError):
+                    await pending
+            else:
                 await pending
         finally:
             # Reached unfinished only when the body raised, and that failure is the one to report.
@@ -1113,8 +1161,8 @@ async def test_a_workspace_member_removal_is_refused_once_its_actor_stops_managi
                     await pending
 
     async_db.expire_all()
-    retained = await WorkspaceMemberRepository(async_db).get_by_workspace_and_user(workspace_id, target_id)
-    assert retained is not None and retained.role == "member"
+    kept = await WorkspaceMemberRepository(async_db).get_by_workspace_and_user(workspace_id, target_id)
+    assert (kept is not None) is refused
 
 
 class _PausingListener:
