@@ -555,3 +555,17 @@ def test_the_pending_note_says_how_long_the_link_works(
 
     assert result.exit_code == 0, result.output
     assert "(the link works for 15 minutes)." in result.output
+
+
+def test_the_background_raise_keeps_an_expiration_the_caller_named(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored()
+    serve(Gateway(cap=10))
+    waiter = Waiter()
+    monkeypatch.setattr(otari_limit, "_Popen", waiter)
+
+    result = _run("25", "--expiration", "1-year")
+
+    assert result.exit_code == 0, result.output
+    assert waiter.argvs[0][-2:] == ["--expiration", "1-year"]

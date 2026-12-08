@@ -257,7 +257,12 @@ def limit(
                 if _detaches(wait=wait, no_wait=no_wait):
                     try:
                         _start_raise_waiter(
-                            base=base, amount=_figure(wanted), no_browser=no_browser, as_json=as_json, say=say
+                            base=base,
+                            amount=_figure(wanted),
+                            expiration=expiration,
+                            no_browser=no_browser,
+                            as_json=as_json,
+                            say=say,
                         )
                     except SetupError as error:
                         fail(_failed_code(error.reason), error.reason, error.format_message(), _again(wanted))
@@ -318,10 +323,11 @@ def _again(amount: Decimal) -> str:
     return f"otari limit {_figure(amount)}"
 
 
-def _start_raise_waiter(*, base: str, amount: str, no_browser: bool, as_json: bool, say: Any) -> None:
+def _start_raise_waiter(*, base: str, amount: str, expiration: str, no_browser: bool, as_json: bool, say: Any) -> None:
     """Hand the approval to a background `limit --wait`, print its link, and return before it can block."""
     from otari_agent.setup import (  # noqa: PLC0415 - only a raise nobody is watching needs these
         WAITER_LINK_TIMEOUT_SEC,
+        _expiration_given,
         _last_setup,
         _log_path,
         _pending,
@@ -337,6 +343,8 @@ def _start_raise_waiter(*, base: str, amount: str, no_browser: bool, as_json: bo
         _show_pending(pending, say=say, as_json=as_json, note=_pending_note())
         raise click.exceptions.Exit(0)
     argv = [sys.executable, "-m", "otari_agent.cli", "limit", amount, "--wait", "--url", base]
+    if _expiration_given():
+        argv += ["--expiration", expiration]
     if no_browser:
         argv.append("--no-browser")
     if as_json:
