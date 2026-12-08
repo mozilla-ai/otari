@@ -10,10 +10,14 @@ provider a few percent at a time, and draining one to zero without deleting it.
 Three properties are worth stating because they are the reasons this is the
 simplest correct design and not a placeholder for a smarter one:
 
-* **Stateless.** Each request is an independent draw, so the split is exactly as
-  correct behind twenty replicas as behind one, with no cross-request decision
-  store. The cost is that the ratio converges statistically: a ten-request burst
-  is not necessarily seven and three.
+* **Stateless.** A request with no conversation is an independent draw. A request
+  that names its conversation (see ``RoutingContext.affinity``) draws from a
+  stream seeded by that conversation, so every turn gets the same ordering and
+  stays on the provider holding its prompt cache, and the weights then split
+  conversations rather than requests. Either way the split is exactly as correct
+  behind twenty replicas as behind one, with no cross-request decision store. The
+  cost is that the ratio converges statistically: a ten-request burst is not
+  necessarily seven and three.
 * **No pricing needed by the router.** Nothing here scores cost, so an unpriced
   candidate is neither refused at policy-write time nor a reason to decline the
   draw. Weight is the operator's statement about capacity, not a number the
@@ -35,6 +39,7 @@ being shuffled.
 
 from __future__ import annotations
 
+import hashlib
 import random
 from collections.abc import Mapping, Sequence
 
@@ -150,6 +155,13 @@ class WeightedRouterBackend:
     def __init__(self, rng: random.Random | None = None) -> None:
         self._rng = rng if rng is not None else _DEFAULT_RNG
 
+    def _rng_for(self, ctx: RoutingContext) -> random.Random:
+        """The conversation's own stream when it has one, so each of its turns draws alike."""
+        if not ctx.affinity:
+            return self._rng
+        seed = hashlib.sha256(f"{ctx.workspace_id}\0{ctx.user_id}\0{ctx.affinity}".encode()).digest()
+        return random.Random(int.from_bytes(seed[:8], "big"))
+
     async def rank(self, ctx: RoutingContext) -> RoutingDecision:
         pool = list(ctx.candidate_pool)
         if not pool:
@@ -159,7 +171,7 @@ class WeightedRouterBackend:
             # weights), so this is the "policy document written by an older build"
             # case. Declining serves the default target, which is the safe reading.
             return RoutingDecision.decline(f"policy declares no weights for router '{WEIGHTED_BACKEND}'")
-        ordered = weighted_ordering(pool, ctx.weights, self._rng)
+        ordered = weighted_ordering(pool, ctx.weights, self._rng_for(ctx))
         shares = declared_shares(ctx.weights, pool)
         return RoutingDecision(
             ordered_models=ordered,

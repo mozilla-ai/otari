@@ -448,3 +448,55 @@ def test_describe_split_and_explain_ordering_agree() -> None:
     weights = {"a:b": 1, "c:d": 3}
     assert explain_ordering(pool, weights) == ["c:d", "a:b"]
     assert describe_split(pool, weights) == "c:d 75%, a:b 25%"
+
+
+# -- conversation affinity -------------------------------------------------
+
+
+def _rank_for(affinity: str | None, *, user_id: str = "alice") -> list[str]:
+    pool = ["ollama:a", "ollama:b", "ollama:c"]
+    ctx = RoutingContext(
+        user_id=user_id,
+        default_model=pool[0],
+        candidate_pool=pool,
+        weights={"ollama:a": 1, "ollama:b": 1, "ollama:c": 1},
+        affinity=affinity,
+    )
+    return asyncio.run(WeightedRouterBackend().rank(ctx)).ordered_models
+
+
+def test_every_turn_of_a_conversation_gets_the_same_ordering() -> None:
+    first = _rank_for("conversation:c-1")
+    assert all(_rank_for("conversation:c-1") == first for _ in range(50))
+
+
+def test_conversations_still_spread_across_the_pool() -> None:
+    heads = Counter(_rank_for(f"conversation:c-{i}")[0] for i in range(600))
+    assert set(heads) == {"ollama:a", "ollama:b", "ollama:c"}
+    assert all(count > 120 for count in heads.values())
+
+
+def test_the_same_conversation_id_from_another_user_draws_independently() -> None:
+    orderings = {tuple(_rank_for("conversation:shared", user_id=f"u{i}")) for i in range(30)}
+    assert len(orderings) > 1
+
+
+def test_a_request_with_no_conversation_draws_afresh() -> None:
+    assert len({tuple(_rank_for(None)) for _ in range(50)}) > 1
+
+
+@pytest.mark.parametrize(
+    ("signal", "expected"),
+    [
+        (RoutingSignal(conversation_id="c", prompt_cache_key="k", opening="o"), "conversation:c"),
+        (RoutingSignal(prompt_cache_key="k", opening="o"), "prompt_cache_key:k"),
+        (RoutingSignal(opening="o"), "opening:o"),
+        (RoutingSignal(), None),
+    ],
+)
+def test_affinity_prefers_the_conversation_id_then_cache_key_then_opening(
+    signal: RoutingSignal, expected: str | None
+) -> None:
+    from gateway.services.routing.decide import _affinity
+
+    assert _affinity(signal) == expected

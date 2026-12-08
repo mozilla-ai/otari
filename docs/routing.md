@@ -126,8 +126,8 @@ candidate at once rather than after its SDK's own retries. See
 
 ## Load balance across providers (weighted routing)
 
-The weighted router chooses independently for each request and normalizes the
-configured weights:
+The weighted router draws a provider by weight and normalizes the configured
+weights:
 
 ```yaml
 routing:
@@ -150,9 +150,14 @@ routing:
 `weights` receives no initial traffic but remains available in the failure
 ordering. At least one weight must be positive.
 
-Each request is a fresh draw. Weighted routing has no conversation stickiness or
-health-adjusted weights. If the selected provider fails before responding, Otari
-continues through the remaining weighted pool, then `on_failure`.
+Every turn of a conversation goes to the same provider, so the provider's prompt
+cache keeps working, and the weights then split conversations rather than
+requests. Otari recognizes a conversation by its `Otari-Conversation-Id` header,
+else its `prompt_cache_key`, else its opening messages (instructions and first
+user message). A request with none of those is a fresh draw. The choice needs no
+shared state, so it holds across replicas. Weights are not adjusted for health:
+if the selected provider fails before responding, Otari continues through the
+rest of the conversation's weighted ordering, then `on_failure`.
 
 Caller allow-lists filter candidates before weights are normalized. Use
 `otari routing explain` to see the effective split for a restricted caller.

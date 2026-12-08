@@ -178,8 +178,9 @@ def _usage_rows(client: TestClient) -> list[dict[str, Any]]:
 
 def test_traffic_is_split_across_providers(client: TestClient) -> None:
     served: Counter[str] = Counter()
-    for _ in range(40):
-        resp, calls = _chat(client, "balanced")
+    for i in range(40):
+        # A distinct opening per request makes each its own conversation.
+        resp, calls = _chat(client, "balanced", messages=[{"role": "user", "content": f"question {i}"}])
         assert resp.status_code == 200, resp.text
         # The caller never learns which provider served: that is the point of a
         # policy, and it is what makes rebalancing a config change rather than a
@@ -190,6 +191,21 @@ def test_traffic_is_split_across_providers(client: TestClient) -> None:
     # Both providers carried traffic, and the heavier weight carried more of it.
     assert set(served) == {HEAVY, LIGHT}
     assert served[HEAVY] > served[LIGHT]
+
+
+def test_every_turn_of_a_conversation_stays_on_one_provider(client: TestClient) -> None:
+    # Moving a conversation between providers throws away the prompt cache the
+    # first one built, so its turns share one draw.
+    served = {
+        _chat(
+            client,
+            "balanced",
+            headers={"Otari-Conversation-Id": "conv-1"},
+            messages=[{"role": "user", "content": f"turn {i}"}],
+        )[1][0]
+        for i in range(12)
+    }
+    assert len(served) == 1
 
 
 def test_every_served_request_is_attributable_to_the_router(client: TestClient) -> None:
