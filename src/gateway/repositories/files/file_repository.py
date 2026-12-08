@@ -76,6 +76,20 @@ def _expired(record: FileObject, now: datetime) -> bool:
     return expires_at < now
 
 
+def _served_paths(owner: str | None, workspace_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
+    """The predicates of a served, path-addressed file in one tree.
+
+    ``owner`` is the user whose tree it is, or None for the workspace's shared tree.
+    """
+    return (
+        FileObject.user_id.is_(None) if owner is None else FileObject.user_id == owner,
+        FileObject.workspace_id == workspace_id,
+        FileObject.path.is_not(None),
+        FileObject.pending_since.is_(None),
+        FileObject.deleted_at.is_(None),
+    )
+
+
 class FileRepository(BaseRepository[FileObject, Never, Never]):
     """Query and stage file rows in the open block of a Unit of Work."""
 
@@ -212,6 +226,97 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
             )
             .execution_options(synchronize_session=False)
         )
+
+    async def live_at_path(self, path: str, owner: str | None, workspace_id: uuid.UUID) -> FileObject | None:
+        """Return the file served at ``path`` in the tree, or None. A None ``owner`` is the shared tree."""
+        stmt = select(FileObject).where(*_served_paths(owner, workspace_id), FileObject.path == path)
+        record = (await self.db.execute(stmt)).scalar_one_or_none()
+        if record is None or _expired(record, datetime.now(UTC)):
+            return None
+        return record
+
+    async def tree(self, owner: str | None, workspace_id: uuid.UUID, *, prefix: str, limit: int) -> list[FileObject]:
+        """Return the served files whose path starts with ``prefix``, in path order."""
+        stmt = select(FileObject).where(
+            *_served_paths(owner, workspace_id),
+            or_(FileObject.expires_at.is_(None), FileObject.expires_at >= datetime.now(UTC)),
+        )
+        if prefix:
+            stmt = stmt.where(FileObject.path.startswith(prefix, autoescape=True))
+        stmt = stmt.order_by(FileObject.path.asc()).limit(limit)
+        return list((await self.db.execute(stmt)).scalars().all())
+
+    async def retire_path(self, record: FileObject, at: datetime) -> None:
+        """Stage the removal of every other served file at ``record``'s path, so ``record`` can replace it.
+
+        ``record`` inherits when the path was first written from the version it replaces.
+        """
+        if record.path is None:
+            return
+        first_written = (
+            await self.db.execute(
+                select(func.coalesce(FileObject.path_created_at, FileObject.created_at)).where(
+                    *_served_paths(record.user_id, record.workspace_id),
+                    FileObject.path == record.path,
+                    FileObject.id != record.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if first_written is not None:
+            await self.db.execute(
+                update(FileObject)
+                .where(FileObject.id == record.id)
+                .values(path_created_at=first_written)
+                .execution_options(synchronize_session=False)
+            )
+            record.path_created_at = first_written
+        await self.db.execute(
+            update(FileObject)
+            .where(
+                *_served_paths(record.user_id, record.workspace_id),
+                FileObject.path == record.path,
+                FileObject.id != record.id,
+            )
+            .values(deleted_at=at)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def retire_tree(self, owner: str | None, workspace_id: uuid.UUID, *, prefix: str, at: datetime) -> int:
+        """Stage the removal of every served file whose path starts with ``prefix``, and count them."""
+        result = cast(
+            "CursorResult[Any]",
+            await self.db.execute(
+                update(FileObject)
+                .where(
+                    *_served_paths(owner, workspace_id),
+                    FileObject.path.startswith(prefix, autoescape=True),
+                )
+                .values(deleted_at=at)
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        return result.rowcount
+
+    async def move_path(self, record: FileObject, path: str, filename: str, at: datetime) -> None:
+        """Stage ``record`` to be served at ``path``, retiring whatever is served there now."""
+        await self.db.execute(
+            update(FileObject)
+            .where(
+                *_served_paths(record.user_id, record.workspace_id),
+                FileObject.path == path,
+                FileObject.id != record.id,
+            )
+            .values(deleted_at=at)
+            .execution_options(synchronize_session=False)
+        )
+        await self.db.execute(
+            update(FileObject)
+            .where(FileObject.id == record.id)
+            .values(path=path, filename=filename)
+            .execution_options(synchronize_session=False)
+        )
+        record.path = path
+        record.filename = filename
 
     async def existing_ids(self, file_ids: Collection[str]) -> set[str]:
         """Which of ``file_ids`` already have a row, recorded or uploaded.

@@ -61,6 +61,20 @@ class WorkspaceStorageFullError(TenancyError):
         super().__init__("This upload would exceed the workspace's file storage limit; delete files to upload more")
 
 
+class InvalidFilePathError(TenancyValidationError):
+    """A file path that names no place in a tree: empty, absolute past its root, or climbing out of it."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"Invalid file path: {reason}")
+
+
+class FilePathNeedsWorkspaceError(TenancyValidationError):
+    """A path names a file inside one workspace, and the master key acts in none."""
+
+    def __init__(self) -> None:
+        super().__init__("Files addressed by path need an API key: the master key acts in no single workspace")
+
+
 class UnknownPageCursorError(TenancyValidationError):
     """The page token names no position this gateway issued."""
 
