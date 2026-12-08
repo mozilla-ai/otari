@@ -77,6 +77,7 @@ from gateway.models.tenancy import (
     WorkspaceCreate,
     WorkspaceMember,
     WorkspaceMemberActivationState,
+    WorkspaceMemberUpdate,
     WorkspacePublic,
 )
 from gateway.models.usage import UsageLog
@@ -908,13 +909,20 @@ async def test_a_creator_cannot_finish_deleting_a_workspace_once_demoted_from_th
     assert surviving is not None and surviving.id == target.id
 
 
-# The ways an actor loses the authority these writes were authorized by. A suspension ends their
-# place in the organization, so it refuses even where their own workspace row still manages the
-# workspace; a demotion leaves that place, so the workspace row it keeps still admits them.
+# The ways an actor loses the authority these writes were authorized by, and the role it rested on.
+# A suspension ends their place in the organization, so it refuses even where their own workspace row
+# still manages the workspace. A demotion leaves that place, and the workspace row it keeps still
+# admits them. Demoting that workspace row too leaves an organization member with no managed
+# workspace, which refuses as well.
 _REVOCATIONS = pytest.mark.parametrize(
-    ("revocation", "refused"),
-    [({"role": "member"}, False), ({"status": "suspended"}, True)],
-    ids=["demoted-to-member", "suspended"],
+    ("actor_organization_role", "revocation", "refused"),
+    [
+        ("admin", {"role": "member"}, False),
+        ("admin", {"status": "suspended"}, True),
+        # Managing through the workspace role alone: demoted there, the actor is refused.
+        ("member", None, True),
+    ],
+    ids=["demoted-to-member", "suspended", "workspace-role-revoked"],
 )
 
 
@@ -946,10 +954,11 @@ async def test_a_workspace_member_add_is_refused_once_its_actor_stops_managing_b
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
-    revocation: dict[str, str],
+    actor_organization_role: OrganizationMemberRole,
+    revocation: dict[str, str] | None,
     refused: bool,
 ) -> None:
-    """A suspended actor's waiting add must be refused; a demoted one still manages through their own workspace row."""
+    """An actor who lost the role their add rested on must be refused, while a demoted admin still manages."""
     organization, owner = await _seed_owner(async_db)
     users = UserRepository(async_db)
     actor = await users.create_local_identity(full_name="Actor", active_organization_id=organization.id)
@@ -957,7 +966,7 @@ async def test_a_workspace_member_add_is_refused_once_its_actor_stops_managing_b
     actor_id, joiner_id = actor.id, joiner.id
     actor_membership_id = (
         await OrganizationMemberRepository(async_db).create_membership(
-            organization_id=organization.id, user_id=actor_id, role="admin"
+            organization_id=organization.id, user_id=actor_id, role=actor_organization_role
         )
     ).id
     await OrganizationMemberRepository(async_db).create_membership(
@@ -993,7 +1002,14 @@ async def test_a_workspace_member_add_is_refused_once_its_actor_stops_managing_b
             async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
                 await actor_read.wait()
             async with sessions() as demoter:
-                await _end_the_actor(demoter, organization.id, actor_membership_id, revocation)
+                if revocation is None:
+                    # Taken away at the workspace instead: the actor manages through that role alone.
+                    demoters = WorkspaceMemberRepository(demoter)
+                    acting = await demoters.get_by_workspace_and_user(workspace_id, actor_id)
+                    assert acting is not None
+                    await demoters.update(acting, WorkspaceMemberUpdate(role="member"))
+                else:
+                    await _end_the_actor(demoter, organization.id, actor_membership_id, revocation)
                 await demoter.commit()
             resume.set()
             if refused:
@@ -1022,10 +1038,11 @@ async def test_a_workspace_member_role_change_is_refused_once_its_actor_stops_ma
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
-    revocation: dict[str, str],
+    actor_organization_role: OrganizationMemberRole,
+    revocation: dict[str, str] | None,
     refused: bool,
 ) -> None:
-    """A suspended actor's waiting role change must be refused, and a demoted one may still make it."""
+    """An actor who lost the role their change rested on must be refused, while a demoted admin may still make it."""
     organization, owner = await _seed_owner(async_db)
     users = UserRepository(async_db)
     actor = await users.create_local_identity(full_name="Actor", active_organization_id=organization.id)
@@ -1033,7 +1050,7 @@ async def test_a_workspace_member_role_change_is_refused_once_its_actor_stops_ma
     actor_id, target_id = actor.id, target.id
     actor_membership_id = (
         await OrganizationMemberRepository(async_db).create_membership(
-            organization_id=organization.id, user_id=actor_id, role="admin"
+            organization_id=organization.id, user_id=actor_id, role=actor_organization_role
         )
     ).id
     await OrganizationMemberRepository(async_db).create_membership(
@@ -1070,7 +1087,14 @@ async def test_a_workspace_member_role_change_is_refused_once_its_actor_stops_ma
             async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
                 await actor_read.wait()
             async with sessions() as demoter:
-                await _end_the_actor(demoter, organization.id, actor_membership_id, revocation)
+                if revocation is None:
+                    # Taken away at the workspace instead: the actor manages through that role alone.
+                    demoters = WorkspaceMemberRepository(demoter)
+                    acting = await demoters.get_by_workspace_and_user(workspace_id, actor_id)
+                    assert acting is not None
+                    await demoters.update(acting, WorkspaceMemberUpdate(role="member"))
+                else:
+                    await _end_the_actor(demoter, organization.id, actor_membership_id, revocation)
                 await demoter.commit()
             resume.set()
             if refused:
@@ -1096,10 +1120,11 @@ async def test_a_workspace_member_removal_is_refused_once_its_actor_stops_managi
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
-    revocation: dict[str, str],
+    actor_organization_role: OrganizationMemberRole,
+    revocation: dict[str, str] | None,
     refused: bool,
 ) -> None:
-    """A suspended actor's waiting removal must be refused, and a demoted one may still make it."""
+    """An actor who lost the role their removal rested on must be refused, while a demoted admin may still make it."""
     organization, owner = await _seed_owner(async_db)
     users = UserRepository(async_db)
     actor = await users.create_local_identity(full_name="Actor", active_organization_id=organization.id)
@@ -1107,7 +1132,7 @@ async def test_a_workspace_member_removal_is_refused_once_its_actor_stops_managi
     actor_id, target_id = actor.id, target.id
     actor_membership_id = (
         await OrganizationMemberRepository(async_db).create_membership(
-            organization_id=organization.id, user_id=actor_id, role="admin"
+            organization_id=organization.id, user_id=actor_id, role=actor_organization_role
         )
     ).id
     await OrganizationMemberRepository(async_db).create_membership(
@@ -1144,7 +1169,14 @@ async def test_a_workspace_member_removal_is_refused_once_its_actor_stops_managi
             async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
                 await actor_read.wait()
             async with sessions() as demoter:
-                await _end_the_actor(demoter, organization.id, actor_membership_id, revocation)
+                if revocation is None:
+                    # Taken away at the workspace instead: the actor manages through that role alone.
+                    demoters = WorkspaceMemberRepository(demoter)
+                    acting = await demoters.get_by_workspace_and_user(workspace_id, actor_id)
+                    assert acting is not None
+                    await demoters.update(acting, WorkspaceMemberUpdate(role="member"))
+                else:
+                    await _end_the_actor(demoter, organization.id, actor_membership_id, revocation)
                 await demoter.commit()
             resume.set()
             if refused:
