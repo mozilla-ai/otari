@@ -27,23 +27,30 @@ from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 from any_llm import LLMProvider
-from fastapi import HTTPException
+from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from _unavailable_model_support import reporter_with_null_listener
 from gateway.api.routes import _pipeline as pipeline
 from gateway.api.routes import chat, messages, responses
-from gateway.api.routes._attempts import CandidateCannotServe
+from gateway.api.routes._attempts import CandidateCannotServe, walk_attempts
 from gateway.container import build_container
 from gateway.core.config import GatewayConfig
-from gateway.core.error_codes import ERROR_CODE_HEADER, INSUFFICIENT_FUNDS, PROVIDER_NOT_CONFIGURED
+from gateway.core.error_codes import (
+    ERROR_CODE_HEADER,
+    INSUFFICIENT_FUNDS,
+    PROVIDER_NOT_CONFIGURED,
+    RefusalException,
+)
 from gateway.core.settings.routing import AutomaticRouting
 from gateway.log_config import logger as gateway_logger
+from gateway.models.pricing import ModelPricing
 from gateway.ports.billing_port import NO_TOOLS, BilledModel, BillingPort, InsufficientFundsError, ToolUse
 from gateway.ports.model_provider_port import (
     NO_ORGANIZATION,
@@ -52,6 +59,7 @@ from gateway.ports.model_provider_port import (
     HostedModels,
     ModelProviderPort,
 )
+from gateway.services.budgets import EstimateInputs, ReservationHandle
 from gateway.services.inference import DeploymentCharge
 from gateway.services.provider_kwargs import (
     ResolvedProvider,
@@ -63,6 +71,8 @@ from gateway.services.routing import AutomaticRouter, CompiledPlan
 from gateway.types.attempt import Attempt
 
 ORGANIZATION_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
+# A rate for each candidate the top-up prices; the amount it holds is what refuses, not the price.
+_PRICING = ModelPricing(model_key="openai:gpt-4o", input_price_per_million=1.0, output_price_per_million=1.0)
 WORKSPACE_ID = uuid.UUID("22222222-2222-2222-2222-222222222222")
 
 # Every provider these tests name; cleared so a developer's own shell key cannot
@@ -706,6 +716,159 @@ async def test_a_refused_catalog_offering_ranks_last_for_that_caller() -> None:
 
     again = router.rank(CompiledPlan(policy_name="acme/gpt-4o", attempts=[refused, other]), **ranking)
     assert again.head.instance == "together"
+
+
+def _plan_with_two_candidates() -> CompiledPlan:
+    return CompiledPlan(
+        "acme/gpt-4o",
+        [
+            Attempt(1, "openai", LLMProvider.OPENAI, "gpt-4o", {}),
+            Attempt(2, "together", LLMProvider.TOGETHER, "gpt-4o", {}),
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_candidate_the_top_up_refuses_leaves_the_hold_to_the_walk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A top-up that refuses ends the candidate, and this function leaves the hold and the row to the walk.
+
+    A hosted candidate priced above the room its budgets have left is refused by ``_grow_reservation`` before the
+    funding gate and before dispatch. That refusal is a ``RefusalException``, which the walker answers as terminal
+    and releases the hold for, so nothing is released or recorded here: doing either refunds a hold that is already
+    going back, and writes a second drop row for a caller who saw one refusal.
+    """
+    released, rejections = _capture_settlement(monkeypatch)
+
+    async def _refuse(*_args: object, **_kwargs: object) -> None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, pipeline.budget_exhausted_mid_failover_detail())
+
+    async def _never(**_kwargs: object) -> None:
+        raise AssertionError("a refused top-up must not reach the funding gate")
+
+    monkeypatch.setattr(pipeline, "_grow_reservation", _refuse)
+    monkeypatch.setattr(pipeline, "admit_deployment_paid", _never)
+    port = RecordingPort(credential=HostedCredential(api_key="hosted", api_base=None, response_provider="openai"))
+    plan = _plan_with_two_candidates()
+    serve = pipeline._hosted_candidate(
+        _ctx(resolved_provider=None, plan=plan), port=port, billing=_plain_build_billing()
+    )
+
+    with pytest.raises(HTTPException) as refused:
+        await serve(plan.head)
+
+    assert refused.value.status_code == status.HTTP_403_FORBIDDEN
+    assert str(refused.value.detail) == pipeline.budget_exhausted_mid_failover_detail()
+    # The top-up already answers with a RefusalException, which the walker answers as terminal, so this function
+    # releases nothing and records nothing: the walk's own release is the only one, and its row the only one.
+    assert released == []
+    assert rejections == []
+
+
+@pytest.mark.asyncio
+async def test_a_candidate_in_a_budget_with_no_room_is_refused_and_leaves_the_hold_to_the_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real top-up against a budget with no room left, rather than a stand-in for its refusal.
+
+    The hold a request took at admission is the walk's to release when the top-up refuses; here it is left alone.
+    """
+    released, _ = _capture_settlement(monkeypatch)
+    held = ReservationHandle(
+        user_id="user-1",
+        estimate=Decimal("0.01"),
+        reserved=True,
+        strategy="for_update",
+        scope_ceilings=(),
+        reservation_id="reservation-1",
+    )
+
+    async def _price(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(pricing=_PRICING)
+
+    async def _no_room(*_args: object, **_kwargs: object) -> None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Budget exceeded")
+
+    monkeypatch.setattr(pipeline, "get_request_prices", lambda *_args, **_kwargs: SimpleNamespace(resolve=_price))
+    monkeypatch.setattr(pipeline, "increase_reservation", _no_room)
+    port = RecordingPort(credential=HostedCredential(api_key="hosted", api_base=None, response_provider="openai"))
+    plan = _plan_with_two_candidates()
+    ctx = _ctx(resolved_provider=None, plan=plan)
+    ctx.reservation = held
+    ctx.estimate_inputs = EstimateInputs(prompt_chars=400, max_output_tokens=100, default_output_tokens=100)
+    serve = pipeline._hosted_candidate(ctx, port=port, billing=_plain_build_billing())
+
+    with pytest.raises(HTTPException) as refused:
+        await serve(plan.head)
+
+    assert refused.value.status_code == status.HTTP_403_FORBIDDEN
+    assert str(refused.value.detail) == pipeline.budget_exhausted_mid_failover_detail()
+    assert released == []
+
+
+@pytest.mark.asyncio
+async def test_a_walk_whose_candidate_budget_refuses_it_stops_without_serving_or_releasing_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A budget that refuses a candidate's top-up ends the chain, and the hold goes back exactly once.
+
+    ``_grow_reservation`` answers a refusal with a ``RefusalException``, which the walker already treats as terminal:
+    it stops the chain, and answers it to the caller with nothing else held. Releasing or recording here as well
+    refunds a hold the walk's own release refunds, and writes the drop twice for a caller who saw one refusal.
+
+    Only the first candidate's top-up is refused, so the second one's room is real: a refusal answered as a skip
+    serves the second candidate instead of stopping, which is what this pins.
+    """
+    released, rejections = _capture_settlement(monkeypatch)
+    dispatched: list[int] = []
+
+    async def _price(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(pricing=_PRICING)
+
+    top_ups: list[int] = []
+
+    async def _no_room(*_args: object, **_kwargs: object) -> None:
+        top_ups.append(len(top_ups) + 1)
+        if len(top_ups) == 1:
+            # The refusal ``_grow_reservation`` raises, with the budget gate's code. Only this first candidate's
+            # room is gone; the second candidate's top-up is admitted, so a walk that reads the refusal as a skip
+            # sends that candidate and answers 200 instead of 403.
+            raise RefusalException(
+                status.HTTP_403_FORBIDDEN, "Budget exceeded", headers={ERROR_CODE_HEADER: "budget_exceeded"}
+            )
+
+    async def _run(attempt: Attempt, _kwargs: object, _mark: object) -> str:
+        dispatched.append(attempt.position)
+        return "ok"
+
+    monkeypatch.setattr(pipeline, "get_request_prices", lambda *_args, **_kwargs: SimpleNamespace(resolve=_price))
+    monkeypatch.setattr(pipeline, "increase_reservation", _no_room)
+    port = RecordingPort(credential=HostedCredential(api_key="hosted", api_base=None, response_provider="openai"))
+    plan = _plan_with_two_candidates()
+    ctx = _ctx(resolved_provider=None, plan=plan)
+    ctx.reservation = ReservationHandle(
+        user_id="user-1", estimate=Decimal("0.01"), reserved=True, strategy="for_update", scope_ceilings=()
+    )
+    ctx.estimate_inputs = EstimateInputs(prompt_chars=400, max_output_tokens=100, default_output_tokens=100)
+    serve = pipeline._hosted_candidate(ctx, port=port, billing=_plain_build_billing())
+
+    with pytest.raises(HTTPException) as refused:
+        await walk_attempts(
+            attempts=plan.attempts,
+            base_request_fields={"messages": [{"role": "user", "content": "hi"}]},
+            run_attempt=_run,
+            max_tool_iterations=10,
+            policy_name=plan.policy_name,
+            credential_attempt=serve,
+        )
+
+    assert refused.value.status_code == status.HTTP_403_FORBIDDEN
+    assert str(refused.value.detail) == pipeline.budget_exhausted_mid_failover_detail()
+    # The top-up's own code survived the walk, so the answer is the refusal it raised rather than a skip.
+    assert (refused.value.headers or {}).get(ERROR_CODE_HEADER) == "budget_exceeded"
+    # The refusal ended the chain, so the second candidate, whose own top-up would have been admitted, was never sent.
+    assert dispatched == []
+    assert released == []
+    assert rejections == []
 
 
 @pytest.mark.asyncio
