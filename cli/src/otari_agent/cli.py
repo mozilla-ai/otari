@@ -128,9 +128,10 @@ class OtariGroup(click.Group):
 _REPORTED_VERSION = os.environ.get("OTARI_VERSION") or __version__
 
 
-@click.group(cls=OtariGroup, lazy_commands=_LAZY_COMMANDS)
+@click.group(cls=OtariGroup, lazy_commands=_LAZY_COMMANDS, invoke_without_command=True)
 @click.version_option(_REPORTED_VERSION, "--version", prog_name="otari")
-def cli() -> None:
+@click.pass_context
+def cli(ctx: click.Context) -> None:
     """Connect your coding tools to Otari.
 
     \b
@@ -139,6 +140,20 @@ def cli() -> None:
       Use:         otari claude | codex | opencode | pi
       Remove:      otari logout    revoke the key and undo setup
     """
+    if ctx.invoked_subcommand is None:
+        _where_to_start()
+
+
+def _where_to_start() -> None:
+    """One line on whether this machine is connected, then the command to run next. No network call."""
+    from otari_agent.setup import KeyStore, _resolve_url  # noqa: PLC0415 - only a bare `otari` needs setup
+
+    base = _resolve_url(None)
+    if KeyStore(base).load() is None:
+        click.echo("Not connected. Run: otari setup")
+    else:
+        click.echo(f"Connected to {base}. Start a tool: otari claude (or codex, opencode, pi).")
+    click.echo("All commands: otari --help")
 
 
 def main() -> None:

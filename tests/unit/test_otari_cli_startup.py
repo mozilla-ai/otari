@@ -1,12 +1,18 @@
 """What each `otari` command loads before it runs: a command pays only for its own module."""
 
+import os
 import subprocess
 import sys
+from pathlib import Path
 
+import httpx
 import pytest
 from click.testing import CliRunner
 
 from otari_agent.cli import _LAZY_COMMANDS, cli
+from otari_agent.setup import KeyStore
+
+URL = "https://api.otari.example"
 
 
 def _loaded_after(command: str) -> set[str]:
@@ -51,3 +57,50 @@ def test_help_says_where_to_start_check_use_and_remove() -> None:
         "    Use:         otari claude | codex | opencode | pi\n"
         "    Remove:      otari logout    revoke the key and undo setup\n"
     ) in result.output
+
+
+@pytest.fixture
+def bare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A machine of its own, with a client that fails the test if anything asks the gateway."""
+    monkeypatch.setenv("OTARI_SETUP_HOME", str(tmp_path))
+    monkeypatch.setenv("OTARI_SETUP_NO_KEYCHAIN", "1")
+    monkeypatch.setenv("OTARI_URL", URL)
+    monkeypatch.setattr(httpx, "Client", _no_network)
+    return tmp_path
+
+
+def _no_network(*_: object, **__: object) -> None:
+    raise AssertionError("a bare `otari` must not call the gateway")
+
+
+def test_a_bare_otari_says_to_set_up(bare: Path) -> None:
+    result = CliRunner().invoke(cli, [])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == "Not connected. Run: otari setup\nAll commands: otari --help\n"
+
+
+def test_a_bare_otari_with_a_key_names_the_url_and_a_tool(bare: Path) -> None:
+    KeyStore(URL).save("otk_v1_us_bare-secret-value")
+
+    result = CliRunner().invoke(cli, [])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        f"Connected to {URL}. Start a tool: otari claude (or codex, opencode, pi).\nAll commands: otari --help\n"
+    )
+    assert "otk_v1_us_bare-secret-value" not in result.output
+
+
+def test_a_bare_otari_loads_no_server_stack_or_hook(tmp_path: Path) -> None:
+    code = (
+        "import sys\n"
+        "from click.testing import CliRunner\n"
+        "from otari_agent.cli import cli\n"
+        "assert CliRunner().invoke(cli, []).exit_code == 0\n"
+        "assert 'gateway' not in sys.modules\n"
+        "assert 'otari_agent.hook' not in sys.modules\n"
+    )
+    env = {**os.environ, "OTARI_SETUP_HOME": str(tmp_path), "OTARI_SETUP_NO_KEYCHAIN": "1", "OTARI_URL": URL}
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, env=env)
+    assert done.returncode == 0, done.stderr
