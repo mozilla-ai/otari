@@ -402,7 +402,8 @@ def routing_on(tools: tuple[str, ...], models: str | None, url: str | None, no_b
     if key is None:
         raise SetupError("Not set up. Run otari setup first.")
     chosen = _selected(tools)
-    wanted = [name.strip() for name in models.split(",") if name.strip()] if models else None
+    # A model named twice is one candidate, so `a,a` is too few and `a,b,a` is two.
+    wanted = list(dict.fromkeys(name.strip() for name in models.split(",") if name.strip())) if models else None
     if wanted is not None and not 2 <= len(wanted) <= len(TIERS):  # noqa: PLR2004
         raise click.BadParameter(
             "Name two models (simple, hard) or three (simple, moderate, hard).", param_hint="--models"

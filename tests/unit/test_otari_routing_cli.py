@@ -359,6 +359,16 @@ def test_the_output_says_which_model_takes_which_task_and_how_to_change_them(
     assert change in result.output
 
 
+def test_a_model_named_twice_counts_once(home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]) -> None:
+    serve(Gateway())
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "pi", "--models", "a/1,a/1"])
+
+    assert result.exit_code == 2
+    assert "simple, moderate, hard" in result.output
+    assert not tools.calls
+
+
 def test_more_than_three_models_are_refused(home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]) -> None:
     serve(Gateway())
 
