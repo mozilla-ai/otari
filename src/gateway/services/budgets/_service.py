@@ -11,6 +11,7 @@ from gateway.core.settings.api_keys import ApiKeyConfig
 from gateway.core.settings.budgets import BudgetConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions import TenancyError
+from gateway.exceptions.api_keys_exceptions import ServiceKeyHasEndUsersError
 from gateway.exceptions.budget_exceptions import (
     DeclaredAccessError,
     DeploymentBudgetIsEndUserDefaultError,
@@ -102,7 +103,7 @@ class BudgetService:
         self._organizations = organizations
         self._scopes = ScopeOwnership(organizations, api_keys)
         self._organization = _OrganizationSurface(repositories, self._scopes, organizations)
-        self._end_users = _EndUsers(repositories)
+        self._end_users = _EndUsers(repositories, api_keys)
         self._deployment = _DeploymentSurface(repositories)
         self._member_policies = _MemberPolicies(repositories, organizations, workspace_access)
         self._moves = _ReservationMoves(repositories)
@@ -290,6 +291,9 @@ class BudgetService:
 
         A new key lands in ``workspace_id``, which may be None only when no key is declared.
 
+        A declared entry cannot make a key stop being a service key while its owner has a live end user, the same
+        refusal the key's own update answers with.
+
         Raises:
             DeclaredAccessError: an entry cannot be applied. Nothing is written.
         """
@@ -317,10 +321,12 @@ class BudgetService:
                         key.end_user_budget_ids, key.end_user_budget_id, check_default=True, check_list=True
                     )
                     await self._end_users.require_assignable_budgets(to_check, None)
+                    owner = await self._organizations.billing_user_id(key.user_id)
+                    await self._refuse_declared_demotion(name, key, owner)
                     key_id, written = await self._api_keys.apply_declared_key(
                         name,
                         key,
-                        owner=await self._organizations.billing_user_id(key.user_id),
+                        owner=owner,
                         declared_names=declared_keys,
                         end_user_budget_ids=listed,
                         workspace_id=workspace_id,
@@ -595,6 +601,32 @@ class BudgetService:
         """Refuse a service key whose own user is blocked or deleted, so it manages none of its end users."""
         async with self._uow:
             await self._end_users.require_owner(api_key)
+
+    async def has_live_end_user(self, user_id: str) -> bool:
+        """Whether the user has any live end user, so one of its service keys cannot become a plain key."""
+        async with self._uow:
+            return await self._repositories.end_users.has_live(user_id)
+
+    async def lock_end_user_owner(self, user_id: str) -> None:
+        """Hold the user's row until this request commits, as creating one of its end users does."""
+        async with self._uow:
+            await self._repositories.end_users.lock_owner(user_id)
+
+    async def _refuse_declared_demotion(self, config_name: str, spec: ApiKeyConfig, owner: str) -> None:
+        """Refuse a declared entry that would make a stored service key a plain one while ``owner`` has a live end user.
+
+        Locked and counted as the key's own update is, so a start and a request cannot each see a state the other is
+        about to undo. An entry that leaves the key a service key, or describes a key not stored yet, has nothing to
+        refuse.
+        """
+        if spec.is_service_key:
+            return
+        stored = await self._api_keys.declared_key(config_name)
+        if stored is None or not stored[0]:
+            return
+        await self._repositories.end_users.lock_owner(owner)
+        if await self._repositories.end_users.has_live(owner):
+            raise ServiceKeyHasEndUsersError
 
     async def get_end_user(self, *, api_key: APIKey, external_id: str) -> EndUserPublic:
         """Return the end user of the key's owner that the service named ``external_id``."""

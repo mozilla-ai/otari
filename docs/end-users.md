@@ -53,9 +53,7 @@ The key belongs to the organization, not to you:
 - Its end users stay out of reach of every other key and organization.
 - It always has a cap on its end users, which cannot be cleared.
 
-Whether a key is a service key is fixed when you create it. A key cannot stop
-being one while the end users it made exist, since a plain key names none and
-would bill them to its owner; delete them first. To cap the total
+Whether a key is a service key is fixed when you create it. To cap the total
 spend of all its end users together, give the key its own spend ceiling (see
 [Apply a spend ceiling](set-a-budget-and-ceiling.md#apply-a-spend-ceiling)).
 

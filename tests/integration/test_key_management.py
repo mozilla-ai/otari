@@ -4,6 +4,7 @@ from typing import Any
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from gateway.auth.models import API_KEY_PREFIX
@@ -97,14 +98,14 @@ def test_create_api_key_without_master_key_fails(client: TestClient) -> None:
     assert response.status_code in [401, 422]
 
 
-def test_a_service_key_with_end_users_cannot_become_a_plain_one(
+def test_a_service_key_with_live_end_users_cannot_become_a_plain_one(
     client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
 ) -> None:
-    """A plain key names no end user, so demoting one whose owner has end users would bill their requests to that
-    owner while still reaching them.
+    """A plain key names no end user, so demoting one whose owner has a live end user would bill that end user's
+    requests to the owner while a credential that names none still reaches them.
 
-    A service key that made no end user yet is still demotable, which is what keeps the refusal from being a rule
-    about keys in general.
+    Deleting the end user is what makes the key demotable again, and a service key that made none is demotable from
+    the start, which keeps the refusal from being a rule about keys in general.
     """
     created = client.post(
         f"{API_ROOT}/keys", json={"key_name": "service", "is_service_key": True}, headers=master_key_header
@@ -129,10 +130,22 @@ def test_a_service_key_with_end_users_cannot_become_a_plain_one(
         session.close()
 
     refused = client.patch(f"{API_ROOT}/keys/{owned['id']}", json={"is_service_key": False}, headers=master_key_header)
-
     assert refused.status_code == 400, refused.text
     assert "end users" in refused.json()["detail"]
     assert client.get(f"{API_ROOT}/keys/{owned['id']}", headers=master_key_header).json()["is_service_key"] is True
+
+    session = db_session_factory()
+    try:
+        session.execute(update(User).where(User.user_id == "eu_customer").values(deleted_at=datetime.now(UTC)))
+        session.commit()
+    finally:
+        session.close()
+
+    after_delete = client.patch(
+        f"{API_ROOT}/keys/{owned['id']}", json={"is_service_key": False}, headers=master_key_header
+    )
+    assert after_delete.status_code == 200, after_delete.text
+    assert after_delete.json()["is_service_key"] is False
 
 
 def test_list_api_keys(client: TestClient, master_key_header: dict[str, str], api_key_obj: dict[str, Any]) -> None:

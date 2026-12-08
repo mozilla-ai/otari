@@ -90,6 +90,17 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         """Re-read ``key`` from the database and lock its row until the commit."""
         await self.db.refresh(key, with_for_update=True)
 
+    async def get_fresh(self, key_id: str) -> APIKey | None:
+        """Return the key with this ID as the database has it now, or None.
+
+        The session's own copy is replaced by the read, so a caller that waited on a lock sees what the request
+        holding it wrote rather than what it loaded before.
+        """
+        result = await self.db.execute(
+            select(APIKey).where(APIKey.id == key_id).execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
     def _owned_in_workspaces(
         self, user_id: str, workspace_ids: Collection[uuid.UUID], *, self_service_only: bool
     ) -> Update:
@@ -223,9 +234,15 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         result = await self.db.execute(select(APIKey).where(APIKey.user_id == user_id))
         return [key for key in result.scalars() if key.allowed_models is not None and key.allowed_tools is None]
 
-    async def get_by_config_name(self, config_name: str) -> APIKey | None:
-        """Return the key config.yml declares under this name, or None."""
-        result = await self.db.execute(select(APIKey).where(APIKey.config_name == config_name))
+    async def get_by_config_name(self, config_name: str, *, fresh: bool = False) -> APIKey | None:
+        """Return the key config.yml declares under this name, or None.
+
+        ``fresh`` reads the row as the database has it now rather than as this session loaded it.
+        """
+        statement = select(APIKey).where(APIKey.config_name == config_name)
+        if fresh:
+            statement = statement.execution_options(populate_existing=True)
+        result = await self.db.execute(statement)
         return result.scalar_one_or_none()
 
     async def get_by_hash(self, key_hash: str) -> APIKey | None:

@@ -146,6 +146,25 @@ class ApiKeyService:
         """Name the keys that start a new end user on this budget when a request names none."""
         return await self._keys.names_defaulting_end_users_to(budget_id)
 
+    async def is_service_key(self, key_id: str) -> bool | None:
+        """Whether the stored key is still a service key right now, or None when no key has that id.
+
+        Read in a block of its own, so a caller holding the owner's row sees what the request that held it wrote.
+        """
+        async with self._uow:
+            key = await self._keys.get_fresh(key_id)
+            return None if key is None else key.is_service_key
+
+    async def declared_key(self, config_name: str) -> tuple[bool, str | None] | None:
+        """The key config.yml declares under ``config_name`` as stored now, as whether it is a service key and its
+        owner; None when no key holds that name.
+
+        Read fresh, so a start sees the row an earlier replica wrote.
+        """
+        async with self._uow:
+            key = await self._keys.get_by_config_name(config_name, fresh=True)
+            return None if key is None else (key.is_service_key, key.user_id)
+
     async def forget_end_user_budget(self, budget_id: str) -> None:
         """Take a budget off every key's list of end-user budgets."""
         await self._keys.remove_end_user_budget(budget_id)

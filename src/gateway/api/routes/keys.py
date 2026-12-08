@@ -112,16 +112,18 @@ def _organization_service_key() -> ColumnElement[bool]:
     return and_(col(APIKey.is_service_key).is_(True), col(APIKey.self_service).is_(True))
 
 
-async def refuse_demotion_with_end_users(db: AsyncSession, key: APIKey) -> None:
-    """Refuse making a service key a plain one while its user owns any end user.
+async def refuse_demotion_with_end_users(budgets: BudgetService, key: APIKey) -> None:
+    """Refuse making a service key a plain one while its user owns any live end user.
 
     End users belong to the key's user, so a plain key bills their requests to that owner and names none. Demoting the
-    key would leave them reachable by a credential that no longer means them, and their spend charged elsewhere.
+    key would leave them reachable by a credential that no longer means them, and their spend charged elsewhere. The
+    owner's row is locked until this request commits, the same lock an end user is created under, so no end user is
+    admitted between this count and the key losing what makes it a service key.
     """
     if key.user_id is None:
         return
-    owned = await db.execute(select(User.user_id).where(User.parent_user_id == key.user_id).limit(1))
-    if owned.scalar_one_or_none() is not None:
+    await budgets.lock_end_user_owner(str(key.user_id))
+    if await budgets.has_live_end_user(str(key.user_id)):
         raise ServiceKeyHasEndUsersError
 
 
@@ -570,7 +572,7 @@ async def update_key(
     key = await _load_key_in_organization(db, key_id, organization_id)
     refuse_service_key_flag_change(key, request.is_service_key)
     if request.is_service_key is False and key.is_service_key:
-        await refuse_demotion_with_end_users(db, key)
+        await refuse_demotion_with_end_users(budgets, key)
     max_end_users = (
         operator_max_end_users(key, request.max_end_users) if "max_end_users" in request.model_fields_set else None
     )

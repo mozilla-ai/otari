@@ -3,6 +3,7 @@
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from gateway.exceptions.budget_exceptions import (
     EndUserBudgetNotAllowedError,
@@ -21,6 +22,9 @@ from gateway.models.users import User
 from gateway.repositories.budgets import BudgetRepositories
 from gateway.schemas.budgets import EndUserBudgetPublic, EndUserPublic, KeyEndUsersPublic
 from gateway.services.budgets._periods import budget_window
+
+if TYPE_CHECKING:
+    from gateway.services.api_keys import ApiKeyService
 
 # Long enough for an email address or an opaque id, short enough that a caller
 # cannot use the column as storage.
@@ -43,8 +47,9 @@ class ResolvedEndUser:
 class _EndUsers:
     """Find, create and manage the end users of a service key's owner."""
 
-    def __init__(self, repositories: BudgetRepositories) -> None:
+    def __init__(self, repositories: BudgetRepositories, api_keys: "ApiKeyService") -> None:
         self._repositories = repositories
+        self._api_keys = api_keys
 
     async def require_assignable_budgets(self, budget_ids: list[str], organization_id: uuid.UUID | None) -> None:
         """Refuse an end-user budget that does not exist or that someone else owns.
@@ -204,19 +209,30 @@ class _EndUsers:
         Counted on the budgets the key assigns, so two keys of one owner, each
         with budgets of its own, keep separate caps over end users they share
         an owner for. The owner's row is locked first, so replicas admitting at
-        once cannot overshoot; an existing end user's requests never get here.
-        The end user is looked up again under that lock: a request for the same
-        id may have created or revived it while this one waited, and then it
-        takes no new place.
+        once cannot overshoot and no demotion of the owner's key lands between
+        this insert and the commit; an existing end user's requests never get
+        here. The end user is looked up again under that lock: a request for the
+        same id may have created or revived it while this one waited, and then
+        it takes no new place.
         """
-        if api_key.max_end_users is None:
-            return found
         await self._repositories.end_users.lock_owner(owner_user_id)
+        await self._readmit_owner(api_key)
         found = await self._repositories.end_users.find(owner_user_id, external_id)
         if found is not None and found.deleted_at is None:
             return found
-        await self._refuse_when_full(api_key, owner_user_id, api_key.max_end_users)
+        if api_key.max_end_users is not None:
+            await self._refuse_when_full(api_key, owner_user_id, api_key.max_end_users)
         return found
+
+    async def _readmit_owner(self, api_key: APIKey) -> None:
+        """Refuse the key if it stopped being a service key while this request waited on its owner's lock.
+
+        Creating an end user is what a service key does, and a key demoted meanwhile names none. A key with no stored
+        row is one the caller holds rather than read, which sets end users up outside a request.
+        """
+        stored = await self._api_keys.is_service_key(api_key.id)
+        if stored is False:
+            raise NotAServiceKeyError(str(api_key.id))
 
     async def _admit_move(self, api_key: APIKey, owner_user_id: str, user: User) -> None:
         """Refuse moving a live end user onto the key's budgets from outside them when the key is full.

@@ -274,6 +274,47 @@ def test_a_declaration_restored_to_config_is_written_back_over_the_api_change(te
         assert _authenticates(client, SECRET)
 
 
+def test_a_declared_key_cannot_demote_a_service_key_with_live_end_users(test_config: GatewayConfig) -> None:
+    """The API refuses to demote a service key whose owner has an end user, and a declared entry writes the same
+    columns straight from config.yml, so it must refuse too rather than leave the end user billed to a plain key."""
+    with _boot(_config(test_config, mlpa=_key())) as client:
+        (key,) = _declared_keys(client)
+        created = client.put(
+            f"{API_ROOT}/end-users/alice",
+            json={"budget_id": "end-user-budget-ai"},
+            headers={API_KEY_HEADER: SECRET},
+        )
+        assert created.status_code == 201, created.text
+
+    # A renamed entry is a changed one, so the boot writes it over the row rather than leaving it as it is.
+    with (
+        pytest.raises(DeclaredAccessError, match="api_keys.mlpa"),
+        _boot(_config(test_config, mlpa=_key(is_service_key=False, key_name="mlpa-plain"))),
+    ):
+        pass
+
+    refused = client.get(f"{API_ROOT}/keys/{key['id']}", headers=MASTER).json()
+    assert refused["is_service_key"] is True
+
+
+def test_a_declared_key_demotes_a_service_key_whose_end_users_are_deleted(test_config: GatewayConfig) -> None:
+    with _boot(_config(test_config, mlpa=_key())) as client:
+        (key,) = _declared_keys(client)
+        created = client.put(
+            f"{API_ROOT}/end-users/alice",
+            json={"budget_id": "end-user-budget-ai"},
+            headers={API_KEY_HEADER: SECRET},
+        )
+        assert created.status_code == 201, created.text
+        deleted = client.delete(f"{API_ROOT}/end-users/alice", headers={API_KEY_HEADER: SECRET})
+        assert deleted.status_code == 204, deleted.text
+
+    with _boot(_config(test_config, mlpa=_key(is_service_key=False))) as client:
+        (demoted,) = _declared_keys(client)
+        assert demoted["id"] == key["id"]
+        assert demoted["is_service_key"] is False
+
+
 def test_a_key_naming_a_missing_budget_stops_the_start_and_writes_nothing(test_config: GatewayConfig) -> None:
     config = _config(test_config, mlpa=_key(ceiling="no-such-budget"))
 
