@@ -1140,9 +1140,9 @@ describe("sending a question", () => {
       code_execution: { configured: true, enabled: true, reason: null },
     }
     let secondReadCount = 0
-    let releaseFreshSecond!: (tools: PlaygroundTools) => void
-    const freshSecond = new Promise<PlaygroundTools>((resolve) => {
-      releaseFreshSecond = resolve
+    let releaseStaleSecond!: (tools: PlaygroundTools) => void
+    const staleSecond = new Promise<PlaygroundTools>((resolve) => {
+      releaseStaleSecond = resolve
     })
 
     const { fetchSpy } = mockApi({ context: twoWorkspaces() })
@@ -1155,12 +1155,15 @@ describe("sending a question", () => {
         path.startsWith(`/playground/tools?workspace_id=${SECOND_WORKSPACE_ID}`)
       ) {
         secondReadCount += 1
-        // Seed Second with stale cached tools (only code_execution), then stall
-        // the background refetch on returning to Second so rawSelection stays intact.
+        // Read 1 seeds Second's cache; Read 2 (on switching back) stays in flight
+        // with pre-change tools; Read 3 (fresh refetch on Send) returns bothTools.
         if (secondReadCount === 1) {
           return staleSecondTools as never
         }
-        return freshSecond as never
+        if (secondReadCount === 2) {
+          return staleSecond as never
+        }
+        return bothTools as never
       }
       return previous?.(path, init) as never
     })
@@ -1196,12 +1199,14 @@ describe("sending a question", () => {
       ).not.toBeInTheDocument(),
     )
 
-    // Send before Second's refetch finishes, then resolve the fresh tools enabling Web search.
+    // Send while Read 2 is still in flight: Send must start Read 3 (fresh settings),
+    // not reuse the in-flight Read 2 carrying stale settings.
     await user.type(await screen.findByLabelText("Message"), "hi")
     await user.click(screen.getByRole("button", { name: "Send message" }))
-    releaseFreshSecond(bothTools)
+    releaseStaleSecond(staleSecondTools)
 
     await screen.findByText("ok")
+    expect(secondReadCount).toBeGreaterThanOrEqual(3)
     const [, init] = stream.mock.calls[0] ?? []
     expect(JSON.parse(String(init?.body)).tools).toEqual([
       { type: "otari_web_search" },
@@ -1214,7 +1219,15 @@ describe("sending a question", () => {
       web_search: { configured: true, enabled: true, reason: null },
       files: { configured: true, enabled: true, reason: null },
     }
-    const { fetchSpy } = mockApi({ tools: enabledTools })
+    const { fetchSpy } = mockApi({
+      tools: enabledTools,
+      upload: (file) => {
+        if (file.name === "bad.txt") {
+          throw new apiClient.ApiError(413, "File exceeds maximum upload size")
+        }
+        return uploaded(file)
+      },
+    })
     const previous = fetchSpy.getMockImplementation()
 
     const stream = mockStream([delta("first reply"), "[DONE]"])
@@ -1255,6 +1268,17 @@ describe("sending a question", () => {
       new File(["quarterly numbers"], "report.txt", { type: "text/plain" }),
     )
     await screen.findByRole("button", { name: "Remove report.txt" })
+    // Raise a prior upload error before submitting.
+    fireEvent.drop(screen.getByLabelText("Message"), {
+      dataTransfer: {
+        types: ["Files"],
+        files: [new File(["too big"], "bad.txt", { type: "text/plain" })],
+      },
+    })
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "File exceeds maximum upload size",
+    )
+
     await user.type(screen.getByLabelText("Message"), "second")
     await user.click(screen.getByRole("button", { name: "Send message" }))
 
@@ -1279,7 +1303,90 @@ describe("sending a question", () => {
     expect(
       screen.getByRole("button", { name: "Remove report.txt" }),
     ).toBeInTheDocument()
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "File exceeds maximum upload size",
+    )
     expect(stream.mock.calls.length).toBe(callsBefore)
+  })
+
+  it("preserves upload errors raised during tool resolution and omits attachments removed before dispatch", async () => {
+    const enabledTools: PlaygroundTools = {
+      ...NO_TOOLS,
+      web_search: { configured: true, enabled: true, reason: null },
+      files: { configured: true, enabled: true, reason: null },
+    }
+    const { fetchSpy } = mockApi({
+      tools: enabledTools,
+      upload: (file) => {
+        if (file.name === "bad.txt") {
+          throw new apiClient.ApiError(413, "Upload rejected during tool check")
+        }
+        return uploaded(file)
+      },
+    })
+    const previous = fetchSpy.getMockImplementation()
+
+    const stream = mockStream([delta("ok"), "[DONE]"])
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+
+    await user.click(await screen.findByRole("button", { name: "Add tools" }))
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Web search" }),
+    )
+    await user.keyboard("{Escape}")
+
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')
+    if (!input) throw new Error("no file input")
+    await user.upload(
+      input,
+      new File(["quarterly numbers"], "report.txt", { type: "text/plain" }),
+    )
+    await screen.findByRole("button", { name: "Remove report.txt" })
+
+    let resolvePendingTools!: (tools: PlaygroundTools) => void
+    const pendingToolsPromise = new Promise<PlaygroundTools>((resolve) => {
+      resolvePendingTools = resolve
+    })
+    fetchSpy.mockImplementation(async (path, init) => {
+      if (path.startsWith("/playground/tools")) {
+        return pendingToolsPromise as never
+      }
+      return previous?.(path, init) as never
+    })
+
+    await user.type(screen.getByLabelText("Message"), "second")
+    await user.click(screen.getByRole("button", { name: "Send message" }))
+    await screen.findByRole("button", { name: "Stop generating" })
+
+    // Remove the attached file and fail a newly dropped upload while tool resolution is awaiting.
+    await user.click(screen.getByRole("button", { name: "Remove report.txt" }))
+    expect(
+      screen.queryByRole("button", { name: "Remove report.txt" }),
+    ).not.toBeInTheDocument()
+
+    fireEvent.drop(screen.getByLabelText("Message"), {
+      dataTransfer: {
+        types: ["Files"],
+        files: [new File(["bad"], "bad.txt", { type: "text/plain" })],
+      },
+    })
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Upload rejected during tool check",
+    )
+
+    resolvePendingTools(enabledTools)
+    await screen.findByText("ok")
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Upload rejected during tool check",
+    )
+    const [, init] = stream.mock.calls[0] ?? []
+    expect(JSON.parse(String(init?.body)).messages[0]).toEqual({
+      role: "user",
+      content: "second",
+    })
   })
 
   it("stops on request, keeping what had arrived and reporting no failure", async () => {

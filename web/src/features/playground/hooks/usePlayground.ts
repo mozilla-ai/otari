@@ -254,7 +254,7 @@ export function usePlayground() {
       if (!hasRawSelectedTools(toolSelection.rawSelection)) {
         return toolSelection.selection
       }
-      const refreshed = await tools.refetch({ cancelRefetch: false })
+      const refreshed = await tools.refetch()
       if (!refreshed.data) {
         return toolSelection.selection
       }
@@ -437,10 +437,12 @@ export function usePlayground() {
       ) {
         return
       }
-      const sent: ChatAttachment[] = attachments.flatMap((attachment) =>
+      const priorUploadError = uploadError
+      const submittedAttachments = attachments.flatMap((attachment) =>
         attachment.status === "ready"
           ? [
               {
+                key: attachment.key,
                 fileId: attachment.fileId,
                 filename: attachment.filename,
                 bytes: attachment.bytes,
@@ -451,14 +453,8 @@ export function usePlayground() {
       const submittedAttachmentKeys = new Set(
         attachments.map((attachment) => attachment.key),
       )
-      const turn: ChatTurn = {
-        role: "user",
-        content: trimmed,
-        ...(sent.length > 0 ? { attachments: sent } : {}),
-      }
 
       const dispatchVersion = dispatchVersionRef.current
-      setUploadError(undefined)
       isResolvingToolsRef.current = true
       setIsResolvingTools(true)
       let freshTools: ToolSelection
@@ -474,11 +470,26 @@ export function usePlayground() {
         return
       }
 
+      const remainingKeys = new Set(
+        attachmentsRef.current.map((attachment) => attachment.key),
+      )
+      const sent: ChatAttachment[] = submittedAttachments
+        .filter((attachment) => remainingKeys.has(attachment.key))
+        .map(({ fileId, filename, bytes }) => ({ fileId, filename, bytes }))
+      const turn: ChatTurn = {
+        role: "user",
+        content: trimmed,
+        ...(sent.length > 0 ? { attachments: sent } : {}),
+      }
+
       setDraft((current) => (current === question ? "" : current))
       setAttachments((prev) =>
         prev.filter(
           (attachment) => !submittedAttachmentKeys.has(attachment.key),
         ),
+      )
+      setUploadError((current: unknown) =>
+        current === priorUploadError ? undefined : current,
       )
       invalidateSavedState()
 
@@ -512,6 +523,7 @@ export function usePlayground() {
       isBusy,
       isUploading,
       attachments,
+      uploadError,
       setAttachments,
       resolveFreshToolsForSend,
       streamReply,
