@@ -113,6 +113,7 @@ def test_json_show_is_one_object_without_the_key(home: Path, serve: Callable[[Ga
     result = _run("--json")
 
     assert json.loads(result.output) == {
+        "ok": True,
         "status": "ok",
         "action": "show",
         "limit_usd": 10.0,
@@ -162,6 +163,7 @@ def test_raising_runs_the_browser_approval_and_replaces_the_key(
 
     def approve(client: httpx.Client, url: str, **options: Any) -> tuple[str, list[str], str]:
         asked.update(options)
+        options["say"]("  Approved in the browser.")
         gateway.cap = float(options["limit"])
         gateway.valid.add(NEW_KEY)
         return NEW_KEY, ["inference:run", "usage:read"], f"{URL}/keys"
@@ -171,8 +173,9 @@ def test_raising_runs_the_browser_approval_and_replaces_the_key(
     # The new key reads its own cap, so the gateway answers for it once it is stored.
     result = _run("25", "--no-browser")
 
+    notice = "Raising the limit creates a new key with the new limit and revokes this one. Approve it in the browser."
     assert result.exit_code == 0, result.output
-    assert "needs your approval" in result.output
+    assert result.output.index(notice) < result.output.index("Approved in the browser.")
     assert asked["limit"] == "25"
     assert asked["open_browser"] is False
     assert store.load() == NEW_KEY
@@ -209,24 +212,66 @@ def test_raising_in_json_mode_keeps_stdout_to_one_object(
     assert NEW_KEY not in result.stdout + result.stderr
 
 
-def test_a_declined_approval_keeps_the_old_key_and_exits_2(
+def test_a_declined_approval_keeps_the_old_key_and_exits_3(
     home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = _stored()
     gateway = serve(Gateway(cap=10))
 
     def decline(*_: Any, **__: Any) -> None:
-        raise SetupError("Approval denied in the browser. Nothing was created.")
+        raise SetupError("Approval denied in the browser. Nothing was created.", reason="denied")
 
     monkeypatch.setattr(otari_limit, "_approve", decline)
     monkeypatch.setattr(otari_limit, "_require_cli_app", lambda *_: None)
 
-    result = _run("20")
+    result = _run("20", "--json")
 
-    assert result.exit_code == 2
-    assert "Not changed." in result.output
+    assert result.exit_code == 3
+    body = json.loads(result.stdout)
+    assert (body["ok"], body["reason"], body["next"]) == (False, "denied", "otari limit 20")
+    assert "Approval denied in the browser." in body["message"]
+    assert body["message"].endswith("otari limit 20")
     assert store.load() == OLD_KEY
     assert gateway.revoked == []
+    assert gateway.cap == 10
+
+
+def test_a_timed_out_approval_exits_4(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored()
+    gateway = serve(Gateway(cap=10))
+
+    def timeout(*_: Any, **__: Any) -> None:
+        raise SetupError("Approval timed out after 5m 00s. Nothing was created.", reason="timeout")
+
+    monkeypatch.setattr(otari_limit, "_approve", timeout)
+    monkeypatch.setattr(otari_limit, "_require_cli_app", lambda *_: None)
+
+    result = _run("20")
+
+    assert result.exit_code == 4
+    assert "Approval timed out." in result.output
+    assert result.output.rstrip().endswith("otari limit 20")
+    assert gateway.cap == 10
+
+
+def test_a_refused_approval_exits_8(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored()
+    gateway = serve(Gateway(cap=10))
+
+    def refuse(*_: Any, **__: Any) -> None:
+        raise SetupError("The approval did not come from this setup run. Nothing was stored.", reason="refused")
+
+    monkeypatch.setattr(otari_limit, "_approve", refuse)
+    monkeypatch.setattr(otari_limit, "_require_cli_app", lambda *_: None)
+
+    result = _run("20", "--json")
+
+    assert result.exit_code == 8
+    assert json.loads(result.stdout)["reason"] == "refused"
     assert gateway.cap == 10
 
 
@@ -268,7 +313,9 @@ def test_a_stored_key_the_gateway_rejects_exits_1(home: Path, serve: Callable[[G
     result = _run("--json")
 
     assert result.exit_code == 1
-    assert json.loads(result.output)["status"] == "not_set_up"
+    body = json.loads(result.output)
+    assert (body["ok"], body["reason"], body["next"]) == (False, "not_set_up", "otari setup")
+    assert body["message"].endswith("otari setup")
 
 
 def test_without_an_address_it_says_to_set_up(home: Path) -> None:
@@ -302,3 +349,22 @@ def test_a_key_that_may_not_read_its_limit_can_still_lower_it(home: Path, serve:
 
     assert result.exit_code == 0, result.output
     assert gateway.cap == 3
+
+
+def test_an_unreachable_gateway_exits_5_with_the_next_command(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stored()
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route to host", request=request)
+
+    monkeypatch.setattr(
+        httpx, "Client", lambda **options: REAL_CLIENT(transport=httpx.MockTransport(unreachable), **options)
+    )
+
+    result = _run("5", "--json")
+
+    body = json.loads(result.stdout)
+    assert result.exit_code == 5
+    assert (body["ok"], body["reason"], body["next"]) == (False, "unreachable", "otari status")
+    assert "Could not reach Otari" in body["message"]
+    assert body["message"].endswith("otari status")
