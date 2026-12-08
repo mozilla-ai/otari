@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/e85ee769e52695d0b21899f031fade1f36278bca/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/e85a7794bd6f5c389440acca77134484c48bfac7/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -947,7 +947,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/e85ee769e52695d0b21899f031fade1f36278bca/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/e85a7794bd6f5c389440acca77134484c48bfac7/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -1439,7 +1439,15 @@ refuse the old names; see [Upgrading](#upgrading).
 The catalog prices each slot in its unit, so a catalog price reaches every
 endpoint: `whisper-1` is priced per minute of audio and `tts-1` per character
 of text, with no text token price at all, and a token-billed image or
-transcription model is priced on the tokens it reports.
+transcription model is priced on the tokens it reports. Where a token rate's
+block prices `image` output in tokens, as it does for Gemini's image models,
+the image tokens a provider reports bill at that price, on chat, Responses and
+image generation alike, and the rest of the output at the text price. A chat or
+Responses request to such a model holds its output at the image price, since
+the model may draw whether or not the request asks for an image, so a text-only
+request is held above what it settles at. Batches, OTLP ingest and external
+usage reports carry no image count yet, so their image tokens bill at the text
+price.
 
 Image generation reserves the images asked for, at the `size` asked for,
 before dispatch, and settles on the images returned. Speech reserves the
@@ -2062,7 +2070,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/e85ee769e52695d0b21899f031fade1f36278bca/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/e85a7794bd6f5c389440acca77134484c48bfac7/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team

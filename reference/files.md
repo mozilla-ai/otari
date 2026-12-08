@@ -282,7 +282,9 @@ those files into its store and keeps the provider's ID as the file's ID. The
 copy belongs to the user and workspace the request is billed to, like an
 upload. So `GET /v1/files/{id}/content` serves a chart whichever sandbox drew
 it, and still serves it after the provider has discarded its container. OpenAI
-discards a container 20 minutes after its last use.
+discards a container 20 minutes after its last use. Each file is read back with
+the credential the serving provider was sent, so a file an owned endpoint
+produced is read from that endpoint's account.
 
 The ID stays the provider's so that a client sending the turn back with its
 container reference still names a file the provider issued. The copy is a
@@ -431,7 +433,7 @@ as text instead, set `supports_image: false` for it in `model_capabilities`.
 
 ## Configuration
 
-See [config.example.yml](https://github.com/mozilla-ai/otari/blob/e85ee769e52695d0b21899f031fade1f36278bca/config.example.yml) for the full list. Key knobs:
+See [config.example.yml](https://github.com/mozilla-ai/otari/blob/e85a7794bd6f5c389440acca77134484c48bfac7/config.example.yml) for the full list. Key knobs:
 
 - `files_api_enabled` (formerly `files_enabled`, which still works and logs a
   deprecation warning), `files_backend`, `files_max_bytes`,
