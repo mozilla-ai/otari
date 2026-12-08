@@ -5,6 +5,8 @@
 provider, so pi can use every model your workspace serves, with its budgets,
 routing and usage tracking.
 
+> **Quickest way:** install the CLI with `brew install mozilla-ai/tap/otari`, then run `otari setup`. It connects pi to Otari after you approve a key in the browser; start it with `otari pi`. See [Set up coding tools with one command](setup-coding-tools.md). The steps below do the same by hand.
+
 ## Quick start
 
 You need pi 0.81.0 or newer, pi-otari 0.7.0 or newer for region selection at

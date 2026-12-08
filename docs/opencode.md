@@ -3,6 +3,8 @@
 [opencode](https://opencode.ai) can use any OpenAI-compatible backend as a
 provider, including Otari.
 
+> **Quickest way:** install the CLI with `brew install mozilla-ai/tap/otari`, then run `otari setup`. It connects OpenCode to Otari after you approve a key in the browser; start it with `otari opencode`. See [Set up coding tools with one command](setup-coding-tools.md). The steps below do the same by hand.
+
 ## Quick start
 
 1. Create a key on the dashboard's **API keys** page.

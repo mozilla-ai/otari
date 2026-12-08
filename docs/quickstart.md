@@ -10,6 +10,8 @@ This quickstart gets you to your first LLM request as fast as possible. You'll u
 
 To run Otari on your own machine instead, follow the [Self-hosted quickstart](self-hosted-quickstart.md).
 
+> **Using a coding agent?** Install the CLI with `brew install mozilla-ai/tap/otari` and run `otari setup`. It connects Claude Code, Codex, OpenCode and pi in one step. See [Set up coding tools with one command](setup-coding-tools.md).
+
 ## The first-request page
 
 The first time you sign in to a new otari.ai account, a page opens in place of

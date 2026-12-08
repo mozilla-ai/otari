@@ -3,6 +3,8 @@
 Claude Code speaks the Anthropic Messages API, which Otari serves. Point it at
 Otari to put its requests under your budgets, usage tracking and traces.
 
+> **Quickest way:** install the CLI with `brew install mozilla-ai/tap/otari`, then run `otari setup`. It connects Claude Code to Otari after you approve a key in the browser; start it with `otari claude`. See [Set up coding tools with one command](setup-coding-tools.md). The steps below do the same by hand.
+
 ## Route Claude Code through Otari
 
 1. On the dashboard's **API keys** page, create a key. Under **More options**, set
