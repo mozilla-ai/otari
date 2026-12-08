@@ -112,13 +112,13 @@ def _organization_service_key() -> ColumnElement[bool]:
 
 
 async def refuse_demotion_with_end_users(budgets: BudgetService, key: APIKey) -> None:
-    """Refuse making a service key a plain one while its user owns any live end user.
+    """Refuse making a service key a plain one while its user owns any live end user, and otherwise demote the row.
 
     End users belong to the key's user, so a plain key bills their requests to that owner and names none. Demoting the
     key would leave them reachable by a credential that no longer means them, and their spend charged elsewhere. The
-    service locks the key's row and its owner's until this request commits, the transaction that writes
-    ``is_service_key``, so no end user is admitted between its count and the key losing what makes it one. Called just
-    before that write: a step of its own would commit the session, and with it the locks.
+    service locks the key's row and its owner's and writes ``is_service_key`` in one transaction, so no end user is
+    admitted between its count and the key losing what makes it one. Called just before the rest of the update: a
+    step of its own would commit the session, and with it the locks, before the flag was written.
     """
     await budgets.refuse_demotion_with_live_end_users(key)
 
@@ -628,9 +628,10 @@ async def update_key(
     key.allowed_tools = access.tools
     key.scopes = scopes
     if request.is_service_key is False and key.is_service_key:
-        # Its lock is taken here, over nothing but the write below, rather than over the checks above.
+        # Its lock is taken here, over nothing but the demotion, rather than over the checks above. The service
+        # writes the flag in the transaction that releases the locks, so this route assigns it nowhere.
         await refuse_demotion_with_end_users(budgets, key)
-    if request.is_service_key is not None:
+    elif request.is_service_key is not None:
         key.is_service_key = request.is_service_key
     if "end_user_budget_id" in request.model_fields_set:
         key.end_user_budget_id = request.end_user_budget_id

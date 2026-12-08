@@ -315,6 +315,45 @@ def test_a_declared_key_demotes_a_service_key_whose_end_users_are_deleted(test_c
         assert demoted["is_service_key"] is False
 
 
+def test_a_renamed_entry_cannot_demote_a_key_minted_through_the_api(test_config: GatewayConfig) -> None:
+    """An entry naming a new config name for a minted key's secret finds that key by its secret, and refuses.
+
+    The stored key holds no config name, because nothing declares it, so the entry's own name finds nothing. Only
+    the secret ties them together, and the entry would make it a plain key while its end user is live.
+    """
+    with _boot(_config(test_config)) as client:
+        minted = client.post(
+            f"{API_ROOT}/keys",
+            json={
+                "key_name": "minted",
+                "user_id": "mlpa",
+                "is_service_key": True,
+                "scopes": ["inference:run", "end-users:read", "end-users:write"],
+                "end_user_budget_ids": ["end-user-budget-ai"],
+                "end_user_budget_id": "end-user-budget-ai",
+            },
+            headers=MASTER,
+        ).json()
+        assert minted["is_service_key"] is True
+        created = client.put(
+            f"{API_ROOT}/end-users/alice",
+            json={"budget_id": "end-user-budget-ai"},
+            headers={API_KEY_HEADER: f"Bearer {minted['key']}"},
+        )
+        assert created.status_code == 201, created.text
+
+    with (
+        pytest.raises(DeclaredAccessError, match="api_keys.mlpa"),
+        _boot(_config(test_config, mlpa=_key(secret=SecretStr(minted["key"]), is_service_key=False))),
+    ):
+        pass
+
+    with _boot(_config(test_config)) as client:
+        stored = client.get(f"{API_ROOT}/keys/{minted['id']}", headers=MASTER).json()
+        assert stored["is_service_key"] is True
+        assert stored["config_name"] is None
+
+
 def test_a_declared_entry_that_drops_its_owner_cannot_demote_the_stored_key(test_config: GatewayConfig) -> None:
     """An entry that names no user bills the key to the shared default, whose end users are not the key's.
 
