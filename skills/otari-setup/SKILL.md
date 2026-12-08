@@ -51,6 +51,9 @@ when there is none. Never read, print or copy it.
   revokes this one. Approve it in the browser." then, with no terminal, the
   link and "the new limit applies once you approve". Relay the link the same way
   and poll `otari status --json` for up to 15 minutes.
+- One approval waits at a time. If a command answers with reason
+  `other_approval_pending`, its `next` is the link already waiting: relay it,
+  and run the command again once the user has approved it.
 - No funds: a new account without credit fails the test request with reason
   `no_funds`. `otari status` still says Connected and names where to add funds.
   Relay that URL, then run `otari setup` again once they have.
@@ -99,5 +102,7 @@ tool, for example `otari codex exec "fix the tests"`.
 denied, 4 approval timed out, 5 Otari unreachable, 6 test request failed, 7 the
 key cannot pay (limit used up or no funds), 8 Otari refused the change.
 `otari status` exits 1 when not connected or while an approval is pending, 5 when
-Otari is unreachable, and 7 when the limit is used up or there are no funds. With
+Otari is unreachable, and 7 when the limit is used up or there are no funds. A
+background setup or raise that ended badly makes it exit with that run's code
+until the next one succeeds. With
 `--json`, a failure prints `{"ok": false, "reason", "message", "next"}`.

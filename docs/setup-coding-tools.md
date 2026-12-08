@@ -98,8 +98,11 @@ otari status --json
 
 shows whether you are connected, the key's limit, what is left on it, what it
 spent and when it expires. It exits with 1 when you are not connected, including
-while an approval is pending, 5 when Otari is unreachable, and 7 when the limit
-is used up or the account has no funds, so a script can test it.
+while an approval is pending or a background setup is still running, 5 when
+Otari is unreachable, and 7 when the limit is used up or the account has no
+funds, so a script can test it. A background setup or limit raise that ended
+badly also makes it fail, with that run's code (3 when the approval was denied,
+4 when it timed out), until the next setup or limit change succeeds.
 
 A new account without credit connects, then fails its test request for
 insufficient funds: `otari status` still says Connected and shows where to add
@@ -117,7 +120,12 @@ Approve it in the browser." With standard output that is not a terminal, it then
 prints the approval link and returns; the line after it says: "Approve this in
 the browser. The new limit applies once you approve; run `otari status` to see it
 (the link works for 15 minutes)." Approve the link, then run `otari status` to
-follow the result. `--wait` waits in the foreground instead.
+follow the result. `--wait` waits in the foreground instead. A key that may not
+change its own limit lowers it the same way, through the browser.
+
+One approval waits at a time. While `otari setup` waits for one, `otari limit`
+refuses and prints that approval's link, and the other way round: approve it,
+then run the command again.
 
 ## Let Otari pick each subagent's model
 

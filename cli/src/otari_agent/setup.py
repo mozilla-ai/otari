@@ -109,6 +109,7 @@ _REASON_CODES = {
     "test_failed": EXIT_TEST_FAILED,
     "limit_reached": EXIT_LIMIT_REACHED,
     "refused": EXIT_REFUSED,
+    "other_approval_pending": EXIT_NOT_SET_UP,
 }
 _REASON_NEXT = {"unreachable": NEXT_STATUS, "limit_reached": "otari limit <usd>"}
 # How `otari status` turns the problem it found into the shared failure object.
@@ -188,6 +189,24 @@ def _log_path() -> Path:
 
 def _lock_path() -> Path:
     return _state_dir() / "setup.lock"
+
+
+def _create_private(path: Path, text: str) -> bool:
+    """Write a file owner-only and whole, only when none is there yet; False when one already was."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        os.fchmod(descriptor, stat.S_IRUSR | stat.S_IWUSR)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -1244,7 +1263,10 @@ def setup(
     waiter = wait and not sys.stdout.isatty()
     if waiter:
         # Held for as long as this command runs, which is what tells every other command it is alive.
-        _waiter_lock()
+        try:
+            _waiter_lock()
+        except BlockingIOError:
+            _fail(as_json, _busy())
     try:
         try:
             message = _connect(
@@ -1459,9 +1481,10 @@ def _still_the_waiter() -> bool:
     return record is not None and record.get("pid") == os.getpid()
 
 
-def _record_result(*, ok: bool, reason: str | None, message: str, next: str | None = None) -> None:
-    """Record how a setup ended and the command that follows it, so `otari status` can report it."""
+def _record_result(*, ok: bool, reason: str | None, message: str, next: str | None = None, op: str = "setup") -> None:
+    """Record how a setup or a limit change ended and the command that follows it, for `otari status`."""
     document = {
+        "op": op,
         "ok": ok,
         "reason": reason,
         "message": message,
@@ -1487,9 +1510,9 @@ def _clear_dead_pending() -> None:
         _pending_path().unlink()
 
 
-def _finish_waiter(*, ok: bool, reason: str | None, message: str, next: str | None = None) -> None:
+def _finish_waiter(*, ok: bool, reason: str | None, message: str, next: str | None = None, op: str = "setup") -> None:
     """Record how a background run ended, and clear the link it was waiting on."""
-    _record_result(ok=ok, reason=reason, message=message, next=next)
+    _record_result(ok=ok, reason=reason, message=message, next=next, op=op)
     _clear_own_pending()
 
 
@@ -1601,6 +1624,22 @@ def _spawn(argv: list[str], log: Path) -> subprocess.Popen[bytes]:
         )
 
 
+def _busy() -> SetupError:
+    """For a waiting run that finds another one alive: one approval waits at a time."""
+    return SetupError("Another otari approval is already waiting in the background.", next=NEXT_STATUS)
+
+
+def _other_approval(pending: dict[str, Any]) -> SetupError:
+    """Refuse to replace another command's approval, naming its link so the person can finish it now."""
+    command = "otari setup" if pending.get("op") == "setup" else f"otari limit {pending.get('amount') or ''}".rstrip()
+    link = str(pending.get("url") or "")
+    if link:
+        lead = f"An approval for {command} is already pending. Approve it in the browser, then run this again: {link}"
+        return SetupError(lead, reason="other_approval_pending", next=link)
+    lead = f"An approval for {command} is already starting. Run {NEXT_STATUS} for its link, then run this again."
+    return SetupError(lead, reason="other_approval_pending", next=NEXT_STATUS)
+
+
 def _claim_waiter(
     *,
     op: str,
@@ -1619,6 +1658,9 @@ def _claim_waiter(
     """
     child: subprocess.Popen[bytes] | None = None
     with _state_lock():
+        other = _pending(published=False)
+        if other is not None and other.get("op") != op:
+            raise _other_approval(other)
         if _pending(op=op, base=base, amount=amount, published=False) is None:
             _stop_waiter()
             # A link or a result from an earlier run would otherwise be read as this one's.
@@ -1627,10 +1669,11 @@ def _claim_waiter(
                     path.unlink()
             child = _spawn(argv, _log_path())
             taken = child.poll() is None and _lock_held_within(2.0)
-            if taken and _pending(op=op, base=base, amount=amount, published=False) is None:
+            if taken:
                 # Claim the slot before the lock goes, so a command starting now sees a waiter, not an empty file.
+                # Only into an empty slot: the waiter may already have published its link there.
                 record = _waiter_record(op, base, amount, child.pid)
-                _write_private(_pending_path(), json.dumps(record, indent=2) + "\n")
+                _create_private(_pending_path(), json.dumps(record, indent=2) + "\n")
     _await_waiter(op=op, base=base, amount=amount, child=child, say=say, as_json=as_json, note=note, subject=subject)
 
 
@@ -2190,8 +2233,8 @@ def logout(url: str | None) -> None:
 def status(url: str | None, as_json: bool) -> None:
     """Show whether this machine is connected to Otari, and what the key can still spend.
 
-    Makes no paid request. Exits 0 when connected and 1 when no key is stored or
-    Otari rejects it.
+    Makes no paid request. Exits 0 when connected and 1 when no key is stored, Otari rejects it, or a
+    background run is still at work. A background run that ended badly fails it with that run's code.
     """
     manifest = _read_manifest()
     if url:
@@ -2206,13 +2249,16 @@ def status(url: str | None, as_json: bool) -> None:
     base = str(base).rstrip("/") if base else ""
     store = KeyStore(base) if base else None
     key = store.load() if store else None
-    pending = _pending()
+    # Any live waiter for this address, published or not: a run still starting is not a finished one.
+    pending = _pending(published=False)
+    if pending is not None and base and str(pending.get("base") or "") != base:
+        pending = None
     last = _last_setup()
     report: dict[str, Any] = {
         "connected": False,
         "pending_approval": None
         if pending is None
-        else {"url": pending["url"], "expires_at": pending.get("expires_at")},
+        else {"url": pending.get("url") or None, "expires_at": pending.get("expires_at"), "op": pending.get("op")},
         "last_setup": None
         if last is None
         else {
@@ -2234,30 +2280,43 @@ def status(url: str | None, as_json: bool) -> None:
         "problem": None,
     }
     if pending is not None:
-        # One block, one next step: the not-connected lines below would contradict it.
+        # One block, one next step: the lines below would contradict it. A caller polling for the outcome keeps
+        # polling while the reason is `pending`, so a waiter still at work is reported as one.
         left = datetime.fromisoformat(str(pending["expires_at"])) - datetime.now(UTC)
-        message = f"Not connected yet. After approving, run {NEXT_STATUS} again."
+        link = str(pending.get("url") or "")
+        if not link:
+            message = f"Still running in the background. Run {NEXT_STATUS} again in a few seconds."
+        elif pending.get("op") == "limit":
+            message = (
+                f"A raise of the limit to {_usd(float(pending.get('amount') or 0))} is waiting for approval. "
+                f"The current key keeps working until then. After approving, run {NEXT_STATUS} again."
+            )
+        else:
+            message = f"Not connected yet. After approving, run {NEXT_STATUS} again."
         if as_json:
             click.echo(json.dumps({"ok": False, "reason": "pending", "message": message, "next": NEXT_STATUS}))
-        else:
+        elif link:
             click.echo(
                 "\n".join(
                     [
                         ui.heading("Approval pending") + ui.dim(f" ({_clock(left.total_seconds())} left)"),
-                        f"  {ui.link(str(pending['url']))}",
+                        f"  {ui.link(link)}",
                         "  " + ui.dim("Approve it in the browser."),
-                        "Not connected yet. After approving, run " + ui.command(NEXT_STATUS) + " again.",
+                        message.replace(NEXT_STATUS, ui.command(NEXT_STATUS)),
                     ]
                 )
             )
+        else:
+            click.echo(message.replace(NEXT_STATUS, ui.command(NEXT_STATUS)))
         raise click.exceptions.Exit(EXIT_NOT_SET_UP)
     notices: list[str] = []
     no_funds = last is not None and not last.get("ok") and last.get("reason") == "no_funds"
+    what = "limit change" if (last or {}).get("op") == "limit" else "setup"
     if last is not None and not no_funds:
         if last.get("ok"):
-            notices.append(ui.done("The last setup finished."))
+            notices.append(ui.done(f"The last {what} finished."))
         else:
-            notices.append(ui.failed(ui.bad(f"The last setup failed: {last.get('message')}")))
+            notices.append(ui.failed(ui.bad(f"The last {what} failed: {last.get('message')}")))
             notices.append("  Next: " + ui.command(str(last.get("next") or NEXT_SETUP)))
     if notices:
         notices.append("")
@@ -2341,6 +2400,13 @@ def status(url: str | None, as_json: bool) -> None:
             }
             lines.append(ui.failed(ui.bad(used_up)))
             lines.append("Run: " + ui.command("otari limit <usd>"))
+        if failure is None and last is not None and not last.get("ok") and not no_funds:
+            # A working key does not make a denied or failed background run a success.
+            failure = _failure(
+                str(last.get("reason") or "failed"),
+                f"The last {what} failed: {last.get('message')}",
+                str(last.get("next") or NEXT_SETUP),
+            )
     else:
         lead = lines[0] if lines else "Not connected."
         reason, next_command = _STATUS_PROBLEMS.get(str(report["problem"]), ("failed", NEXT_STATUS))

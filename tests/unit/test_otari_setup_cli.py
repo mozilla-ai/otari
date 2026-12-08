@@ -1270,19 +1270,20 @@ def test_status_reports_the_last_background_failure(home: Path, monkeypatch: pyt
         + "\n",
     )
 
-    report = json.loads(CliRunner().invoke(cli, ["status", "--json", "--url", URL]).stdout)
+    result = CliRunner().invoke(cli, ["status", "--json", "--url", URL])
 
-    assert report["ok"] is True
-    assert report["pending_approval"] is None
-    assert report["last_setup"] == {
+    # A working key does not make the failed run a success: a poller stops here and relays it.
+    assert result.exit_code == 4
+    assert json.loads(result.stdout) == {
         "ok": False,
         "reason": "timeout",
-        "message": "Approval timed out after 5m 00s.",
-        "finished_at": "2026-12-08T10:00:00+00:00",
+        "message": "The last setup failed: Approval timed out after 5m 00s. Run: otari setup",
+        "next": "otari setup",
     }
 
     shown = CliRunner().invoke(cli, ["status", "--url", URL])
 
+    assert "Connected" in shown.output
     assert "The last setup failed: Approval timed out after 5m 00s." in shown.output
     assert "Next: otari setup" in shown.output
 
@@ -1928,18 +1929,25 @@ def test_setup_again_says_what_it_verified(home: Path, monkeypatch: pytest.Monke
 # --------------------------------------------------------------------------- one pending approval, one waiter
 
 
-def test_a_pending_for_another_command_is_not_reused(
+def test_a_pending_for_another_command_is_left_alone_and_named(
     home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     _published(LINK, os.getpid(), op="limit", amount="25")
     calls = _detach(monkeypatch, _Waiter(), lambda: _published(LINK + "&new", WAITER_PID))
 
-    result = CliRunner().invoke(cli, ["setup", "--url", URL])
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--json"])
 
-    assert result.exit_code == 0, result.output
-    assert LINK + "&new" in result.output
-    assert waiters == [signal.SIGTERM]
-    assert len(calls) == 1
+    assert result.exit_code == 1
+    assert json.loads(result.stdout) == {
+        "ok": False,
+        "reason": "other_approval_pending",
+        "message": f"An approval for otari limit 25 is already pending. "
+        f"Approve it in the browser, then run this again: {LINK}",
+        "next": LINK,
+    }
+    assert waiters == []
+    assert calls == []
+    assert otari_setup._pending(op="limit") is not None  # noqa: SLF001
 
 
 def test_a_pending_for_another_address_is_not_reused(
@@ -2480,3 +2488,86 @@ def test_logout_leaves_a_file_otari_did_not_write(home: Path, monkeypatch: pytes
 
     assert foreign.read_text(encoding="utf-8") == "mine\n"
     assert otari_setup._state_dir().exists()  # noqa: SLF001
+
+
+# --------------------------------------------------------------------------- review fixes
+
+
+def test_status_on_a_connected_machine_reports_a_pending_raise_as_pending(
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
+) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    _published(LINK, os.getpid(), op="limit", amount="100")
+
+    result = CliRunner().invoke(cli, ["status", "--json", "--url", URL])
+
+    report = json.loads(result.stdout)
+    assert (report["ok"], report["reason"], report["next"]) == (False, "pending", "otari status")
+    assert "raise of the limit to $100.00" in report["message"]
+    assert "Not connected" not in report["message"]
+    shown = CliRunner().invoke(cli, ["status", "--url", URL])
+    assert LINK in shown.output
+    assert "The current key keeps working" in shown.output
+
+
+def test_status_ignores_a_pending_approval_for_another_address(
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
+) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    _published(LINK, os.getpid(), base="https://other.example")
+
+    report = json.loads(CliRunner().invoke(cli, ["status", "--json", "--url", URL]).stdout)
+
+    assert report["ok"] is True
+    assert report["pending_approval"] is None
+
+
+def test_status_reports_a_background_setup_still_at_work_as_pending(
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
+) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    # The record the parent writes for a waiter that has not published a link, as on a connected machine.
+    _hold_waiter_lock()
+    record = otari_setup._waiter_record("setup", URL, None, WAITER_PID)  # noqa: SLF001
+    otari_setup._write_private(otari_setup._pending_path(), json.dumps(record))  # noqa: SLF001
+
+    result = CliRunner().invoke(cli, ["status", "--json", "--url", URL])
+
+    report = json.loads(result.stdout)
+    assert (report["ok"], report["reason"]) == (False, "pending")
+    assert report["message"].startswith("Still running in the background.")
+
+
+def test_the_parent_never_overwrites_a_link_the_waiter_already_published(
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
+) -> None:
+    _detach(monkeypatch, _Waiter())
+
+    def publish_while_starting(seconds: float) -> bool:
+        _published(LINK, WAITER_PID)
+        return True
+
+    monkeypatch.setattr(otari_setup, "_lock_held_within", publish_while_starting)
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL])
+
+    assert result.exit_code == 0, result.output
+    assert LINK in result.output
+    assert otari_setup._pending(op="setup")["url"] == LINK  # noqa: SLF001
+
+
+def test_a_waiting_setup_that_finds_another_waiter_alive_says_so(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def busy() -> int:
+        raise BlockingIOError
+
+    monkeypatch.setattr(otari_setup, "_waiter_lock", busy)
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--wait", "--json"])
+
+    assert result.exit_code == 1
+    body = json.loads(result.stdout)
+    assert (body["ok"], body["next"]) == (False, "otari status")
+    assert "Another otari approval is already waiting" in body["message"]

@@ -306,7 +306,7 @@ def test_a_key_that_cannot_lower_itself_falls_back_to_the_browser(
     monkeypatch.setattr(otari_limit, "_approve", approve)
     monkeypatch.setattr(otari_limit, "_require_cli_app", lambda *_: None)
 
-    result = _run("3")
+    result = _run("3", "--wait")
 
     assert result.exit_code == 0, result.output
     assert asked == ["3"]
@@ -411,7 +411,10 @@ class DeadWaiter(Waiter):
 
     def __call__(self, argv: list[str], **options: Any) -> Any:
         self.argvs.append(list(argv))
-        otari_setup._finish_waiter(ok=False, reason="unreachable", message="Could not reach Otari.")
+        # What a real `limit --wait` records when Otari is down: the next step is checking the connection.
+        otari_setup._finish_waiter(
+            ok=False, reason="unreachable", message="Could not reach Otari.", next="otari status", op="limit"
+        )
         return self
 
     def poll(self) -> int | None:
@@ -604,7 +607,7 @@ def test_a_background_raise_that_does_not_start_says_so(
     body = json.loads(result.stdout)
     assert body["reason"] == "unreachable"
     assert "Could not reach Otari." in body["message"]
-    assert body["message"].endswith("otari limit 25")
+    assert body["message"].endswith("Run: otari status")
 
 
 def test_the_pending_note_says_how_long_the_link_works(
@@ -746,3 +749,126 @@ def test_a_pending_raise_for_another_amount_is_replaced(
     assert waiters == [signal.SIGTERM]
     assert len(waiter.argvs) == 1
     assert waiter.argvs[0][4] == "30"
+
+
+# --------------------------------------------------------------------------- review fixes
+
+
+def test_a_key_that_cannot_lower_itself_hands_the_approval_to_the_background(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch, waiters: list[int]
+) -> None:
+    _stored()
+    serve(Gateway(cap=10, refuses_the_route=True))
+    waiter = Waiter()
+    _spawn_with(monkeypatch, waiter)
+    monkeypatch.setattr(otari_limit, "_approve", _no_approval)
+
+    result = _run("3")
+
+    assert result.exit_code == 0, result.output
+    assert waiter.argvs == [[sys.executable, "-m", "otari_agent.cli", "limit", "3", "--wait", "--url", URL]]
+    assert f"{URL}/approve/abc" in result.output
+
+
+def test_a_waiting_limit_that_finds_another_waiter_alive_says_so(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored()
+    serve(Gateway(cap=10))
+    monkeypatch.setattr(otari_setup, "_waiter_lock", _always_busy)
+
+    result = _run("25", "--json", "--wait")
+
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    body = json.loads(result.stdout)
+    assert (body["ok"], body["reason"], body["next"]) == (False, "failed", "otari status")
+    assert "Another otari approval is already waiting" in body["message"]
+    assert not otari_setup._result_path().exists()
+
+
+def _always_busy() -> int:
+    raise BlockingIOError
+
+
+def test_a_failed_background_raise_names_its_next_command_once(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored()
+    serve(Gateway(cap=10))
+
+    class Unreachable(DeadWaiter):
+        def __call__(self, argv: list[str], **options: Any) -> Any:
+            self.argvs.append(list(argv))
+            otari_setup._finish_waiter(
+                ok=False,
+                reason="unreachable",
+                message=f"Could not reach Otari at {URL}. Run: otari status",
+                next="otari status",
+                op="limit",
+            )
+            return self
+
+    _spawn_with(monkeypatch, Unreachable())
+
+    result = _run("50", "--json")
+
+    body = json.loads(result.stdout)
+    assert body["message"].count("Run:") == 1
+    assert body["next"] == "otari status"
+
+
+def test_a_foreground_wait_records_nothing_for_status(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored()
+    serve(Gateway(cap=10))
+
+    class _Terminal(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdout", _Terminal())
+
+    command = otari_limit.limit.callback
+    assert command is not None
+    command(usd=None, url=URL, no_browser=True, expiration="30-days", wait=True, no_wait=False, as_json=False)
+
+    assert not otari_setup._result_path().exists()
+    assert not otari_setup._pending_path().exists()
+
+
+def test_a_change_made_here_replaces_a_failed_background_result(
+    home: Path, serve: Callable[[Gateway], Gateway]
+) -> None:
+    _stored()
+    serve(Gateway(cap=10))
+    otari_setup._finish_waiter(ok=False, reason="denied", message="Approval denied.", next="otari limit 50", op="limit")
+
+    result = _run("5")
+
+    assert result.exit_code == 0, result.output
+    last = json.loads(otari_setup._result_path().read_text())
+    assert (last["ok"], last["op"]) == (True, "limit")
+
+
+def test_a_raise_is_refused_while_a_setup_approval_is_pending(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch, waiters: list[int]
+) -> None:
+    _stored()
+    serve(Gateway(cap=10))
+    _hold_waiter_lock()
+    link = f"{URL}/approve/setup"
+    otari_setup._record_pending("setup", URL)(link, "2999-01-01T00:00:00+00:00")
+    waiter = Waiter()
+    _spawn_with(monkeypatch, waiter)
+
+    result = _run("25", "--json")
+
+    assert result.exit_code == 1
+    body = json.loads(result.stdout)
+    assert (body["ok"], body["reason"], body["next"]) == (False, "other_approval_pending", link)
+    assert body["message"].endswith(f"then run this again: {link}")
+    assert "otari setup" in body["message"]
+    assert waiter.argvs == []
+    assert waiters == []

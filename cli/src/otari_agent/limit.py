@@ -181,25 +181,36 @@ def limit(
         click.echo(text, err=as_json)
         (sys.stderr if as_json else sys.stdout).flush()
 
-    if wait and not sys.stdout.isatty():
-        # The background child holds the liveness lock before it records any link, and drops it here.
-        from otari_agent.setup import _waiter_lock  # noqa: PLC0415 - only the background child holds it
+    # This process is the background child: it holds the liveness lock and records how it ended.
+    waiter = wait and not sys.stdout.isatty()
+    if waiter:
+        from otari_agent.setup import _busy, _waiter_lock  # noqa: PLC0415 - only the background child holds it
 
-        _waiter_lock()
+        try:
+            _waiter_lock()
+        except BlockingIOError:
+            busy = _busy()
+            failure = _failure("failed", busy.format_message(), str(busy.next))
+            click.echo(json.dumps(failure) if as_json else failure["message"], err=not as_json)
+            raise click.exceptions.Exit(EXIT_FAILED) from None
 
     def finish(code: int, result: dict[str, Any], message: str | None = None) -> None:
-        if wait:
-            from otari_agent.setup import _release_waiter_lock  # noqa: PLC0415 - only the background child holds it
+        from otari_agent.setup import _record_result  # noqa: PLC0415 - only a finished change records
+
+        if waiter:
+            from otari_agent.setup import _finish_waiter, _release_waiter_lock  # noqa: PLC0415 - background child
 
             _release_waiter_lock()
-            from otari_agent.setup import _finish_waiter  # noqa: PLC0415 - only the background child records
-
             _finish_waiter(
                 ok=code == 0,
                 reason=None if code == 0 else str(result.get("reason") or "failed"),
                 message=message or str(result.get("message") or "The limit was changed."),
                 next=None if code == 0 else str(result.get("next") or NEXT_SETUP),
+                op="limit",
             )
+        elif code == 0 and result.get("action") in _CHANGES:
+            # A change made here replaces whatever a background run last reported.
+            _record_result(ok=True, reason=None, message=message or "The limit was changed.", op="limit")
         if as_json:
             click.echo(json.dumps(result))
         elif message:
@@ -256,28 +267,28 @@ def limit(
                     "Raising the limit creates a new key with the new limit and revokes this one. "
                     "Approve it in the browser."
                 )
-                from otari_agent.setup import _detaches  # noqa: PLC0415 - only a raise can detach
+            from otari_agent.setup import _detaches  # noqa: PLC0415 - only an approval can detach
 
-                if _detaches(wait=wait, no_wait=no_wait):
-                    try:
-                        _start_raise_waiter(
-                            base=base,
-                            amount=_figure(wanted),
-                            expiration=expiration,
-                            no_browser=no_browser,
-                            as_json=as_json,
-                            say=say,
-                        )
-                    except SetupError as error:
-                        fail(_failed_code(error.reason), error.reason, error.format_message(), _again(wanted))
-                    return
+            if _detaches(wait=wait, no_wait=no_wait):
+                try:
+                    _start_raise_waiter(
+                        base=base,
+                        amount=_figure(wanted),
+                        expiration=expiration,
+                        no_browser=no_browser,
+                        as_json=as_json,
+                        say=say,
+                    )
+                except SetupError as error:
+                    fail(_failed_code(error.reason), error.reason, error.format_message(), error.next or _again(wanted))
+                return
             say()
             try:
                 _require_cli_app(client, base)
                 from otari_agent.setup import _record_pending  # noqa: PLC0415 - only an approval writes a link
 
                 # Only the background child records a pending approval: a foreground raise leaves no link behind.
-                record_link = _record_pending("limit", base, _figure(wanted)) if wait else None
+                record_link = _record_pending("limit", base, _figure(wanted)) if waiter else None
                 new_key, _scopes, manage_url = _approve(
                     client,
                     base,
@@ -311,6 +322,10 @@ def limit(
         fail(_failed_code(error.reason), error.reason, error.format_message(), again)
     except httpx.HTTPError:
         fail(EXIT_UNREACHABLE, "unreachable", _Unreachable(base).format_message(), NEXT_STATUS)
+
+
+# The actions that change the limit, as opposed to showing it.
+_CHANGES = frozenset({"set", "lowered", "raised"})
 
 
 def _approval_outcome(error: SetupError) -> tuple[int, str, str]:
@@ -381,7 +396,8 @@ def _revoke(client: httpx.Client, base: str, key: str) -> bool:
 
 def _failure(reason: str, lead: str, next_command: str) -> dict[str, Any]:
     """The one object a failure prints; its message ends with the command that resolves it."""
-    return {"ok": False, "reason": reason, "message": f"{lead} Run: {next_command}", "next": next_command}
+    message = lead if lead.rstrip(".").endswith(next_command) else f"{lead} Run: {next_command}"
+    return {"ok": False, "reason": reason, "message": message, "next": next_command}
 
 
 def _result(action: str, now: Cap | None, before: Cap | None) -> dict[str, Any]:
