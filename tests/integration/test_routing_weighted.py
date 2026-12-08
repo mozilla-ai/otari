@@ -226,14 +226,16 @@ def test_a_provider_failure_stays_inside_the_balanced_pool(client: TestClient) -
     # The draw continues without replacement, so the second attempt is the next
     # weighted candidate rather than the operator's on_failure entry. A provider
     # having a bad minute therefore sheds its share to the others for free.
-    resp, calls = _chat(client, "balanced", fail={HEAVY})
+    # This conversation's head depends on the workspace it bills to, so learn it first.
+    head = _chat(client, "balanced")[1][0]
+    other = LIGHT if head == HEAVY else HEAVY
+    resp, calls = _chat(client, "balanced", fail={head})
     assert resp.status_code == 200, resp.text
-    assert calls[0] == HEAVY
-    assert calls[1] == LIGHT
+    assert calls[:2] == [head, other]
     assert BACKUP not in calls
 
     absorbed = [row for row in _usage_rows(client) if row["status"] == "absorbed"]
-    assert [row["model"] for row in absorbed] == ["gpt-5"]
+    assert [row["model"] for row in absorbed] == [head.split(":", 1)[1]]
 
 
 def test_on_failure_still_backs_the_whole_pool(client: TestClient) -> None:
