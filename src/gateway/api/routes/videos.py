@@ -58,7 +58,6 @@ from gateway.models.api_keys import APIKey
 from gateway.models.inference import VideoJobRecord
 from gateway.models.pricing import ModelPricing
 from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, BillingPort
-from gateway.repositories.tenancy import OrgProviderKeyRepository, WorkspaceRepository
 from gateway.schemas.inference import (
     VideoError,
     VideoGenerationRequest,
@@ -77,8 +76,7 @@ from gateway.services.inference import (
 )
 from gateway.services.log_writer import LogWriter
 from gateway.services.pricing import PriceFacts, estimate_video_cost, video_rate
-from gateway.services.provider_kwargs import ResolvedProvider, serves_on_organization_key
-from gateway.services.providers import hosted_implementation
+from gateway.services.provider_kwargs import ResolvedProvider
 from gateway.services.upstream_redaction import redact_upstream_message
 from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
 from gateway.types.key_scope import KeyScope
@@ -348,12 +346,11 @@ async def _retrieve(
     config: GatewayConfig,
     jobs: VideoJobService,
     budgets: BudgetService,
-) -> tuple[VideoJobRecord, VideoJob, LLMProvider, dict[str, Any], bool]:
+) -> tuple[VideoJobRecord, VideoJob, LLMProvider, dict[str, Any]]:
     """The job as its record remembers it, else as the provider reports it, for a caller allowed to see it.
 
     A completed job is billed once. Also gives the implementation and
-    credentials a further call on the job dispatches with, and whether that
-    credential is an organization's own.
+    credentials a further call on the job dispatches with.
     """
     api_key, is_master_key = auth_result
     found = await jobs.find(video_id)
@@ -376,7 +373,6 @@ async def _retrieve(
         country_gate=await country_gate_for(config, raw_request, db, organization_id, api_key=api_key),
         workspace_id=workspace_id,
     )
-    on_organization_key = serves_on_organization_key(config, record.provider, provider, workspace_id=workspace_id)
     # The provider call can outlast a completion, and the billing after it
     # opens its own transaction, so the connection goes back to the pool here.
     await release_session(db)
@@ -425,7 +421,7 @@ async def _retrieve(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL
         ) from exc
-    return record, job, provider, kwargs, on_organization_key
+    return record, job, provider, kwargs
 
 
 async def settle_job(
@@ -505,7 +501,7 @@ async def retrieve_video(
     started in its workspace, and a service key also those it started for its
     owner's end users; the master key reads any job.
     """
-    record, job, _, _, _ = await _retrieve(
+    record, job, _, _ = await _retrieve(
         video_id, raw_request=raw_request, auth_result=auth_result, db=db, config=config, jobs=jobs, budgets=budgets
     )
     return job_response(job, provider=record.provider)
@@ -544,7 +540,7 @@ async def retrieve_video_content(
     read. A completion with no downloadable output is a 409 whether the provider
     still holds the job or has forgotten it: Otari keeps no video bytes of its own.
     """
-    record, job, provider, kwargs, on_organization_key = await _retrieve(
+    record, job, provider, kwargs = await _retrieve(
         video_id, raw_request=raw_request, auth_result=auth_result, db=db, config=config, jobs=jobs, budgets=budgets
     )
     if job.status != "completed":
@@ -567,7 +563,9 @@ async def retrieve_video_content(
     provider_name = record.provider  # read before a write that can expire the record
     # A job records whether an organization's credential ran it, and that outlives a later key change.
     if record.on_tenant_credential is None:
-        on_tenant_credential = await _unrecorded_on_tenant_credential(config, record, db)
+        # A record older than the column states only what its provider tells: an instance the deployment holds is
+        # the deployment's, and every other provider is one an organization may key.
+        on_tenant_credential = record.provider not in config.providers
     else:
         on_tenant_credential = record.on_tenant_credential
     private_hosts = config.provider_allow_private_hosts and not on_tenant_credential
@@ -591,28 +589,6 @@ async def retrieve_video_content(
             logger.error("Video download failed for %s (%s)", provider_name, type(retry_exc).__name__)
             raise provider_call_failure(retry_exc) from retry_exc
     return Response(content=content, media_type=output.mime_type)
-
-
-async def _unrecorded_on_tenant_credential(config: GatewayConfig, record: VideoJobRecord, db: PortSessionDep) -> bool:
-    """Whether a job that recorded no credential ran on an organization's, judged from what can still tell.
-
-    A record written before the decision was kept holds an output URL its endpoint
-    reported, which is what has to stay public. Only a provider the deployment
-    names as a ``providers:`` instance, or a hosted provider's name that no key of
-    the organization ever answered to, is the deployment's alone, so a key
-    archived since still marks the job as the organization's.
-    """
-    if record.provider in config.providers:
-        return False
-    if hosted_implementation(record.provider) is None:
-        return True
-    if record.workspace_id is None:
-        return True
-    workspaces = await WorkspaceRepository(db).get_by_ids([record.workspace_id])
-    if not workspaces:
-        return True
-    named = OrgProviderKeyRepository(db).any_under_prefix(workspaces[0].organization_id, record.provider)
-    return bool(await named)
 
 
 async def _fresh_output(

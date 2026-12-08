@@ -117,13 +117,12 @@ A video job's output URL is chosen by whatever endpoint the job ran on, so
   same setting that governs its endpoint elsewhere: with it on (the default), a
   URL on a private address is fetched, since a self-hosted model server may
   report one; with it off, a private address is refused.
-- A job whose record is older than that decision is read as an organization's
-  unless its provider is a `providers:` instance, or a hosted provider's name
-  that no key of its organization ever answered to, archived keys included. A
-  provider such as `openai` is read that way, because an organization is the
-  only one that keys it. A provider such as `openai-eu`, which a hosted provider
-  also goes by, is the deployment's unless a key of the organization answers to
-  the name.
+- A job whose record is older than that decision is read as an organization's,
+  with the public-address rule, unless its provider is a `providers:` instance.
+  Any other provider may be keyed by an organization, so nothing else it holds
+  is dialed on a private address. Such a job loses a private download even where
+  a hosted provider of the same name would have served one, which hosted
+  providers do not need.
 - Either way, Otari connects to the address it checked, and a cloud metadata
   address, link-local address, `0.0.0.0` or a multicast address is refused,
   while redirects are not followed, so a URL has to be the address of the bytes.

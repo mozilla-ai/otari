@@ -4,8 +4,8 @@ A job's output URL is dialed under the rule of the provider the job actually ran
 on, so that decision is kept on the job's record when it starts: a job that ran
 on an organization's key, or on an endpoint the organization named, keeps the
 public-address rule however its provider is keyed when the output is read. A job
-started before this revision records nothing, and is read under the same
-provider-level rule those jobs were read under.
+started before this revision records nothing, and is read as an organization's
+unless its provider is a ``providers:`` instance.
 
 Revision ID: c2e9a4b71f38
 Revises: c7d2e9a4f1b8
