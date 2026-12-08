@@ -23,9 +23,7 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     """Upgrade schema."""
-    op.add_column(
-        "file_objects", sa.Column("owner_allowance", sa.Boolean(), nullable=False, server_default=sa.false())
-    )
+    op.add_column("file_objects", sa.Column("owner_allowance", sa.Boolean(), nullable=False, server_default=sa.false()))
 
 
 def downgrade() -> None:
