@@ -51,6 +51,25 @@ class IncompleteStreamError(Exception):
         super().__init__(f"upstream stream ended without completing ({chunks_received} chunks received)")
 
 
+_CUT_ROUND = "_otari_cut_round"
+
+
+def leave_cut_round(exc: BaseException, result: Any) -> None:
+    """Leave on ``exc`` the round its stream was cut in, as the provider last reported it.
+
+    A stream that fails before its terminal event never yields the usage the
+    provider already sent, though the provider bills it. Riding on the exception,
+    it reaches the failure row however the stream was read.
+    """
+    with suppress(AttributeError):
+        setattr(exc, _CUT_ROUND, result)
+
+
+def cut_round_of(exc: BaseException | None) -> Any:
+    """The round :func:`leave_cut_round` left on ``exc``, or None."""
+    return getattr(exc, _CUT_ROUND, None)
+
+
 @dataclass(frozen=True)
 class StreamFormat:
     """SSE formatting configuration for a streaming protocol."""
@@ -153,6 +172,24 @@ def merge_stream_usage(current: CompletionUsage, update: CompletionUsage) -> Com
         service_tier=service_tier_of(update) or service_tier_of(current),
         # Anthropic reports the region on the stream's first usage, and not on its last.
         inference_geo=update.inference_geo or current.inference_geo,
+    )
+
+
+def summed_stream_usage(first: CompletionUsage, second: CompletionUsage) -> CompletionUsage:
+    """The usage of two rounds the provider billed separately, added field by field."""
+    return GatewayUsage(
+        **(GatewayUsage.external_extras(first) | GatewayUsage.external_extras(second)),
+        prompt_tokens=(first.prompt_tokens or 0) + (second.prompt_tokens or 0),
+        completion_tokens=(first.completion_tokens or 0) + (second.completion_tokens or 0),
+        total_tokens=(first.total_tokens or 0) + (second.total_tokens or 0),
+        cache_read_tokens=cache_read_tokens_of(first) + cache_read_tokens_of(second),
+        cache_write_tokens=cache_write_tokens_of(first) + cache_write_tokens_of(second),
+        cache_write_1h_tokens=cache_write_1h_tokens_of(first) + cache_write_1h_tokens_of(second),
+        cache_tokens_in_prompt=cache_tokens_in_prompt_of(first) and cache_tokens_in_prompt_of(second),
+        reasoning_tokens=reasoning_tokens_of(first) + reasoning_tokens_of(second),
+        provider_web_searches=provider_web_searches_of(first) + provider_web_searches_of(second),
+        service_tier=service_tier_of(second) or service_tier_of(first),
+        inference_geo=second.inference_geo or first.inference_geo,
     )
 
 

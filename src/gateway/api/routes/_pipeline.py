@@ -470,9 +470,11 @@ from gateway.streaming import (
     StreamFormat,
     TerminalPrefix,
     close_stream_quietly,
+    cut_round_of,
     hold_for_first_chunk,
     merge_stream_usage,
     streaming_generator,
+    summed_stream_usage,
 )
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
@@ -6757,6 +6759,10 @@ def build_streaming_response(
         # rides on the failure instead; the provider billed them all the same. What the
         # stream did report (an Anthropic round's message_start) only fills in around it.
         answered = answered_rounds_usage(adapter, exc)
+        # The round a bridged stream was cut in reported usage no event carried; it adds to the rounds before it.
+        cut_round = cut_round_of(exc)
+        if cut_round is not None and (cut_usage := adapter.extract_usage(cut_round)) is not None:
+            answered = cut_usage if answered is None else summed_stream_usage(answered, cut_usage)
         reported = (
             reported_usage
             if answered is None

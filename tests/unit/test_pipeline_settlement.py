@@ -103,6 +103,7 @@ from gateway.services.inference import (
     UnavailableModel,
     UnavailableModelReporter,
     UpstreamFailure,
+    aresponses_via_chat_completions,
 )
 from gateway.services.mcp_loop import AnsweredRounds, LoopRounds
 from gateway.services.pricing import NO_FACTS
@@ -509,10 +510,11 @@ def _build(
     organization_id: uuid.UUID | None = _ORGANIZATION_ID,
     prices: Any = None,
     uow: Any = None,
+    adapter: Any = chat._ADAPTER,
 ) -> Any:
     return build_streaming_response(
         report_refusal=lambda _exc: None,
-        adapter=chat._ADAPTER,
+        adapter=adapter,
         stream=stream,
         provider=provider,
         model="gpt-4",
@@ -1316,6 +1318,122 @@ def test_usage_is_final_on_the_event_that_ends_it_and_not_on_the_one_that_starts
     assert pipeline._is_final_usage(_message_start()) is False
     assert pipeline._is_final_usage(SimpleNamespace(type="response.completed")) is True
     assert pipeline._is_final_usage(SimpleNamespace(type="response.created")) is False
+
+
+# Running usage on a chunk that has not finished, as a provider that reports usage on every chunk sends it.
+_BRIDGED_CUT_USAGE = {
+    "prompt_tokens": 100_000,
+    "completion_tokens": 5,
+    "total_tokens": 100_005,
+    "prompt_tokens_details": {"cached_tokens": 99_000},
+}
+
+
+def _bridged_chunk(text: str, usage: Any = None) -> ChatCompletionChunk:
+    return ChatCompletionChunk.model_validate(
+        {
+            "id": "cmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1700000000,
+            "model": "mistral-small-latest",
+            "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}],
+            "usage": usage,
+        }
+    )
+
+
+async def _bridged_cut_stream(text: str, usage: dict[str, Any] = _BRIDGED_CUT_USAGE) -> AsyncIterator[Any]:
+    """A Responses stream bridged to chat completions, whose provider reports usage and then stops short."""
+
+    async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+        yield _bridged_chunk(text, usage=usage)
+        # Long enough for a keepalive to go out, so the read runs in the keepalive's own task.
+        await asyncio.sleep(0.05)
+
+    async def fake_acompletion(**_kwargs: Any) -> AsyncIterator[ChatCompletionChunk]:
+        return chunks()
+
+    with patch("gateway.services.inference._responses_bridge.acompletion", new=fake_acompletion):
+        stream = await aresponses_via_chat_completions(
+            provider=LLMProvider.MISTRAL, model="mistral-small-latest", api_key="sk", input_data="hi", stream=True
+        )
+    return cast(AsyncIterator[Any], stream)
+
+
+async def _settle_bridged_cut(
+    monkeypatch: pytest.MonkeyPatch, stream: AsyncIterator[Any], policy: str = "estimate"
+) -> tuple[_Settlement, list[str]]:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    config = GatewayConfig(stream_missing_usage_policy=policy, streaming_keepalive_interval_ms=10)
+    frames = await _drain(_build(stream, config, prompt_chars=40, adapter=responses._ADAPTER))
+    return settlement, frames
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["estimate", "fail", "allow_free"])
+async def test_a_cut_bridged_responses_stream_bills_the_usage_the_provider_already_sent(
+    monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    """A provider without a Responses API reported a 100,000-token cached prompt before its stream was cut.
+
+    No event the client saw carried that usage, so without it the row would bill an estimate of a
+    40-character prompt, or nothing at all.
+    """
+    settlement, frames = await _settle_bridged_cut(monkeypatch, await _bridged_cut_stream("partial"), policy)
+
+    assert any(frame.startswith(": keepalive") for frame in frames)
+    (logged,) = settlement.logged
+    usage = logged["usage_override"]
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (100_000, 5, 100_005)
+    assert cache_read_tokens_of(usage) == 99_000
+    assert logged["stream_cut_by"] == "provider"
+    assert logged["error"]
+    assert settlement.settled_tokens == [100_005]
+
+
+@pytest.mark.asyncio
+async def test_a_cut_bridged_responses_stream_tops_up_only_the_output_the_report_does_not_cover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The 200 characters streamed estimate 50 output tokens, more than the 5 reported: the output is raised to 50.
+
+    The reported prompt stands, and is not estimated again on top of what the provider counted.
+    """
+    settlement, _ = await _settle_bridged_cut(monkeypatch, await _bridged_cut_stream("abcd" * 50))
+
+    (logged,) = settlement.logged
+    usage = logged["usage_override"]
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (100_000, 50, 100_050)
+    assert cache_read_tokens_of(usage) == 99_000
+
+
+@pytest.mark.asyncio
+async def test_a_cut_bridged_tool_loop_round_adds_to_the_rounds_it_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loop answered 10 in and 5 out before a round that reported 20 in and 7 out was cut: it owes 30 and 12."""
+
+    async def answered_round(**_kwargs: Any) -> ChatCompletion:
+        return _completion(usage=CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15))
+
+    with patch("gateway.services.inference._responses_bridge.acompletion", new=answered_round):
+        answered = await aresponses_via_chat_completions(
+            provider=LLMProvider.MISTRAL, model="mistral-small-latest", api_key="sk", input_data="hi"
+        )
+    cut_round = await _bridged_cut_stream("partial", {"prompt_tokens": 20, "completion_tokens": 7, "total_tokens": 27})
+
+    async def loop() -> AsyncIterator[Any]:
+        try:
+            async for event in cut_round:
+                yield event
+        except Exception as exc:
+            AnsweredRounds(result=answered).attach(exc)
+            raise
+
+    settlement, _ = await _settle_bridged_cut(monkeypatch, loop(), "fail")
+
+    (logged,) = settlement.logged
+    usage = logged["usage_override"]
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (30, 12, 42)
 
 
 @pytest.mark.asyncio
