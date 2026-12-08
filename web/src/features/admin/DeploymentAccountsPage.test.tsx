@@ -485,7 +485,9 @@ describe("DeploymentAccountsPage", () => {
     expect(
       await screen.findByText(/Set one in Account settings, or run/),
     ).toBeInTheDocument()
-    expect(await screen.findByText(/with the master key\.$/)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/with the master key\.$/),
+    ).toBeInTheDocument()
   })
 
   it("offers a caller a provider signs in only the master key", async () => {

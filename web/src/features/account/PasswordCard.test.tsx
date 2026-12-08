@@ -142,7 +142,9 @@ describe("PasswordCard for an identity a provider signs in", () => {
     renderCard(["password"])
 
     expect(
-      await screen.findByText(/does not give such an account a password as well/),
+      await screen.findByText(
+        /does not give such an account a password as well/,
+      ),
     ).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Set a password" })).toBeNull()
   })
