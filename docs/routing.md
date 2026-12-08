@@ -156,10 +156,11 @@ routing:
 `weights` receives no initial traffic but remains available in the failure
 ordering. At least one weight must be positive.
 
-Every turn of a conversation goes to the same provider, so the provider's prompt
-cache keeps working, and the weights then split conversations rather than
-requests. Otari recognizes a conversation by its `Otari-Conversation-Id` header,
-else its `prompt_cache_key`, else its opening messages (instructions and the text
+Turns Otari recognizes as one conversation go to the same provider, so the
+provider's prompt cache keeps working, and the weights then split conversations
+rather than requests. Otari recognizes a conversation by the same
+`Otari-Conversation-Id` header on every turn, else the same `prompt_cache_key`,
+else its opening messages (instructions and the text
 of the first user message). A request with none of those is a fresh draw. That
 includes a first user message with no text (an image alone, say) and a Responses
 request that continues from `previous_response_id` or `conversation`, which
