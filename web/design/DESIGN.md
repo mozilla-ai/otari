@@ -97,6 +97,7 @@ for a component, not for those.
 | `layout/ListDetail` | `ListDetail`, `ListDetailRow`. See [layout.md](layout.md) |
 | `content/Markdown` | `Markdown` |
 | `content/CodeBlock` | `CodeBlock`. Two arrangements: a language row, or bare with a floating copy |
+| `content/MiddleTruncate` | `MiddleTruncate`, `splitForMiddleTruncate`. An id or file name cut in the middle; see [typography.md](typography.md) |
 | `ProductMark` | `ProductMark`. At the top level: it belongs to no topic |
 | `@/shared/components/access/EntitlementGate` | `EntitlementGate` |
 | `@/shared/helpers/format` | `formatUsd`, `formatUsdHeadline`, `formatNumber`, `formatTokens`, `formatPct`, `formatDate`, `formatDateTime`, `formatRelative`, `deltaFraction` |

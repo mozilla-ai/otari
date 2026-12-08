@@ -64,6 +64,15 @@ describe("AccessTokensCard", () => {
     expect(screen.getByText(/Never expires/)).toBeInTheDocument()
   })
 
+  it("keeps the suffix out of the truncating name", async () => {
+    mockApi({ [LIST]: () => jsonResponse({ data: [TOKEN] }) })
+    renderCard()
+
+    const name = await screen.findByText("Claude Code")
+    expect(name).toHaveClass("truncate")
+    expect(name).not.toContainElement(screen.getByText("…AbCd"))
+  })
+
   it("says so when there are none", async () => {
     mockApi({ [LIST]: () => jsonResponse({ data: [] }) })
     renderCard()

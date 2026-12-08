@@ -10,6 +10,7 @@ import {
 } from "react-icons/fi"
 
 import { IconButton } from "@/design-system/actions/IconButton"
+import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { SearchField } from "@/design-system/forms/SearchField"
 import { copyToClipboard } from "@/design-system/helpers/clipboard"
@@ -184,8 +185,9 @@ export function LogView({ trace, format }: { trace: Trace; format: Format }) {
                   style={{ paddingLeft: indent ? node.depth * INDENT_PX : 0 }}
                 >
                   <TypeMark type={obs.type} className="size-4 shrink-0" />
-                  <span className="truncate text-body">
-                    {obs.name} ({obs.id.slice(0, 8)})
+                  <MiddleTruncate text={obs.name} className="text-body" />{" "}
+                  <span className="shrink-0 text-body">
+                    ({obs.id.slice(0, 8)})
                   </span>
                   <LevelChip
                     level={obs.level}

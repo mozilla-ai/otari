@@ -143,6 +143,21 @@ export const InlineValueEllipsized: Story = {
   ),
 }
 
+/** `truncate="middle"` keeps the end of an id, where it differs from its siblings. */
+export const InlineValueMiddleEllipsized: Story = {
+  render: () => (
+    <div className="flex w-48 min-w-0 rounded-lg border border-border bg-surface px-3 py-2">
+      <CopyableValue
+        value="anthropic:claude-3-5-sonnet-20241022"
+        label="model"
+        className="font-mono text-caption"
+        isTruncated
+        truncate="middle"
+      />
+    </div>
+  ),
+}
+
 /** The button alone, when the surrounding layout is already yours. */
 export const Button: Story = {
   render: () => (

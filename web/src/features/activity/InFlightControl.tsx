@@ -21,6 +21,7 @@ import { Button, Popover } from "@heroui/react"
 import { useState } from "react"
 
 import type { InFlightResponse } from "@/client"
+import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import { useMemberAttributionLabels } from "@/features/organization/attribution"
 import { userDisplay } from "@/features/users/userDisplay"
 import { formatNumber } from "@/shared/helpers/format"
@@ -96,7 +97,7 @@ export function InFlightControl({
                     className="flex items-baseline justify-between gap-3 text-sm"
                   >
                     <span className="min-w-0">
-                      <span className="block truncate">{request.model}</span>
+                      <MiddleTruncate text={request.model} />
                       <span className="block truncate text-caption">
                         {request.user_id === null
                           ? "—"

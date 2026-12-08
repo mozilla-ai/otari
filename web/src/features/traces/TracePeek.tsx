@@ -3,6 +3,7 @@ import { FiChevronLeft } from "react-icons/fi"
 
 import { Button } from "@/design-system/actions/Button"
 import { CopyableValue } from "@/design-system/actions/CopyField"
+import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Skeleton } from "@/design-system/feedback/Skeleton"
 import { Segmented } from "@/design-system/navigation/Segmented"
@@ -574,9 +575,9 @@ export function TracePeek({
           <h2
             ref={headingRef}
             tabIndex={-1}
-            className="truncate text-title outline-none"
+            className="min-w-0 text-title outline-none"
           >
-            {shown.name}
+            <MiddleTruncate text={shown.name} />
           </h2>
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-mono-caption text-muted">
