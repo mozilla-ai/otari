@@ -1,9 +1,10 @@
 import { type DragEvent, useRef, useState } from "react"
 import { FiFileText, FiFolder } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
-import { ConfirmButton } from "@/design-system/actions/ConfirmButton"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
+import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { Dialog, DialogSection } from "@/design-system/feedback/Dialog"
+import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageIntro } from "@/design-system/layout/PageIntro"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
@@ -20,6 +21,7 @@ import {
 } from "@/features/files/fileTree"
 import { NewFolderDialog } from "@/features/files/NewFolderDialog"
 import {
+  useDeleteWorkspaceFile,
   useDeleteWorkspaceFolder,
   useUploadWorkspaceFiles,
   useWorkspaceFiles,
@@ -39,6 +41,15 @@ const SHARED_TREE = "workspace"
 
 // `undefined` while nothing is open, "" for a new file.
 type Opened = string | undefined
+
+// What the delete confirmation is about, `undefined` while it is closed.
+type PendingDelete =
+  | { kind: "file"; path: string }
+  | { kind: "folder"; path: string; files: number }
+  | undefined
+
+const CRUMB =
+  "cursor-pointer text-link hover:text-link-hover max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
 
 const columns: DataTableColumn<FolderRow>[] = [
   {
@@ -91,11 +102,27 @@ const columns: DataTableColumn<FolderRow>[] = [
   },
 ]
 
+const INTRO =
+  "Files every coding harness, agent, application or workflow using Otari can read and write: skills, instructions, notes, or anything else they should share."
+
+/** What the delete confirmation says it removes. */
+function deleteBody(pending: PendingDelete): string {
+  if (pending === undefined) return ""
+  if (pending.kind === "file") {
+    return `${pending.path} is deleted, and every harness reading it loses it. This cannot be undone.`
+  }
+  const holds =
+    pending.files === 0
+      ? "is empty and is deleted"
+      : `and the ${pending.files} ${pending.files === 1 ? "file" : "files"} in it are deleted`
+  return `${pending.path}/ ${holds}, and every harness reading from it loses them. This cannot be undone.`
+}
+
 const rowKey = (row: FolderRow) =>
   row.kind === "folder" ? `dir:${row.path}` : row.entry.path
 
 export function FilesPage() {
-  const { selected } = useSelectedWorkspace()
+  const { selected, isSettled } = useSelectedWorkspace()
   const workspaceId = selected?.workspace_id
   const url = useUrlState(URL_DEFAULTS)
   const shared = url.get("tree") === SHARED_TREE
@@ -106,6 +133,8 @@ export function FilesPage() {
   const [creatingFolder, setCreatingFolder] = useState(false)
   const upload = useUploadWorkspaceFiles(workspaceId, shared)
   const removeFolder = useDeleteWorkspaceFolder(workspaceId, shared)
+  const removeFile = useDeleteWorkspaceFile(workspaceId, shared)
+  const [pendingDelete, setPendingDelete] = useState<PendingDelete>(undefined)
   const picker = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
   // Uploads held back because they would replace files already here.
@@ -121,10 +150,26 @@ export function FilesPage() {
     (entry) =>
       entry.path.startsWith(`${folder}/`) && !isFolderKeeper(entry.path),
   ).length
-  const onDeleteFolder = () =>
-    removeFolder.mutate(folder, {
-      onSuccess: () => openFolder(parentOf(folder)),
+  const onConfirmDelete = () => {
+    if (pendingDelete === undefined) return
+    if (pendingDelete.kind === "file") {
+      removeFile.mutate(pendingDelete.path, {
+        onSuccess: () => setPendingDelete(undefined),
+      })
+      return
+    }
+    removeFolder.mutate(pendingDelete.path, {
+      onSuccess: () => {
+        setPendingDelete(undefined)
+        openFolder(parentOf(pendingDelete.path))
+      },
     })
+  }
+  const closeDelete = () => {
+    setPendingDelete(undefined)
+    removeFile.reset()
+    removeFolder.reset()
+  }
 
   // Dropped or picked files land in the folder being shown, under their own
   // names, after a confirmation when that would replace a file already here.
@@ -151,6 +196,19 @@ export function FilesPage() {
     else setOpened(key)
   }
 
+  // A caller in no workspace has no tree to show, rather than one still loading.
+  if (workspaceId === undefined && isSettled) {
+    return (
+      <section className="flex flex-col gap-4">
+        <PageIntro title="Files" detail={INTRO} />
+        <EmptyState
+          title="No workspace for files"
+          description="Files live in a workspace, and this account is not a member of one yet. Ask an owner or admin to add you."
+        />
+      </section>
+    )
+  }
+
   return (
     <section
       aria-label="Files, drop files here to upload"
@@ -169,7 +227,7 @@ export function FilesPage() {
     >
       <PageIntro
         title="Files"
-        detail="Files every coding harness, agent, application or workflow using Otari can read and write: skills, instructions, notes, or anything else they should share."
+        detail={INTRO}
         action={
           !writable ? null : (
             <div className="flex gap-2">
@@ -237,7 +295,7 @@ export function FilesPage() {
               ) : (
                 <button
                   type="button"
-                  className="text-link hover:text-link-hover"
+                  className={CRUMB}
                   onClick={() => openFolder("")}
                 >
                   {rootLabel}
@@ -259,7 +317,7 @@ export function FilesPage() {
                 ) : (
                   <button
                     type="button"
-                    className="font-mono text-link hover:text-link-hover"
+                    className={`font-mono ${CRUMB}`}
                     onClick={() => openFolder(crumb.path)}
                   >
                     {crumb.name}
@@ -270,30 +328,30 @@ export function FilesPage() {
           </ol>
         </nav>
         {folder === "" || !writable ? null : (
-          <ConfirmButton
-            triggerVariant="danger"
-            isPending={removeFolder.isPending}
-            confirmLabel={
-              inFolder === 0
-                ? "Delete empty folder"
-                : `Delete folder and ${inFolder} ${inFolder === 1 ? "file" : "files"}`
+          <Button
+            size="sm"
+            onPress={() =>
+              setPendingDelete({
+                kind: "folder",
+                path: folder,
+                files: inFolder,
+              })
             }
-            onConfirm={onDeleteFolder}
           >
-            Delete folder
-          </ConfirmButton>
+            Delete folder…
+          </Button>
         )}
       </div>
 
       {dragging ? (
-        <p className="rounded-lg border-2 border-dashed border-border-strong p-6 text-center text-foreground">
+        <p className="border-2 border-dashed border-border-strong p-6 text-center text-foreground">
           Drop to upload into {folder === "" ? "the top folder" : `${folder}/`}
         </p>
       ) : null}
 
-      <ErrorBanner error={files.error ?? upload.error ?? removeFolder.error} />
+      <ErrorBanner error={files.error ?? upload.error} />
 
-      <TableScrollFrame className="otari-files-table">
+      <TableScrollFrame className="min-w-0">
         <DataTable
           ariaLabel={folder === "" ? rootLabel : `Files in ${folder}/`}
           mobileLayout="cards"
@@ -374,14 +432,34 @@ export function FilesPage() {
           path={opened}
           folder={folder}
           folders={allFolders(files.data?.data ?? [])}
+          paths={[...existing]}
           shared={shared}
           writable={writable}
           isOpen
           onOpenChange={(isOpen) => {
             if (!isOpen) setOpened(undefined)
           }}
+          onDelete={() => {
+            setOpened(undefined)
+            setPendingDelete({ kind: "file", path: opened })
+          }}
         />
       ) : null}
+
+      <ConfirmDialog
+        isOpen={pendingDelete !== undefined}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) closeDelete()
+        }}
+        heading={
+          pendingDelete?.kind === "folder" ? "Delete folder" : "Delete file"
+        }
+        body={deleteBody(pendingDelete)}
+        confirmLabel="Delete permanently"
+        isPending={removeFile.isPending || removeFolder.isPending}
+        error={removeFile.error ?? removeFolder.error}
+        onConfirm={onConfirmDelete}
+      />
     </section>
   )
 }

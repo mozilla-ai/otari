@@ -11,7 +11,7 @@ import type {
   WorkspaceFileList,
   WorkspaceFileText,
 } from "@/client"
-import { apiFetch, apiStream } from "@/shared/api/client"
+import { apiFetch, apiStream, longRequestSignal } from "@/shared/api/client"
 import { WORKSPACE_FILES, workspaceMeta } from "@/shared/api/queryKeys"
 
 const ROOT = "/workspace-files"
@@ -41,6 +41,17 @@ export async function fetchWorkspaceFileBlob(
     contentPath(workspaceId, shared, path, "raw"),
   )
   return response.blob()
+}
+
+/** Fetches a file's bytes for a download; the caller saves the blob. */
+export function useDownloadWorkspaceFile(
+  workspaceId: string | undefined,
+  shared = false,
+) {
+  return useMutation({
+    mutationFn: (path: string) =>
+      fetchWorkspaceFileBlob(workspaceId as string, path, shared),
+  })
 }
 
 export function useWorkspaceFiles(
@@ -130,6 +141,8 @@ export function useUploadWorkspaceFiles(
             {
               method: "PUT",
               body: file,
+              // A file's upload time scales with its size, not with one hop.
+              signal: longRequestSignal(),
               headers: {
                 "Content-Type": file.type || "application/octet-stream",
               },

@@ -137,7 +137,7 @@ whatever is being presented.
 
 It shares `FormDialog`'s geometry class family in `design-system.css`, so both sit at
 the same height, cap at the same viewport budget and become the same full-screen
-sheet below 640px in either dimension, and it takes the same three widths.
+sheet below 640px in either dimension, and it takes the same four widths.
 
 **Its body has no padding, and that is the component's one structural rule.**
 Every band is a `DialogSection`, which carries its own padding and the hairline
@@ -270,11 +270,12 @@ one question; a form is a place to work.
 <FormDialog title="Create key" submitLabel="Save" …>
 ```
 
-**Sizes.** `sm` 440 for one or two fields, `md` 520 by default, and `lg` 640 for
-tabs or six fields and up. Below a 640px viewport every size is a full-screen
+**Sizes.** `sm` 440 for one or two fields, `md` 520 by default, `lg` 640 for
+tabs or six fields and up, and `xl` 896 for a document edited at its own measure
+(a file's text). Below a 640px viewport every size is a full-screen
 sheet. None of those widths can be spelled at a call site: `design-system.css`
 pins `.modal__dialog` unlayered, which outranks `@layer utilities` and puts a
-448px floor under it, so the three sizes are modifier classes declared beside
+448px floor under it, so the sizes are modifier classes declared beside
 the rule they have to beat, and a `w-[…]` on a dialog compiles, lints, ships
 and loses. `Dialog` shares the family.
 

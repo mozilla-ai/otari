@@ -340,6 +340,10 @@ describe("nav registry", () => {
     expect(routing?.capability).toBeUndefined()
   })
 
+  it("gates Files on the surface a gateway with Files enabled publishes", () => {
+    expect(navItemForPath("/files")?.surface).toBe("files")
+  })
+
   it("leaves the index ungated on both axes", () => {
     const overview = NAV_ITEMS.find((item) => item.label === "Activity")
     // The deployment's own front page: it reads whatever it is allowed to, so

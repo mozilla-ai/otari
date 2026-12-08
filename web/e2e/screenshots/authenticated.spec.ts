@@ -167,6 +167,9 @@ const WORKSPACE_ROUTES: ReadonlyArray<{
     name: "tools-mcp-servers",
     heading: /mcp servers/i,
   },
+  // Otari Files, captured at rest: the seed holds no files, so this is the
+  // person's empty tree with its tabs and actions.
+  { route: "/files", name: "files", heading: /^files$/i },
   // The organization's own servers, on the organization rail. Captured at
   // rest, an empty table on a fresh gateway; a server's own page and its
   // Workspaces table need a stored server, which the seed does not hold.

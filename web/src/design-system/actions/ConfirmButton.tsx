@@ -30,14 +30,11 @@ export function ConfirmButton({
   confirmLabel,
   onConfirm,
   isPending,
-  triggerVariant = "ghost",
 }: {
   children: ReactNode
   confirmLabel: string
   onConfirm: () => void
   isPending?: boolean
-  /** `danger` where the destructive action is the one thing a band offers besides saving. */
-  triggerVariant?: "ghost" | "danger"
 }) {
   const [armed, setArmed] = useState(false)
   const { triggerRef, confirmRef } = useConfirmationFocus(armed)
@@ -70,7 +67,7 @@ export function ConfirmButton({
     <Button
       ref={triggerRef}
       size="sm"
-      variant={triggerVariant}
+      variant="ghost"
       onPress={() => setArmed(true)}
     >
       {children}

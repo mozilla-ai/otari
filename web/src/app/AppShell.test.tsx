@@ -898,6 +898,7 @@ describe("AppShell surface gating", () => {
     ).toBeInTheDocument()
     expect(screen.queryByRole("link", { name: "API keys" })).toBeNull()
     expect(screen.queryByRole("link", { name: "Tools" })).toBeNull()
+    expect(screen.queryByRole("link", { name: "Files" })).toBeNull()
     // Ungated and still present: the index is the deployment's front page.
     expect(screen.getByRole("link", { name: "Activity" })).toBeInTheDocument()
   })
@@ -928,7 +929,6 @@ describe("AppShell surface gating", () => {
       "Models",
       "Tools",
       "MCP servers",
-      "Files",
       "API keys",
     ])
     expect(await rowsOf(everything.filter((one) => one !== "routing"))).toEqual(
@@ -940,7 +940,6 @@ describe("AppShell surface gating", () => {
         "Models",
         "Tools",
         "MCP servers",
-        "Files",
         "API keys",
       ],
     )
@@ -951,9 +950,28 @@ describe("AppShell surface gating", () => {
       "Guardrails",
       "Routing",
       "Models",
-      "Files",
       "API keys",
     ])
+  })
+
+  it("draws Files only where the files surface is hosted", async () => {
+    mockMatchMedia(false)
+    const rowsOf = async (surfaces: string[]) => {
+      const view = await renderShell(bootstrap({ surfaces }))
+      expect(
+        await screen.findByRole("link", { name: "API keys" }),
+      ).toBeInTheDocument()
+      const sidebar = screen.getByRole("navigation", { name: "Sidebar" })
+      const names = within(sidebar)
+        .getAllByRole("link")
+        .map((link) => link.textContent)
+      view.unmount()
+      cleanup()
+      return names
+    }
+
+    expect(await rowsOf(["models", "keys", "files"])).toContain("Files")
+    expect(await rowsOf(["models", "keys"])).not.toContain("Files")
   })
 
   it("drops a section header once its whole group is gated away", async () => {
