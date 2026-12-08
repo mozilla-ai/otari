@@ -59,6 +59,10 @@ _LIFETIMES = {
 APPROVAL_TIMEOUT_SEC = 300
 # How often the wait says how long is left.
 WAIT_TICK_SEC = 30
+# How long the command that started a background setup waits for it to publish the approval link.
+WAITER_LINK_TIMEOUT_SEC = 15
+# How much of a failed background run's log the command that started it shows.
+WAITER_LOG_LINES = 20
 NO_LIMIT_LINE = "No spending limit on this key"
 # The first request to a model that has to be loaded can take a while.
 TEST_TIMEOUT_SEC = 180
@@ -79,7 +83,14 @@ GUIDES = "https://docs.otari.ai/guides/integrations"
 
 
 class SetupError(click.ClickException):
-    """A failure the person can act on, shown without a traceback."""
+    """A failure the person can act on, shown without a traceback.
+
+    `reason` is the machine-readable class of failure a background run records for `otari status`.
+    """
+
+    def __init__(self, message: str, reason: str = "failed") -> None:
+        super().__init__(message)
+        self.reason = reason
 
     def show(self, file: Any = None) -> None:
         click.echo(ui.failed(self.format_message()), err=True, file=file)
@@ -100,6 +111,20 @@ def _manifest_path() -> Path:
     return _state_dir() / "setup.json"
 
 
+def _pending_path() -> Path:
+    """The approval a background setup is waiting on, written before it waits so the caller can print the link."""
+    return _state_dir() / "pending-approval.json"
+
+
+def _result_path() -> Path:
+    """How the last background setup ended, so `otari status` can report it after the process is gone."""
+    return _state_dir() / "last-setup.json"
+
+
+def _log_path() -> Path:
+    return _state_dir() / "setup.log"
+
+
 def _write_private(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = stat.S_IRUSR | stat.S_IWUSR
@@ -108,6 +133,14 @@ def _write_private(path: Path, text: str) -> None:
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(text)
     path.chmod(mode)
+
+
+def _read_state(path: Path) -> dict[str, Any] | None:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+    return loaded if isinstance(loaded, dict) else None
 
 
 def _tilde(path: Path) -> str:
@@ -290,10 +323,12 @@ def _approve(
     open_browser: bool,
     say: Any,
     issued: dict[str, Any] | None = None,
+    record_link: Any = None,
 ) -> tuple[str, list[str], str]:
     """Run the browser approval and return the key, its scopes and the page that manages it.
 
     `issued`, when given, receives the token response's `expires_in` (seconds) if the gateway sends one.
+    `record_link`, when given, is called with the approval link and its expiry before the wait starts.
     """
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -314,6 +349,9 @@ def _approve(
             }
         )
         link = f"{url}{API_ROOT}/oauth/apps/authorize?{query}"
+        if record_link is not None:
+            expiry = datetime.now(UTC) + timedelta(seconds=APPROVAL_TIMEOUT_SEC)
+            record_link(link, expiry.isoformat(timespec="seconds"))
         say(ui.heading("Approve the key in your browser"))
         say(f"  {ui.link(link)}")
         say("")
@@ -329,7 +367,8 @@ def _approve(
             if left <= 0:
                 raise SetupError(
                     f"Approval timed out after {_clock(APPROVAL_TIMEOUT_SEC)}. Nothing was created. "
-                    "Run otari setup again for a new link."
+                    "Run otari setup again for a new link.",
+                    reason="timeout",
                 )
             say(ui.dim(f"  Still waiting for your approval. {_clock(left)} left."))
     finally:
@@ -340,14 +379,14 @@ def _approve(
 
     params = approval.params
     if params.get("state") != state:
-        raise SetupError("The approval did not come from this setup run. Nothing was stored.")
+        raise SetupError("The approval did not come from this setup run. Nothing was stored.", reason="refused")
     if "error" in params:
         if params["error"] == "access_denied":
-            raise SetupError("Approval denied in the browser. Nothing was created.")
-        raise SetupError(f"Otari refused the approval: {params['error']}.")
+            raise SetupError("Approval denied in the browser. Nothing was created.", reason="denied")
+        raise SetupError(f"Otari refused the approval: {params['error']}.", reason="refused")
     if not _same_origin(params.get("iss", ""), url):
         sender = params.get("iss") or "an unnamed server"
-        raise SetupError(f"The approval came from {sender}, not {_origin(url)}. Nothing was stored.")
+        raise SetupError(f"The approval came from {sender}, not {_origin(url)}. Nothing was stored.", reason="refused")
     response = client.post(
         f"{url}{API_ROOT}/oauth/apps/token",
         data={
@@ -876,6 +915,18 @@ def _read_adopted_key() -> str:
 @click.option("--no-browser", is_flag=True, help="Print the approval link without opening it.")
 @click.option("--no-test", is_flag=True, help="Skip the test request.")
 @click.option("--yes", is_flag=True, help="Accepted for scripts and agents. The command never asks a question.")
+@click.option(
+    "--wait",
+    "wait",
+    is_flag=True,
+    help="Wait here for the approval. Default when stdout is a terminal.",
+)
+@click.option(
+    "--no-wait",
+    "no_wait",
+    is_flag=True,
+    help="Print the approval link and return; setup finishes in the background. Default when stdout is not a terminal.",
+)
 @click.option("--json", "as_json", is_flag=True, help="Print one JSON object when done. It never contains the key.")
 def setup(
     url: str | None,
@@ -888,6 +939,8 @@ def setup(
     no_browser: bool,
     no_test: bool,
     yes: bool,
+    wait: bool,
+    no_wait: bool,
     as_json: bool,
 ) -> None:
     """Connect this machine's coding tools to Otari with one browser approval.
@@ -896,19 +949,302 @@ def setup(
     your Keychain, writes a settings file for each coding tool found, and sends
     one test request. Your existing settings for those tools are left as they
     are. Run again later and it says "Already connected" without a new key.
+
+    With stdout not a terminal, or with --no-wait, it prints the approval link
+    and returns at once; the setup finishes in the background, and
+    `otari status` reports the outcome.
     """
     del yes
     if adopt and new_key:
         raise click.UsageError("--key and --new-key cannot be used together.")
-    adopted = _read_adopted_key() if adopt else None
     base = _resolve_url(url)
-    store = KeyStore(base)
+    if not adopt and _detaches(wait=wait, no_wait=no_wait):
+        _start_waiter(
+            base=base,
+            tools=tools,
+            limit=limit,
+            expiration=expiration,
+            expiration_given=_expiration_given(),
+            model=model,
+            new_key=new_key,
+            no_browser=no_browser,
+            no_test=no_test,
+            as_json=as_json,
+        )
+        return
+    arguments: dict[str, Any] = {
+        "url": url,
+        "tools": tools,
+        "limit": limit,
+        "expiration": expiration,
+        "model": model,
+        "new_key": new_key,
+        "adopt": adopt,
+        "no_browser": no_browser,
+        "no_test": no_test,
+        "as_json": as_json,
+    }
+    if not (wait and not sys.stdout.isatty()):
+        _connect(**arguments)
+        return
+    # This process is the detached waiter: it records how it ended for `otari status`.
+    outcome: dict[str, Any] = {}
+    try:
+        _connect(**arguments, record_link=_record_pending, outcome=outcome)
+    except SetupError as error:
+        _finish_waiter(ok=False, reason=error.reason, message=error.format_message())
+        raise
+    except click.exceptions.Exit as stop:
+        if stop.exit_code == 0:
+            _finish_waiter(ok=True, reason=None, message="Setup finished.")
+        else:
+            _finish_waiter(ok=False, reason="test_failed", message=str(outcome.get("error") or "Setup failed."))
+        raise
+    except Exception as error:
+        _finish_waiter(ok=False, reason="failed", message=str(error))
+        raise
+    else:
+        _finish_waiter(ok=True, reason=None, message=str(outcome.get("message") or "Setup finished."))
 
+
+def _expiration_given() -> bool:
+    """Whether the caller named a lifetime, which makes a stored key with another one ask for a new key."""
+    source = click.get_current_context().get_parameter_source("expiration")
+    return source not in (None, click.core.ParameterSource.DEFAULT)
+
+
+def _detaches(*, wait: bool, no_wait: bool) -> bool:
+    """Whether to leave the approval to a background process: nobody sees this output, or --no-wait asked."""
+    return not wait and (no_wait or not sys.stdout.isatty())
+
+
+def _alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _pending() -> dict[str, Any] | None:
+    """The approval a running background setup waits on, while its link still works and its process lives."""
+    pending = _read_state(_pending_path())
+    if pending is None or not pending.get("url"):
+        return None
+    try:
+        expires = datetime.fromisoformat(str(pending.get("expires_at")))
+    except ValueError:
+        return None
+    if expires <= datetime.now(UTC) or not _alive(pending.get("pid")):
+        return None
+    return pending
+
+
+def _last_setup() -> dict[str, Any] | None:
+    return _read_state(_result_path())
+
+
+def _record_pending(link: str, expires_at: str) -> None:
+    document = {
+        "url": link,
+        "expires_at": expires_at,
+        "pid": os.getpid(),
+        "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    _write_private(_pending_path(), json.dumps(document, indent=2) + "\n")
+
+
+def _finish_waiter(*, ok: bool, reason: str | None, message: str) -> None:
+    document = {
+        "ok": ok,
+        "reason": reason,
+        "message": message,
+        "next": "otari status" if ok else "otari setup",
+        "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    _write_private(_result_path(), json.dumps(document, indent=2) + "\n")
+    with contextlib.suppress(FileNotFoundError):
+        _pending_path().unlink()
+
+
+def _say_for(as_json: bool) -> Any:
     def say(text: str = "") -> None:
         # Progress goes to stderr in JSON mode, so stdout stays one object. Flushed
         # at once: an agent's shell call shows nothing else while it waits.
         click.echo(text, err=as_json)
         (sys.stderr if as_json else sys.stdout).flush()
+
+    return say
+
+
+def _show_pending(pending: dict[str, Any], *, say: Any, as_json: bool) -> None:
+    link = str(pending["url"])
+    say(ui.heading("Approve the key in your browser"))
+    say(f"  {ui.link(link)}")
+    say("")
+    say(
+        "Approve this in the browser. Setup finishes in the background; run "
+        f"{ui.command('otari status')} to see when it is done (the link works for 5 minutes)."
+    )
+    if as_json:
+        click.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "status": "pending",
+                    "approval_url": link,
+                    "expires_at": pending.get("expires_at"),
+                    "next": "otari status",
+                }
+            )
+        )
+
+
+def _say_log_tail(say: Any) -> None:
+    try:
+        text = _log_path().read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return
+    lines = text.splitlines()[-WAITER_LOG_LINES:]
+    if lines:
+        say(ui.dim("\n".join(lines)))
+
+
+def _waiter_argv(
+    *,
+    base: str,
+    tools: tuple[str, ...],
+    limit: str | None,
+    expiration: str,
+    expiration_given: bool,
+    model: str | None,
+    new_key: bool,
+    no_browser: bool,
+    no_test: bool,
+    as_json: bool,
+) -> list[str]:
+    """The same command, waiting, run by the interpreter that is running this one."""
+    argv = [sys.executable, "-m", "otari_agent.cli", "setup", "--wait", "--url", base]
+    for tool in tools:
+        argv += ["--tool", tool]
+    if limit is not None:
+        argv += ["--limit", limit]
+    if model is not None:
+        argv += ["--model", model]
+    if expiration_given:
+        argv += ["--expiration", expiration]
+    if new_key:
+        argv.append("--new-key")
+    if no_browser:
+        argv.append("--no-browser")
+    if no_test:
+        argv.append("--no-test")
+    if as_json:
+        argv.append("--json")
+    return argv
+
+
+def _start_waiter(
+    *,
+    base: str,
+    tools: tuple[str, ...],
+    limit: str | None,
+    expiration: str,
+    expiration_given: bool,
+    model: str | None,
+    new_key: bool,
+    no_browser: bool,
+    no_test: bool,
+    as_json: bool,
+) -> None:
+    """Hand the approval to a detached process, print its link, and return before it can block the caller."""
+    say = _say_for(as_json)
+    pending = _pending()
+    if pending is not None:
+        _show_pending(pending, say=say, as_json=as_json)
+        raise click.exceptions.Exit(0)
+    argv = _waiter_argv(
+        base=base,
+        tools=tools,
+        limit=limit,
+        expiration=expiration,
+        expiration_given=expiration_given,
+        model=model,
+        new_key=new_key,
+        no_browser=no_browser,
+        no_test=no_test,
+        as_json=as_json,
+    )
+    # A result or a link from an earlier run would otherwise be read as this one's.
+    for path in (_pending_path(), _result_path()):
+        with contextlib.suppress(FileNotFoundError):
+            path.unlink()
+    log = _log_path()
+    log.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "wb") as handle:
+        child = subprocess.Popen(  # noqa: S603
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    deadline = time.monotonic() + WAITER_LINK_TIMEOUT_SEC
+    while time.monotonic() < deadline:
+        if (pending := _pending()) is not None:
+            _show_pending(pending, say=say, as_json=as_json)
+            raise click.exceptions.Exit(0)
+        if child.poll() is not None:
+            break
+        time.sleep(0.1)
+    last = _last_setup()
+    if last is not None and last.get("ok"):
+        # Already connected: the background run finished without needing an approval.
+        say(str(last.get("message") or "Setup finished."))
+        _say_log_tail(say)
+        if as_json:
+            click.echo(json.dumps({"ok": True, "status": "ok", "next": "otari status"}))
+        raise click.exceptions.Exit(0)
+    if child.poll() is None:
+        _say_log_tail(say)
+        say(f"Setup is still starting in the background; run {ui.command('otari status')} to see when it is done.")
+        say(ui.dim(f"  Its log is {log}."))
+        if as_json:
+            click.echo(json.dumps({"ok": True, "status": "starting", "next": "otari status"}))
+        raise click.exceptions.Exit(0)
+    _say_log_tail(say)
+    raise SetupError(
+        f"Setup failed before it could ask for approval. Run otari setup to try again. Its log is {log}.",
+        reason=str((last or {}).get("reason") or "failed"),
+    )
+
+
+def _connect(
+    *,
+    url: str | None,
+    tools: tuple[str, ...],
+    limit: str | None,
+    expiration: str,
+    model: str | None,
+    new_key: bool,
+    adopt: bool,
+    no_browser: bool,
+    no_test: bool,
+    as_json: bool,
+    record_link: Any = None,
+    outcome: dict[str, Any] | None = None,
+) -> None:
+    """Do the setup: approve a key, store it, write each tool's files, and send one test request."""
+    adopted = _read_adopted_key() if adopt else None
+    base = _resolve_url(url)
+    store = KeyStore(base)
+    done: dict[str, Any] = outcome if outcome is not None else {}
+    say = _say_for(as_json)
 
     # The title goes out before the first round trip, so the command answers at once on a slow connection.
     say(f"{ui.title('Otari setup')}  {ui.dim(base)}")
@@ -917,7 +1253,9 @@ def setup(
         try:
             client.get(f"{base}{API_ROOT}/models").status_code
         except httpx.HTTPError:
-            raise SetupError(f"Could not reach Otari at {base}. Check the address and your connection.") from None
+            raise SetupError(
+                f"Could not reach Otari at {base}. Check the address and your connection.", reason="unreachable"
+            ) from None
 
         previous = _read_manifest()
         key: str | None
@@ -929,7 +1267,8 @@ def setup(
             status, _ = _budget(client, base, adopted)
             if status not in _KEY_WORKS:
                 raise SetupError(
-                    f"Otari at {base} did not accept that key (answered {status or 'nothing'}). Nothing was stored."
+                    f"Otari at {base} did not accept that key (answered {status or 'nothing'}). Nothing was stored.",
+                    reason="refused",
                 )
             key = adopted
             store.save(key)
@@ -970,6 +1309,7 @@ def setup(
                     reused, replaced = False, True
             if reused:
                 expires_at = previous.get("expires_at")
+                done["message"] = f"Already connected to {base}."
                 say(ui.done(f"Already connected to {base}."))
                 say(ui.dim(f"  Key stored in {store.where}."))
                 if (line := _expiry_line(expires_at)) is not None:
@@ -985,10 +1325,12 @@ def setup(
                     open_browser=not no_browser,
                     say=say,
                     issued=issued,
+                    record_link=record_link,
                 )
                 store.save(key)
                 claude_router_key(key)
                 expires_at = _expiry_for(expiration, issued)
+                done["message"] = f"Connected to {base}."
                 say()
                 say(ui.done(f"Approved. The key ending in {ui.heading(key[-4:])} is stored in {store.where}."))
                 if (line := _expiry_line(expires_at)) is not None:
@@ -1106,6 +1448,7 @@ def setup(
             )
         )
     if result is not None and not result.ok:
+        done["error"] = f"The test request failed: {result.error}"
         raise click.exceptions.Exit(1)
 
 
@@ -1243,7 +1586,12 @@ def logout(url: str | None) -> None:
         click.echo(ui.done("The key is revoked and removed from this machine."))
         if store.uses_keychain:
             click.echo(ui.dim(f"  Removed from {store.where}"))
-    candidates = [Path(name) for name in _read_manifest().get("files", [])] + [_manifest_path()]
+    candidates = [Path(name) for name in _read_manifest().get("files", [])] + [
+        _manifest_path(),
+        _pending_path(),
+        _result_path(),
+        _log_path(),
+    ]
     for path in candidates:
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
@@ -1274,8 +1622,21 @@ def status(url: str | None, as_json: bool) -> None:
     base = str(base).rstrip("/") if base else ""
     store = KeyStore(base) if base else None
     key = store.load() if store else None
+    pending = _pending()
+    last = _last_setup()
     report: dict[str, Any] = {
         "connected": False,
+        "pending_approval": None
+        if pending is None
+        else {"url": pending["url"], "expires_at": pending.get("expires_at")},
+        "last_setup": None
+        if last is None
+        else {
+            "ok": bool(last.get("ok")),
+            "reason": last.get("reason"),
+            "message": last.get("message"),
+            "finished_at": last.get("finished_at"),
+        },
         "url": base or None,
         "key_stored": key is not None,
         "key_stored_in": store.where if store and key is not None else None,
@@ -1288,6 +1649,20 @@ def status(url: str | None, as_json: bool) -> None:
         "routing": sorted(manifest.get("routing") or {}),
         "problem": None,
     }
+    notices: list[str] = []
+    if pending is not None:
+        left = datetime.fromisoformat(str(pending["expires_at"])) - datetime.now(UTC)
+        notices.append(ui.heading("Approval pending") + ui.dim(f" ({_clock(left.total_seconds())} left)"))
+        notices.append(f"  {ui.link(str(pending['url']))}")
+        notices.append("  " + ui.dim("Approve it in the browser. Setup finishes on its own."))
+    if last is not None:
+        if last.get("ok"):
+            notices.append(ui.done("The last setup finished in the background."))
+        else:
+            notices.append(ui.failed(ui.bad(f"The last setup in the background failed: {last.get('message')}")))
+            notices.append("  Next: " + ui.command(str(last.get("next") or "otari setup")))
+    if notices:
+        notices.append("")
     lines: list[str] = []
     if not base or key is None or store is None:
         report["problem"] = "no_key"
@@ -1354,6 +1729,8 @@ def status(url: str | None, as_json: bool) -> None:
         )
         if base:
             lines.insert(1, f"  {ui.dim(f'{"Address":<8}')} {base}")
+    if notices:
+        lines = notices + lines
     if as_json:
         click.echo(json.dumps(report))
     else:
