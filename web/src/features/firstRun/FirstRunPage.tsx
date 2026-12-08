@@ -200,7 +200,7 @@ export function FirstRunPage({
   const goBack = () => {
     if (back === undefined) return
     markBack()
-    // The source is chosen again, so the wait and its poll end with it.
+    // The source is chosen again.
     if (back === "source") flow.chooseSource(undefined)
     else setPhase(back as Phase)
   }
