@@ -4794,8 +4794,11 @@ export interface paths {
          * Update Active Organization Member
          * @description Change a member's role or status. Organization owners and admins only.
          *
-         *     On a deployment with ``open_signup`` on, only a deployment operator may make
-         *     active a member who never accepted an invitation (403 for anyone else).
+         *     A member with an invitation still to accept becomes active by accepting it,
+         *     which is also what grants the workspaces the invitation offers, so this
+         *     endpoint refuses that one (409). On a deployment with ``open_signup`` on, only
+         *     a deployment operator may make active a member who never accepted an
+         *     invitation (403 for anyone else).
          */
         patch: operations["organizations-update_active_organization_member"];
         trace?: never;

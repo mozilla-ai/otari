@@ -39,6 +39,7 @@ from gateway.exceptions.organizations_exceptions import (
     InvitationExpiredError,
     InvitationNotFoundError,
     InvitationPasswordNotAcceptedError,
+    InvitedMembershipNeedsAcceptanceError,
     LastOrganizationError,
     MembershipActivationNeedsAcceptanceError,
     MembershipUpdateError,
@@ -2802,10 +2803,12 @@ class OrganizationService:
     ) -> ActiveOrganizationMemberPublic:
         """Change a member's role or status.
 
-        Under ``open_signup``, only a deployment operator may make active a membership
-        whose holder never accepted it. Anyone can create an organization there, so
-        otherwise a stranger could put any address into one. Reactivating someone who
-        once accepted is anyone's.
+        An invited membership becomes active when its holder accepts the invitation,
+        which is also what grants the workspaces it offers, so no update sets one
+        active. Under ``open_signup``, only a deployment operator may make active a
+        membership whose holder never accepted it. Anyone can create an organization
+        there, so otherwise a stranger could put any address into one. Reactivating
+        someone who once accepted is anyone's.
 
         NOTE: A role or status this organization's own enforcement refuses also ends the member's
         live session, because no later request re-asks and the session was minted while it admitted
@@ -2832,6 +2835,8 @@ class OrganizationService:
             update_data=update_data,
             organization_id=organization.id,
         )
+        if update_data.get("status") == "active" and target.status == "invited":
+            raise InvitedMembershipNeedsAcceptanceError
         if (
             update_data.get("status") == "active"
             and target.status != "active"

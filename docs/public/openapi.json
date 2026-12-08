@@ -51729,7 +51729,7 @@
         ]
       },
       "patch": {
-        "description": "Change a member's role or status. Organization owners and admins only.\n\nOn a deployment with ``open_signup`` on, only a deployment operator may make\nactive a member who never accepted an invitation (403 for anyone else).",
+        "description": "Change a member's role or status. Organization owners and admins only.\n\nA member with an invitation still to accept becomes active by accepting it,\nwhich is also what grants the workspaces the invitation offers, so this\nendpoint refuses that one (409). On a deployment with ``open_signup`` on, only\na deployment operator may make active a member who never accepted an\ninvitation (403 for anyone else).",
         "operationId": "organizations-update_active_organization_member",
         "parameters": [
           {

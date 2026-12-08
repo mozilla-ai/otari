@@ -1,8 +1,10 @@
 """Who an organization may admit without the address's owner agreeing.
 
 At the service layer, where the caller can be an ordinary owner rather than the
-deployment operator the API tests act as. Three rules:
+deployment operator the API tests act as. Four rules:
 
+- an invited membership becomes active when its holder accepts, so no update may
+  set it active, whatever the caller and whatever the configuration;
 - under ``open_signup``, an accept link that was not emailed goes back to the
   operator alone;
 - under ``open_signup``, a membership nobody accepted cannot be made active by
@@ -18,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.organizations_exceptions import (
+    InvitedMembershipNeedsAcceptanceError,
     MembershipActivationNeedsAcceptanceError,
     OrganizationMemberDomainClaimedError,
 )
@@ -180,25 +183,25 @@ async def test_an_invitation_cannot_be_reissued_once_another_organization_proves
         )
 
 
-async def test_an_owner_cannot_activate_an_invited_member_under_open_signup(async_db: AsyncSession) -> None:
+async def test_an_owner_cannot_activate_an_invited_member(async_db: AsyncSession) -> None:
     organization = await create_organization(async_db, slug="acme")
     owner = await create_member(async_db, organization, role="owner", full_name="Owner")
     service = OrganizationService(async_db, **membership_writes(async_db))
     invited = await service.invite_active_organization_member_for_user(
         user=owner,
         request=InviteOrganizationMemberRequest(email="ada@example.com"),
-        config=_OPEN_SIGNUP_CONFIG,
+        config=_TEST_CONFIG,
         mail_limit=NO_MAIL_LIMIT,
         blocked_addresses=NO_BLOCKED_ADDRESSES,
     )
 
-    with pytest.raises(MembershipActivationNeedsAcceptanceError):
+    with pytest.raises(InvitedMembershipNeedsAcceptanceError):
         await service.update_active_organization_member_for_user(
             user=owner,
             organization_member_id=invited.organization_member_id,
             request=ActiveOrganizationMemberUpdateRequest(status="active"),
             sso_enforcement=NO_SSO_ENFORCEMENT,
-            open_signup=True,
+            open_signup=False,
         )
 
     membership = await OrganizationMemberRepository(async_db).get(invited.organization_member_id)
@@ -335,7 +338,7 @@ async def test_a_deployment_operator_can_reissue_once_another_organization_prove
     assert reissued.status == "invited"
 
 
-async def test_a_deployment_operator_can_activate_an_invited_member_under_open_signup(async_db: AsyncSession) -> None:
+async def test_a_deployment_operator_cannot_activate_an_invited_member(async_db: AsyncSession) -> None:
     organization = await create_organization(async_db, slug="acme")
     operator = await _operator(async_db, organization)
     service = OrganizationService(async_db, **membership_writes(async_db))
@@ -347,15 +350,18 @@ async def test_a_deployment_operator_can_activate_an_invited_member_under_open_s
         blocked_addresses=NO_BLOCKED_ADDRESSES,
     )
 
-    updated = await service.update_active_organization_member_for_user(
-        user=operator,
-        organization_member_id=invited.organization_member_id,
-        request=ActiveOrganizationMemberUpdateRequest(status="active"),
-        sso_enforcement=NO_SSO_ENFORCEMENT,
-        open_signup=True,
-    )
+    with pytest.raises(InvitedMembershipNeedsAcceptanceError):
+        await service.update_active_organization_member_for_user(
+            user=operator,
+            organization_member_id=invited.organization_member_id,
+            request=ActiveOrganizationMemberUpdateRequest(status="active"),
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+            open_signup=True,
+        )
 
-    assert updated.status == "active"
+    membership = await OrganizationMemberRepository(async_db).get(invited.organization_member_id)
+    assert membership is not None
+    assert membership.status == "invited"
 
 
 async def _caller(db: AsyncSession, organization: Organization, *, operator: bool) -> User:

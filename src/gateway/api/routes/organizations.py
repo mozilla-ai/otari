@@ -302,8 +302,11 @@ async def update_active_organization_member(
 ) -> ActiveOrganizationMemberPublic:
     """Change a member's role or status. Organization owners and admins only.
 
-    On a deployment with ``open_signup`` on, only a deployment operator may make
-    active a member who never accepted an invitation (403 for anyone else).
+    A member with an invitation still to accept becomes active by accepting it,
+    which is also what grants the workspaces the invitation offers, so this
+    endpoint refuses that one (409). On a deployment with ``open_signup`` on, only
+    a deployment operator may make active a member who never accepted an
+    invitation (403 for anyone else).
     """
     return await service.update_active_organization_member_for_user(
         user=current_identity,
