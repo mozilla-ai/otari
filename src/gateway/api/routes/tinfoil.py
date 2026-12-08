@@ -77,6 +77,7 @@ from gateway.core.error_codes import (
     error_headers,
 )
 from gateway.core.error_details import ProviderDetail
+from gateway.core.retry_after import bounded_retry_after
 from gateway.inflight import track_request
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
@@ -404,13 +405,15 @@ async def tinfoil_relay(
 
     # A token covers at least one byte of the text it encodes, and the encrypted body is longer than
     # the text, so its length in bytes bounds the prompt in tokens. ``estimate_cost`` reads characters
-    # as quarter tokens, hence the four.
-    held_tokens = len(body) + max_output_tokens
+    # as quarter tokens, hence the four. Embeddings produce no output, and the enclave ignores the
+    # output cap there, so holding one would reserve tokens the request can never spend.
+    held_output_tokens = 0 if path == "embeddings" else max_output_tokens
+    held_tokens = len(body) + held_output_tokens
     estimate = estimate_cost(
         pricing,
         prompt_chars=len(body) * 4,
-        max_output_tokens=max_output_tokens,
-        default_output_tokens=max_output_tokens,
+        max_output_tokens=held_output_tokens,
+        default_output_tokens=held_output_tokens,
     )
     # The answer must end before the sweeper may reclaim its hold, whatever the hold's lifetime,
     # so the clock starts with the hold.
@@ -428,7 +431,7 @@ async def tinfoil_relay(
             scope=BudgetScopeRequest(api_key=api_key, provider_instance=resolved.instance, workspace_id=workspace_id),
             organization_id=organization_id,
             reservation_ttl_sec=config.budget_reservation_ttl_sec,
-            reserved_output_tokens=max_output_tokens,
+            reserved_output_tokens=held_output_tokens,
         )
     except HTTPException as exc:
         if exc.status_code != status.HTTP_404_NOT_FOUND:
@@ -881,5 +884,10 @@ def _unsealed_answer(upstream: RelayedResponse) -> HTTPException | None:
             headers=error_headers(PROVIDER_CREDENTIAL_REJECTED),
         )
     if upstream.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
-        return HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_RATE_LIMITED_DETAIL)
+        retry_after = bounded_retry_after(upstream.header("retry-after"))
+        return HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=_RATE_LIMITED_DETAIL,
+            headers={"Retry-After": retry_after} if retry_after is not None else None,
+        )
     return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=_REFUSED_DETAIL)
