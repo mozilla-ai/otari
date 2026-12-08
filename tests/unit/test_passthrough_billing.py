@@ -334,6 +334,48 @@ async def test_a_disconnect_during_the_usage_write_settles_the_charge(monkeypatc
     assert ledger.settled == [_SETTLED]
 
 
+@pytest.mark.asyncio
+async def test_a_disconnect_while_a_failed_call_is_recorded_still_refunds_the_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scope cancel fires again at every checkpoint, so the refund after a provider error is shielded too."""
+    ledger = _Ledger()
+
+    async def refund(db: object, handle: ReservationHandle) -> None:
+        # The real refund commits, which is a checkpoint a cancelled scope fires at.
+        await asyncio.sleep(0)
+        await ledger.refund(db, handle)
+
+    _patch_scaffold(monkeypatch, refund)
+    monkeypatch.setattr(f"{_SCAFFOLD}.reconcile_reservation", ledger.settle)
+    writing, release = asyncio.Event(), asyncio.Event()
+
+    async def put(_row: object) -> bool:
+        writing.set()
+        await release.wait()
+        return True
+
+    async def failing_provider(_resolved: ResolvedProvider) -> object:
+        raise RuntimeError("the provider is down")
+
+    scopes: list[anyio.CancelScope] = []
+
+    async def request() -> None:
+        with anyio.CancelScope() as scope:
+            scopes.append(scope)
+            await run_passthrough(**_request_args(failing_provider, log_writer=SimpleNamespace(put=put)))
+
+    asking = asyncio.ensure_future(request())
+    await writing.wait()
+    scopes[0].cancel()
+    release.set()
+    await asking
+
+    assert scopes[0].cancelled_caught is True
+    assert ledger.refunded == [_HELD]
+    assert ledger.settled == []
+
+
 def _slow_settle(ledger: _Ledger, settling: asyncio.Event, release: asyncio.Event) -> Callable[..., Awaitable[None]]:
     """A settle that reports it started and waits for the test to let it finish."""
 

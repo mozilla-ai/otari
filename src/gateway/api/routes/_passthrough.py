@@ -1188,10 +1188,15 @@ async def run_passthrough(
                 ttft_ms=None,
                 completion_tokens=None,
             )
-        await _put_usage_row(log_writer, failed_row, reservation)
-        # Nothing was served, so the hold goes back with the reservation, not to a charge.
-        await _end_hold()
-        await refund_reservation(db, reservation)
+
+        async def record_failure_and_refund() -> None:
+            """Nothing was served, so the hold goes back with the reservation, not to a charge."""
+            await _put_usage_row(log_writer, failed_row, reservation)
+            await _end_hold()
+            await refund_reservation(db, reservation)
+
+        # Shielded like the disconnect branch: a client leaving mid-refund must not strand the hold.
+        await run_to_completion(record_failure_and_refund())
 
         missing = missing_credential(e)
         if missing is not None:
