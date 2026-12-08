@@ -160,7 +160,10 @@ Every turn of a conversation goes to the same provider, so the provider's prompt
 cache keeps working, and the weights then split conversations rather than
 requests. Otari recognizes a conversation by its `Otari-Conversation-Id` header,
 else its `prompt_cache_key`, else its opening messages (instructions and first
-user message). A request with none of those is a fresh draw. The choice needs no
+user message). A request with none of those is a fresh draw. That includes a
+Responses request that continues from `previous_response_id` or `conversation`,
+which carries no opening messages, so send `Otari-Conversation-Id` or a
+`prompt_cache_key` to keep such a conversation on one provider. The choice needs no
 shared state, so it holds across replicas. Weights are not adjusted for health:
 if the selected provider fails before responding, Otari continues through the
 rest of the conversation's weighted ordering, then `on_failure`.
