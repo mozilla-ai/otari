@@ -57,7 +57,9 @@ async def test_a_session_holding_the_unclaimed_operator_sees_a_password_another_
         assert await operator_has_password(db) is False
 
         async with sessions() as claiming:
-            await claiming.execute(update(User).where(col(User.id) == operator_id).values(hashed_password=_PASSWORD_HASH))
+            await claiming.execute(
+                update(User).where(col(User.id) == operator_id).values(hashed_password=_PASSWORD_HASH)
+            )
             await claiming.commit()
 
         assert await operator_has_password(db) is True
