@@ -11770,6 +11770,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -11782,6 +11783,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -11794,6 +11796,7 @@
           "input_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -11812,6 +11815,7 @@
           "output_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -12116,6 +12120,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -12128,6 +12133,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -12151,6 +12157,7 @@
           "input_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -12163,6 +12170,7 @@
           "output_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21046,6 +21054,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21059,6 +21068,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21097,6 +21107,7 @@
           },
           "input_price_per_million": {
             "description": "Price per 1M of the rate's unit: input tokens, requests, images or characters",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Input Price Per Million",
             "type": "number"
@@ -21127,6 +21138,7 @@
           },
           "output_price_per_million": {
             "description": "Price per 1M output tokens; unused by a rate per request or per image",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Output Price Per Million",
             "type": "number"
@@ -21256,7 +21268,7 @@
           },
           "pricing_tiers": {
             "items": {
-              "$ref": "#/components/schemas/PricingTier"
+              "$ref": "#/components/schemas/StoredPricingTier"
             },
             "title": "Pricing Tiers",
             "type": "array"
@@ -21301,6 +21313,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21314,6 +21327,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21345,12 +21359,14 @@
           },
           "input_price_per_million": {
             "description": "Price per 1M of the rate's unit: input tokens, requests, images or characters",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Input Price Per Million",
             "type": "number"
           },
           "output_price_per_million": {
             "description": "Price per 1M output tokens; unused by a rate per request or per image",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Output Price Per Million",
             "type": "number"
@@ -23645,7 +23661,7 @@
           },
           "pricing_tiers": {
             "items": {
-              "$ref": "#/components/schemas/PricingTier"
+              "$ref": "#/components/schemas/StoredPricingTier"
             },
             "title": "Pricing Tiers",
             "type": "array"
@@ -23683,11 +23699,12 @@
         "type": "object"
       },
       "PricingTier": {
-        "description": "Whole-request price cliff selected by total billable input tokens.",
+        "description": "Whole-request price cliff selected by total billable input tokens, as a request writes it.",
         "properties": {
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -23700,6 +23717,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -23712,6 +23730,7 @@
           "input_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -23729,6 +23748,7 @@
           "output_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -27606,6 +27626,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -27619,6 +27640,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -27644,6 +27666,7 @@
           },
           "input_price_per_million": {
             "description": "Price per 1M of the rate's unit: input tokens, requests, images or characters",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Input Price Per Million",
             "type": "number"
@@ -27672,6 +27695,7 @@
           },
           "output_price_per_million": {
             "description": "Price per 1M output tokens; unused by a rate per request or per image",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Output Price Per Million",
             "type": "number"
@@ -28383,6 +28407,65 @@
           "uploaded_at"
         ],
         "title": "StoredCountryDatabasePublic",
+        "type": "object"
+      },
+      "StoredPricingTier": {
+        "description": "A tier read back from a price row, held to no bound its writer did not have.\n\nA read shape rather than ``PricingTier``, deliberately: a tier stored before\nits rates were bounded must still list, and validating it on read would turn\nan old row into a 500 on a listing nobody could then repair through it. The\nwrite shapes are ``PricingTier`` and ``PricingTierConfig``.",
+        "properties": {
+          "cache_read_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Read Price Per Million"
+          },
+          "cache_write_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write Price Per Million"
+          },
+          "input_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Price Per Million"
+          },
+          "min_input_tokens": {
+            "exclusiveMinimum": 0.0,
+            "title": "Min Input Tokens",
+            "type": "integer"
+          },
+          "output_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Price Per Million"
+          }
+        },
+        "required": [
+          "min_input_tokens"
+        ],
+        "title": "StoredPricingTier",
         "type": "object"
       },
       "StoredSearchToolSchema": {
