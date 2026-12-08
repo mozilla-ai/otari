@@ -1,6 +1,9 @@
 """`otari limit`: show, lower and set apply at once, raising goes through the browser, and exit codes say which."""
 
+import io
 import json
+import os
+import signal
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -25,11 +28,18 @@ class Gateway:
     """The routes `otari limit` reads and writes, answered from one key's cap."""
 
     def __init__(
-        self, cap: float | None, spent: float = 0.0, *, refuses_the_route: bool = False, reads_cap: bool = True
+        self,
+        cap: float | None,
+        spent: float = 0.0,
+        *,
+        refuses_the_route: bool = False,
+        reads_cap: bool = True,
+        broken_put: bool = False,
     ) -> None:
         self.cap = cap
         self.spent = spent
         self.refuses_the_route = refuses_the_route
+        self.broken_put = broken_put
         # False is a key without the usage:read scope: it works, but the budget route answers 403.
         self.reads_cap = reads_cap
         self.seen: list[tuple[str, str]] = []
@@ -54,6 +64,8 @@ class Gateway:
                 return httpx.Response(403, json={"detail": "This key lacks the usage:read scope"})
             return httpx.Response(200, json=self._budget())
         if path.endswith("/key/budget/limit"):
+            if self.broken_put:
+                return httpx.Response(500, json={"detail": "the ledger is unavailable"})
             if self.refuses_the_route:
                 return httpx.Response(403, json={"detail": "missing scope"})
             wanted = json.loads(request.content)["limit_usd"]
@@ -372,15 +384,19 @@ def test_an_unreachable_gateway_exits_5_with_the_next_command(home: Path, monkey
     assert body["message"].endswith("otari status")
 
 
+WAITER_PID = 424242
+
+
 class Waiter:
     """Stands in for the background `otari limit --wait` a detached raise starts."""
 
     def __init__(self) -> None:
         self.argvs: list[list[str]] = []
+        self.pid = WAITER_PID
 
     def __call__(self, argv: list[str], **options: Any) -> Any:
         self.argvs.append(list(argv))
-        otari_setup._record_pending(f"{URL}/approve/abc", "2999-01-01T00:00:00+00:00")
+        otari_setup._record_pending("limit", URL, argv[4])(f"{URL}/approve/abc", "2999-01-01T00:00:00+00:00")
         return self
 
     def poll(self) -> int | None:
@@ -399,17 +415,42 @@ class DeadWaiter(Waiter):
         return 1
 
 
+def _spawn_with(monkeypatch: pytest.MonkeyPatch, waiter: Waiter) -> None:
+    """Make the detached raise use this stand-in child instead of a real process."""
+    monkeypatch.setattr(otari_setup, "_spawn", lambda argv, log: waiter(argv))
+
+
+@pytest.fixture
+def waiters(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Treat the fakes and this process as the recorded waiter, and record every signal sent to one."""
+    dead: set[int] = set()
+    signals: list[int] = []
+
+    def known(pid: Any) -> bool:
+        return pid in (WAITER_PID, os.getpid()) and pid not in dead
+
+    monkeypatch.setattr(otari_setup, "_is_waiter", known)
+    monkeypatch.setattr(otari_setup, "_alive", known)
+
+    def kill(pid: int, number: int) -> None:
+        signals.append(number)
+        dead.add(pid)
+
+    monkeypatch.setattr(os, "kill", kill)
+    return signals
+
+
 def _no_approval(*_: Any, **__: Any) -> None:
     raise AssertionError("a detached raise must not approve in this process")
 
 
 def test_a_raise_with_stdout_not_a_terminal_hands_it_to_a_background_limit_wait(
-    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     _stored()
     serve(Gateway(cap=10))
     waiter = Waiter()
-    monkeypatch.setattr(otari_limit, "_Popen", waiter)
+    _spawn_with(monkeypatch, waiter)
     monkeypatch.setattr(otari_limit, "_approve", _no_approval)
 
     result = _run("25")
@@ -423,11 +464,11 @@ def test_a_raise_with_stdout_not_a_terminal_hands_it_to_a_background_limit_wait(
 
 
 def test_a_detached_raise_in_json_mode_prints_one_pending_object(
-    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     _stored()
     serve(Gateway(cap=10))
-    monkeypatch.setattr(otari_limit, "_Popen", Waiter())
+    _spawn_with(monkeypatch, Waiter())
 
     result = _run("25", "--json")
 
@@ -442,12 +483,12 @@ def test_a_detached_raise_in_json_mode_prints_one_pending_object(
 
 
 def test_the_background_raise_keeps_no_browser_and_json(
-    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     _stored()
     serve(Gateway(cap=10))
     waiter = Waiter()
-    monkeypatch.setattr(otari_limit, "_Popen", waiter)
+    _spawn_with(monkeypatch, waiter)
 
     result = _run("25", "--no-browser", "--json")
 
@@ -456,13 +497,13 @@ def test_the_background_raise_keeps_no_browser_and_json(
 
 
 def test_a_second_raise_while_an_approval_is_pending_prints_the_same_link(
-    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     _stored()
     serve(Gateway(cap=10))
-    otari_setup._record_pending(f"{URL}/approve/pending", "2999-01-01T00:00:00+00:00")
+    otari_setup._record_pending("limit", URL, "25")(f"{URL}/approve/pending", "2999-01-01T00:00:00+00:00")
     started: list[list[str]] = []
-    monkeypatch.setattr(otari_limit, "_Popen", lambda argv, **_: started.append(list(argv)))
+    monkeypatch.setattr(otari_setup, "_spawn", lambda argv, log: started.append(list(argv)))
 
     result = _run("25")
 
@@ -476,7 +517,7 @@ def test_lowering_never_hands_off(
 ) -> None:
     _stored()
     gateway = serve(Gateway(cap=10))
-    monkeypatch.setattr(otari_limit, "_Popen", _no_approval)
+    monkeypatch.setattr(otari_setup, "_spawn", _no_approval)
 
     result = _run("4")
 
@@ -528,27 +569,27 @@ def test_the_wait_child_records_a_refusal(
 
 
 def test_a_background_raise_that_does_not_start_says_so(
-    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     _stored()
     serve(Gateway(cap=10))
-    monkeypatch.setattr(otari_limit, "_Popen", DeadWaiter())
+    _spawn_with(monkeypatch, DeadWaiter())
 
     result = _run("25", "--json")
 
     assert result.exit_code == 5
     body = json.loads(result.stdout)
     assert body["reason"] == "unreachable"
-    assert "The raise did not start." in body["message"]
+    assert "Could not reach Otari." in body["message"]
     assert body["message"].endswith("otari limit 25")
 
 
 def test_the_pending_note_says_how_long_the_link_works(
-    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     _stored()
     serve(Gateway(cap=10))
-    monkeypatch.setattr(otari_limit, "_Popen", Waiter())
+    _spawn_with(monkeypatch, Waiter())
     monkeypatch.setattr(otari_setup, "APPROVAL_TIMEOUT_SEC", 900)
 
     result = _run("25")
@@ -558,14 +599,126 @@ def test_the_pending_note_says_how_long_the_link_works(
 
 
 def test_the_background_raise_keeps_an_expiration_the_caller_named(
-    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     _stored()
     serve(Gateway(cap=10))
     waiter = Waiter()
-    monkeypatch.setattr(otari_limit, "_Popen", waiter)
+    _spawn_with(monkeypatch, waiter)
 
     result = _run("25", "--expiration", "1-year")
 
     assert result.exit_code == 0, result.output
     assert waiter.argvs[0][-2:] == ["--expiration", "1-year"]
+
+
+# --------------------------------------------------------------------------- failures, pending and the next step
+
+
+def test_a_limit_change_that_the_gateway_fails_in_json_mode_prints_one_object(
+    home: Path, serve: Callable[[Gateway], Gateway]
+) -> None:
+    _stored()
+    serve(Gateway(cap=10, broken_put=True))
+
+    result = _run("4", "--json")
+
+    assert result.exit_code == 1
+    body = json.loads(result.stdout)
+    assert (body["ok"], body["reason"], body["next"]) == (False, "failed", "otari limit 4")
+    assert "HTTP 500" in body["message"]
+
+
+def test_a_keychain_that_will_not_store_the_new_key_in_json_mode_prints_one_object(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored()
+    gateway = serve(Gateway(cap=10))
+    gateway.valid.add(NEW_KEY)
+
+    def approve(client: httpx.Client, url: str, **options: Any) -> tuple[str, list[str], str]:
+        gateway.cap = 20.0
+        return NEW_KEY, [], ""
+
+    monkeypatch.setattr(otari_limit, "_approve", approve)
+    monkeypatch.setattr(otari_limit, "_require_cli_app", lambda *_: None)
+
+    def refuse(self: KeyStore, key: str) -> None:
+        raise SetupError("Could not store the key in your Keychain. Set OTARI_SETUP_NO_KEYCHAIN=1 to use a file.")
+
+    monkeypatch.setattr(KeyStore, "save", refuse)
+
+    result = _run("20", "--json", "--wait")
+
+    assert result.exit_code == 1
+    body = json.loads(result.stdout)
+    assert (body["ok"], body["reason"], body["next"]) == (False, "failed", "otari limit 20")
+    assert "Could not store the key" in body["message"]
+
+
+def test_a_foreground_raise_records_no_pending_approval(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored()
+    gateway = serve(Gateway(cap=10))
+    seen: dict[str, Any] = {}
+
+    def approve(client: httpx.Client, url: str, **options: Any) -> tuple[str, list[str], str]:
+        seen.update(options)
+        gateway.cap = 25.0
+        gateway.valid.add(NEW_KEY)
+        return NEW_KEY, [], ""
+
+    monkeypatch.setattr(otari_limit, "_approve", approve)
+    monkeypatch.setattr(otari_limit, "_require_cli_app", lambda *_: None)
+
+    class _Terminal(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdout", _Terminal())
+
+    command = otari_limit.limit.callback
+    assert command is not None
+    command(usd="25", url=URL, no_browser=True, expiration="30-days", wait=False, no_wait=False, as_json=False)
+
+    assert seen["record_link"] is None
+    assert not otari_setup._pending_path().exists()
+
+
+def test_a_failed_background_raise_records_the_command_that_tries_again(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored()
+    serve(Gateway(cap=10))
+
+    def decline(*_: Any, **__: Any) -> None:
+        raise SetupError("Approval denied in the browser. Nothing was created.", reason="denied")
+
+    monkeypatch.setattr(otari_limit, "_approve", decline)
+    monkeypatch.setattr(otari_limit, "_require_cli_app", lambda *_: None)
+
+    result = _run("25", "--wait")
+
+    assert result.exit_code == 3
+    last = json.loads(otari_setup._result_path().read_text())
+    assert (last["ok"], last["reason"], last["next"]) == (False, "denied", "otari limit 25")
+
+
+def test_a_pending_raise_for_another_amount_is_replaced(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch, waiters: list[int]
+) -> None:
+    _stored()
+    serve(Gateway(cap=10))
+    old = otari_setup._waiter_record("limit", URL, "25", WAITER_PID)
+    old["url"] = f"{URL}/approve/pending"
+    otari_setup._write_private(otari_setup._pending_path(), json.dumps(old))
+    waiter = Waiter()
+    _spawn_with(monkeypatch, waiter)
+
+    result = _run("30")
+
+    assert result.exit_code == 0, result.output
+    assert waiters == [signal.SIGTERM]
+    assert len(waiter.argvs) == 1
+    assert waiter.argvs[0][4] == "30"

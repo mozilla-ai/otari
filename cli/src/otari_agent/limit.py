@@ -9,10 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
-import subprocess
 import sys
-import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -34,9 +31,6 @@ from otari_agent.setup import (
     _usd,
     claude_router_key,
 )
-
-# Replaced in tests: the background `limit --wait` a detached raise starts.
-_Popen = subprocess.Popen
 
 EXIT_FAILED = 1
 EXIT_DENIED = 3
@@ -195,6 +189,7 @@ def limit(
                 ok=code == 0,
                 reason=None if code == 0 else str(result.get("reason") or "failed"),
                 message=message or str(result.get("message") or "The limit was changed."),
+                next=None if code == 0 else str(result.get("next") or NEXT_SETUP),
             )
         if as_json:
             click.echo(json.dumps(result))
@@ -272,6 +267,8 @@ def limit(
                 _require_cli_app(client, base)
                 from otari_agent.setup import _record_pending  # noqa: PLC0415 - only an approval writes a link
 
+                # Only the background child records a pending approval: a foreground raise leaves no link behind.
+                record_link = _record_pending("limit", base, _figure(wanted)) if wait else None
                 new_key, _scopes, manage_url = _approve(
                     client,
                     base,
@@ -279,7 +276,7 @@ def limit(
                     expiration=expiration,
                     open_browser=not no_browser,
                     say=say,
-                    record_link=_record_pending,
+                    record_link=record_link,
                 )
             except SetupError as error:
                 code, reason, lead = _approval_outcome(error)
@@ -299,6 +296,10 @@ def limit(
                 finish(0, outcome, f"Limit is now {_usd(float(applied.limit))}. {applied.line}.")
     except _Unreachable as error:
         fail(EXIT_UNREACHABLE, "unreachable", error.format_message(), NEXT_STATUS)
+    except SetupError as error:
+        # A refused PUT or a Keychain that would not store the new key: still one object on stdout.
+        again = _again(wanted) if wanted is not None else NEXT_SETUP
+        fail(_failed_code(error.reason), error.reason, error.format_message(), again)
     except httpx.HTTPError:
         fail(EXIT_UNREACHABLE, "unreachable", _Unreachable(base).format_message(), NEXT_STATUS)
 
@@ -325,23 +326,8 @@ def _again(amount: Decimal) -> str:
 
 def _start_raise_waiter(*, base: str, amount: str, expiration: str, no_browser: bool, as_json: bool, say: Any) -> None:
     """Hand the approval to a background `limit --wait`, print its link, and return before it can block."""
-    from otari_agent.setup import (  # noqa: PLC0415 - only a raise nobody is watching needs these
-        WAITER_LINK_TIMEOUT_SEC,
-        _expiration_given,
-        _last_setup,
-        _log_path,
-        _pending,
-        _pending_path,
-        _result_path,
-        _say_log_tail,
-        _show_pending,
-    )
+    from otari_agent.setup import _claim_waiter, _expiration_given  # noqa: PLC0415 - only a detached raise needs these
 
-    pending = _pending()
-    if pending is not None:
-        say()
-        _show_pending(pending, say=say, as_json=as_json, note=_pending_note())
-        raise click.exceptions.Exit(0)
     argv = [sys.executable, "-m", "otari_agent.cli", "limit", amount, "--wait", "--url", base]
     if _expiration_given():
         argv += ["--expiration", expiration]
@@ -349,44 +335,16 @@ def _start_raise_waiter(*, base: str, amount: str, expiration: str, no_browser: 
         argv.append("--no-browser")
     if as_json:
         argv.append("--json")
-    # A link or a result from an earlier run would otherwise be read as this one's.
-    for path in (_pending_path(), _result_path()):
-        with contextlib.suppress(FileNotFoundError):
-            path.unlink()
-    log = _log_path()
-    log.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "wb") as handle:
-        child = _Popen(  # noqa: S603
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=handle,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-    deadline = time.monotonic() + WAITER_LINK_TIMEOUT_SEC
-    while time.monotonic() < deadline:
-        if (pending := _pending()) is not None:
-            say()
-            _show_pending(pending, say=say, as_json=as_json, note=_pending_note())
-            raise click.exceptions.Exit(0)
-        if child.poll() is not None:
-            break
-        time.sleep(0.1)
-    last = _last_setup()
-    _say_log_tail(say)
-    if last is not None and last.get("ok"):
-        say(str(last.get("message") or "The limit was changed."))
-        if as_json:
-            click.echo(json.dumps({"ok": True, "status": "ok", "next": NEXT_STATUS}))
-        raise click.exceptions.Exit(0)
-    if last is not None:
-        raise SetupError(f"The raise did not start. Its log is {log}.", reason=str(last.get("reason") or "failed"))
-    say(f"The raise is starting in the background; run {ui.command(NEXT_STATUS)} to see when it is done.")
-    say(ui.dim(f"  Its log is {log}."))
-    if as_json:
-        click.echo(json.dumps({"ok": True, "status": "starting", "next": NEXT_STATUS}))
-    raise click.exceptions.Exit(0)
+    _claim_waiter(
+        op="limit",
+        base=base,
+        amount=amount,
+        argv=argv,
+        say=say,
+        as_json=as_json,
+        note=_pending_note(),
+        subject="The raise",
+    )
 
 
 def _lower(client: httpx.Client, base: str, key: str, wanted: Decimal) -> Cap | None:

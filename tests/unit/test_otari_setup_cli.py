@@ -6,15 +6,18 @@ import json
 import os
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import click
 import httpx
 import pytest
 from click.testing import CliRunner
@@ -953,15 +956,45 @@ def _later(minutes: float = 4) -> str:
     return (datetime.now(UTC) + timedelta(minutes=minutes)).isoformat(timespec="seconds")
 
 
+WAITER_PID = 424242
+
+
 class _Waiter:
     """Stands in for the detached setup process: alive until it is told how it ended."""
 
-    def __init__(self, exit_code: int | None = None) -> None:
-        self.pid = os.getpid()
+    def __init__(self, exit_code: int | None = None, pid: int = WAITER_PID) -> None:
+        self.pid = pid
         self._exit_code = exit_code
 
     def poll(self) -> int | None:
         return self._exit_code
+
+
+@pytest.fixture
+def waiters(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Treat the fakes and this process as the recorded waiter, and record every signal sent to one."""
+    dead: set[int] = set()
+    signals: list[int] = []
+
+    def known(pid: Any) -> bool:
+        return pid in (WAITER_PID, os.getpid()) and pid not in dead
+
+    monkeypatch.setattr(otari_setup, "_is_waiter", known)
+    monkeypatch.setattr(otari_setup, "_alive", known)
+
+    def kill(pid: int, number: int) -> None:
+        signals.append(number)
+        dead.add(pid)
+
+    monkeypatch.setattr(os, "kill", kill)
+    return signals
+
+
+def _published(link: str, pid: int, op: str = "setup", base: str = URL, amount: str | None = None) -> None:
+    """Write the pending record a waiter publishes, as that waiter's own pid."""
+    record = otari_setup._waiter_record(op, base, amount, pid)  # noqa: SLF001
+    record["url"] = link
+    otari_setup._write_private(otari_setup._pending_path(), json.dumps(record))  # noqa: SLF001
 
 
 def _detach(monkeypatch: pytest.MonkeyPatch, child: _Waiter, on_start: Any = None) -> list[tuple[list[str], Any]]:
@@ -978,9 +1011,9 @@ def _detach(monkeypatch: pytest.MonkeyPatch, child: _Waiter, on_start: Any = Non
 
 
 def test_setup_without_a_terminal_prints_the_link_and_returns_at_once(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
-    calls = _detach(monkeypatch, _Waiter(), lambda: otari_setup._record_pending(LINK, _later()))  # noqa: SLF001
+    calls = _detach(monkeypatch, _Waiter(), lambda: otari_setup._record_pending("setup", URL)(LINK, _later()))  # noqa: SLF001
     started = time.monotonic()
 
     result = CliRunner().invoke(cli, ["setup", "--url", URL])
@@ -1000,10 +1033,10 @@ def test_setup_without_a_terminal_prints_the_link_and_returns_at_once(
 
 
 def test_setup_without_a_terminal_prints_one_pending_object_for_json(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     expires = _later()
-    _detach(monkeypatch, _Waiter(), lambda: otari_setup._record_pending(LINK, expires))  # noqa: SLF001
+    _detach(monkeypatch, _Waiter(), lambda: otari_setup._record_pending("setup", URL)(LINK, expires))  # noqa: SLF001
 
     result = CliRunner().invoke(cli, ["setup", "--url", URL, "--json"])
 
@@ -1018,9 +1051,9 @@ def test_setup_without_a_terminal_prints_one_pending_object_for_json(
 
 
 def test_a_pending_approval_is_printed_again_and_starts_no_second_waiter(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
-    otari_setup._record_pending(LINK, _later())  # noqa: SLF001
+    otari_setup._record_pending("setup", URL)(LINK, _later())  # noqa: SLF001
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("a second waiter was started"))
 
     result = CliRunner().invoke(cli, ["setup", "--url", URL])
@@ -1031,7 +1064,7 @@ def test_a_pending_approval_is_printed_again_and_starts_no_second_waiter(
 
 
 def test_a_waiter_that_dies_before_the_link_shows_its_log_and_the_next_command(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     def start() -> None:
         otari_setup._log_path().parent.mkdir(parents=True, exist_ok=True)  # noqa: SLF001
@@ -1049,7 +1082,7 @@ def test_a_waiter_that_dies_before_the_link_shows_its_log_and_the_next_command(
 
 
 def test_a_waiter_that_finishes_without_an_approval_reports_what_it_found(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     def start() -> None:
         otari_setup._finish_waiter(ok=True, reason=None, message=f"Already connected to {URL}.")  # noqa: SLF001
@@ -1063,7 +1096,7 @@ def test_a_waiter_that_finishes_without_an_approval_reports_what_it_found(
 
 
 def test_a_waiter_that_has_not_published_a_link_yet_is_left_running(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     monkeypatch.setattr(otari_setup, "WAITER_LINK_TIMEOUT_SEC", 0.2)
     _detach(monkeypatch, _Waiter())
@@ -1158,10 +1191,10 @@ def test_the_waiter_records_a_failure_with_its_reason_and_next_command(
 
 
 def test_status_shows_only_the_pending_approval_while_one_is_pending(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     expires = _later()
-    otari_setup._record_pending(LINK, expires)  # noqa: SLF001
+    otari_setup._record_pending("setup", URL)(LINK, expires)  # noqa: SLF001
     otari_setup._write_private(  # noqa: SLF001
         otari_setup._result_path(),  # noqa: SLF001
         json.dumps(
@@ -1178,8 +1211,12 @@ def test_status_shows_only_the_pending_approval_while_one_is_pending(
 
     report = json.loads(CliRunner().invoke(cli, ["status", "--json"]).stdout)
 
-    assert report["pending_approval"] == {"url": LINK, "expires_at": expires}
-    assert report["next"] == "otari status"
+    assert report == {
+        "ok": False,
+        "reason": "pending",
+        "message": "Not connected yet. After approving, run otari status again.",
+        "next": "otari status",
+    }
 
     shown = CliRunner().invoke(cli, ["status"])
 
@@ -1222,7 +1259,7 @@ def test_status_reports_the_last_background_failure(home: Path, monkeypatch: pyt
 
     shown = CliRunner().invoke(cli, ["status", "--url", URL])
 
-    assert "The last setup in the background failed: Approval timed out after 5m 00s." in shown.output
+    assert "The last setup failed: Approval timed out after 5m 00s." in shown.output
     assert "Next: otari setup" in shown.output
 
 
@@ -1237,8 +1274,8 @@ def test_status_reports_no_background_setup_on_a_connected_machine(home: Path, m
     assert report["ok"] is True
 
 
-def test_logout_removes_the_background_setup_state(home: Path) -> None:
-    otari_setup._record_pending(LINK, _later())  # noqa: SLF001
+def test_logout_removes_the_background_setup_state(home: Path, waiters: list[int]) -> None:
+    otari_setup._record_pending("setup", URL)(LINK, _later())  # noqa: SLF001
     otari_setup._write_private(otari_setup._result_path(), "{}\n")  # noqa: SLF001
     otari_setup._log_path().write_text("log\n")  # noqa: SLF001
 
@@ -1266,6 +1303,7 @@ def test_the_approval_hands_its_link_and_expiry_to_the_recorder(monkeypatch: pyt
             return httpx.Response(200, json={"access_token": KEY, "scope": "inference:run"})
 
     recorded: list[tuple[str, str]] = []
+    otari_setup._record_pending("setup", URL)(LINK, "2999-01-01T00:00:00+00:00")  # noqa: SLF001
     monkeypatch.setattr(otari_setup, "_serve_callback", approve)
     monkeypatch.setattr(secrets, "token_urlsafe", lambda *_: "")
 
@@ -1363,7 +1401,7 @@ def test_a_successful_setup_marks_its_json_object_ok(home: Path, monkeypatch: py
 
 
 def test_a_waiter_that_failed_with_a_result_prints_it_and_exits_with_its_code(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     def start() -> None:
         otari_setup._finish_waiter(  # noqa: SLF001
@@ -1376,7 +1414,7 @@ def test_a_waiter_that_failed_with_a_result_prints_it_and_exits_with_its_code(
 
     assert result.exit_code == 6
     assert "The test request failed: 402: limit reached" in result.output
-    assert "Next: otari setup" in result.output
+    assert result.output.strip().endswith("Run: otari setup")
     assert "failed before it could ask for approval" not in result.output
 
     report = CliRunner().invoke(cli, ["setup", "--url", URL, "--json"])
@@ -1386,7 +1424,7 @@ def test_a_waiter_that_failed_with_a_result_prints_it_and_exits_with_its_code(
 
 
 def test_a_waiter_that_died_without_a_result_keeps_the_generic_message(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     _detach(monkeypatch, _Waiter(exit_code=9))
 
@@ -1861,3 +1899,442 @@ def test_setup_again_says_what_it_verified(home: Path, monkeypatch: pytest.Monke
     assert "Files rewritten" in result.output
     assert "Test request" in result.output
     assert "It worked." in result.output
+
+
+# --------------------------------------------------------------------------- one pending approval, one waiter
+
+
+def test_a_pending_for_another_command_is_not_reused(
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
+) -> None:
+    otari_setup._record_pending("limit", URL, "25")(LINK, _later())  # noqa: SLF001
+    calls = _detach(monkeypatch, _Waiter(), lambda: _published(LINK + "&new", WAITER_PID))
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL])
+
+    assert result.exit_code == 0, result.output
+    assert LINK + "&new" in result.output
+    assert waiters == [signal.SIGTERM]
+    assert len(calls) == 1
+
+
+def test_a_pending_for_another_address_is_not_reused(
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
+) -> None:
+    otari_setup._record_pending("setup", "https://other.example")(LINK, _later())  # noqa: SLF001
+    _detach(monkeypatch, _Waiter(), lambda: _published(LINK + "&new", WAITER_PID))
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL])
+
+    assert result.exit_code == 0, result.output
+    assert LINK + "&new" in result.output
+    assert waiters == [signal.SIGTERM]
+
+
+def test_a_pid_that_is_not_the_waiter_is_never_signalled(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    otari_setup._record_pending("setup", URL)(LINK, _later())  # noqa: SLF001
+    signals: list[int] = []
+    monkeypatch.setattr(os, "kill", lambda pid, number: signals.append(number))
+    monkeypatch.setattr(otari_setup, "_is_waiter", lambda pid: False)  # noqa: SLF001
+    monkeypatch.setattr(otari_setup, "_alive", lambda pid: True)  # noqa: SLF001
+
+    assert otari_setup._stop_waiter() is False  # noqa: SLF001
+    assert signals == []
+
+
+def test_a_waiter_is_recognized_by_its_command_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    def command(line: str) -> Any:
+        return lambda argv, **_: subprocess.CompletedProcess(argv, 0, line, "")
+
+    monkeypatch.setattr(subprocess, "run", command("/usr/bin/python -m otari_agent.cli setup --wait --url x\n"))
+    assert otari_setup._is_waiter(4242)  # noqa: SLF001
+
+    monkeypatch.setattr(subprocess, "run", command("/usr/bin/python -m otari_agent.cli setup --url x\n"))
+    assert not otari_setup._is_waiter(4242)  # noqa: SLF001
+
+
+def test_logout_stops_the_waiter_before_removing_state(
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
+) -> None:
+    otari_setup._record_pending("setup", URL)(LINK, _later())  # noqa: SLF001
+
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    assert waiters == [signal.SIGTERM]
+    assert "Stopped the approval waiting in the background." in result.output
+    assert not otari_setup._pending_path().exists()  # noqa: SLF001
+
+
+def test_a_waiter_that_was_replaced_never_exchanges_its_code(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def approve(approval: otari_setup.Approval, onward: str) -> tuple[object, str]:
+        approval.params = {"code": "c", "state": "", "iss": URL}
+        approval.done.set()
+
+        class Server:
+            def shutdown(self) -> None: ...
+            def server_close(self) -> None: ...
+
+        return Server(), "http://127.0.0.1:1/callback"
+
+    class Client:
+        def post(self, *_: object, **__: object) -> httpx.Response:
+            pytest.fail("a replaced waiter must not exchange its code")
+
+    monkeypatch.setattr(otari_setup, "_serve_callback", approve)
+    monkeypatch.setattr(secrets, "token_urlsafe", lambda *_: "")
+    publish = otari_setup._record_pending("setup", URL)  # noqa: SLF001
+
+    def record(link: str, expires_at: str) -> None:
+        publish(link, expires_at)
+        # A later command takes the pending over right after this waiter publishes its link.
+        _published(LINK, 999999)
+
+    with pytest.raises(otari_setup.SetupError, match="replaced"):
+        otari_setup._approve(  # noqa: SLF001
+            Client(),  # type: ignore[arg-type]
+            URL,
+            limit=None,
+            expiration="30-days",
+            open_browser=False,
+            say=lambda *_: None,
+            record_link=record,
+        )
+
+
+def test_the_state_lock_is_exclusive(home: Path) -> None:
+    first = otari_setup._state_lock()  # noqa: SLF001
+    taken = threading.Event()
+
+    def take() -> None:
+        with otari_setup._state_lock():  # noqa: SLF001
+            taken.set()
+
+    thread = threading.Thread(target=take)
+    thread.start()
+    assert not taken.wait(0.3)
+
+    first.close()
+    assert taken.wait(3)
+    thread.join()
+
+
+def test_a_starting_waiter_is_waited_for_rather_than_duplicated(
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
+) -> None:
+    monkeypatch.setattr(otari_setup, "WAITER_LINK_TIMEOUT_SEC", 0.2)
+    # The marker a command leaves under the lock before its child has published a link.
+    otari_setup._write_private(  # noqa: SLF001
+        otari_setup._pending_path(),  # noqa: SLF001
+        json.dumps(otari_setup._waiter_record("setup", URL, None, WAITER_PID)),  # noqa: SLF001
+    )
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("a second waiter was started"))
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL])
+
+    assert result.exit_code == 0, result.output
+    assert "still starting in the background" in result.output
+
+
+def test_the_manifest_is_replaced_whole(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    replaced: list[tuple[str, str]] = []
+    real = os.replace
+
+    def replace(temporary: str, target: str) -> None:
+        replaced.append((str(temporary), str(target)))
+        real(temporary, target)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    otari_setup._write_private(otari_setup._manifest_path(), "{}\n")  # noqa: SLF001
+
+    assert replaced and Path(replaced[0][1]) == otari_setup._manifest_path()  # noqa: SLF001
+    assert Path(replaced[0][0]).parent == otari_setup._manifest_path().parent  # noqa: SLF001
+    assert not list(otari_setup._state_dir().glob(".*.tmp"))  # noqa: SLF001
+
+
+# --------------------------------------------------------------------------- a cent, and the billing page
+
+
+class _Remaining:
+    """Answers the budget route with an exact amount left, which float arithmetic makes hard to produce."""
+
+    def __init__(self, remaining: float) -> None:
+        self.remaining = remaining
+
+    def __enter__(self) -> "_Remaining":
+        return self
+
+    def __exit__(self, *_: object) -> None: ...
+    def get(self, url: str, headers: dict[str, str] | None = None, **_: object) -> httpx.Response:
+        if url.endswith("/key/budget"):
+            cap = {
+                "scope": "api_token",
+                "limit_usd": 10.0,
+                "used_usd": 10.0 - self.remaining,
+                "remaining_usd": self.remaining,
+            }
+            return httpx.Response(200, json={"limits": [cap]})
+        if url.endswith("/key/usage/summary"):
+            return httpx.Response(200, json={"totals": {"cost": 10.0 - self.remaining}})
+        return httpx.Response(404)
+
+    def post(self, *_: object, **__: object) -> httpx.Response:
+        return httpx.Response(200)
+
+
+def _at(monkeypatch: pytest.MonkeyPatch, remaining: float) -> None:
+    monkeypatch.setattr(httpx, "Client", lambda **_: _Remaining(remaining))
+
+
+def test_a_key_showing_one_cent_still_starts_a_tool(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 10 - 9.990000000000000213 = 0.009999999999999995, a cent once rounded.
+    _at(monkeypatch, 0.009999999999999995)
+
+    assert CliRunner().invoke(cli, ["claude"]).exit_code == 0
+    assert launched[0][0] == "claude"
+
+
+def test_a_key_below_a_cent_does_not_start_a_tool(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _at(monkeypatch, 0.0099)
+
+    result = CliRunner().invoke(cli, ["claude"])
+
+    assert result.exit_code == 7
+    assert launched == []
+
+
+def test_status_calls_a_cent_left_connected_and_usable(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    _at(monkeypatch, 0.009999999999999995)
+
+    result = CliRunner().invoke(cli, ["status", "--json", "--url", URL])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["ok"] is True
+
+
+def test_status_reports_a_limit_below_a_cent_as_used_up(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    _at(monkeypatch, 0.0099)
+
+    result = CliRunner().invoke(cli, ["status", "--url", URL])
+
+    assert result.exit_code == 7
+    assert "Limit used up: $0.009900 of $10.00 left" in result.output
+
+
+def test_setup_help_describes_what_a_rerun_does() -> None:
+    result = CliRunner().invoke(cli, ["setup", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert "checks the stored key, rewrites each tool's files" in result.output
+    assert "Already connected" not in result.output
+
+
+BILLING = "http://localhost:8990/organization/billing?organization=abc"
+UNFUNDED = f"Insufficient funds ($0.00) to serve this request. Add funds at {BILLING}."
+
+
+def _refused(headers: dict[str, str], detail: str = UNFUNDED) -> httpx.Response:
+    return httpx.Response(402, json={"detail": detail}, headers=headers)
+
+
+def test_a_402_with_the_error_code_is_a_funding_refusal() -> None:
+    class _Client:
+        def post(self, *_: object, **__: object) -> httpx.Response:
+            return _refused({"Otari-Error-Code": "insufficient_funds", "Otari-Billing-Url": BILLING})
+
+    result = otari_setup._test_request(_Client(), URL, KEY, "some/model")  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert result.no_funds is True
+    assert result.funding_url == BILLING
+
+
+def test_a_402_without_the_headers_is_read_from_the_wording() -> None:
+    class _Client:
+        def post(self, *_: object, **__: object) -> httpx.Response:
+            return _refused({})
+
+    result = otari_setup._test_request(_Client(), URL, KEY, "some/model")  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert result.no_funds is True
+    assert result.funding_url == BILLING
+
+
+def test_another_402_is_not_a_funding_refusal() -> None:
+    class _Client:
+        def post(self, *_: object, **__: object) -> httpx.Response:
+            return _refused({}, detail="Payment required")
+
+    result = otari_setup._test_request(_Client(), URL, KEY, "some/model")  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert result.no_funds is False
+    assert result.funding_url is None
+
+
+def _unfunded_setup(monkeypatch: pytest.MonkeyPatch, url: str | None = BILLING) -> None:
+    _use_gateway(monkeypatch, key="otk_v1_us_new-key")
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: ("otk_v1_us_new-key", [], ""))
+    monkeypatch.setattr(
+        otari_setup,
+        "_test_request",
+        lambda *a, **k: otari_setup.TestResult(
+            ok=False, model="z-ai/glm-5.3", error=UNFUNDED, no_funds=True, funding_url=url
+        ),
+    )
+
+
+def test_an_unfunded_test_request_exits_7_and_records_the_billing_page(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unfunded_setup(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait", "--json"])
+
+    assert result.exit_code == 7
+    assert json.loads(result.stdout) == {
+        "ok": False,
+        "reason": "no_funds",
+        "message": UNFUNDED,
+        "next": BILLING,
+    }
+    last = json.loads(otari_setup._result_path().read_text())  # noqa: SLF001
+    assert (last["ok"], last["reason"], last["next"]) == (False, "no_funds", BILLING)
+
+
+def test_a_funding_refusal_without_a_url_falls_back_to_the_billing_page(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unfunded_setup(monkeypatch, url=None)
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait", "--json"])
+
+    assert result.exit_code == 7
+    body = json.loads(result.stdout)
+    assert body["reason"] == "no_funds"
+    assert body["next"] == otari_setup.NO_FUNDS_NEXT  # noqa: SLF001
+    assert body["message"].endswith(otari_setup.NO_FUNDS_NEXT)  # noqa: SLF001
+
+
+def test_a_foreground_setup_records_its_failure_for_status(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _unfunded_setup(monkeypatch)
+
+    class _Terminal(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdout", _Terminal())
+
+    command = otari_setup.setup.callback
+    assert command is not None
+
+    with pytest.raises(click.exceptions.Exit) as stop:
+        command(
+            url=URL,
+            tools=("claude-code",),
+            limit=None,
+            expiration="30-days",
+            model=None,
+            new_key=False,
+            adopt=False,
+            no_browser=True,
+            no_test=False,
+            yes=True,
+            wait=False,
+            no_wait=False,
+            as_json=True,
+        )
+
+    assert stop.value.exit_code == 7
+    last = json.loads(otari_setup._result_path().read_text())  # noqa: SLF001
+    assert (last["ok"], last["reason"], last["next"]) == (False, "no_funds", BILLING)
+
+
+def _unfunded_result(url: str | None = BILLING) -> None:
+    otari_setup._record_result(  # noqa: SLF001
+        ok=False,
+        reason="no_funds",
+        message=UNFUNDED,
+        next=url or otari_setup.NO_FUNDS_NEXT,  # noqa: SLF001
+    )
+
+
+def test_status_shows_an_unfunded_last_setup_after_the_connected_line(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    _unfunded_result()
+
+    result = CliRunner().invoke(cli, ["status", "--url", URL])
+
+    assert result.exit_code == 7
+    assert "Connected" in result.output
+    assert result.output.index("Connected") < result.output.index(
+        "No funds: the last test request failed for insufficient funds."
+    )
+    assert f"Add funds at {BILLING}, then run: otari setup" in result.output
+
+
+def test_status_reports_an_unfunded_last_setup_as_a_failure_object(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    _unfunded_result()
+
+    report = json.loads(CliRunner().invoke(cli, ["status", "--json", "--url", URL]).stdout)
+
+    assert report == {
+        "ok": False,
+        "reason": "no_funds",
+        "message": (
+            "No funds: the last test request failed for insufficient funds. "
+            f"Add funds at {BILLING}, then run: otari setup"
+        ),
+        "next": BILLING,
+    }
+
+
+def test_status_falls_back_when_the_unfunded_result_names_no_url(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    _unfunded_result(url=None)
+
+    result = CliRunner().invoke(cli, ["status", "--url", URL])
+
+    assert result.exit_code == 7
+    assert otari_setup.NO_FUNDS_NEXT in result.output  # noqa: SLF001
+
+
+def test_a_successful_setup_clears_an_unfunded_last_setup(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    _unfunded_result()
+    monkeypatch.setattr(
+        otari_setup,
+        "_test_request",
+        lambda *a, **k: otari_setup.TestResult(ok=True, model="z-ai/glm-5.3", reply="The setup worked."),
+    )
+
+    assert CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait"]).exit_code == 0
+
+    shown = CliRunner().invoke(cli, ["status", "--json", "--url", URL])
+
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.stdout)["ok"] is True
+    assert "No funds" not in CliRunner().invoke(cli, ["status", "--url", URL]).output
+
+
+def test_logout_clears_an_unfunded_last_setup(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    _unfunded_result()
+
+    assert CliRunner().invoke(cli, ["logout"]).exit_code == 0
+
+    assert not otari_setup._result_path().exists()  # noqa: SLF001

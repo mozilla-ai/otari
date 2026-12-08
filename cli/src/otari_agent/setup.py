@@ -22,9 +22,11 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -83,6 +85,8 @@ CODING_MODELS = (
     "z-ai/glm-5.2",
 )
 GUIDES = "https://docs.otari.ai/guides/integrations"
+# What to say when a gateway refuses for insufficient funds without naming where to add them.
+NO_FUNDS_NEXT = "Add funds in the dashboard's Billing page, then run: otari setup"
 
 # The exit codes every otari command shares, so a script can tell one failure from another.
 EXIT_FAILED = 1
@@ -97,6 +101,8 @@ EXIT_REFUSED = 8
 NEXT_SETUP = "otari setup"
 NEXT_STATUS = "otari status"
 _REASON_CODES = {
+    "pending": EXIT_NOT_SET_UP,
+    "no_funds": EXIT_LIMIT_REACHED,
     "denied": EXIT_DENIED,
     "timeout": EXIT_TIMEOUT,
     "unreachable": EXIT_UNREACHABLE,
@@ -121,9 +127,10 @@ class SetupError(click.ClickException):
     `reason` is the machine-readable class of failure a background run records for `otari status`.
     """
 
-    def __init__(self, message: str, reason: str = "failed") -> None:
+    def __init__(self, message: str, reason: str = "failed", next: str | None = None) -> None:
         super().__init__(message)
         self.reason = reason
+        self.next = next
 
     def show(self, file: Any = None) -> None:
         click.echo(ui.failed(self.format_message()), err=True, file=file)
@@ -135,12 +142,14 @@ def _exit_code(reason: str) -> int:
 
 def _failure(reason: str, lead: str, next_command: str) -> dict[str, Any]:
     """The one object a failure prints; its message ends with the command that resolves it."""
-    return {"ok": False, "reason": reason, "message": f"{lead} Run: {next_command}", "next": next_command}
+    message = lead if lead.rstrip(".").endswith(next_command) else f"{lead} Run: {next_command}"
+    return {"ok": False, "reason": reason, "message": message, "next": next_command}
 
 
 def _fail(as_json: bool, error: SetupError) -> NoReturn:
     """Report a setup failure the way the shared table says, and exit with its code."""
-    failure = _failure(error.reason, error.format_message(), _REASON_NEXT.get(error.reason, NEXT_SETUP))
+    next_command = error.next or _REASON_NEXT.get(error.reason, NEXT_SETUP)
+    failure = _failure(error.reason, error.format_message(), next_command)
     if as_json:
         click.echo(json.dumps(failure))
     else:
@@ -177,14 +186,26 @@ def _log_path() -> Path:
     return _state_dir() / "setup.log"
 
 
+def _lock_path() -> Path:
+    return _state_dir() / "setup.lock"
+
+
 def _write_private(path: Path, text: str) -> None:
+    """Write a file owner-only and whole: a reader never sees a half-written manifest or key."""
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = stat.S_IRUSR | stat.S_IWUSR
-    # Created owner-only rather than narrowed afterwards, so the file is never readable by others.
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    path.chmod(mode)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        os.fchmod(descriptor, mode)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
 
 
 def _read_state(path: Path) -> dict[str, Any] | None:
@@ -428,6 +449,9 @@ def _approve(
         server.shutdown()
         server.server_close()
 
+    if record_link is not None and not _still_the_waiter():
+        # A newer command stopped this one or took its place; the code must not become a key.
+        raise SetupError("This approval was replaced by a later command. Nothing was stored.", reason="failed")
     params = approval.params
     if params.get("state") != state:
         raise SetupError("The approval did not come from this setup run. Nothing was stored.", reason="refused")
@@ -623,6 +647,25 @@ class TestResult:
     cost_usd: float | None = None
     request_id: str | None = None
     error: str = ""
+    no_funds: bool = False
+    funding_url: str | None = None
+
+
+def _funding_refusal(response: httpx.Response) -> tuple[bool, str | None]:
+    """Whether the gateway refused for insufficient funds, and where it says to add them.
+
+    The error code header is the specific signal; an older gateway or a proxy that drops it leaves the wording.
+    """
+    detail = ""
+    with contextlib.suppress(ValueError):
+        detail = str(response.json().get("detail", ""))
+    code = response.headers.get("Otari-Error-Code", "")
+    if code != "insufficient_funds" and "insufficient funds" not in detail.lower():
+        return False, None
+    url = response.headers.get("Otari-Billing-Url")
+    if url is None and (found := re.search(r"Add funds at (\S+)", detail)) is not None:
+        url = found[1].rstrip(".")
+    return True, url
 
 
 def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestResult:
@@ -649,8 +692,14 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
         detail = ""
         with contextlib.suppress(ValueError):
             detail = str(response.json().get("detail", ""))
+        no_funds, funding_url = _funding_refusal(response)
         return TestResult(
-            ok=False, model=model, request_id=request_id, error=detail or f"Otari answered {response.status_code}"
+            ok=False,
+            model=model,
+            request_id=request_id,
+            error=detail or f"Otari answered {response.status_code}",
+            no_funds=no_funds,
+            funding_url=funding_url,
         )
     reply = str(response.json()["choices"][0]["message"].get("content") or "").strip()
     cost: float | None = None
@@ -1151,7 +1200,8 @@ def setup(
     Creates a key (with the spending limit you approve, if any), stores it in
     your Keychain, writes a settings file for each coding tool found, and sends
     one test request. Your existing settings for those tools are left as they
-    are. Run again later and it says "Already connected" without a new key.
+    are. Run it again and it checks the stored key, rewrites each tool's files
+    and sends one test request, without asking for a new key.
 
     With stdout not a terminal, or with --no-wait, it prints the approval link
     and returns at once; the setup finishes in the background, and
@@ -1195,18 +1245,21 @@ def setup(
     try:
         message = _connect(
             **arguments,
-            record_link=_record_pending if waiter else None,
+            record_link=_record_pending("setup", base) if waiter else None,
         )
     except SetupError as error:
+        _record_result(ok=False, reason=error.reason, message=error.format_message(), next=error.next)
         if waiter:
-            _finish_waiter(ok=False, reason=error.reason, message=error.format_message())
+            _clear_own_pending()
         _fail(as_json, error)
     except Exception as error:
+        _record_result(ok=False, reason="failed", message=str(error))
         if waiter:
-            _finish_waiter(ok=False, reason="failed", message=str(error))
+            _clear_own_pending()
         raise
+    _record_result(ok=True, reason=None, message=message)
     if waiter:
-        _finish_waiter(ok=True, reason=None, message=message)
+        _clear_own_pending()
 
 
 def _expiration_given() -> bool:
@@ -1232,16 +1285,75 @@ def _alive(pid: Any) -> bool:
     return True
 
 
-def _pending() -> dict[str, Any] | None:
-    """The approval a running background setup waits on, while its link still works and its process lives."""
+def _waiter_command(pid: Any) -> str:
+    """The command line of a pid, or an empty string when it is gone or cannot be read."""
+    if not isinstance(pid, int) or pid <= 0:
+        return ""
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["ps", "-o", "command=", "-p", str(pid)], text=True, capture_output=True, check=False, timeout=5
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip()
+
+
+def _is_waiter(pid: Any) -> bool:
+    """Whether a pid is still the approval waiter, not a process that reused its number."""
+    command = _waiter_command(pid)
+    return "otari_agent.cli" in command and "--wait" in command
+
+
+def _stop_waiter() -> bool:
+    """Stop the approval a recorded waiter is waiting on; True when a confirmed waiter was signalled.
+
+    A pid whose command line is not the waiter has been reused, so it is left alone and the record is dead.
+    """
+    record = _read_state(_pending_path())
+    pid = (record or {}).get("pid")
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    # A child that has just forked still shows its parent's command line for a moment.
+    deadline = time.monotonic() + 1.0
+    while not _is_waiter(pid):
+        if not _alive(pid) or time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    with contextlib.suppress(OSError):
+        os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + 2.0
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return True
+
+
+def _pending(
+    *,
+    op: str | None = None,
+    base: str | None = None,
+    amount: str | None = None,
+    published: bool = True,
+) -> dict[str, Any] | None:
+    """The approval a live waiter is waiting on, when it is the one the caller means.
+
+    `published` False also returns a record whose waiter has not written its link yet.
+    """
     pending = _read_state(_pending_path())
-    if pending is None or not pending.get("url"):
+    if pending is None:
         return None
     try:
         expires = datetime.fromisoformat(str(pending.get("expires_at")))
     except ValueError:
         return None
-    if expires <= datetime.now(UTC) or not _alive(pending.get("pid")):
+    if expires <= datetime.now(UTC) or not _is_waiter(pending.get("pid")):
+        return None
+    if op is not None and pending.get("op") != op:
+        return None
+    if base is not None and str(pending.get("base") or "") != base:
+        return None
+    if amount is not None and str(pending.get("amount") or "") != amount:
+        return None
+    if published and not pending.get("url"):
         return None
     return pending
 
@@ -1250,27 +1362,87 @@ def _last_setup() -> dict[str, Any] | None:
     return _read_state(_result_path())
 
 
-def _record_pending(link: str, expires_at: str) -> None:
-    document = {
-        "url": link,
-        "expires_at": expires_at,
-        "pid": os.getpid(),
+def _funds_next(record: dict[str, Any] | None) -> str:
+    """Where a funding refusal says to add funds: the URL it named, else the billing page."""
+    candidate = str((record or {}).get("next") or "")
+    return candidate if candidate.startswith(("http://", "https://")) else NO_FUNDS_NEXT
+
+
+def _funds_line(record: dict[str, Any] | None) -> str:
+    candidate = str((record or {}).get("next") or "")
+    if candidate.startswith(("http://", "https://")):
+        return f"Add funds at {candidate}, then run: {NEXT_SETUP}"
+    return NO_FUNDS_NEXT
+
+
+def _waiter_record(op: str, base: str, amount: str | None, pid: int) -> dict[str, Any]:
+    """What a pending approval is for, and the process waiting on it."""
+    record: dict[str, Any] = {
+        "op": op,
+        "base": base,
+        "url": "",
+        "expires_at": (datetime.now(UTC) + timedelta(seconds=APPROVAL_TIMEOUT_SEC)).isoformat(timespec="seconds"),
+        "pid": pid,
         "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
-    _write_private(_pending_path(), json.dumps(document, indent=2) + "\n")
+    if amount is not None:
+        record["amount"] = amount
+    return record
 
 
-def _finish_waiter(*, ok: bool, reason: str | None, message: str) -> None:
+def _record_pending(op: str, base: str, amount: str | None = None) -> Any:
+    """The recorder a waiter hands `_approve`, so its link says which command and address it is for."""
+
+    def record(link: str, expires_at: str) -> None:
+        document = _waiter_record(op, base, amount, os.getpid())
+        document["url"] = link
+        document["expires_at"] = expires_at
+        _write_private(_pending_path(), json.dumps(document, indent=2) + "\n")
+
+    return record
+
+
+def _still_the_waiter() -> bool:
+    """Whether this process is the one the pending record names; a newer command may have replaced it."""
+    record = _read_state(_pending_path())
+    return record is not None and record.get("pid") == os.getpid()
+
+
+def _record_result(*, ok: bool, reason: str | None, message: str, next: str | None = None) -> None:
+    """Record how a setup ended and the command that follows it, so `otari status` can report it."""
     document = {
         "ok": ok,
         "reason": reason,
         "message": message,
-        "next": "otari status" if ok else "otari setup",
+        "next": next or (NEXT_STATUS if ok else NEXT_SETUP),
         "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     _write_private(_result_path(), json.dumps(document, indent=2) + "\n")
-    with contextlib.suppress(FileNotFoundError):
-        _pending_path().unlink()
+
+
+def _clear_own_pending() -> None:
+    """Remove the pending record only when it is this process's own; another command's link is not ours."""
+    record = _read_state(_pending_path())
+    if record is not None and record.get("pid") == os.getpid():
+        with contextlib.suppress(FileNotFoundError):
+            _pending_path().unlink()
+
+
+def _finish_waiter(*, ok: bool, reason: str | None, message: str, next: str | None = None) -> None:
+    """Record how a background run ended, and clear the link it was waiting on."""
+    _record_result(ok=ok, reason=reason, message=message, next=next)
+    _clear_own_pending()
+
+
+def _state_lock() -> Any:
+    """An exclusive lock over the pending record and the spawn, so two commands cannot both start a waiter."""
+    import fcntl  # noqa: PLC0415 - only a command that starts a waiter takes the lock
+
+    _state_dir().mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(_lock_path(), os.O_WRONLY | os.O_CREAT, 0o600)
+    handle = os.fdopen(descriptor, "w", encoding="utf-8")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    return handle
 
 
 def _say_for(as_json: bool) -> Any:
@@ -1356,6 +1528,102 @@ def _waiter_argv(
     return argv
 
 
+def _spawn(argv: list[str], log: Path) -> subprocess.Popen[bytes]:
+    """Start a waiter with no terminal and a session of its own, its output in the log."""
+    log.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "wb") as handle:
+        return subprocess.Popen(  # noqa: S603
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+
+def _claim_waiter(
+    *,
+    op: str,
+    base: str,
+    amount: str | None,
+    argv: list[str],
+    say: Any,
+    as_json: bool,
+    note: str | None,
+    subject: str,
+) -> None:
+    """Reuse the pending approval this command asks for, or stop the one it replaces and start its own.
+
+    The check, the stop, the unlink and the spawn all happen under one lock, so two commands starting at
+    the same moment cannot both leave a waiter behind.
+    """
+    child: subprocess.Popen[bytes] | None = None
+    with _state_lock():
+        if _pending(op=op, base=base, amount=amount, published=False) is None:
+            _stop_waiter()
+            # A link or a result from an earlier run would otherwise be read as this one's.
+            for path in (_pending_path(), _result_path()):
+                with contextlib.suppress(FileNotFoundError):
+                    path.unlink()
+            child = _spawn(argv, _log_path())
+            if child.poll() is None and _pending(op=op, base=base, amount=amount, published=False) is None:
+                # Claim the slot before the lock goes, so a command starting now sees a waiter, not an empty file.
+                record = _waiter_record(op, base, amount, child.pid)
+                _write_private(_pending_path(), json.dumps(record, indent=2) + "\n")
+    _await_waiter(op=op, base=base, amount=amount, child=child, say=say, as_json=as_json, note=note, subject=subject)
+
+
+def _await_waiter(
+    *,
+    op: str,
+    base: str,
+    amount: str | None,
+    child: subprocess.Popen[bytes] | None,
+    say: Any,
+    as_json: bool,
+    note: str | None,
+    subject: str,
+) -> None:
+    """Wait for the matching waiter to publish its link, then print it, or report how it ended."""
+    deadline = time.monotonic() + WAITER_LINK_TIMEOUT_SEC
+    while time.monotonic() < deadline:
+        if (pending := _pending(op=op, base=base, amount=amount)) is not None:
+            _show_pending(pending, say=say, as_json=as_json, note=note)
+            raise click.exceptions.Exit(0)
+        if child is not None:
+            if child.poll() is not None:
+                break
+        elif _pending(op=op, base=base, amount=amount, published=False) is None:
+            break
+        time.sleep(0.1)
+    log = _log_path()
+    last = _last_setup()
+    _say_log_tail(say)
+    if last is not None and last.get("ok"):
+        say(str(last.get("message") or "It finished."))
+        if as_json:
+            click.echo(json.dumps({"ok": True, "status": "ok", "next": NEXT_STATUS}))
+        raise click.exceptions.Exit(0)
+    if last is not None:
+        raise SetupError(
+            str(last.get("message") or f"{subject} failed."),
+            reason=str(last.get("reason") or "failed"),
+            next=str(last["next"]) if last.get("next") else None,
+        )
+    if child is not None:
+        running = child.poll() is None
+    else:
+        running = _pending(op=op, base=base, amount=amount, published=False) is not None
+    if running:
+        say(f"{subject} is still starting in the background; run {ui.command(NEXT_STATUS)} to see when it is done.")
+        say(ui.dim(f"  Its log is {log}."))
+        if as_json:
+            click.echo(json.dumps({"ok": True, "status": "starting", "next": NEXT_STATUS}))
+        raise click.exceptions.Exit(0)
+    raise SetupError(f"{subject} failed before it could ask for approval. Its log is {log}.", reason="failed")
+
+
 def _start_waiter(
     *,
     base: str,
@@ -1370,73 +1638,26 @@ def _start_waiter(
     as_json: bool,
 ) -> None:
     """Hand the approval to a detached process, print its link, and return before it can block the caller."""
-    say = _say_for(as_json)
-    pending = _pending()
-    if pending is not None:
-        _show_pending(pending, say=say, as_json=as_json)
-        raise click.exceptions.Exit(0)
-    argv = _waiter_argv(
+    _claim_waiter(
+        op="setup",
         base=base,
-        tools=tools,
-        limit=limit,
-        expiration=expiration,
-        expiration_given=expiration_given,
-        model=model,
-        new_key=new_key,
-        no_browser=no_browser,
-        no_test=no_test,
+        amount=None,
+        argv=_waiter_argv(
+            base=base,
+            tools=tools,
+            limit=limit,
+            expiration=expiration,
+            expiration_given=expiration_given,
+            model=model,
+            new_key=new_key,
+            no_browser=no_browser,
+            no_test=no_test,
+            as_json=as_json,
+        ),
+        say=_say_for(as_json),
         as_json=as_json,
-    )
-    # A result or a link from an earlier run would otherwise be read as this one's.
-    for path in (_pending_path(), _result_path()):
-        with contextlib.suppress(FileNotFoundError):
-            path.unlink()
-    log = _log_path()
-    log.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "wb") as handle:
-        child = subprocess.Popen(  # noqa: S603
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=handle,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-    deadline = time.monotonic() + WAITER_LINK_TIMEOUT_SEC
-    while time.monotonic() < deadline:
-        if (pending := _pending()) is not None:
-            _show_pending(pending, say=say, as_json=as_json)
-            raise click.exceptions.Exit(0)
-        if child.poll() is not None:
-            break
-        time.sleep(0.1)
-    last = _last_setup()
-    if last is not None:
-        reason = str(last.get("reason") or "failed")
-        message = str(last.get("message") or "Setup failed.")
-        say(message)
-        if last.get("ok"):
-            # Already connected: the background run finished without needing an approval.
-            _say_log_tail(say)
-            if as_json:
-                click.echo(json.dumps({"ok": True, "status": "ok", "next": NEXT_STATUS}))
-            raise click.exceptions.Exit(0)
-        next_command = str(last.get("next") or _REASON_NEXT.get(reason, NEXT_SETUP))
-        say("  Next: " + ui.command(next_command))
-        if as_json:
-            click.echo(json.dumps(_failure(reason, message, next_command)))
-        raise click.exceptions.Exit(_exit_code(reason))
-    if child.poll() is None:
-        _say_log_tail(say)
-        say(f"Setup is still starting in the background; run {ui.command('otari status')} to see when it is done.")
-        say(ui.dim(f"  Its log is {log}."))
-        if as_json:
-            click.echo(json.dumps({"ok": True, "status": "starting", "next": NEXT_STATUS}))
-        raise click.exceptions.Exit(0)
-    _say_log_tail(say)
-    raise SetupError(
-        f"Setup failed before it could ask for approval. Its log is {log}.",
-        reason="failed",
+        note=None,
+        subject="Setup",
     )
 
 
@@ -1640,6 +1861,11 @@ def _connect(
     if manage_url:
         say(ui.dim("See and revoke this key at ") + ui.link(manage_url))
     if result is not None and not result.ok:
+        if result.no_funds:
+            message = result.error
+            if result.funding_url is None:
+                message = f"{result.error} {NO_FUNDS_NEXT}"
+            raise SetupError(message, reason="no_funds", next=result.funding_url or NO_FUNDS_NEXT)
         raise SetupError(f"The test request failed: {result.error}", reason="test_failed")
     if as_json:
         click.echo(
@@ -1701,7 +1927,7 @@ def _refuse_an_unpayable_key(base: str, key: str) -> None:
     cap = _own_cap(budget) if status == httpx.codes.OK else None
     if cap is None:
         return
-    remaining = float(cap["remaining_usd"])
+    remaining = round(float(cap["remaining_usd"]), 6)
     if remaining >= MIN_REQUEST_USD:
         return
     raise SetupError(
@@ -1838,6 +2064,13 @@ def logout(url: str | None) -> None:
     store = KeyStore(base)
     key = store.load()
     removed: list[Path] = []
+    # Before the key is revoked: a waiter left running would mint a new one after this command.
+    stopped = False
+    if _state_dir().exists():
+        with _state_lock():
+            stopped = _stop_waiter()
+    if stopped:
+        click.echo(ui.done("Stopped the approval waiting in the background."))
     # Can refuse (a plugin that will not uninstall), so it runs before the key is touched.
     routing_off_all(click.echo)
     # The revoke round trip runs while the pi removals below wait on their own commands, which never raise.
@@ -1868,6 +2101,7 @@ def logout(url: str | None) -> None:
         _pending_path(),
         _result_path(),
         _log_path(),
+        _lock_path(),
     ]
     for path in candidates:
         with contextlib.suppress(FileNotFoundError):
@@ -1940,26 +2174,29 @@ def status(url: str | None, as_json: bool) -> None:
     if pending is not None:
         # One block, one next step: the not-connected lines below would contradict it.
         left = datetime.fromisoformat(str(pending["expires_at"])) - datetime.now(UTC)
-        click.echo(
-            json.dumps({**report, "next": NEXT_STATUS})
-            if as_json
-            else "\n".join(
-                [
-                    ui.heading("Approval pending") + ui.dim(f" ({_clock(left.total_seconds())} left)"),
-                    f"  {ui.link(str(pending['url']))}",
-                    "  " + ui.dim("Approve it in the browser."),
-                    "Not connected yet. After approving, run " + ui.command(NEXT_STATUS) + " again.",
-                ]
+        message = f"Not connected yet. After approving, run {NEXT_STATUS} again."
+        if as_json:
+            click.echo(json.dumps({"ok": False, "reason": "pending", "message": message, "next": NEXT_STATUS}))
+        else:
+            click.echo(
+                "\n".join(
+                    [
+                        ui.heading("Approval pending") + ui.dim(f" ({_clock(left.total_seconds())} left)"),
+                        f"  {ui.link(str(pending['url']))}",
+                        "  " + ui.dim("Approve it in the browser."),
+                        "Not connected yet. After approving, run " + ui.command(NEXT_STATUS) + " again.",
+                    ]
+                )
             )
-        )
         raise click.exceptions.Exit(EXIT_NOT_SET_UP)
     notices: list[str] = []
-    if last is not None:
+    no_funds = last is not None and not last.get("ok") and last.get("reason") == "no_funds"
+    if last is not None and not no_funds:
         if last.get("ok"):
-            notices.append(ui.done("The last setup finished in the background."))
+            notices.append(ui.done("The last setup finished."))
         else:
-            notices.append(ui.failed(ui.bad(f"The last setup in the background failed: {last.get('message')}")))
-            notices.append("  Next: " + ui.command(str(last.get("next") or "otari setup")))
+            notices.append(ui.failed(ui.bad(f"The last setup failed: {last.get('message')}")))
+            notices.append("  Next: " + ui.command(str(last.get("next") or NEXT_SETUP)))
     if notices:
         notices.append("")
     lines: list[str] = []
@@ -2021,8 +2258,18 @@ def status(url: str | None, as_json: bool) -> None:
             ("Routing", ", ".join(routed.get(tool, tool) for tool in report["routing"]) or "off (otari routing on)")
         )
         lines = [ui.done(ui.heading("Connected"))] + [f"  {ui.dim(f'{label:<8}')} {value}" for label, value in rows]
+        if no_funds:
+            where = _funds_line(last)
+            failure = {
+                "ok": False,
+                "reason": "no_funds",
+                "message": f"No funds: the last test request failed for insufficient funds. {where}",
+                "next": _funds_next(last),
+            }
+            lines.append(ui.failed(ui.bad("No funds: the last test request failed for insufficient funds.")))
+            lines.append(where)
         remaining = report["remaining_usd"]
-        if remaining is not None and float(remaining) < MIN_REQUEST_USD:
+        if remaining is not None and round(float(remaining), 6) < MIN_REQUEST_USD:
             used_up = f"Limit used up: {_usd(float(remaining))} of {_usd(float(report['limit_usd']))} left"
             failure = {
                 "ok": False,
