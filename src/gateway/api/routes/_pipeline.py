@@ -2314,17 +2314,13 @@ async def _grow_reservation(
     prices = ctx.prices if ctx.prices is not None else get_request_prices(ctx.db, ctx.organization_id)
     resolved = await prices.resolve(ctx.db, instance, model, deployment_paid=deployment_paid)
     pricing = resolved.pricing if resolved is not None else None
-    # `require_pricing` is a billing safety gate: it refuses a request the gateway
-    # cannot price, because it then cannot debit it. The gate at admission prices
-    # only the head candidate, so without this an unpriced model that 402s when
-    # named directly would serve, and log cost=null, simply by being reached as a
-    # fallback. A budget-exempt request is never debited, so the gate does not
-    # apply to it, matching the admission-time rule.
+    # `require_pricing` never serves a model the gateway cannot price, since it could not debit it.
+    # A budget-exempt request is never debited, so the gate does not apply to it, as at admission.
     if ctx.reservation.counts_toward_budget and pricing_required_but_missing(
         pricing, require_pricing=ctx.config.require_pricing
     ):
         logger.warning(
-            "Candidate %s:%s has no pricing and require_pricing is on; stopping the chain",
+            "Candidate %s:%s has no pricing and require_pricing is on",
             instance,
             model,
         )
@@ -3345,11 +3341,10 @@ async def resolve_request_context(
             ErrorKind.from_status(unresolved.status_code),
             headers=error_headers(unresolved.code),
         )
-    # require_pricing is a budget-enforcement safety gate: it refuses a request
-    # we cannot price because we then cannot debit it. A plan with an unpriced head
-    # is held at the first later candidate that is priced, which the walk reaches by
-    # skipping each one it cannot price. A budget-exempt key is never debited, so the
-    # gate does not apply: the call proceeds and logs cost=null when unpriced.
+    # require_pricing refuses a request we cannot price, because we then cannot debit
+    # it, unless a later candidate is priced: the walk skips to it, so it is held at
+    # that candidate's rate. A budget-exempt key is never debited, so the gate does
+    # not apply: the call proceeds and logs cost=null when unpriced.
     refuse_unpriced = False
     if not budget_exempt and pricing_required_but_missing(gate_pricing, require_pricing=config.require_pricing):
         try:
