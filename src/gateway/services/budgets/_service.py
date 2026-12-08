@@ -103,7 +103,7 @@ class BudgetService:
         self._organizations = organizations
         self._scopes = ScopeOwnership(organizations, api_keys)
         self._organization = _OrganizationSurface(repositories, self._scopes, organizations)
-        self._end_users = _EndUsers(repositories, api_keys)
+        self._end_users = _EndUsers(repositories)
         self._deployment = _DeploymentSurface(repositories)
         self._member_policies = _MemberPolicies(repositories, organizations, workspace_access)
         self._moves = _ReservationMoves(repositories)
@@ -291,8 +291,8 @@ class BudgetService:
 
         A new key lands in ``workspace_id``, which may be None only when no key is declared.
 
-        A declared entry cannot make a key stop being a service key while its owner has a live end user, the same
-        refusal the key's own update answers with.
+        An entry that changes a stored service key into a plain one is refused while that stored key's user has a live
+        end user, as the key's own update is.
 
         Raises:
             DeclaredAccessError: an entry cannot be applied. Nothing is written.
@@ -321,12 +321,12 @@ class BudgetService:
                         key.end_user_budget_ids, key.end_user_budget_id, check_default=True, check_list=True
                     )
                     await self._end_users.require_assignable_budgets(to_check, None)
-                    owner = await self._organizations.billing_user_id(key.user_id)
-                    await self._refuse_declared_demotion(name, key, key.secret.get_secret_value())
+                    if not key.is_service_key:
+                        await self._refuse_live_end_users(await self._api_keys.declared_key_to_write(name, key))
                     key_id, written = await self._api_keys.apply_declared_key(
                         name,
                         key,
-                        owner=owner,
+                        owner=await self._organizations.billing_user_id(key.user_id),
                         declared_names=declared_keys,
                         end_user_budget_ids=listed,
                         workspace_id=workspace_id,
@@ -603,59 +603,19 @@ class BudgetService:
             await self._end_users.require_owner(api_key)
 
     async def refuse_demotion_with_live_end_users(self, key: APIKey) -> None:
-        """Make ``key`` a plain key, or refuse while its owner has a live end user, holding both rows to the commit.
-
-        Locking, counting and the write are one block, so the commit that releases the locks is the commit that writes
-        the flag, and no end user is admitted between the count and the key losing what makes it one. The key's row is
-        locked first and then its owner's, which admitting an end user holds, the same order account deletion takes
-        them in. The stored row replaces ``key``, so the caller writes the rest of its fields from what the database
-        holds under the lock. The flag is written here and not before the lock: the locked read replaces the row.
+        """Refuse making ``key`` a plain key while its user owns a live end user.
 
         Raises:
-            ServiceKeyHasEndUsersError: the key's owner has a live end user.
+            ServiceKeyHasEndUsersError: the key's user has a live end user.
         """
         async with self._uow:
-            await self._api_keys.lock_key(key)
-            await self._lock_owner_without_live_end_users(str(key.user_id) if key.user_id is not None else None)
-            key.is_service_key = False
+            await self._refuse_live_end_users(key)
 
-    async def _lock_owner_without_live_end_users(self, owner_user_id: str | None) -> None:
-        """Lock a key owner's row and refuse it while it has a live end user.
-
-        Raises:
-            ServiceKeyHasEndUsersError: the owner has a live end user.
-        """
-        if owner_user_id is None:
+    async def _refuse_live_end_users(self, key: APIKey | None) -> None:
+        if key is None or not key.is_service_key or key.user_id is None:
             return
-        await self._repositories.end_users.lock_owner(owner_user_id)
-        if await self._repositories.end_users.has_live(owner_user_id):
+        if await self._repositories.end_users.has_live(str(key.user_id)):
             raise ServiceKeyHasEndUsersError
-
-    async def _refuse_declared_demotion(self, config_name: str, spec: ApiKeyConfig, secret: str) -> None:
-        """Refuse a declared entry that would make a stored service key a plain one while its owner has a live end user.
-
-        The stored key is found as ``apply_declared_key`` finds it, under its config name or else by its secret, and
-        that row's own owner is the one counted, not the entry's: an entry that drops ``user_id`` bills the key to the
-        shared default, whose end users are the entry's to leave alone. The locks last until the caller's block
-        commits, so a start and a request cannot each see a state the other is about to undo. An entry that leaves
-        the key a service key, or describes a key not stored yet, has nothing to refuse.
-        """
-        if spec.is_service_key:
-            return
-        await self._lock_declared_demotion(
-            await self._api_keys.declared_key(config_name) or await self._api_keys.declared_key_by_secret(secret)
-        )
-
-    async def _lock_declared_demotion(self, stored: APIKey | None) -> None:
-        """Lock the stored row of a declared demotion and then its owner's, and refuse if that owner has a live user."""
-        if stored is None or not stored.is_service_key:
-            return
-        # Joined to the start's own block: the locks it takes hold until the flag is written and that block commits.
-        await self._api_keys.lock_key(stored)
-        if stored.user_id is not None:
-            await self._repositories.end_users.lock_owner(str(stored.user_id))
-            if await self._repositories.end_users.has_live(str(stored.user_id)):
-                raise ServiceKeyHasEndUsersError
 
     async def get_end_user(self, *, api_key: APIKey, external_id: str) -> EndUserPublic:
         """Return the end user of the key's owner that the service named ``external_id``."""

@@ -23,7 +23,7 @@ from gateway.models.tenancy import User
 from gateway.ports.api_key_format_port import ApiKeyFormatPort
 from gateway.repositories.api_keys import ApiKeyRepositories
 from gateway.schemas.api_keys import FederationRuleCreate, FederationRulePublic
-from gateway.services.api_keys._declared import apply_declared_key
+from gateway.services.api_keys._declared import apply_declared_key, declared_key_to_write
 from gateway.services.model_access import (
     KEY_MODELS_EXCEED_USER_DETAIL,
     KEY_TOOLS_EXCEED_USER_DETAIL,
@@ -146,35 +146,6 @@ class ApiKeyService:
         """Name the keys that start a new end user on this budget when a request names none."""
         return await self._keys.names_defaulting_end_users_to(budget_id)
 
-    async def is_service_key(self, key_id: str) -> bool | None:
-        """Whether the stored key is still a service key right now, or None when no key has that id.
-
-        Read in a block of its own, so a caller holding the owner's row sees what the request that held it wrote.
-        """
-        async with self._uow:
-            key = await self._keys.get_fresh(key_id)
-            return None if key is None else key.is_service_key
-
-    async def lock_key(self, key: APIKey) -> None:
-        """Hold the key's row until the caller's open block commits, reading it fresh, for a write about to land.
-
-        Joined to that block rather than opened as one, so the lock outlives the read the caller makes under it.
-        """
-        await self._keys.reload_locked(key)
-
-    async def declared_key(self, config_name: str) -> APIKey | None:
-        """The key config.yml declares under ``config_name`` as stored now, or None when no key holds that name.
-
-        Read fresh, so a start sees the row an earlier replica wrote.
-        """
-        async with self._uow:
-            return await self._keys.get_by_config_name(config_name, fresh=True)
-
-    async def declared_key_by_secret(self, secret: str) -> APIKey | None:
-        """The stored key whose secret is this one, as a declared entry is adopted by, or None."""
-        async with self._uow:
-            return await self._keys.get_by_hash(hash_key(secret))
-
     async def forget_end_user_budget(self, budget_id: str) -> None:
         """Take a budget off every key's list of end-user budgets."""
         await self._keys.remove_end_user_budget(budget_id)
@@ -208,6 +179,13 @@ class ApiKeyService:
             workspace_id=workspace_id,
             fingerprint=fingerprint,
         )
+
+    async def declared_key_to_write(self, config_name: str, spec: ApiKeyConfig) -> APIKey | None:
+        """The stored key a start would write this entry over, or None when it writes over no stored row.
+
+        An entry config.yml already wrote over its key, unchanged since, writes nothing.
+        """
+        return await declared_key_to_write(self._keys, config_name, spec)
 
     async def release_undeclared_keys(self, declared_names: Collection[str]) -> list[str]:
         """Stop marking as declared every key config.yml no longer declares, and return their former names.

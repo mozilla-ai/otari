@@ -82,9 +82,7 @@ class EndUserRepository(BaseRepository[User, Never, Never]):
         """Hold the owner's row until the Unit of Work ends, so one end user is admitted at a time.
 
         Serializes admissions under a cap across replicas: each counts with no
-        other one between its count and its insert. Also what a key's own write
-        takes before it decides what kind of key it stays, so no end user is
-        admitted between that decision and its commit. A no-op on SQLite, which
+        other one between its count and its insert. A no-op on SQLite, which
         has one writer anyway.
         """
         await self.db.execute(select(User.user_id).where(User.user_id == owner_user_id).with_for_update())

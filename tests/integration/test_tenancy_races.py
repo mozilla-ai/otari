@@ -36,7 +36,7 @@ from gateway.auth.models import hash_key
 from gateway.core.config import GatewayConfig
 from gateway.core.tokens import generate_token, hash_token
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.exceptions.budget_exceptions import NotAServiceKeyError, OrganizationScopeNotFoundError
+from gateway.exceptions.budget_exceptions import OrganizationScopeNotFoundError
 from gateway.exceptions.identity_exceptions import (
     CurrentPasswordIncorrectError,
     EmailAlreadyInUseError,
@@ -126,7 +126,6 @@ from gateway.services.tenancy.workspace_activation_service import (
     WorkspaceActivationService,
 )
 from gateway.services.traces import TraceService
-from gateway.services.workspace_scope import default_workspace_id
 
 from .tenancy_helpers import (
     NO_BLOCKED_ADDRESSES,
@@ -3350,63 +3349,6 @@ async def test_a_row_written_for_the_account_does_not_wait_for_its_deletion(
     assert not isinstance(outcome, BaseException), str(outcome)
     async_db.expire_all()
     assert await UserRepository(async_db).get(holder_id) is None
-
-
-@pytest.mark.parametrize("capped", [True, False])
-async def test_a_racer_admitting_an_end_user_under_a_demoted_key_is_refused(
-    async_db: AsyncSession,
-    sessions: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
-    capped: bool,
-) -> None:
-    """A service key demoted while a request waited on its owner's lock creates no end user, cap or no cap.
-
-    The request looked the key up as a service key and takes the owner's lock to admit one. The demotion wrote its
-    row under that lock, so the request reads the flag again before it inserts, or it bills an end user to a key that
-    names none. A key without a cap took no lock before, which is the path this covers too.
-    """
-    owner_id = f"mlpd-{uuid.uuid4().hex[:8]}"
-    async_db.add(BillingUser(user_id=owner_id))
-    budget_id = await create_budget(async_db, name=f"eu-{owner_id}")
-    key_id = str(uuid.uuid4())
-    async_db.add(
-        APIKey(
-            id=key_id,
-            key_hash=hash_key(f"sk-{key_id}"),
-            workspace_id=await default_workspace_id(async_db),
-            user_id=owner_id,
-            is_service_key=True,
-            end_user_budget_ids=[budget_id],
-            end_user_budget_id=budget_id,
-            max_end_users=10 if capped else None,
-        )
-    )
-    await async_db.commit()
-
-    demoted = asyncio.Event()
-    real_lock = EndUserRepository.lock_owner
-
-    async def demote_before_the_admission(self: EndUserRepository, owner_user_id: str) -> None:
-        async with sessions() as session:
-            key = await session.get(APIKey, key_id)
-            assert key is not None
-            key.is_service_key = False
-            await session.commit()
-        demoted.set()
-        await real_lock(self, owner_user_id)
-
-    monkeypatch.setattr(EndUserRepository, "lock_owner", demote_before_the_admission)
-
-    async with sessions() as session:
-        key = await session.get(APIKey, key_id)
-        assert key is not None
-        with pytest.raises(NotAServiceKeyError):
-            await budget_service(session).resolve_end_user(api_key=key, external_id="fxa1")
-
-    assert demoted.is_set()
-    async_db.expire_all()
-    end_users = (await async_db.execute(select(BillingUser).where(BillingUser.parent_user_id == owner_id))).scalars()
-    assert list(end_users) == []
 
 
 @pytest.mark.parametrize("entrypoint", ["resolve", "put"])

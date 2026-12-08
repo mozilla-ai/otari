@@ -111,18 +111,6 @@ def _organization_service_key() -> ColumnElement[bool]:
     return and_(col(APIKey.is_service_key).is_(True), col(APIKey.self_service).is_(True))
 
 
-async def refuse_demotion_with_end_users(budgets: BudgetService, key: APIKey) -> None:
-    """Refuse making a service key a plain one while its user owns any live end user, and otherwise demote the row.
-
-    End users belong to the key's user, so a plain key bills their requests to that owner and names none. Demoting the
-    key would leave them reachable by a credential that no longer means them, and their spend charged elsewhere. The
-    service locks the key's row and its owner's and writes ``is_service_key`` in one transaction, so no end user is
-    admitted between its count and the key losing what makes it one. Called just before the rest of the update: a
-    step of its own would commit the session, and with it the locks, before the flag was written.
-    """
-    await budgets.refuse_demotion_with_live_end_users(key)
-
-
 # The ``scopes`` field's description on every surface that writes a key.
 CREATE_SCOPES_DESCRIPTION = (
     "The endpoint groups the key may reach. Omitted, the key gets 'inference:run', 'web:search', 'web:fetch', "
@@ -607,6 +595,10 @@ async def update_key(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    # A plain key names no end user, so its user's end users would be billed to that user instead.
+    if request.is_service_key is False:
+        await budgets.refuse_demotion_with_live_end_users(key)
+
     # Tri-state via model_fields_set, like the lists above: both columns
     # are nullable and the dashboard's edit form sends null to clear them
     # ("Blank clears the expiry"), which an ``is not None`` guard silently
@@ -627,11 +619,7 @@ async def update_key(
     key.allowed_models = access.models
     key.allowed_tools = access.tools
     key.scopes = scopes
-    if request.is_service_key is False and key.is_service_key:
-        # Its lock is taken here, over nothing but the demotion, rather than over the checks above. The service
-        # writes the flag in the transaction that releases the locks, so this route assigns it nowhere.
-        await refuse_demotion_with_end_users(budgets, key)
-    elif request.is_service_key is not None:
+    if request.is_service_key is not None:
         key.is_service_key = request.is_service_key
     if "end_user_budget_id" in request.model_fields_set:
         key.end_user_budget_id = request.end_user_budget_id

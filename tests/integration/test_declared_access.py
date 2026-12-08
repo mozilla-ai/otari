@@ -382,6 +382,39 @@ def test_a_declared_entry_that_drops_its_owner_cannot_demote_the_stored_key(test
         assert still["is_service_key"] is True
 
 
+def test_an_unchanged_plain_entry_starts_over_a_key_promoted_through_the_api(test_config: GatewayConfig) -> None:
+    """An entry config.yml already wrote, unchanged since, writes nothing, so it cannot fail the start.
+
+    The operator made the declared plain key a service key through the API and it started an end user. The entry
+    still says plain, but a start leaves what the API did to the key standing, so there is no demotion to refuse.
+    """
+    plain = _key(is_service_key=False, end_user_budget_ids=None, end_user_budget_id=None)
+    with _boot(_config(test_config, mlpa=plain)) as client:
+        (key,) = _declared_keys(client)
+        promoted = client.patch(
+            f"{API_ROOT}/keys/{key['id']}",
+            json={
+                "is_service_key": True,
+                "scopes": ["inference:run", "end-users:read", "end-users:write"],
+                "end_user_budget_ids": ["end-user-budget-ai"],
+                "end_user_budget_id": "end-user-budget-ai",
+            },
+            headers=MASTER,
+        )
+        assert promoted.status_code == 200, promoted.text
+        created = client.put(
+            f"{API_ROOT}/end-users/alice",
+            json={"budget_id": "end-user-budget-ai"},
+            headers={API_KEY_HEADER: SECRET},
+        )
+        assert created.status_code == 201, created.text
+
+    with _boot(_config(test_config, mlpa=plain)) as client:
+        (restarted,) = _declared_keys(client)
+        assert restarted["id"] == key["id"]
+        assert restarted["is_service_key"] is True
+
+
 def test_a_key_naming_a_missing_budget_stops_the_start_and_writes_nothing(test_config: GatewayConfig) -> None:
     config = _config(test_config, mlpa=_key(ceiling="no-such-budget"))
 
