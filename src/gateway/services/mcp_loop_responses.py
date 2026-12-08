@@ -256,7 +256,10 @@ def _usage_from_counts(counts: dict[str, Any]) -> Any:
             cached_tokens=counts["cached_tokens"], cache_write_tokens=counts["cache_write_tokens"]
         ),
         output_tokens=counts["output_tokens"],
-        output_tokens_details=OutputTokensDetails(reasoning_tokens=counts["reasoning_tokens"]),
+        output_tokens_details=OutputTokensDetails.model_validate(
+            {"reasoning_tokens": counts["reasoning_tokens"]}
+            | ({"image_tokens": counts["image_tokens"]} if counts["image_tokens"] else {})
+        ),
         total_tokens=counts["total_tokens"],
     )
 
