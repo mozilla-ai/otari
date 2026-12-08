@@ -89,7 +89,8 @@ A `403` lists each guardrail that refused:
             "guardrails": [{"profile": "lakera", "explanation": null, "score": 1.0, "categories": ["prompt_attack"]}]}}
 ```
 
-`explanation` and `score` are the guardrail's own. `categories` names what the
+`explanation` and `score` are the guardrail's own. A score that is not a finite
+number is null rather than echoed. `categories` names what the
 guardrail says fired, such as `prompt_attack` or `pii/phone_number`, and is an
 empty list when it names nothing. The Messages endpoint puts the same fields in
 its `error` object. The `Otari-Guardrails` header carries the same names. The

@@ -34,6 +34,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import time
 from collections import OrderedDict
 from collections.abc import Collection, Mapping
@@ -123,6 +124,23 @@ def reported_categories(raw: object) -> tuple[str, ...]:
             if len(kept) == _MAX_CATEGORIES:
                 break
     return tuple(kept)
+
+
+def readable_score(raw: object) -> float | None:
+    """What a guardrail reported as its score, when it is a number a caller can be sent.
+
+    The score travels in a refusal body and on the response header, both of which
+    a client parses, so NaN, an infinity, a string and a bool are dropped rather
+    than passed on. A number is read as a float so every backend answers the same
+    type, which is what reaches ``score: float | None`` schemas.
+    """
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        return None
+    try:
+        score = float(raw)
+    except OverflowError:
+        return None
+    return score if math.isfinite(score) else None
 
 
 def _unevaluated_detail(profile: str) -> str:
@@ -361,7 +379,7 @@ async def _validate_one(
         mode=cfg.mode,
         valid=valid,
         explanation=result.get("explanation"),
-        score=result.get("score"),
+        score=readable_score(result.get("score")),
         categories=reported_categories(result.get("categories")),
     )
 
@@ -402,7 +420,7 @@ async def _check_in_process(
         mode=cfg.mode,
         valid=verdict.valid,
         explanation=verdict.explanation,
-        score=verdict.score,
+        score=readable_score(verdict.score),
         categories=reported_categories(verdict.categories),
     )
 
