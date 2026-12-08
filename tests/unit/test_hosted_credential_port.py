@@ -729,7 +729,7 @@ def _plan_with_two_candidates() -> CompiledPlan:
 
 
 @pytest.mark.asyncio
-async def test_a_candidate_the_top_up_refuses_gives_the_hold_back(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_candidate_the_top_up_refuses_leaves_the_hold_to_the_walk(monkeypatch: pytest.MonkeyPatch) -> None:
     """A top-up that refuses ends the candidate, and this function leaves the hold and the row to the walk.
 
     A hosted candidate priced above the room its budgets have left is refused by ``_grow_reservation`` before the
@@ -765,7 +765,7 @@ async def test_a_candidate_the_top_up_refuses_gives_the_hold_back(monkeypatch: p
 
 
 @pytest.mark.asyncio
-async def test_a_candidate_in_a_budget_with_no_room_is_skipped_and_its_hold_released(
+async def test_a_candidate_in_a_budget_with_no_room_is_refused_and_leaves_the_hold_to_the_walk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The real top-up against a budget with no room left, rather than a stand-in for its refusal.
