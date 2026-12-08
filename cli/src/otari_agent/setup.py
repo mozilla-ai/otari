@@ -894,7 +894,7 @@ def _skill_record(records: list[Any], target: Path) -> dict[str, Any] | None:
     return None
 
 
-def _install_skill(tool: Tool, directory: Path, records: list[Any], say: Any) -> dict[str, Any] | None:
+def _install_skill(label: str, directory: Path, records: list[Any], say: Any) -> dict[str, Any] | None:
     """Write the skill into a tool's skills dir, never over one the person owns or has edited."""
     text = _skill_text()
     if text is None:
@@ -906,21 +906,21 @@ def _install_skill(tool: Tool, directory: Path, records: list[Any], say: Any) ->
     if mode is None:
         folder.mkdir(parents=True)
         _write_skill(target, text)
-        return {"path": str(target), "sha256": digest, "created_dir": str(folder), "tool": tool.label}
+        return {"path": str(target), "sha256": digest, "created_dir": str(folder), "tool": label}
     record = _skill_record(records, target)
     # A link, a file where the folder belongs, or a folder this command did not create is the person's.
     if not stat.S_ISDIR(mode) or record is None or record.get("created_dir") != str(folder):
-        say(ui.dim(f"  Kept your own otari-setup skill in {tool.label}."))
+        say(ui.dim(f"  Kept your own otari-setup skill in {label}."))
         return None
     target_mode = _lstat_mode(target)
     if target_mode is not None and not stat.S_ISREG(target_mode):
-        say(ui.dim(f"  Kept your own otari-setup skill in {tool.label}."))
+        say(ui.dim(f"  Kept your own otari-setup skill in {label}."))
         return None
     if target_mode is not None and _sha256_file(target) != record.get("sha256"):
-        say(ui.dim(f"  Kept your edited otari-setup skill in {tool.label}."))
+        say(ui.dim(f"  Kept your edited otari-setup skill in {label}."))
         return None
     _write_skill(target, text)
-    return {"path": str(target), "sha256": digest, "created_dir": str(folder), "tool": tool.label}
+    return {"path": str(target), "sha256": digest, "created_dir": str(folder), "tool": label}
 
 
 def _remove_skills(records: list[Any], say: Any) -> list[Path]:
@@ -1524,7 +1524,7 @@ def _connect(
             if reused:
                 expires_at = previous.get("expires_at")
                 say(ui.done(f"Already connected to {base}."))
-                say(ui.dim(f"  Key stored in {store.where}."))
+                say(ui.dim(f"  Key stored in {store.where}, checked just now."))
                 if (line := _expiry_line(expires_at)) is not None:
                     say(ui.dim(f"  {line}"))
             else:
@@ -1593,7 +1593,7 @@ def _connect(
                 directory = _skills_dir(item.tool)
                 if directory is None:
                     continue
-                record = _install_skill(item, directory, previous.get("skills") or [], say)
+                record = _install_skill(item.label, directory, previous.get("skills") or [], say)
                 if record is not None:
                     skills.append(record)
                     say(f"  {ui.done(f'{item.label:<12}')} {ui.dim('otari-setup skill')}")
@@ -1619,7 +1619,7 @@ def _connect(
             skills=skills,
         )
         written = _written_files(store, configured)
-        say(ui.heading("Files written"))
+        say(ui.heading("Files rewritten" if reused else "Files written"))
         for path in written:
             say(ui.dim(f"  {path}"))
         say()

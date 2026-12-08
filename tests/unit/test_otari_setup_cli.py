@@ -480,7 +480,7 @@ def test_setup_again_with_a_working_key_mints_nothing(home: Path, monkeypatch: p
     assert minted == []
     assert _settings_path(home).exists()
     assert str(_settings_path(home)) in result.output
-    assert "Files written" in result.output
+    assert "Files rewritten" in result.output
 
 
 def test_setup_again_asks_for_the_models_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1471,8 +1471,9 @@ def _install(home: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     return result.output
 
 
-def _records() -> list[dict[str, Any]]:
-    return json.loads(otari_setup._manifest_path().read_text(encoding="utf-8")).get("skills", [])  # noqa: SLF001
+def _records() -> list[Any]:
+    document: dict[str, Any] = json.loads(otari_setup._manifest_path().read_text(encoding="utf-8"))  # noqa: SLF001
+    return list(document.get("skills", []))
 
 
 def test_setup_installs_the_skill_and_logout_takes_it_back(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1841,3 +1842,22 @@ def test_a_launcher_for_a_missing_tool_ends_with_the_command_that_fixes_it(
     result = CliRunner().invoke(cli, ["claude"])
 
     assert result.output.strip().endswith("then run: otari setup")
+
+
+def test_setup_again_says_what_it_verified(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    monkeypatch.setattr(
+        otari_setup,
+        "_test_request",
+        lambda *a, **k: otari_setup.TestResult(ok=True, model="z-ai/glm-5.3", reply="The setup worked."),
+    )
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait"])
+
+    assert result.exit_code == 0, result.output
+    assert "Already connected" in result.output
+    assert "checked just now" in result.output
+    assert "Files rewritten" in result.output
+    assert "Test request" in result.output
+    assert "It worked." in result.output
