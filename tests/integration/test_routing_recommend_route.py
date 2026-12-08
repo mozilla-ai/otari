@@ -17,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, DEFAULT_AGENT_MODEL_CANDIDATES
+from gateway.services.catalog import OfferingRow, build_selector_index, reset_selector_index, set_selector_index
 from gateway.services.inference import DecisionProviderError
 from gateway.services.routing.recommend import RECOMMENDATION_QUESTION
 from gateway.services.secret_box import generate_secret_key
@@ -126,6 +127,45 @@ def test_pi_may_name_a_candidate_by_its_catalog_id(client: TestClient, api_key_h
 
     assert response.status_code == 200, response.text
     assert response.json()["model"] == "moonshotai/kimi-k3"
+
+
+def test_pi_may_name_a_candidate_by_a_bare_catalog_slug(client: TestClient, api_key_header: dict[str, str]) -> None:
+    """A model the catalog lists under a bare slug is its only name, so pi may send it."""
+    rows = [OfferingRow("deepinfra:qwen3-8b", "deepinfra", "deepinfra", 0.2)]
+    set_selector_index(build_selector_index(rows, {"qwen3-8b": ("qwen3-8b", ("deepinfra:qwen3-8b",))}))
+    candidates = {"qwen3-8b": "small work", "openai:gpt-5-mini": None}
+    answer = {
+        **ANSWER,
+        "answers": {RECOMMENDATION_QUESTION: {"type": "choice", "choice": "qwen3-8b"}},
+    }
+    try:
+        with _mock_decision(answer):
+            response = client.post(PATH, json=_spawn(harness="pi", candidates=candidates), headers=api_key_header)
+    finally:
+        reset_selector_index()
+
+    assert response.status_code == 200, response.text
+    assert response.json()["model"] == "qwen3-8b"
+
+
+def test_pi_may_not_name_a_bare_model_the_catalog_does_not_list(
+    client: TestClient, api_key_header: dict[str, str]
+) -> None:
+    """``sonnet`` is an alias, not a catalog slug, so a bare candidate key does not admit it."""
+    rows = [OfferingRow("deepinfra:qwen3-8b", "deepinfra", "deepinfra", 0.2)]
+    set_selector_index(build_selector_index(rows, {"qwen3-8b": ("qwen3-8b", ("deepinfra:qwen3-8b",))}))
+    try:
+        with _mock_decision() as mock:
+            response = client.post(
+                PATH,
+                json=_spawn(harness="pi", candidates={"sonnet": None, "openai:gpt-5-mini": None}),
+                headers=api_key_header,
+            )
+    finally:
+        reset_selector_index()
+
+    assert response.status_code == 422
+    mock.assert_not_awaited()
 
 
 def test_a_pick_outside_the_sent_candidates_is_a_bad_gateway(

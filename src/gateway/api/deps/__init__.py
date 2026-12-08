@@ -152,7 +152,12 @@ from gateway.api.deps.ports import (
     get_telemetry_storage_port,
     model_provider_port_on,
 )
-from gateway.api.deps.routing import SubagentDecisionServiceDep, get_subagent_decision_service
+from gateway.api.deps.routing import (
+    CallerWorkspaceDep,
+    SubagentDecisionServiceDep,
+    get_caller_workspace,
+    get_subagent_decision_service,
+)
 from gateway.api.deps.tools import (
     CodeExecutionEnvironmentServiceDep,
     DirectToolAvailabilityDep,
@@ -1160,6 +1165,7 @@ __all__ = [
     "BudgetServiceDep",
     "CallerOrganization",
     "CallerUsageScope",
+    "CallerWorkspaceDep",
     "CallerWorkspaceQuery",
     "CallerWorkspaces",
     "CallingKey",
@@ -1278,6 +1284,7 @@ __all__ = [
     "get_api_key_service",
     "get_billing_port",
     "get_budget_service",
+    "get_caller_workspace",
     "get_code_execution_environment_service",
     "get_code_execution_port",
     "get_config",

@@ -925,12 +925,12 @@ def resolve_catalog_fallback(
 
     Empty when an alias or a static policy claims the name, because both come before a catalog spelling.
     """
-    if _claimed_target(config, model_selector, user_id, workspace_id) is not None:
+    if claimed_target(config, model_selector, user_id, workspace_id) is not None:
         return ()
     return resolve_catalog_offerings(model_selector, workspace_id=workspace_id)
 
 
-def _claimed_target(
+def claimed_target(
     config: GatewayConfig, model_selector: str, user_id: str | None, workspace_id: uuid.UUID | None
 ) -> str | None:
     """The target an alias or a static routing policy gives a name, or ``None``."""
@@ -1024,7 +1024,7 @@ def _resolve_selector(
     names neither a configured instance nor a known provider, mirroring the
     prior ``AnyLLM.split_model_provider`` behavior.
     """
-    alias = _claimed_target(config, model_selector, user_id, workspace_id)
+    alias = claimed_target(config, model_selector, user_id, workspace_id)
     if alias is None:
         # The catalog's own spellings: a catalog id for the first of the model's
         # offerings, or ``instance:<catalog id>`` to pin the instance. Consulted last and only
