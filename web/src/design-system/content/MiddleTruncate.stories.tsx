@@ -32,3 +32,36 @@ export const ModelId: Story = {
 export const Fits: Story = {
   args: { text: "gpt-4o-mini", kind: "id" },
 }
+
+/** From a lane that fits to one barely wider than the ellipsis. */
+export const NarrowWidths: Story = {
+  decorators: [],
+  args: { text: "anthropic:claude-3-5-sonnet-20241022" },
+  render: (args) => (
+    <div className="flex flex-col gap-2 font-mono text-mono-caption">
+      {[40, 80, 120, 200, 400].map((width) => (
+        <div
+          key={width}
+          data-width={width}
+          style={{ width }}
+          className="border border-border p-0.5"
+        >
+          <MiddleTruncate {...args} />
+        </div>
+      ))}
+      {[40, 80, 120, 200, 400].map((width) => (
+        <div
+          key={`file-${width}`}
+          data-width={`file-${width}`}
+          style={{ width }}
+          className="border border-border p-0.5"
+        >
+          <MiddleTruncate
+            text="customer-interview-transcripts-batch-2026-11-28.docx"
+            kind="file"
+          />
+        </div>
+      ))}
+    </div>
+  ),
+}

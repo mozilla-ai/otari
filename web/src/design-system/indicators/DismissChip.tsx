@@ -32,7 +32,7 @@ export function DismissChip({
   dismissLabel?: string
 }) {
   return (
-    <span className="inline-flex items-center gap-1.5 text-mono-caption text-foreground">
+    <span className="inline-flex max-w-full items-center gap-1.5 text-mono-caption text-foreground">
       {label ? <span className="text-subtle">{label}:</span> : null}
       {value}
       <button

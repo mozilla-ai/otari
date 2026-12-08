@@ -41,6 +41,13 @@ describe("DismissChip", () => {
     expect([...glyph.classList]).toContain("w-3")
   })
 
+  it("stays inside its container so a long value can truncate", () => {
+    render(<DismissChip value="gpt-5.6" onDismiss={() => undefined} />)
+    expect([...(dismiss().parentElement as HTMLElement).classList]).toContain(
+      "max-w-full",
+    )
+  })
+
   it("grows the hit area to 44px on a coarse pointer without growing the button", () => {
     render(<DismissChip value="gpt-5.6" onDismiss={() => undefined} />)
     // 24px drawn plus a 10px bleed each side. A guard on the classes, not a

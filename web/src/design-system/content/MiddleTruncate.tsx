@@ -64,19 +64,25 @@ export function MiddleTruncate({
     )
   }
   // `whitespace-pre` on both halves keeps a space at the split from collapsing
-  // away, so text that fits reads exactly as one string.
+  // away, so text that fits reads exactly as one string. The head gives way
+  // first and stops at 3ch, so an ellipsis always shows; flex-shrink is weighted
+  // by base size, so the tail's near-zero factor makes it the last resort and
+  // the wrapper never paints past its box.
   return (
     <span
       title={title}
-      className={`relative flex max-w-full min-w-0 ${className}`}
+      className={`relative flex max-w-full min-w-0 overflow-hidden ${className}`}
     >
       <span
         aria-hidden
-        className="min-w-0 overflow-hidden text-ellipsis whitespace-pre"
+        className="min-w-[3ch] overflow-hidden text-ellipsis whitespace-pre"
       >
         {head}
       </span>
-      <span aria-hidden className="shrink-0 whitespace-pre">
+      <span
+        aria-hidden
+        className="min-w-0 shrink-[0.0001] overflow-hidden whitespace-pre"
+      >
         {tail}
       </span>
       {/* Unselectable, so a drag across the halves does not copy the text twice. */}

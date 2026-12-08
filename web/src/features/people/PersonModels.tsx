@@ -1,4 +1,3 @@
-import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -16,11 +15,12 @@ const COLUMNS: DataTableColumn<ModelGroup>[] = [
     header: "Model",
     isRowHeader: true,
     cell: (row) => (
-      <MiddleTruncate
-        text={row.name}
+      <span
+        className="block truncate text-mono-caption text-foreground"
         title={row.spellings.join("\n") || row.name}
-        className="text-mono-caption text-foreground"
-      />
+      >
+        {row.name}
+      </span>
     ),
   },
   {

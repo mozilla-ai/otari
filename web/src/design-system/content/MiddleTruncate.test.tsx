@@ -58,10 +58,12 @@ describe("MiddleTruncate", () => {
     expect(screen.getAllByText(NAME)).toHaveLength(1)
   })
 
-  it("never cuts the tail", () => {
+  it("gives way at the head first and keeps the tail a last resort", () => {
     render(<MiddleTruncate text={NAME} kind="file" />)
+    const head = screen.getByText("very-long-report-name-")
     const tail = screen.getByText("final-v3.pdf")
-    expect(tail).toHaveClass("shrink-0")
+    expect(head).toHaveClass("min-w-[3ch]", "text-ellipsis")
+    expect(tail).toHaveClass("min-w-0", "shrink-[0.0001]")
     expect(tail).toHaveAttribute("aria-hidden", "true")
   })
 

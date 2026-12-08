@@ -82,7 +82,9 @@ describe("RoutingPlan", () => {
 
     await screen.findByText(`Served by attempt 2 of 2: openai:${target}`)
     const cell = within(planTable()).getByTitle(`openai:${target}`)
-    expect(within(cell).getByText("v12:9f8e7d6c")).toHaveClass("shrink-0")
+    expect(within(cell).getByText("v12:9f8e7d6c")).toHaveClass(
+      "shrink-[0.0001]",
+    )
   })
 
   it("says the request ended in an error when no candidate served", async () => {
