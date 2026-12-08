@@ -25,8 +25,9 @@ cannot create the account or approve the key: the user does both in the browser.
    If it is already connected it says it checked the key just now, then rewrites
    the tool files and sends the test request again. Running it again while an
    approval is pending prints the same link.
-3. Relay that link to the user verbatim and say they must sign in and click
-   Approve. You cannot do that part.
+3. Write the link to the user in your reply, verbatim, before you start
+   polling, and say they must sign in and click Approve. You cannot do that
+   part.
 4. Run `otari status --json` every 10 seconds, for up to 15 minutes. Keep
    polling while `reason` is `pending`, which is not a failure. Stop on
    `ok: true` or any other reason, then relay that reason's `message` and
