@@ -10437,6 +10437,24 @@
             "title": "Data",
             "type": "array"
           },
+          "has_more": {
+            "default": false,
+            "description": "Whether more files follow this page; pass next_cursor back as cursor for them.",
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last path on this page, which the next page starts after; null on the last page.",
+            "title": "Next Cursor"
+          },
           "writable": {
             "default": true,
             "title": "Writable",
@@ -10502,20 +10520,6 @@
           "text"
         ],
         "title": "FileTreeText",
-        "type": "object"
-      },
-      "FileTreeWrite": {
-        "description": "The new text of a path-addressed file.",
-        "properties": {
-          "content": {
-            "title": "Content",
-            "type": "string"
-          }
-        },
-        "required": [
-          "content"
-        ],
-        "title": "FileTreeWrite",
         "type": "object"
       },
       "GateDefinitionRequest": {
@@ -42735,7 +42739,7 @@
     },
     "/api/v1/fs": {
       "get": {
-        "description": "List the caller's files under ``prefix``, in path order.",
+        "description": "List the caller's files under ``prefix``, in path order, one page at a time.",
         "operationId": "otari-files-list_tree",
         "parameters": [
           {
@@ -42776,6 +42780,24 @@
               "description": "Read the workspace's shared files rather than the caller's own.",
               "title": "Shared",
               "type": "boolean"
+            }
+          },
+          {
+            "description": "A previous page's next_cursor: the page starts after that path.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A previous page's next_cursor: the page starts after that path.",
+              "title": "Cursor"
             }
           }
         ],
@@ -67030,6 +67052,36 @@
           },
           {
             "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 1000,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "A previous page's next_cursor: the page starts after that path.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A previous page's next_cursor: the page starts after that path.",
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
             "name": "workspace_id",
             "required": false,
             "schema": {
@@ -67246,7 +67298,7 @@
         ]
       },
       "put": {
-        "description": "Write ``body.content`` to ``path`` in the signed-in person's tree, replacing whatever was there.",
+        "description": "Write ``content`` to ``path`` in the signed-in person's tree, replacing whatever was there.",
         "operationId": "otari-files-write_session_file",
         "parameters": [
           {
@@ -67290,7 +67342,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/FileTreeWrite"
+                "description": "The new text of a path-addressed file.",
+                "properties": {
+                  "content": {
+                    "title": "Content",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "content"
+                ],
+                "title": "FileTreeWrite",
+                "type": "object"
               }
             }
           },
@@ -67306,6 +67369,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "413": {
+            "description": "The body is larger than an editor save may be; upload the file instead."
           },
           "422": {
             "content": {

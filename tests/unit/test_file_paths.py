@@ -4,7 +4,14 @@ import pytest
 
 from gateway.core.media_types import may_be_text
 from gateway.exceptions.files_exceptions import InvalidFilePathError
-from gateway.services.files._paths import normalize_path, normalize_prefix, skill_name_of, summarize_skill
+from gateway.services.files._paths import (
+    normalize_path,
+    normalize_prefix,
+    recorded_description,
+    skill_metadata,
+    skill_name_of,
+    summarize_skill,
+)
 
 
 @pytest.mark.parametrize(
@@ -28,6 +35,16 @@ def test_normalize_path_refuses_what_names_no_place(raw: str) -> None:
         normalize_path(raw)
 
 
+def test_normalize_path_counts_bytes_not_characters() -> None:
+    """The unique index over paths bounds its entries in bytes, so a short multibyte path can still be too long."""
+    multibyte = "/".join(["é" * 200] * 3)
+    assert len(multibyte) < 1024 < len(multibyte.encode())
+    with pytest.raises(InvalidFilePathError, match="bytes"):
+        normalize_path(multibyte)
+    ascii_path = "/".join(["a" * 200] * 5)
+    assert normalize_path(ascii_path) == ascii_path
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [(None, ""), ("", ""), ("/", ""), ("memory/", "memory/"), ("/memory", "memory"), ("skills/a/", "skills/a/")],
@@ -48,11 +65,20 @@ def test_skill_name_of_only_names_a_skill_file() -> None:
     assert skill_name_of("memory/SKILL.md") is None
 
 
-def test_summarize_skill_reads_front_matter() -> None:
+def test_summarize_skill_names_a_skill_by_its_folder() -> None:
+    """The folder is what loads a skill, so a front matter ``name`` cannot give it another identity."""
     text = "---\nname: pirate\ndescription: Talk like a pirate.\n---\n# Body\n"
     summary = summarize_skill("skills/pirate-review/SKILL.md", text)
     assert summary is not None
-    assert (summary.name, summary.description) == ("pirate", "Talk like a pirate.")
+    assert (summary.name, summary.description) == ("pirate-review", "Talk like a pirate.")
+
+
+def test_a_skill_s_row_records_its_description() -> None:
+    text = "---\nname: pirate\ndescription: Talk like a pirate.\n---\n"
+    assert recorded_description(skill_metadata(text)) == "Talk like a pirate."
+    assert recorded_description(skill_metadata(None)) == ""
+    assert recorded_description({}) is None
+    assert recorded_description({"skill": {"description": 3}}) is None
 
 
 @pytest.mark.parametrize("text", ["# No front matter", "---\n: not yaml [\n---\n", "---\n- a list\n---\n"])

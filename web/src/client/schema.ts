@@ -1940,7 +1940,7 @@ export interface paths {
         };
         /**
          * List Tree
-         * @description List the caller's files under ``prefix``, in path order.
+         * @description List the caller's files under ``prefix``, in path order, one page at a time.
          */
         get: operations["otari-files-list_tree"];
         put?: never;
@@ -8724,7 +8724,7 @@ export interface paths {
         get: operations["otari-files-read_session_file"];
         /**
          * Write Session File
-         * @description Write ``body.content`` to ``path`` in the signed-in person's tree, replacing whatever was there.
+         * @description Write ``content`` to ``path`` in the signed-in person's tree, replacing whatever was there.
          */
         put: operations["otari-files-write_session_file"];
         post?: never;
@@ -15157,6 +15157,17 @@ export interface components {
             /** Data */
             data: components["schemas"]["FileTreeEntry"][];
             /**
+             * Has More
+             * @description Whether more files follow this page; pass next_cursor back as cursor for them.
+             * @default false
+             */
+            has_more: boolean;
+            /**
+             * Next Cursor
+             * @description The last path on this page, which the next page starts after; null on the last page.
+             */
+            next_cursor?: string | null;
+            /**
              * Writable
              * @default true
              */
@@ -15187,14 +15198,6 @@ export interface components {
             path: string;
             /** Text */
             text: string | null;
-        };
-        /**
-         * FileTreeWrite
-         * @description The new text of a path-addressed file.
-         */
-        FileTreeWrite: {
-            /** Content */
-            content: string;
         };
         /**
          * GateDefinitionRequest
@@ -30272,6 +30275,8 @@ export interface operations {
                 limit?: number;
                 /** @description Read the workspace's shared files rather than the caller's own. */
                 shared?: boolean;
+                /** @description A previous page's next_cursor: the page starts after that path. */
+                cursor?: string | null;
             };
             header?: never;
             path?: never;
@@ -41843,6 +41848,9 @@ export interface operations {
         parameters: {
             query?: {
                 prefix?: string | null;
+                limit?: number;
+                /** @description A previous page's next_cursor: the page starts after that path. */
+                cursor?: string | null;
                 workspace_id?: string | null;
                 shared?: boolean;
             };
@@ -41918,7 +41926,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["FileTreeWrite"];
+                "application/json": {
+                    /** Content */
+                    content: string;
+                };
             };
         };
         responses: {
@@ -41930,6 +41941,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["FileTreeEntry"];
                 };
+            };
+            /** @description The body is larger than an editor save may be; upload the file instead. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

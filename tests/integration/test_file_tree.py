@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
+from gateway.api.routes import file_tree
 from gateway.core.config import API_ROOT
+from gateway.models.files import FileObject
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
+from gateway.services.files import _service as file_service_module
 
 from .test_playground import _build_world, _identity
 
@@ -117,6 +122,109 @@ def test_mcp_serves_skills_and_memory(client: TestClient, owner: dict[str, str],
     assert _tool_text(client, owner, "read_file", {"path": "missing.md"})[1] is True
 
 
+def _blobs(root: Path) -> list[Path]:
+    return [path for path in root.rglob("*") if path.is_file()]
+
+
+def test_a_rewrite_or_a_delete_gives_the_old_bytes_back(
+    client: TestClient, owner: dict[str, str], tmp_path: Path, tmp_file_store: None
+) -> None:
+    """A retired version leaves the workspace's usage, so its bytes must not wait for the sweep."""
+    for version in (b"v1", b"v2", b"v3"):
+        assert client.put(f"{FS}/notes/a.md", content=version, headers=owner).status_code == 200
+    assert [blob.read_bytes() for blob in _blobs(tmp_path)] == [b"v3"]
+
+    assert client.delete(f"{FS}/notes/a.md", headers=owner).status_code == 200
+    assert _blobs(tmp_path) == []
+
+
+class _ReclaimingStore(LocalDirFileStore):
+    """A store whose next write is overtaken by the sweep claiming its reservation, as a slow upload can be."""
+
+    def __init__(self, root: str, sessions: Callable[[], Session]) -> None:
+        super().__init__(root)
+        self._sessions = sessions
+        self.armed = False
+
+    async def put_stream(self, storage_ref: str, chunks: AsyncIterator[bytes]) -> int:
+        size = await super().put_stream(storage_ref, chunks)
+        if self.armed:
+            session = self._sessions()
+            try:
+                session.execute(
+                    update(FileObject).where(FileObject.storage_ref == storage_ref).values(deleted_at=datetime.now(UTC))
+                )
+                session.commit()
+            finally:
+                session.close()
+        return size
+
+
+def test_a_rewrite_whose_reservation_was_reclaimed_leaves_the_old_version_served(
+    client: TestClient,
+    owner: dict[str, str],
+    tmp_path: Path,
+    db_session_factory: Callable[[], Session],
+) -> None:
+    store = _ReclaimingStore(str(tmp_path), db_session_factory)
+    cast(Any, client.app).state.file_store = store
+    assert client.put(f"{FS}/AGENTS.md", content=b"v1", headers=owner).status_code == 200
+
+    store.armed = True
+    rewrite = client.put(f"{FS}/AGENTS.md", content=b"v2", headers=owner)
+
+    assert rewrite.status_code == 500
+    assert client.get(f"{FS}/AGENTS.md", headers=owner).content == b"v1"
+    assert [blob.read_bytes() for blob in _blobs(tmp_path)] == [b"v1"]
+
+
+def test_a_listing_pages_by_path(client: TestClient, owner: dict[str, str], tmp_file_store: None) -> None:
+    for name in ("a", "b", "c"):
+        client.put(f"{FS}/notes/{name}.md", content=b"x", headers=owner)
+
+    first = client.get(FS, params={"limit": 2}, headers=owner).json()
+    assert [entry["path"] for entry in first["data"]] == ["notes/a.md", "notes/b.md"]
+    assert (first["has_more"], first["next_cursor"]) == (True, "notes/b.md")
+
+    rest = client.get(FS, params={"limit": 2, "cursor": first["next_cursor"]}, headers=owner).json()
+    assert [entry["path"] for entry in rest["data"]] == ["notes/c.md"]
+    assert (rest["has_more"], rest["next_cursor"]) == (False, None)
+
+    text, _ = _tool_text(client, owner, "list_files", {"prefix": "notes/"})
+    assert "notes/c.md" in text and "cursor" not in text
+
+
+def test_skills_list_past_a_listing_s_cap(
+    client: TestClient, owner: dict[str, str], tmp_file_store: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Supporting files must not crowd a SKILL.md out of the skill listing."""
+    monkeypatch.setattr(file_service_module, "_MAX_TREE", 2)
+    for name in ("a.md", "b.md", "c.md"):
+        client.put(f"{FS}/skills/aaa/{name}", content=b"x", headers=owner)
+    client.put(f"{FS}/skills/zzz/SKILL.md", content=SKILL.encode(), headers=owner)
+
+    assert _tool_text(client, owner, "list_skills", {}) == ("- zzz: Review like a pirate.", False)
+    page = client.get(FS, params={"prefix": "skills/"}, headers=owner).json()
+    assert page["has_more"] is True
+
+
+def test_a_skill_is_named_by_its_folder(client: TestClient, owner: dict[str, str], tmp_file_store: None) -> None:
+    """load_skill takes what list_skills gives, so a front matter name cannot be a second identity."""
+    client.put(f"{FS}/skills/review/SKILL.md", content=SKILL.encode(), headers=owner)
+
+    assert _tool_text(client, owner, "list_skills", {}) == ("- review: Review like a pirate.", False)
+    assert "Arr!" in _tool_text(client, owner, "load_skill", {"name": "review"})[0]
+    assert _tool_text(client, owner, "load_skill", {"name": "pirate-review"})[1] is True
+
+
+def test_a_path_too_long_in_bytes_is_refused(client: TestClient, owner: dict[str, str], tmp_file_store: None) -> None:
+    """Characters undercount a multibyte path, and the unique index would refuse it only after the upload."""
+    path = "/".join(["é" * 200] * 3)
+    response = client.put(f"{FS}/{path}", content=b"x", headers=owner)
+    assert response.status_code == 400
+    assert "bytes" in response.json()["detail"]
+
+
 def test_mcp_transport_edges(client: TestClient, owner: dict[str, str]) -> None:
     notification = client.post(MCP, json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=owner)
     assert notification.status_code == 202
@@ -180,6 +288,25 @@ def test_dashboard_uploads_downloads_and_moves(client: TestClient, world: Any) -
     assert moved.json()["created_at"] == uploaded.json()["created_at"]
     paths = [entry["path"] for entry in _as(client, member, "GET", "", params=_ws(world)).json()["data"]]
     assert paths == ["spec.pdf"]
+
+
+def test_dashboard_listing_pages_and_an_editor_save_is_bounded(
+    client: TestClient, world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    member = world.sessions["member"]
+    for name in ("a", "b"):
+        _as(client, member, "PUT", "/content", params={**_ws(world), "path": f"{name}.md"}, json={"content": "x"})
+
+    first = _as(client, member, "GET", "", params={**_ws(world), "limit": 1}).json()
+    assert ([e["path"] for e in first["data"]], first["has_more"], first["next_cursor"]) == (["a.md"], True, "a.md")
+    rest = _as(client, member, "GET", "", params={**_ws(world), "limit": 1, "cursor": "a.md"}).json()
+    assert ([e["path"] for e in rest["data"]], rest["has_more"]) == (["b.md"], False)
+
+    monkeypatch.setattr(file_tree, "_MAX_TEXT_WRITE_BYTES", 64)
+    too_big = _as(client, member, "PUT", "/content", params={**_ws(world), "path": "c.md"}, json={"content": "x" * 100})
+    assert too_big.status_code == 413
+    malformed = _as(client, member, "PUT", "/content", params={**_ws(world), "path": "c.md"}, json={"text": "x"})
+    assert malformed.status_code == 422
 
 
 def test_dashboard_move_replaces_what_is_at_the_destination(client: TestClient, world: Any) -> None:
@@ -342,7 +469,12 @@ def test_keys_in_the_workspace_read_its_shared_files(client: TestClient, world: 
         "skills/house-style/examples.md",
     ]
     assert listing["writable"] is False
-    assert client.get(FS, headers=key).json() == {"data": [], "writable": True}
+    assert client.get(FS, headers=key).json() == {
+        "data": [],
+        "writable": True,
+        "has_more": False,
+        "next_cursor": None,
+    }
     shared_read = client.get(f"{FS}/skills/house-style/examples.md", params={"shared": "true"}, headers=key)
     assert shared_read.content == b"- tabs"
     assert client.get(f"{FS}/skills/house-style/examples.md", headers=key).status_code == 404

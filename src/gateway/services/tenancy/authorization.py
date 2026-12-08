@@ -171,6 +171,16 @@ class WorkspaceAccess:
             self._db, user=user, workspace=workspace, organizations=self._organizations
         )
 
+    async def may_contribute(self, *, user: User, workspace: Workspace) -> bool:
+        """Whether the caller may run things in the workspace: a viewer neither of it nor of its organization."""
+        try:
+            await self._organizations.require_workspace_contributor_access(
+                user=user, organization_id=workspace.organization_id, workspace_id=workspace.id
+            )
+        except NotAuthorizedError:
+            return False
+        return True
+
     async def lock_workspace(self, workspace_id: uuid.UUID) -> None:
         """Take the workspace's row lock, so what is read and written against it runs as if serialized."""
         await WorkspaceRepository(self._db).lock(workspace_id)

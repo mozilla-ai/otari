@@ -10,6 +10,7 @@ from gateway.services.files._service import (
     FilePage,
     FileScope,
     FileService,
+    FileTreePage,
     NewFile,
     NewOutput,
     SkillDocument,
@@ -17,6 +18,7 @@ from gateway.services.files._service import (
 )
 from gateway.services.files._staging import StagedFile
 from gateway.services.files._sweeper import run_file_sweeper
+from gateway.services.files._tree_access import FileTreeAccess
 
 __all__ = [
     "FileBackends",
@@ -29,6 +31,8 @@ __all__ = [
     "NewFile",
     "NewOutput",
     "SandboxFileBridge",
+    "FileTreeAccess",
+    "FileTreePage",
     "SkillDocument",
     "SkillSummary",
     "StagedFile",

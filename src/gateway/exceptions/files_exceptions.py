@@ -2,7 +2,7 @@
 
 from fastapi import status
 
-from gateway.exceptions import TenancyError, TenancyNotFoundError, TenancyValidationError
+from gateway.exceptions import TenancyConflictError, TenancyError, TenancyNotFoundError, TenancyValidationError
 
 
 class FilesDisabledError(TenancyNotFoundError):
@@ -73,6 +73,13 @@ class FilePathNeedsWorkspaceError(TenancyValidationError):
 
     def __init__(self) -> None:
         super().__init__("Files addressed by path need an API key: the master key acts in no single workspace")
+
+
+class FilePathTakenError(TenancyConflictError):
+    """Another write landed at the same path while this one was committing, and kept landing on a retry."""
+
+    def __init__(self) -> None:
+        super().__init__("Another write to this path landed at the same time; try again")
 
 
 class UnknownPageCursorError(TenancyValidationError):

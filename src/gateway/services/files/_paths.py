@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import yaml
 
 from gateway.exceptions.files_exceptions import InvalidFilePathError
 
-MAX_PATH_LENGTH = 1024
+# Counted in UTF-8 bytes, because the unique index over a tree's paths bounds
+# its entries in bytes and refuses a long multibyte path at the commit.
+MAX_PATH_BYTES = 1024
 _MAX_SEGMENT_LENGTH = 255
 
 # Where a skill sits: ``skills/<name>/SKILL.md``, the Agent Skills layout every
@@ -18,6 +21,9 @@ SKILL_FILE = "SKILL.md"
 # A SKILL.md is instructions for a model, so one past this is not a skill a
 # harness would load whole either.
 MAX_SKILL_BYTES = 256 * 1024
+# The ``metadata`` key a SKILL.md's row records its front matter under when it
+# is written, so listing skills reads no blob.
+SKILL_METADATA_KEY = "skill"
 
 
 def normalize_path(raw: str) -> str:
@@ -33,8 +39,8 @@ def normalize_path(raw: str) -> str:
     path = raw.strip().lstrip("/")
     if not path:
         raise InvalidFilePathError("it is empty")
-    if len(path) > MAX_PATH_LENGTH:
-        raise InvalidFilePathError(f"it is longer than {MAX_PATH_LENGTH} characters")
+    if len(path.encode("utf-8", "surrogatepass")) > MAX_PATH_BYTES:
+        raise InvalidFilePathError(f"it is longer than {MAX_PATH_BYTES} bytes of UTF-8")
     if "\\" in path or any(not ch.isprintable() for ch in path):
         raise InvalidFilePathError("it holds a backslash or a control character")
     segments = path.split("/")
@@ -57,7 +63,12 @@ def normalize_prefix(raw: str | None) -> str:
 
 @dataclass(frozen=True)
 class SkillSummary:
-    """What a skill says about itself in its ``SKILL.md`` front matter."""
+    """A skill as a listing shows it.
+
+    ``name`` is the skill's folder, ``skills/<name>/``, which is what loads it
+    and what decides whose skill wins between two trees. ``description`` comes
+    from the ``SKILL.md`` front matter.
+    """
 
     name: str
     description: str
@@ -74,24 +85,41 @@ def skill_name_of(path: str) -> str | None:
     return None
 
 
-def summarize_skill(path: str, text: str) -> SkillSummary | None:
-    """The name and description a ``SKILL.md`` declares, or None when ``path`` holds no skill.
+def skill_description(text: str | None) -> str:
+    """The description a ``SKILL.md``'s front matter declares, or empty when it declares none."""
+    if text is None or not text.startswith("---"):
+        return ""
+    end = text.find("\n---", 3)
+    if end == -1:
+        return ""
+    try:
+        meta = yaml.safe_load(text[3:end])
+    except yaml.YAMLError:
+        return ""
+    if not isinstance(meta, dict):
+        return ""
+    return str(meta.get("description") or "").strip()
 
-    The front matter's ``name`` wins over the folder's, and a skill without a
-    readable front matter still lists, under its folder name.
+
+def skill_metadata(text: str | None) -> dict[str, dict[str, str]]:
+    """What a ``SKILL.md``'s row records about it, so a listing need not read its bytes."""
+    return {SKILL_METADATA_KEY: {"description": skill_description(text)}}
+
+
+def recorded_description(metadata: Mapping[str, object] | None) -> str | None:
+    """The description a row recorded when its ``SKILL.md`` was written, or None for a row that recorded none."""
+    recorded = (metadata or {}).get(SKILL_METADATA_KEY)
+    if isinstance(recorded, dict) and isinstance(recorded.get("description"), str):
+        return str(recorded["description"])
+    return None
+
+
+def summarize_skill(path: str, text: str | None) -> SkillSummary | None:
+    """The skill ``path`` holds and what its ``SKILL.md`` says it does, or None when ``path`` holds no skill.
+
+    A skill without a readable front matter still lists, with no description.
     """
     folder = skill_name_of(path)
     if folder is None:
         return None
-    name, description = folder, ""
-    if text.startswith("---"):
-        end = text.find("\n---", 3)
-        if end != -1:
-            try:
-                meta = yaml.safe_load(text[3:end])
-            except yaml.YAMLError:
-                meta = None
-            if isinstance(meta, dict):
-                name = str(meta.get("name") or folder)
-                description = str(meta.get("description") or "")
-    return SkillSummary(name=name, description=description.strip(), path=path)
+    return SkillSummary(name=folder, description=skill_description(text), path=path)

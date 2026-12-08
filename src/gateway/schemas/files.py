@@ -8,7 +8,7 @@ every answer has a pair of shapes here and the caller's headers pick one.
 from datetime import UTC, datetime
 from typing import Literal, Self
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from gateway.models.files import FileObject
 
@@ -145,6 +145,12 @@ class FileTreeList(BaseModel):
     data: list[FileTreeEntry]
     # Whether the caller may change this tree, so a client offers only what will work.
     writable: bool = True
+    has_more: bool = Field(
+        default=False, description="Whether more files follow this page; pass next_cursor back as cursor for them."
+    )
+    next_cursor: str | None = Field(
+        default=None, description="The last path on this page, which the next page starts after; null on the last page."
+    )
 
 
 class FileTreeDeleted(BaseModel):

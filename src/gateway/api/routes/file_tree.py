@@ -26,7 +26,9 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import ValidationError
 
 from gateway.api.deps import (
     FileServiceDep,
@@ -40,6 +42,7 @@ from gateway.api.deps import (
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import attachment_disposition, bounded_body
 from gateway.core.config import GatewayConfig
+from gateway.core.surface import Surface
 from gateway.exceptions import TenancyError
 from gateway.exceptions.files_exceptions import FileNotServedError, FilePathNeedsWorkspaceError, FilesDisabledError
 from gateway.models.api_keys import APIKey
@@ -52,7 +55,7 @@ from gateway.schemas.files import (
     FileTreeText,
     FileTreeWrite,
 )
-from gateway.services.files import FileScope, FileService, NewFile, SkillDocument
+from gateway.services.files import FileScope, FileService, FileTreePage, NewFile, SkillDocument
 from gateway.types.key_scope import KeyScope
 
 if TYPE_CHECKING:
@@ -64,6 +67,10 @@ async def _require_files_enabled(config: Annotated[GatewayConfig, Depends(get_co
     if not config.files_api_enabled:
         raise FilesDisabledError
 
+
+# Published by the bootstrap while ``files_api_enabled`` is on, so the dashboard
+# gates its Files page on the same switch these routes answer to.
+FILES_SURFACE = Surface("files")
 
 router = APIRouter(prefix="/fs", tags=["otari-files"], dependencies=[Depends(_require_files_enabled)])
 # The dashboard's view of the same tree: a signed-in person's own files in a
@@ -79,6 +86,9 @@ _LIST_LIMIT = 1000
 # The most text one read hands a model; a bigger file is better read in the sandbox.
 _MAX_READ_BYTES = 1024 * 1024
 _MAX_MCP_MESSAGE_BYTES = 16 * 1024 * 1024
+# The most JSON one editor save sends, read before it is parsed.
+_MAX_TEXT_WRITE_BYTES = 16 * 1024 * 1024
+_TEXT_TOO_LARGE = "The text is too large to save from the editor; upload the file instead"
 
 
 def _scope(auth_result: tuple[APIKey | None, bool], *, shared: bool = False) -> FileScope:
@@ -95,6 +105,16 @@ def _key_may_write(auth_result: tuple[APIKey | None, bool]) -> bool:
 
 
 _SHARED = Query(description="Read the workspace's shared files rather than the caller's own.")
+_CURSOR = Query(description="A previous page's next_cursor: the page starts after that path.")
+
+
+def _listing(page: FileTreePage, *, writable: bool) -> FileTreeList:
+    return FileTreeList(
+        data=[FileTreeEntry.of(record) for record in page.files],
+        writable=writable,
+        has_more=page.next_cursor is not None,
+        next_cursor=page.next_cursor,
+    )
 
 
 async def _one_chunk(data: bytes) -> AsyncIterator[bytes]:
@@ -137,13 +157,11 @@ async def list_tree(
     prefix: str | None = None,
     limit: Annotated[int, Query(ge=1, le=_LIST_LIMIT)] = _LIST_LIMIT,
     shared: Annotated[bool, _SHARED] = False,
+    cursor: Annotated[str | None, _CURSOR] = None,
 ) -> FileTreeList:
-    """List the caller's files under ``prefix``, in path order."""
-    records = await files.tree(_scope(auth_result, shared=shared), prefix=prefix, limit=limit)
-    return FileTreeList(
-        data=[FileTreeEntry.of(record) for record in records],
-        writable=not shared and _key_may_write(auth_result),
-    )
+    """List the caller's files under ``prefix``, in path order, one page at a time."""
+    page = await files.tree(_scope(auth_result, shared=shared), prefix=prefix, limit=limit, cursor=cursor)
+    return _listing(page, writable=not shared and _key_may_write(auth_result))
 
 
 @router.get("/{path:path}", response_class=StreamingResponse, openapi_extra=key_scope(KeyScope.FILES_READ))
@@ -186,11 +204,15 @@ async def delete_path(
 
 @session_router.get("")
 async def list_session_tree(
-    scope: SessionFileScopeDep, writable: SessionFilesWritableDep, files: FileServiceDep, prefix: str | None = None
+    scope: SessionFileScopeDep,
+    writable: SessionFilesWritableDep,
+    files: FileServiceDep,
+    prefix: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=_LIST_LIMIT)] = _LIST_LIMIT,
+    cursor: Annotated[str | None, _CURSOR] = None,
 ) -> FileTreeList:
     """List the signed-in person's files in the workspace, or with ``shared`` the workspace's, in path order."""
-    records = await files.tree(scope, prefix=prefix)
-    return FileTreeList(data=[FileTreeEntry.of(record) for record in records], writable=writable)
+    return _listing(await files.tree(scope, prefix=prefix, limit=limit, cursor=cursor), writable=writable)
 
 
 @session_router.get("/content")
@@ -201,11 +223,27 @@ async def read_session_file(path: str, scope: SessionFileScopeDep, files: FileSe
     return FileTreeText(path=record.path or path, bytes=record.bytes, mime_type=record.mime_type, text=text)
 
 
-@session_router.put("/content")
+@session_router.put(
+    "/content",
+    responses={413: {"description": "The body is larger than an editor save may be; upload the file instead."}},
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": FileTreeWrite.model_json_schema()}},
+        }
+    },
+)
 async def write_session_file(
-    path: str, body: FileTreeWrite, scope: SessionFileWriterScopeDep, files: FileServiceDep
+    path: str, raw_request: Request, scope: SessionFileWriterScopeDep, files: FileServiceDep
 ) -> FileTreeEntry:
-    """Write ``body.content`` to ``path`` in the signed-in person's tree, replacing whatever was there."""
+    """Write ``content`` to ``path`` in the signed-in person's tree, replacing whatever was there."""
+    # Read under a ceiling before it is parsed, since the per-file cap only
+    # applies once the text is on its way to the store.
+    raw = await bounded_body(raw_request, _MAX_TEXT_WRITE_BYTES, _TEXT_TOO_LARGE).body()
+    try:
+        body = FileTreeWrite.model_validate_json(raw)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors(include_url=False)) from None
     record = await _write(files, scope, path, _one_chunk(body.content.encode("utf-8")), None)
     return FileTreeEntry.of(record)
 
@@ -294,6 +332,7 @@ _TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "prefix": {"type": "string", "description": "Path prefix, such as skills/"},
                 "workspace": _WORKSPACE,
+                "cursor": {"type": "string", "description": "Where to resume, as a previous call ended"},
             },
         },
         "annotations": {"readOnlyHint": True},
@@ -382,14 +421,23 @@ async def _call_tool(
     if name == "load_skill":
         skill, from_workspace = await _skill(files, _arg(arguments, "name"), scope)
         listing = "\n".join(f"- {p}" for p in skill.files) or "(none)"
+        if skill.more_files:
+            listing += "\n(more files follow; list them with list_files)"
         how = "read_file with workspace set to true" if from_workspace else "read_file"
         return _text(f"{skill.instructions}\n\n---\nOther files in this skill (read with {how}):\n{listing}")
     if name == "list_files":
-        prefix = arguments.get("prefix")
-        records = await files.tree(_in_workspace(arguments, scope), prefix=prefix if isinstance(prefix, str) else None)
-        if not records:
+        prefix, cursor = arguments.get("prefix"), arguments.get("cursor")
+        page = await files.tree(
+            _in_workspace(arguments, scope),
+            prefix=prefix if isinstance(prefix, str) else None,
+            cursor=cursor if isinstance(cursor, str) else None,
+        )
+        if not page.files:
             return _text("No files.")
-        return _text("\n".join(f"{r.path}\t{r.bytes} bytes" for r in records))
+        lines = [f"{r.path}\t{r.bytes} bytes" for r in page.files]
+        if page.next_cursor is not None:
+            lines.append(f"(more files follow: call list_files again with cursor set to {page.next_cursor})")
+        return _text("\n".join(lines))
     if name == "read_file":
         tree = _in_workspace(arguments, scope)
         record = await files.at_path(_arg(arguments, "path"), tree)

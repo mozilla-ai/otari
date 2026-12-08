@@ -5,6 +5,10 @@ that such a file has a path, the only way it is reached. Unowned rows are
 never equal under the per-owner unique index, so a second partial index holds
 one served shared file per path in a workspace.
 
+The downgrade hard-deletes every shared file's row, since the column it restores
+cannot hold one, and leaves those rows' bytes in the blob store: nothing names
+them afterwards, so the sweep never reclaims them and they need removing by hand.
+
 Revision ID: d2e4f6a8b0c3
 Revises: c1d3e5f7a9b2
 Create Date: 2026-11-25
