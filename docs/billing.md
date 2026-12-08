@@ -26,26 +26,23 @@ the Billing page, in the message, in a `billing_url` field and in the
 dashboard, and a refused Playground message offers **Add funds** in place.
 
 When signup credit is offered, the organization created for you receives a
-one-time $2 credit for text-input, text-output generation. Text-only use on a multimodal model
-qualifies too. Images, audio, video, files sent to the model as files,
-embeddings, reranking and paid tool execution need other funds. A file Otari
-converts to text before sending counts as text.
+one-time $2 credit for text generation: requests whose input is text and
+that ask for a text answer, on any model. Server tools (web search, web
+fetch, code execution) used during that generation are covered too. A file
+Otari converts to text before sending counts as text.
 
-This applies to all remaining signup credit, including credit granted before
-the restriction. It changes neither the original grant nor completed charges.
-Billing shows **Signup credit: text generation only** separately from
-unrestricted funds. Availability depends on the task and excludes funds held
-by running requests. The original welcome-credit amount is not the remaining
-signup balance.
+Requests that send images, audio, video or files to the model, or that ask
+for image, audio or video output, need other funds. So do embeddings,
+reranking, and the image, audio and video endpoints.
 
-Eligible model costs use signup credit first, then other promotional credit,
-then paid funds. Paid tools in a text conversation use other funds; each model
-invocation is classified separately. Subscription coverage and requests using
-your own provider credentials keep their existing terms.
+Billing shows **Signup credit: text generation only** separately from your
+other funds. Eligible costs use signup credit first, then other promotional
+credit, then paid funds. Subscription coverage and requests using your own provider
+credentials keep their existing terms.
 
-An excluded request can return `402` even with signup credit remaining. Its
-message explains the restriction and links to Billing so you can add other
-funds. Vouchers and paid deposits retain their existing terms.
+A request that signup credit does not cover returns `402` even while signup
+credit remains. The message explains why and links to Billing, where you can
+add funds.
 
 ## Three ways to add funds
 

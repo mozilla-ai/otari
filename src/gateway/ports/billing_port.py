@@ -70,14 +70,6 @@ TOOL_EXECUTION = InvocationFacts("tool_execution", complete=True)
 
 
 @dataclass(frozen=True)
-class ModelUse:
-    """One invocation's cost and effective facts within a model/tool charge."""
-
-    amount: Decimal
-    invocation: InvocationFacts
-
-
-@dataclass(frozen=True)
 class ToolUse:
     """The successful calls of one gateway-run tool that a charge pays for, and their part of its amount."""
 
@@ -189,12 +181,12 @@ class BillingPort(Protocol):
     ) -> None:
         """Refuse unless funds that ``invocation`` is eligible for can pay for it.
 
-        Asked before each provider call of a request that passed
-        :meth:`require_funds_on_deposit`, with the facts of the request as it is
-        actually sent, so a tool-loop round is judged on its own. Unknown or
+        Asked once per admitted candidate of a request that passed
+        :meth:`require_funds_on_deposit`, with the facts of its first call as
+        actually sent; the same facts reach :meth:`charge`. Unknown or
         incomplete facts never establish eligibility for task-restricted
         funding. It claims nothing, as :meth:`require_funds_on_deposit` does
-        not; :meth:`hold_for_call` follows it.
+        not.
 
         Raises:
             InsufficientFundsError: If no funds this invocation may draw on remain.
@@ -287,8 +279,6 @@ class BillingPort(Protocol):
         api_key_id: str | None = None,
         idempotency_key: str | None = None,
         invocation: InvocationFacts = UNKNOWN_INVOCATION,
-        hold_ids: tuple[str, ...] = (),
-        model_uses: tuple[ModelUse, ...] = (),
     ) -> None:
         """Charge ``amount`` for a request already served on ``billed``.
 

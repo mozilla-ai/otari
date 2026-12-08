@@ -136,8 +136,6 @@ class ProbeBilling:
         api_key_id=None,
         idempotency_key=None,
         invocation=None,
-        hold_ids: tuple[str, ...] = (),
-        model_uses=(),
     ):
         if "charge" in FAULTS:
             raise RuntimeError("ledger down")

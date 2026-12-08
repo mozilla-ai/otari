@@ -1049,13 +1049,8 @@ async def test_a_locked_plan_settles_the_tokens_of_the_rounds_the_provider_answe
             granted.append(tokens)
 
     class _Charge:
-        holds: list[tuple[str, Decimal]] = []
-
         async def settle(self, amount: Decimal | None, **_kwargs: Any) -> None:
             charged.append(amount)
-
-        async def release_all(self) -> None:
-            pass
 
     ctx = _ctx(GatewayConfig(), db=SimpleNamespace(begin_nested=None), log_writer=object(), reservation=_reservation())
     ctx.rate_limit_grant = cast(Any, _Grant())

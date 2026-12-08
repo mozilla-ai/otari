@@ -10,7 +10,7 @@ outruns its estimate leaves, and the next request is refused.
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -29,7 +29,6 @@ from gateway.ports.billing_port import (
     BilledModel,
     BillingPort,
     InvocationFacts,
-    ModelUse,
     ToolUse,
 )
 from gateway.services.provider_kwargs import provider_key
@@ -113,8 +112,7 @@ class DeploymentCharge:
     billed: BilledModel | None
     """The model the request is served on, or ``None`` for a gateway tool's call."""
     invocation: InvocationFacts = UNKNOWN_INVOCATION
-    holds: list[tuple[str, Decimal]] = field(default_factory=list, compare=False)
-    model_uses: list[ModelUse] = field(default_factory=list, compare=False)
+    """What the request was judged as on its first call, which its charge carries."""
     concurrency_limit: int | None = None
     """How many of the organization's calls may be in flight at once, as the port answered; ``None`` for no limit."""
 
@@ -148,7 +146,7 @@ class DeploymentCharge:
         """
         if amount <= 0 or self.billed is None:
             return Decimal("0")
-        held = await self.billing.hold_for_call(
+        return await self.billing.hold_for_call(
             organization_id=self.organization_id,
             amount=amount,
             billed=self.billed,
@@ -158,18 +156,11 @@ class DeploymentCharge:
             lasts=lasts,
             hold_id=hold_id,
         )
-        self.holds.append((hold_id, held))
-        return held
 
     async def release(self, held: Decimal, hold_id: str) -> None:
         """End the hold :meth:`hold` placed under ``hold_id``, on the session whose commit lands it."""
         if held > 0:
             await self.billing.release_hold(organization_id=self.organization_id, amount=held, hold_id=hold_id)
-
-    async def release_all(self) -> None:
-        """Release this call's claims on the transaction that settles or cancels it."""
-        for name, amount in self.holds:
-            await self.release(amount, name)
 
     async def charge(
         self, amount: Decimal, *, tools: Mapping[str, ToolUse], description: str, key: str | None = None
@@ -189,8 +180,6 @@ class DeploymentCharge:
             actor_user_id=self.actor_user_id,
             api_key_id=self.api_key_id,
             idempotency_key=key,
-            hold_ids=tuple(name for name, _ in self.holds),
-            model_uses=tuple(self.model_uses),
         )
 
     async def charge_owed(

@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.ports.billing_port import UNKNOWN_INVOCATION, BilledModel, BillingPort, InvocationFacts, ModelUse, ToolUse
+from gateway.ports.billing_port import UNKNOWN_INVOCATION, BilledModel, BillingPort, InvocationFacts, ToolUse
 
 
 class NullBillingAdapter(BillingPort):
@@ -84,7 +84,5 @@ class NullBillingAdapter(BillingPort):
         api_key_id: str | None = None,
         idempotency_key: str | None = None,
         invocation: InvocationFacts = UNKNOWN_INVOCATION,
-        hold_ids: tuple[str, ...] = (),
-        model_uses: tuple[ModelUse, ...] = (),
     ) -> None:
         return None

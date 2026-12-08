@@ -92,7 +92,7 @@ from gateway.ports.model_provider_port import HostedCredential, ModelProviderPor
 
 GATES = []  # Every gate call, landed or not.
 FACTS = []
-MODEL_USES = []
+CHARGED_FACTS = []  # The invocation each charge was told it pays for.
 BILLED = []  # The model each gate and charge was told it pays for.
 TOOLS = []  # The gateway-run tool calls each charge was told it pays for.
 GATE_TOOLS = []  # The gateway-run tools each gate was told a call may run.
@@ -148,7 +148,8 @@ class ProbeBilling:
         FACTS.append(invocation)
         if "funds" in FAULTS:
             raise RuntimeError("billing down")
-        if FUNDS["available"] <= 0:
+        text_only = invocation.complete and invocation.input_kinds | invocation.output_modalities <= {"text"}
+        if FUNDS["available"] <= 0 or (FUNDS.get("text_only") and not text_only):
             raise InsufficientFundsError(FUNDS["available"], action_url=FUNDS.get("action_url"))
 
     async def has_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id):
@@ -210,8 +211,6 @@ class ProbeBilling:
         api_key_id=None,
         idempotency_key=None,
         invocation=None,
-        hold_ids: tuple[str, ...] = (),
-        model_uses=(),
     ):
         if "charge" in FAULTS:
             raise RuntimeError("ledger down")
@@ -220,7 +219,7 @@ class ProbeBilling:
                 return
             KEYS_PENDING.setdefault(id(self.session), set()).add(idempotency_key)
         BILLED.append(("charge", billed))
-        MODEL_USES.append(model_uses)
+        CHARGED_FACTS.append(invocation)
         TOOLS.append(dict(tools))
         entry = ("charge", str(organization_id), amount, description, api_key_id)
         PENDING.setdefault(id(self.session), []).append(entry)
@@ -2698,7 +2697,54 @@ def test_effective_text_facts_reach_the_invocation_check_and_settlement(
     facts = probe.FACTS[-1]
     assert facts.complete and facts.operation == "text_generation"
     assert facts.input_kinds == {"text"} and facts.output_modalities == {"text"}
-    uses = probe.MODEL_USES[-1]
-    assert len(uses) == 1 and uses[0].invocation == facts
-    assert uses[0].amount == COST
-    assert probe.HELD["amount"] == 0
+    assert probe.CHARGED_FACTS[-1] == facts
+
+
+def test_an_image_request_only_text_funds_could_pay_for_is_refused_before_dispatch(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    probe.FUNDS["text_only"] = True
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+
+    with patch("gateway.api.routes.chat.acompletion", new=AsyncMock()) as provider:
+        response = client.post(
+            f"{API_ROOT}/chat/completions",
+            json={
+                "model": "openai:gpt-4o",
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "What is this?"}, image]}],
+            },
+            headers=_auth(key),
+        )
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    assert response.headers[ERROR_CODE_HEADER] == INSUFFICIENT_FUNDS
+    provider.assert_not_called()
+    # Admitted on the funds on deposit, then refused on what the request is.
+    assert [gate for gate, _ in probe.GATES] == ["apply_due_credit", "require_funds_on_deposit"]
+    assert probe.FACTS[-1].input_kinds == {"text", "image"}
+    assert probe.LEDGER == []
+    assert _user(client)["reserved"] == pytest.approx(0.0)
+    rows = client.get(f"{API_ROOT}/usage", params={"user_id": "billed"}, headers=MASTER).json()
+    assert [(row["status"], row["status_code"]) for row in rows] == [("error", 402)]
+
+
+def test_a_text_request_with_a_server_tool_is_judged_text_generation(
+    billed_in_loop_search: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed_in_loop_search
+    _price(client, "openai:gpt-4o")
+    price_fake_search(client, MASTER, per_million=1000.0)
+    key = _key(client)
+    probe.FUNDS["text_only"] = True
+
+    response, provider = _chat_with_search(client, key, "openai:gpt-4o")
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert provider.await_count == 2
+    # Judged once, on the first call, though the tool loop sent two.
+    assert len(probe.FACTS) == 1
+    assert probe.FACTS[0].complete and probe.FACTS[0].operation == "text_generation"
+    assert probe.FACTS[0].input_kinds == {"text"} and probe.FACTS[0].output_modalities == {"text"}

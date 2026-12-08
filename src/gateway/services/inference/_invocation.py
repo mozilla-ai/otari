@@ -19,10 +19,6 @@ response_format output_format text tool_choice tools parallel_tool_calls functio
 modalities audio betas cache_control inference_geo truncation include provider_id
 """.split()
 )
-# These integrations expose explicit text-only defaults on the supported
-# generation protocols. Other integrations remain unknown until their output
-# contract and conversion of unexpected media have regression coverage.
-_TEXT_PROVIDERS = frozenset({"openai", "anthropic"})
 _TEXT_BLOCKS = frozenset(
     {"text", "input_text", "output_text", "thinking", "redacted_thinking", "refusal", "summary_text", "reasoning_text"}
 )
@@ -122,9 +118,9 @@ class InvocationClassifier:
         return frozenset(kinds)
 
     @classmethod
-    def classify(cls, fields: Mapping[str, Any], *, provider: str) -> InvocationFacts:
+    def classify(cls, fields: Mapping[str, Any]) -> InvocationFacts:
         kinds = cls.input_kinds(fields)
-        complete = provider in _TEXT_PROVIDERS and "unknown" not in kinds
+        complete = "unknown" not in kinds
         if any(value is not None and key not in _TEXT_OPTIONS for key, value in fields.items()):
             complete = False
         client_args = fields.get("client_args")

@@ -170,8 +170,6 @@ async def test_a_charge_is_attributed_to_the_request() -> None:
             "api_key_id": "key-1",
             "idempotency_key": "req-1",
             "invocation": UNKNOWN_INVOCATION,
-            "hold_ids": (),
-            "model_uses": (),
         },
     )
 

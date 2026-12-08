@@ -728,14 +728,9 @@ async def run_tool_loop(
                 spent=spent,
             )
         kwargs["stream"] = False
-        observer = getattr(round_gate, "invocations", None)
+
         try:
-            if observer is not None:
-                await observer.before(kwargs)
             result = await strategy.call(kwargs)
-            if observer is not None:
-                observer.observe(result, streaming=False)
-                await observer.finish()
         except Exception as exc:
             _carry_answered(exc, strategy, answered, acc)
             raise
@@ -870,10 +865,7 @@ async def run_tool_loop_stream(
                 spent=spent,
             )
 
-        observer = getattr(round_gate, "invocations", None)
         try:
-            if observer is not None:
-                await observer.before(kwargs)
             stream = await strategy.open_stream(kwargs)
         except Exception as exc:
             _carry_answered_stream(exc, strategy, answered)
@@ -881,20 +873,15 @@ async def run_tool_loop_stream(
         state = strategy.new_stream_state()
         events = 0
 
-        try:
-            async with _stream_scope(stream), aclosing(_carrying_answered(stream, strategy, answered)) as carried:
-                async for event in carried:
-                    events += 1
-                    if observer is not None:
-                        observer.observe(event, streaming=True)
-                    action, visible = strategy.observe(state, event, pool, acc)
-                    if action is StreamAction.BREAK:
-                        break
-                    if action is StreamAction.FORWARD:
-                        yield visible
-        finally:
-            if observer is not None:
-                await observer.finish()
+        async with _stream_scope(stream), aclosing(_carrying_answered(stream, strategy, answered)) as carried:
+            async for event in carried:
+                events += 1
+                action, visible = strategy.observe(state, event, pool, acc)
+                if action is StreamAction.BREAK:
+                    break
+                if action is StreamAction.FORWARD:
+                    yield visible
+
         if iteration == 1 and on_first_response is not None:
             on_first_response()
         if events == 0:

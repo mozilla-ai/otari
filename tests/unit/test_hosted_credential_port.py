@@ -1090,8 +1090,6 @@ class RecordingBilling:
         api_key_id: str | None = None,
         idempotency_key: str | None = None,
         invocation: Any = None,
-        hold_ids: tuple[str, ...] = (),
-        model_uses: tuple[Any, ...] = (),
     ) -> None:
         self.calls.append(("charge", organization_id, amount, description, actor_user_id, api_key_id))
         self.billed.append(billed)

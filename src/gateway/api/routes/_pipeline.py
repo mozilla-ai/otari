@@ -131,7 +131,6 @@ from gateway.core.database import DATABASE_ERRORS, describe_database_error, rele
 from gateway.core.error_codes import (
     BUDGET_EXCEEDED,
     COUNTRY_NOT_SUPPORTED,
-    ERROR_CODE_HEADER,
     INSUFFICIENT_FUNDS,
     INVALID_MODEL,
     PRICING_REQUIRED,
@@ -215,10 +214,9 @@ from gateway.models.usage import StreamCutBy, UsageLog
 from gateway.ports.billing_port import (
     FUNDS_CHECK_UNAVAILABLE_DETAIL,
     NO_TOOLS,
+    UNKNOWN_INVOCATION,
     BillingPort,
     InsufficientFundsError,
-    InvocationFacts,
-    ModelUse,
     ToolUse,
 )
 from gateway.ports.code_execution_port import CodeExecutionPort
@@ -862,8 +860,6 @@ class RequestContext:
         self.tool_hold: Decimal = Decimal(0)
         # Set once a deployment-paid request passes its funding gate, and ``None``
         # on every other request: settlement charges the organization through it.
-        self.funding_claims: list[DeploymentCharge] = []
-        self.funding_deadline: float | None = None
         self.deployment_charge: DeploymentCharge | None = None
         # Set once a request admitted to run a gateway tool on the deployment's
         # account passes the same gate, whoever pays for its model call:
@@ -1425,10 +1421,6 @@ async def _admit_or_refuse(
 _ORGANIZATION_SLOT_WAIT_SEC = 10.0
 _ORGANIZATION_SLOT_LEASE_SEC = 900.0
 _ORGANIZATION_SLOT_RULE = "organization_concurrency"
-# How long a funding hold placed before a provider call lasts, and how long the request's calls may run:
-# a minute short of the hold, so no call outlives the funds it claimed.
-_FUNDING_HOLD_LIFE = timedelta(minutes=15)
-_FUNDING_DEADLINE_SEC = _FUNDING_HOLD_LIFE.total_seconds() - 60
 
 
 async def _hold_organization_slot(ctx: RequestContext, charge: DeploymentCharge | None) -> None:
@@ -2426,78 +2418,6 @@ class ReservationToolGate:
         return self._unit_costs[key]
 
 
-class _InvocationObserver:
-    """Meter each effective round separately, before a tool result can change its modalities."""
-
-    def __init__(self, ctx: RequestContext, adapter: FormatAdapter[Any, Any]) -> None:
-        self.ctx, self.adapter = ctx, adapter
-        self.usage: CompletionUsage | None = None
-        self.charge: DeploymentCharge | None = None
-
-    async def before(self, kwargs: dict[str, Any]) -> None:
-        self.usage = None
-        charge = self.ctx.deployment_charge
-        self.charge = charge
-        if charge is None or charge.billed is None:
-            return
-        instance, model, _ = self.ctx.serving or (charge.billed.provider, charge.billed.model, True)
-        plan = self.ctx.plan
-        await _fund_effective_invocation(
-            self.ctx,
-            kwargs,
-            instance,
-            model,
-            self.adapter,
-            candidate=bool(plan and (len(plan.attempts) > 1 or plan.automatic is not None) and not charge.model_uses),
-        )
-        self.charge = self.ctx.deployment_charge
-
-    def observe(self, value: Any, *, streaming: bool) -> None:
-        if self.charge is None:
-            return
-        usage = self.adapter.extract_stream_usage(value) if streaming else self.adapter.extract_usage(value)
-        if usage is not None:
-            self.usage = merge_stream_usage(self.usage, usage) if self.usage is not None else usage
-
-    async def finish(self) -> None:
-        charge = self.charge
-        self.charge = None
-        if charge is None or charge.billed is None:
-            return
-        facts = charge.invocation
-        ctx = self.ctx
-        index = len(charge.model_uses)
-        charge.model_uses.append(ModelUse(ZERO, replace(facts, complete=False)))
-        try:
-            await self._price_round(charge, facts, index)
-        except Exception as exc:
-            logger.error("Could not attribute invocation usage: %s", describe_port_error(exc))
-            await _discard_failed_funding_check(ctx.db)
-
-    async def _price_round(self, charge: DeploymentCharge, facts: InvocationFacts, index: int) -> None:
-        ctx = self.ctx
-        assert charge.billed is not None
-        prices = ctx.prices if ctx.prices is not None else get_request_prices(ctx.db, ctx.organization_id)
-        instance, model, _ = ctx.serving or (charge.billed.provider, charge.billed.model, True)
-        resolved = await prices.resolve(ctx.db, instance, model, deployment_paid=True)
-        priced = (
-            price_completion(
-                resolved.pricing,
-                self.usage,
-                succeeded=True,
-                facts=replace(
-                    ctx.price_facts,
-                    service_tier=service_tier_of(self.usage) if self.usage else None,
-                    region=self.usage.inference_geo if self.usage else None,
-                ),
-            )
-            if resolved is not None and self.usage is not None
-            else None
-        )
-        charge.model_uses[index] = ModelUse(priced[0] if priced is not None else ZERO, facts)
-        await release_session(ctx.db)
-
-
 class ReservationRoundGate:
     """Grows the request's reservation by each tool-loop round's prompt before the round is sent.
 
@@ -2516,7 +2436,12 @@ class ReservationRoundGate:
 
     def __init__(self, ctx: RequestContext, adapter: FormatAdapter[Any, Any] | None = None) -> None:
         self._ctx = ctx
-        self.invocations = _InvocationObserver(ctx, adapter) if adapter is not None else None
+        self._adapter = adapter
+
+    async def check_invocation(self, call_kwargs: dict[str, Any]) -> None:
+        """Judge the invocation of the request about to be sent; see :func:`_check_invocation`."""
+        if self._adapter is not None:
+            await _check_invocation(self._ctx, call_kwargs, self._adapter)
 
     @property
     def in_force(self) -> bool:
@@ -5863,12 +5788,6 @@ async def charge_deployment_paid(
         key=key,
     )
 
-    # Every settlement path ends here, so this is where the holds placed
-    # before each provider call are given back.
-    for held in (charge, tool_funding):
-        if held is not None:
-            await held.release_all()
-
 
 async def release_reservation(ctx: RequestContext) -> None:
     """Refund the request's budget reservation, if one was taken.
@@ -5886,7 +5805,6 @@ async def release_reservation(ctx: RequestContext) -> None:
     the hold without recording spend, which would leave the charge visible in the
     activity log and missing from the budget it should have consumed.
     """
-    await _release_funding_claims(ctx)
     if ctx.rate_limit_grant is not None:
         await ctx.rate_limit_grant.settle(ctx.tool_charge_tokens)
     if ctx.reservation is None:
@@ -6216,9 +6134,7 @@ def _loop_options(tool_ctx: ToolContext) -> dict[str, Any]:
     options: dict[str, Any] = {}
     if tool_ctx.use_budget is not None:
         options["use_budget"] = tool_ctx.use_budget
-    if tool_ctx.round_gate is not None and (
-        tool_ctx.round_gate.in_force or tool_ctx.round_gate.invocations is not None
-    ):
+    if tool_ctx.round_gate is not None and tool_ctx.round_gate.in_force:
         options["round_gate"] = tool_ctx.round_gate
     return options
 
@@ -6395,42 +6311,18 @@ async def dispatch_non_stream(
     on_first_response: Callable[[], None] | None = None,
     on_dispatch: Callable[[], None] | None = None,
 ) -> ResultT:
-    deadline = _funding_deadline(tool_ctx)
-    async with asyncio.timeout_at(deadline):
-        return await _dispatch_non_stream(
-            adapter=adapter,
-            tool_ctx=tool_ctx,
-            call_kwargs=call_kwargs,
-            on_first_response=on_first_response,
-            on_dispatch=on_dispatch,
-        )
-
-
-async def _dispatch_non_stream(
-    *,
-    adapter: FormatAdapter[ResultT, Any],
-    tool_ctx: ToolContext,
-    call_kwargs: dict[str, Any],
-    on_first_response: Callable[[], None] | None = None,
-    on_dispatch: Callable[[], None] | None = None,
-) -> ResultT:
     """Non-streaming dispatch: plain provider call, or the tool loop over every
     backend the request declared (MCP pool / sandbox / web retrieval), opened for
     the duration of the loop. ``on_dispatch`` runs once the backends are open,
     right before the first provider call.
     """
     call_kwargs = _with_provider_timeout(call_kwargs, tool_ctx.config)
+    if tool_ctx.round_gate is not None:
+        await tool_ctx.round_gate.check_invocation(call_kwargs)
     if not tool_ctx.use_tool_loop:
         if on_dispatch is not None:
             on_dispatch()
-        observer = getattr(tool_ctx.round_gate, "invocations", None)
-        if observer is not None:
-            await observer.before(call_kwargs)
-        result = await adapter.call_provider(call_kwargs)
-        if observer is not None:
-            observer.observe(result, streaming=False)
-            await observer.finish()
-        return result
+        return await adapter.call_provider(call_kwargs)
 
     async with AsyncExitStack() as stack:
         opened = await _open_tool_backends(adapter, tool_ctx, stack)
@@ -6576,19 +6468,7 @@ async def open_stream(
     out (:func:`guarded_stream`). ``on_dispatch`` runs once any backends are
     open, right before the first provider call.
     """
-    deadline = _funding_deadline(tool_ctx)
-    async with asyncio.timeout_at(deadline):
-        upstream = await _open_unguarded_stream(adapter, tool_ctx, call_kwargs, on_first_response, on_dispatch)
-
-    async def bounded() -> AsyncIterator[ChunkT]:
-        try:
-            async with asyncio.timeout_at(deadline):
-                async for event in upstream:
-                    yield event
-        finally:
-            await close_stream_quietly(upstream)
-
-    stream = bounded()
+    stream = await _open_unguarded_stream(adapter, tool_ctx, call_kwargs, on_first_response, on_dispatch)
     guardrails = tool_ctx.guardrails
     if guardrails is None or not guardrails.reads_answer:
         return stream
@@ -6603,26 +6483,13 @@ async def _open_unguarded_stream(
     on_dispatch: Callable[[], None] | None = None,
 ) -> AsyncIterator[ChunkT]:
     kwargs = adapter.prepare_stream_kwargs(call_kwargs)
+    if tool_ctx.round_gate is not None:
+        await tool_ctx.round_gate.check_invocation(kwargs)
 
     if not tool_ctx.use_tool_loop:
         if on_dispatch is not None:
             on_dispatch()
-        observer = getattr(tool_ctx.round_gate, "invocations", None)
-        if observer is not None:
-            await observer.before(kwargs)
-        upstream = await adapter.open_provider_stream(kwargs)
-
-        async def observed() -> AsyncIterator[ChunkT]:
-            try:
-                async for event in upstream:
-                    if observer is not None:
-                        observer.observe(event, streaming=True)
-                    yield event
-            finally:
-                if observer is not None:
-                    await observer.finish()
-
-        return await hold_for_first_chunk(observed(), tool_ctx.config)
+        return await hold_for_first_chunk(await adapter.open_provider_stream(kwargs), tool_ctx.config)
 
     if tool_ctx.config.streaming_first_chunk_hold_ms > 0:
         return await hold_for_first_chunk(
@@ -7491,108 +7358,45 @@ def _model_admission(ctx: RequestContext) -> AdmitAttempt | None:
     return _admit
 
 
-async def _fund_effective_invocation(
-    ctx: RequestContext,
-    call_kwargs: dict[str, Any],
-    instance: str,
-    model: str,
-    adapter: FormatAdapter[Any, Any],
-    *,
-    candidate: bool = False,
-) -> None:
+async def _check_invocation(ctx: RequestContext, call_kwargs: dict[str, Any], adapter: FormatAdapter[Any, Any]) -> None:
+    """Classify a deployment-paid request as sent, and refuse it unless funds it may draw on remain.
+
+    Judged once per admitted candidate, on its first call: the tool loop's later
+    rounds settle under the same facts.
+
+    Raises:
+        HTTPException: 402 when no eligible funds remain (skipping the candidate
+            on a plan that can fall over), 503 when the check could not be made.
+    """
     charge = ctx.deployment_charge
-    if charge is None or charge.billed is None:
+    if charge is None or charge.billed is None or charge.invocation != UNKNOWN_INVOCATION:
         return
-    facts = InvocationClassifier.classify(call_kwargs, provider=charge.billed.provider)
     billed = charge.billed
-    charge = replace(charge, invocation=facts)
-    ctx.deployment_charge = charge
+    ctx.deployment_charge = charge = replace(charge, invocation=InvocationClassifier.classify(call_kwargs))
+    instance, model, *_ = ctx.serving or (billed.provider, billed.model)
+    resolved = ResolvedProvider(instance=instance, provider=LLMProvider(billed.provider), model=model, kwargs={})
     try:
         await charge.billing.require_funds_for_invocation(
             organization_id=charge.organization_id,
             billed=billed,
-            invocation=facts,
+            invocation=charge.invocation,
             actor_user_id=charge.actor_user_id,
             api_key_id=charge.api_key_id,
         )
-        inputs = ctx.estimate_inputs
-        estimate = ZERO
-        if inputs is not None:
-            prices = ctx.prices if ctx.prices is not None else get_request_prices(ctx.db, ctx.organization_id)
-            pricing = await prices.resolve(ctx.db, instance, model, deployment_paid=True)
-            estimate = estimate_cost(
-                pricing.pricing if pricing else None,
-                prompt_chars=max(
-                    inputs.prompt_chars,
-                    len(
-                        json.dumps(
-                            {
-                                key: call_kwargs[key]
-                                for key in ("messages", "input_data", "input", "prompt", "system", "instructions")
-                                if key in call_kwargs
-                            },
-                            default=str,
-                        )
-                    ),
-                ),
-                max_output_tokens=inputs.max_output_tokens if inputs else None,
-                default_output_tokens=ctx.config.budget_estimate_default_output_tokens,
-                cache_write_ttl=inputs.cache_write_ttl if inputs else None,
-                facts=inputs.facts if inputs else ctx.price_facts,
-            )
-        ctx.funding_claims.append(charge)
-        _start_funding_deadline(ctx)
-        await charge.hold(estimate, lasts=_FUNDING_HOLD_LIFE, hold_id=str(uuid.uuid4()))
-        if not await release_session(ctx.db):
-            raise HTTPException(503, FUNDS_CHECK_UNAVAILABLE_DETAIL)
     except InsufficientFundsError as exc:
-        resolved = ResolvedProvider(instance=instance, provider=LLMProvider(billed.provider), model=model, kwargs={})
-        if candidate:
-            raise CandidateCannotServe(
-                HTTPException(
-                    402, exc.public_message, headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url)
-                )
-            ) from exc
+        headers = error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url)
+        plan = ctx.plan
+        if plan is not None and (len(plan.attempts) > 1 or plan.automatic is not None):
+            raise CandidateCannotServe(HTTPException(402, exc.public_message, headers=headers)) from exc
         await _record_funding_refusal(ctx, resolved, adapter=adapter, detail=exc.public_message, status_code=402)
         ctx.deployment_charge = None
-        raise adapter.error(
-            402,
-            exc.public_message,
-            ErrorKind.INVALID_REQUEST,
-            headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
-        ) from exc
-    except HTTPException:
-        raise
+        raise adapter.error(402, exc.public_message, ErrorKind.INVALID_REQUEST, headers=headers) from exc
     except Exception as exc:
-        logger.error("Funding the effective invocation failed: %s", describe_port_error(exc))
+        logger.error("BillingPort failed to judge a deployment-paid invocation: %s", describe_port_error(exc))
         await _discard_failed_funding_check(ctx.db)
-        resolved = ResolvedProvider(instance=instance, provider=LLMProvider(billed.provider), model=model, kwargs={})
         raise await _funding_unavailable(ctx, resolved, adapter=adapter) from exc
-
-
-def _start_funding_deadline(ctx: RequestContext) -> float:
-    """Start the request's funding deadline on its first claim, and return it."""
-    if ctx.funding_deadline is None:
-        ctx.funding_deadline = asyncio.get_running_loop().time() + _FUNDING_DEADLINE_SEC
-    return ctx.funding_deadline
-
-
-def _funding_deadline(tool_ctx: ToolContext) -> float | None:
-    """When a funded request's provider calls must end, or ``None`` for a request nothing funds."""
-    observer = getattr(tool_ctx.round_gate, "invocations", None)
-    if observer is None or (observer.ctx.deployment_charge is None and observer.ctx.tool_funding is None):
-        return observer.ctx.funding_deadline if observer is not None else None
-    return _start_funding_deadline(observer.ctx)
-
-
-async def _release_funding_claims(ctx: RequestContext) -> None:
-    released: set[tuple[uuid.UUID, str]] = set()
-    for charge in ctx.funding_claims:
-        for name, amount in charge.holds:
-            key = (charge.organization_id, name)
-            if key not in released:
-                await charge.release(amount, name)
-                released.add(key)
+    if not await release_session(ctx.db):
+        raise await _funding_unavailable(ctx, resolved, adapter=adapter)
 
 
 async def _admitted_and_prepared(
@@ -7722,9 +7526,6 @@ async def run_single_attempt_stream(
                 nonlocal sent
                 sent += 1
                 await _write_absorbed_row(absorbed_rows, log_absorbed_attempt(ctx, adapter, attempt, exc))
-                if ctx.deployment_charge is not None:
-                    await ctx.deployment_charge.release_all()
-                    await release_session(ctx.db)
 
             async def _skipped(attempt: Attempt, refusal: HTTPException) -> None:
                 await _write_absorbed_row(absorbed_rows, log_skipped_attempt(ctx, adapter, attempt, refusal))
@@ -8092,8 +7893,6 @@ async def log_skipped_attempt(
     An absorbed row like a recovered failure, so it counts toward no request or
     error total. Its error starts with :data:`SKIPPED_ATTEMPT_PREFIX`.
     """
-    if refusal.status_code == 402 and (refusal.headers or {}).get(ERROR_CODE_HEADER) == INSUFFICIENT_FUNDS:
-        return
     await _log_absorbed_row(
         ctx, adapter, attempt, f"{SKIPPED_ATTEMPT_PREFIX}{refusal.detail}", refusal.status_code, dispatched=False
     )
@@ -8263,9 +8062,6 @@ async def run_non_stream(
                 nonlocal sent
                 sent += 1
                 await _write_absorbed_row(absorbed_rows, log_absorbed_attempt(ctx, adapter, attempt, exc))
-                if ctx.deployment_charge is not None:
-                    await ctx.deployment_charge.release_all()
-                    await release_session(ctx.db)
 
             async def _skipped(attempt: Attempt, refusal: HTTPException) -> None:
                 await _write_absorbed_row(absorbed_rows, log_skipped_attempt(ctx, adapter, attempt, refusal))
