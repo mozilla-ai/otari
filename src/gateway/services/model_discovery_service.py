@@ -409,23 +409,28 @@ async def _discover_for_provider(
             timeout=config.model_discovery_timeout_seconds,
         )
     except Exception as exc:
+        # The operator chose these, so a key or header value has no shape for
+        # redaction to match. Tag the failure with what this call put on the
+        # wire, and every reader below cuts it out the way the ad-hoc
+        # credentials test does.
+        sent = _sent_values(api_key, client_args)
+        exc._otari_sent_values = sent  # type: ignore[attr-defined]
         declared = _declared_models(config, provider_name)
         if declared:
-            # Log the underlying error at debug so a real misconfig (bad auth,
-            # wrong api_base) on a backend that *does* support /v1/models is
-            # diagnosable, rather than silently masked by the declared fallback.
-            logger.debug("list_models failed for instance '%s': %s", provider_name, exc)
+            # At debug so a real misconfig (bad auth, wrong api_base) on a
+            # backend that *does* support /v1/models is diagnosable rather than
+            # silently masked, with what the call sent cut out first.
+            logger.debug(
+                "list_models failed for instance '%s': %s",
+                provider_name,
+                _without_sent_values(str(exc), sent),
+            )
             logger.info(
                 "list_models failed for instance '%s'; using declared models: list (%d)",
                 provider_name,
                 len(declared),
             )
             return declared, None
-        # The operator chose the key, so it has no shape for redaction to match.
-        # Tag the failure with it, and the reporting caller cuts it out the way
-        # the ad-hoc credentials test does.
-        if isinstance(api_key, str):
-            exc._otari_sent_api_key = api_key  # type: ignore[attr-defined]
         raise
     models = await _serverless_only(
         provider_enum,
@@ -440,9 +445,14 @@ async def _discover_for_provider(
     return list(models), await read_engine_settings(models, api_base=api_base, api_key=api_key)
 
 
-def _sent_credential(exc: BaseException) -> str | None:
-    """The credential ``_discover_for_provider`` raised ``exc`` with, where it tagged one."""
-    return getattr(exc, "_otari_sent_api_key", None)
+def _sent_values(api_key: str | None, client_args: Mapping[str, object] | None) -> tuple[str | None, ...]:
+    """The credential and configured header values a listing call puts on the wire.
+
+    A header value is a credential as much as the key is: an upstream echoing
+    its own refusal can send either back.
+    """
+    headers = _default_headers(client_args) or {}
+    return (api_key, *headers.values())
 
 
 def _warn_about_undiscovered_declared_models(config: GatewayConfig, instance: str, models: Sequence[Model]) -> None:
@@ -643,7 +653,7 @@ async def _discover_uncached(config: GatewayConfig, instance: str) -> ProviderDi
         return ProviderDiscovery(
             provider=instance,
             models=[],
-            error=_short_error(exc, provider=impl, sent_values=(_sent_credential(exc),)),
+            error=_short_error(exc, provider=impl, sent_values=getattr(exc, "_otari_sent_values", ())),
             discovery_unsupported=_is_missing_models_endpoint(exc),
         )
 

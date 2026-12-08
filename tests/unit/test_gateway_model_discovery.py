@@ -946,6 +946,66 @@ class TestConfiguredDiscoveryErrorEcho:
         assert cached.error is not None
         assert self._API_KEY not in cached.error
 
+    @pytest.mark.asyncio
+    async def test_a_configured_header_value_is_not_echoed_back(self) -> None:
+        """A configured instance carries credentials in default_headers too, and discovery knows those as well."""
+        header = "edge-s3cret-header-value"
+        config = GatewayConfig(
+            providers={
+                "edge": {
+                    "provider_type": "openai",
+                    "api_key": self._API_KEY,
+                    "client_args": {"default_headers": {"Fastly-Key": header}},
+                }
+            },
+            model_discovery=True,
+            model_cache_ttl_seconds=300,
+        )
+        exc = RuntimeError(f"upstream refused Fastly-Key {header} for credential {self._API_KEY}")
+        with (
+            patch("gateway.services.model_discovery_service.get_model_cache", return_value=ModelCache()),
+            patch("gateway.services.model_discovery_service._supports_list_models", return_value=True),
+            patch("gateway.services.model_discovery_service.alist_models", side_effect=exc),
+        ):
+            result = await discover_provider_models(config, "edge")
+
+        assert result.error is not None
+        assert header not in result.error
+        assert self._API_KEY not in result.error
+        assert "upstream refused" in result.error
+
+    @pytest.mark.asyncio
+    async def test_the_declared_fallback_logs_neither_sent_credential(self, caplog: pytest.LogCaptureFixture) -> None:
+        """The fallback logs the error at debug, and the record is read by people the key was never sent to."""
+        header = "edge-s3cret-header-value"
+        config = GatewayConfig(
+            providers={
+                "edge": {
+                    "provider_type": "openai",
+                    "api_key": self._API_KEY,
+                    "client_args": {"default_headers": {"Fastly-Key": header}},
+                    "models": ["edge-large"],
+                }
+            },
+            model_discovery=True,
+            model_cache_ttl_seconds=300,
+        )
+        exc = RuntimeError(f"upstream refused Fastly-Key {header} for credential {self._API_KEY}")
+        caplog.set_level(logging.DEBUG, logger="gateway")
+        with (
+            patch("gateway.services.model_discovery_service.get_model_cache", return_value=ModelCache()),
+            patch("gateway.services.model_discovery_service._supports_list_models", return_value=True),
+            patch("gateway.services.model_discovery_service.alist_models", side_effect=exc),
+        ):
+            result = await discover_provider_models(config, "edge")
+
+        assert [model.id for model in result.models] == ["edge-large"]
+        records = [record.getMessage() for record in caplog.records if "list_models failed" in record.getMessage()]
+        assert records, "the fallback logs why the listing failed"
+        assert any("upstream refused" in message for message in records)
+        assert all(self._API_KEY not in message for message in records)
+        assert all(header not in message for message in records)
+
 
 class TestProviderApiBaseSsrfGate:
     """Opt-in SSRF gate for the operator-supplied provider api_base (otari#316).

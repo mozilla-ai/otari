@@ -98,6 +98,7 @@ from gateway.services.model_catalog_service import cached_models_dev_catalog
 from gateway.services.model_discovery_service import (
     DiscoveryDial,
     ProviderDiscovery,
+    _default_headers,
     get_model_cache,
     test_provider_credentials,
 )
@@ -1329,6 +1330,9 @@ class HostedProviderService:
             # A hosted provider is the deployment's own declaration.
             declared=True,
             timeout=self.config.model_discovery_timeout_seconds,
+            # What this call puts on the wire, so an upstream echoing its own
+            # refusal cannot send the key or a header value back in the text.
+            sent_values=[credential.api_key, *(_default_headers(credential.client_args) or {}).values()],
         )
         if declared and discovery.discovery_unsupported:
             models = [Model(id=model, created=0, object="model", owned_by=name) for model in declared]
