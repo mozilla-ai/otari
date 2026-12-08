@@ -1266,7 +1266,9 @@ def setup(
             _clear_own_pending()
     finally:
         if waiter:
+            _clear_own_pending()
             _release_waiter_lock()
+            _clear_dead_pending()
 
 
 def _expiration_given() -> bool:
@@ -1368,6 +1370,9 @@ def _stop_waiter() -> bool:
         if _waiter_locked():
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
+            deadline = time.monotonic() + 1.0
+            while _waiter_locked() and time.monotonic() < deadline:
+                time.sleep(0.05)
     with contextlib.suppress(FileNotFoundError):
         _pending_path().unlink()
     return True
@@ -1472,6 +1477,14 @@ def _clear_own_pending() -> None:
     if record is not None and record.get("pid") == os.getpid():
         with contextlib.suppress(FileNotFoundError):
             _pending_path().unlink()
+
+
+def _clear_dead_pending() -> None:
+    """Remove a pending record no live waiter is behind, so a finished run leaves no link on disk."""
+    if _read_state(_pending_path()) is None or _waiter_locked():
+        return
+    with contextlib.suppress(FileNotFoundError):
+        _pending_path().unlink()
 
 
 def _finish_waiter(*, ok: bool, reason: str | None, message: str, next: str | None = None) -> None:
@@ -1646,6 +1659,7 @@ def _await_waiter(
         time.sleep(0.1)
     log = _log_path()
     last = _last_setup()
+    _clear_dead_pending()
     _say_log_tail(say)
     if last is not None and last.get("ok"):
         say(str(last.get("message") or "It finished."))
@@ -2149,6 +2163,7 @@ def logout(url: str | None) -> None:
         _result_path(),
         _log_path(),
         _lock_path(),
+        _waiter_lock_path(),
     ]
     for path in candidates:
         with contextlib.suppress(FileNotFoundError):

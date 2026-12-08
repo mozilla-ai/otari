@@ -2402,3 +2402,81 @@ def test_logout_clears_an_unfunded_last_setup(home: Path, monkeypatch: pytest.Mo
     assert CliRunner().invoke(cli, ["logout"]).exit_code == 0
 
     assert not otari_setup._result_path().exists()  # noqa: SLF001
+
+
+# --------------------------------------------------------------------------- nothing otari wrote is left behind
+
+
+def test_logout_removes_every_state_file_otari_writes(
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
+) -> None:
+    _published(LINK, os.getpid())
+    otari_setup._record_result(ok=True, reason=None, message="Setup finished.")  # noqa: SLF001
+    otari_setup._write_private(otari_setup._log_path(), "log\n")  # noqa: SLF001
+    otari_setup._write_private(otari_setup._manifest_path(), "{}\n")  # noqa: SLF001
+    otari_setup._state_lock().close()  # noqa: SLF001
+
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    state = otari_setup._state_dir()  # noqa: SLF001
+    for name in ("waiter.lock", "setup.lock", "pending-approval.json", "last-setup.json", "setup.log"):
+        assert not (state / name).exists(), name
+    assert not state.exists()
+
+
+def test_a_finished_wait_leaves_no_pending_file(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_gateway(monkeypatch, key="otk_v1_us_new-key")
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: ("otk_v1_us_new-key", [], ""))
+
+    result = CliRunner().invoke(cli, _fresh_setup_args())
+
+    assert result.exit_code == 0, result.output
+    assert not otari_setup._pending_path().exists()  # noqa: SLF001
+
+
+def test_a_finished_wait_that_failed_leaves_no_pending_file(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _unfunded_setup(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait", "--json"])
+
+    assert result.exit_code == 7
+    assert not otari_setup._pending_path().exists()  # noqa: SLF001
+
+
+class _DyingWaiter(_Waiter):
+    """A child that takes the lock, publishes nothing, and dies while the parent waits."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.polls = 0
+
+    def poll(self) -> int | None:
+        self.polls += 1
+        if self.polls < 3:
+            return None
+        _release_waiter_locks()
+        return 9
+
+
+def test_a_waiter_that_died_before_publishing_leaves_no_record(
+    home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
+) -> None:
+    _detach(monkeypatch, _DyingWaiter(), _hold_waiter_lock)
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL])
+
+    assert result.exit_code == 1
+    assert not otari_setup._pending_path().exists()  # noqa: SLF001
+
+
+def test_logout_leaves_a_file_otari_did_not_write(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    otari_setup._write_private(otari_setup._manifest_path(), "{}\n")  # noqa: SLF001
+    foreign = otari_setup._state_dir() / "notes.txt"  # noqa: SLF001
+    foreign.write_text("mine\n", encoding="utf-8")
+
+    assert CliRunner().invoke(cli, ["logout"]).exit_code == 0
+
+    assert foreign.read_text(encoding="utf-8") == "mine\n"
+    assert otari_setup._state_dir().exists()  # noqa: SLF001
