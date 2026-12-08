@@ -17,7 +17,6 @@ billing port releases once it lapses (``hold_for_call``).
 
 from __future__ import annotations
 
-import asyncio
 import json
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -31,7 +30,9 @@ from any_llm.types.batch import Batch, BatchResult, BatchResultError, BatchResul
 from any_llm.types.completion import ChatCompletion
 
 from gateway.api.deps import build_batch_results_service
+from gateway.api.routes._helpers import hold_releaser
 from gateway.api.routes._passthrough import resolve_provider_by_name
+from gateway.api.routes._settlement_sweep import settle_each
 from gateway.api.routes.batches import (
     USAGE_ENDPOINT_RESULTS,
     account_batch_results,
@@ -39,7 +40,7 @@ from gateway.api.routes.batches import (
     funded_by_deployment,
     log_batch_usage,
 )
-from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
+from gateway.core.database import release_session
 from gateway.core.metered_pricing import quantize_cost
 from gateway.core.unit_of_work import create_unit_of_work_with_session
 from gateway.log_config import logger
@@ -77,39 +78,20 @@ async def sweep_unsettled_batches(
     async with create_unit_of_work_with_session() as (session, uow):
         results = build_batch_results_service(uow, session)
         records = await results.due_for_settlement(created_before=now - SETTLE_AFTER, limit=limit, now=now)
-    finished = 0
-    for record in records:
-        settled = False
-        try:
-            settled = await _settle_one(config, container, record)
-        except asyncio.CancelledError:
-            raise
-        except DATABASE_ERRORS as exc:
-            logger.warning("Could not settle batch %s: %s", record.id, describe_database_error(exc))
-        except Exception as exc:
-            logger.warning("Could not settle batch %s on %s (%s)", record.id, record.provider, type(exc).__name__)
-        if not settled and record.created_at < now - GIVE_UP_AFTER:
-            settled = await _give_up(record)
-        finished += settled
-    return finished
+    return await settle_each(
+        records,
+        noun="batch",
+        settle=lambda record: _settle_one(config, container, record),
+        end_uncharged=_end_uncharged,
+        now=now,
+        give_up_after=GIVE_UP_AFTER,
+    )
 
 
-async def _give_up(record: BatchRecord) -> bool:
-    """End a batch the sweep could not settle in ``GIVE_UP_AFTER``, uncharged; True once it is ended."""
-    try:
-        async with create_unit_of_work_with_session() as (session, uow):
-            ended = await build_batch_results_service(uow, session).end(record.id, release_hold=None)
-    except DATABASE_ERRORS as exc:
-        logger.warning("Could not end batch %s: %s", record.id, describe_database_error(exc))
-        return False
-    if ended:
-        logger.error(
-            "Batch %s on %s could not be settled within %s; it ends uncharged. Reconcile it upstream.",
-            record.id,
-            record.provider,
-            GIVE_UP_AFTER,
-        )
-    return ended
+async def _end_uncharged(record: BatchRecord) -> bool:
+    """End a batch uncharged on a transaction of its own, leaving its hold to lapse; True once it is ended."""
+    async with create_unit_of_work_with_session() as (session, uow):
+        return await build_batch_results_service(uow, session).end(record.id, release_hold=None)
 
 
 async def _settle_one(config: GatewayConfig, container: Container, record: BatchRecord) -> bool:
@@ -137,9 +119,7 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Batch
         batch = await aretrieve_batch(provider, record.id, **kwargs)
         billing = container.resolve(BillingPort, session)
 
-        async def release_hold(held: Decimal, hold_id: str) -> None:
-            if organization_id is not None:
-                await billing.release_hold(organization_id=organization_id, amount=held, hold_id=hold_id)
+        release_hold = hold_releaser(billing, organization_id)
 
         result: BatchResult | None
         if batch.status in _STOPPED:
