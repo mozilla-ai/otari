@@ -727,8 +727,16 @@ def test_the_test_request_asks_the_model_not_to_think() -> None:
     assert [body.get("reasoning_effort") for body in client.bodies] == ["none"]
 
 
-def test_a_model_that_refuses_the_reasoning_setting_is_asked_again_without_it() -> None:
-    client = _ChatClient(refusal=(400, "reasoning_effort 'none' is not supported by this model"))
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        (400, "reasoning_effort 'none' is not supported by this model"),
+        (400, "Check the model name and parameters."),
+        (422, ""),
+    ],
+)
+def test_a_model_that_refuses_the_reasoning_setting_is_asked_again_without_it(refusal: tuple[int, str]) -> None:
+    client = _ChatClient(refusal=refusal)
 
     result = otari_setup._test_request(client, URL, KEY, "some/model")  # type: ignore[arg-type]  # noqa: SLF001
 
@@ -737,11 +745,26 @@ def test_a_model_that_refuses_the_reasoning_setting_is_asked_again_without_it() 
     assert ["reasoning_effort" in body for body in client.bodies] == [True, False]
 
 
-def test_another_refusal_is_reported_without_a_second_request() -> None:
-    client = _ChatClient(refusal=(402, "Insufficient funds"))
+def test_when_both_attempts_fail_the_second_error_is_shown() -> None:
+    class _Refuses(_ChatClient):
+        def post(self, url: str, *, json: dict[str, object], **_: object) -> httpx.Response:
+            self.bodies.append(dict(json))
+            return httpx.Response(400, json={"detail": f"attempt {len(self.bodies)}"})
+
+    client = _Refuses()
 
     result = otari_setup._test_request(client, URL, KEY, "some/model")  # type: ignore[arg-type]  # noqa: SLF001
 
     assert not result.ok
-    assert result.error == "Insufficient funds"
+    assert result.error == "attempt 2"
+
+
+@pytest.mark.parametrize("code", [401, 402, 403, 404, 429, 500, 502])
+def test_other_refusals_are_reported_without_a_second_request(code: int) -> None:
+    client = _ChatClient(refusal=(code, "Refused"))
+
+    result = otari_setup._test_request(client, URL, KEY, "some/model")  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert not result.ok
+    assert result.error == "Refused"
     assert len(client.bodies) == 1

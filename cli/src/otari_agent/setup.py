@@ -503,7 +503,8 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
         response = client.post(
             f"{url}{API_ROOT}/chat/completions", headers=_auth(key), json=body, timeout=TEST_TIMEOUT_SEC
         )
-        if response.is_client_error and "reasoning" in response.text.lower():
+        # A model that cannot switch reasoning off refuses the request, in whatever words its provider uses.
+        if response.status_code in (httpx.codes.BAD_REQUEST, httpx.codes.UNPROCESSABLE_ENTITY):
             del body["reasoning_effort"]
             response = client.post(
                 f"{url}{API_ROOT}/chat/completions", headers=_auth(key), json=body, timeout=TEST_TIMEOUT_SEC
