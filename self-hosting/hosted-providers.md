@@ -48,7 +48,8 @@ models privately: a client encrypts each request for Tinfoil's attested enclave
 and sends it through Otari's relay, and a plain request never reaches it. The
 provider's page shows **Private inference**, and its models are listed as
 private offerings. This follows from the provider, not from a setting; see
-[Private inference with Tinfoil](https://docs.otari.ai/guides/build/private-inference-with-tinfoil).
+[Private inference with Tinfoil](https://docs.otari.ai/guides/build/private-inference-with-tinfoil). Adding its
+key offers the models Tinfoil lists, as for any other provider.
 
 ### Zero data retention
 
