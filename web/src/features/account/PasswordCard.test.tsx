@@ -137,12 +137,12 @@ describe("PasswordCard for an identity a provider signs in", () => {
   // The gateway refuses a first password for such an account, because the
   // provider is its one way in. A control that answers 409 is worse than no
   // control, so the card explains instead of offering one.
-  it("offers no form, and says the provider is the way in", async () => {
+  it("offers no form, and says the gateway refuses such an account a password", async () => {
     mockApi(SIGNS_IN_WITH_A_PROVIDER)
     renderCard(["password"])
 
     expect(
-      await screen.findByText(/A password would be a second one/),
+      await screen.findByText(/does not give such an account a password as well/),
     ).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Set a password" })).toBeNull()
   })

@@ -341,15 +341,7 @@ async def update_avatar_face(db: AsyncSession, identity: User, *, face: int | No
 
 async def describe_caller(db: AsyncSession, identity: User) -> CallerIdentityPublic:
     """The identity as it is published to itself, whether or not it belongs to an organization."""
-    return CallerIdentityPublic(
-        user_id=identity.id,
-        email=identity.email,
-        full_name=identity.full_name,
-        avatar_face=identity.avatar_face,
-        has_password=identity.hashed_password is not None,
-        claims_deployment=await password_claims_deployment(db, identity),
-        signs_in_with_a_provider=identity.oauth_provider is not None,
-    )
+    return CallerIdentityPublic.of(identity, claims_deployment=await password_claims_deployment(db, identity))
 
 
 def _normalized_full_name(full_name: str | None) -> str | None:

@@ -38,7 +38,10 @@ def render_account_exists_email(
     elif provider is not None:
         hint = f"This account signs in with {provider} and has no password. Sign in with {provider}."
     else:
-        hint = "This account has no password. Sign in the way you did before, with a provider or a passkey."
+        hint = (
+            "This account has no password. Sign in the way you did before, with a passkey; once signed in, "
+            "you can add a password from Account settings."
+        )
     return render_email(
         "account_exists",
         subject="You already have an Otari account",

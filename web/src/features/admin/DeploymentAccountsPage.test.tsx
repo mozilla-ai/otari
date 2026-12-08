@@ -485,6 +485,7 @@ describe("DeploymentAccountsPage", () => {
     expect(
       await screen.findByText(/Set one in Account settings, or run/),
     ).toBeInTheDocument()
+    expect(await screen.findByText(/with the master key\.$/)).toBeInTheDocument()
   })
 
   it("offers a caller a provider signs in only the master key", async () => {
@@ -502,7 +503,7 @@ describe("DeploymentAccountsPage", () => {
     await pressRowAction(user, "Make Analyst the bootstrap operator")
 
     expect(
-      await screen.findByText(/cannot be given a password, so run/),
+      await screen.findByText(/cannot be given a password, so instead run/),
     ).toBeInTheDocument()
     expect(screen.queryByText(/Account settings/)).toBeNull()
   })

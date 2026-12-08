@@ -8,7 +8,7 @@ import { PasswordCard } from "./PasswordCard"
 /**
  * Set a password, claim a deployment with one, or change one.
  *
- * Which of the three the card offers is read from the *caller* on the
+ * Which of those the card offers is read from the *caller* on the
  * membership context and not from a prop: `has_password` says whether a current
  * password has to be proved, the address says whether one has to be supplied,
  * and `signs_in_with_a_provider` says whether there is one to set at all. Those

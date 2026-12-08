@@ -566,8 +566,14 @@ class IdentityService:
         if await self.blocked_among([account.email]):
             raise PasswordLinkUnavailableError("This account's address is blocked. Unblock it first.")
         if account.sign_in_means is SignInMeans.WITHOUT_PASSWORD:
+            if account.oauth_provider is not None:
+                raise PasswordLinkUnavailableError(
+                    f"This account has no password. It signs in with {provider_label(account.oauth_provider)}, "
+                    "so it cannot be given one."
+                )
             raise PasswordLinkUnavailableError(
-                "This account has no password and signs in with a provider or a passkey."
+                "This account has no password, and a link does not give an account its first one. Its owner "
+                "sets one in Account settings once signed in."
             )
         if not await unverified_identity_is_claimable(self._organizations, account, open_signup=self._open_signup):
             raise PasswordLinkUnavailableError(

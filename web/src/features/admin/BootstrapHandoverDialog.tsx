@@ -94,9 +94,9 @@ export function BootstrapHandoverDialog({
           Your account has no password, so it cannot hand over the role from the
           dashboard.{" "}
           {signsInWithAProvider
-            ? "You sign in through a connected account, which cannot be given a password, so run"
+            ? "You sign in through a connected account, which cannot be given a password, so instead run"
             : "Set one in Account settings, or run"}{" "}
-          <code>otari operator handover</code> with the master key instead.
+          <code>otari operator handover</code> with the master key.
         </InfoBanner>
       ) : null}
       {hasPassword ? (
