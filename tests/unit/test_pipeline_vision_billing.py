@@ -438,7 +438,10 @@ async def test_a_served_request_charges_its_describe_calls_once_when_their_row_i
     recorder.install(monkeypatch, topup_status=None)
     writer = _UsageRowWriter(refused_models={"gpt-4o-mini"})
 
-    async def per_token_rate(*_args: Any, **_kwargs: Any) -> ResolvedPricing:
+    async def describe_rate(db: Any, provider: str | None, model: str, **_kwargs: Any) -> ResolvedPricing | None:
+        # The request's own model prices at nothing here; only the describe call has a rate to settle at.
+        if (provider, model) != ("openai", "gpt-4o-mini"):
+            return None
         return ResolvedPricing(
             ModelPricing(
                 model_key="openai:gpt-4o-mini",
@@ -448,29 +451,23 @@ async def test_a_served_request_charges_its_describe_calls_once_when_their_row_i
             "deployment",
         )
 
-    async def real_record_usage(**kwargs: Any) -> pipeline.LoggedUsage:
-        # A writer that refuses one row refuses every row alike, and the real path only sees the answer.
-        refused = not await kwargs["log_writer"].put(SimpleNamespace(model=kwargs["model"]))
-        if not refused:
-            return pipeline.LoggedUsage(Decimal("99.00"), None)
-        return pipeline.LoggedUsage(
-            _DESCRIBE_PROMPT_RATE * kwargs["usage_override"].prompt_tokens
-            + _DESCRIBE_OUTPUT_RATE * kwargs["usage_override"].completion_tokens,
-            None,
-        )
+    async def key_workspace(_db: Any, _api_key_id: str | None) -> uuid.UUID:
+        return uuid.uuid4()
 
-    monkeypatch.setattr(
-        pipeline, "get_request_prices", lambda _db, _organization_id: SimpleNamespace(resolve=per_token_rate)
-    )
-    monkeypatch.setattr(pipeline, "log_usage", pipeline._cost_only(real_record_usage))
+    # The real usage path, billed through the writer: a refused put loses the row, so the cost it computed is all
+    # the caller has to charge, and this pins that it returns one.
+    monkeypatch.setattr(pipeline, "log_usage", pipeline._cost_only(pipeline.record_usage))
+    monkeypatch.setattr(pipeline, "resolve_model_pricing", describe_rate)
+    monkeypatch.setattr(pipeline, "workspace_for_key_id", key_workspace)
     ctx = await _resolve(_config(), log_writer=writer)
 
     # The writer ran a write for the describe row and refused it, and the side-call charged the cost it computed.
     assert len(writer.model_calls("gpt-4o-mini")) == 1
+    assert writer.model_calls("gpt-4o-mini")[0].cost == Decimal("0.0100")
     (side_call,) = recorder.reconciled_handles
     assert side_call.reserved is False
-    assert recorder.reconciled == [Decimal("0.01")]
+    assert recorder.reconciled == [Decimal("0.0100")]
     # Served, so its release refunds the main hold it never spent, and charges the describe cost no second time.
     await pipeline.release_reservation(ctx)
     assert recorder.refunded == 1
-    assert len(recorder.reconciled) == 1
+    assert recorder.reconciled == [Decimal("0.0100")]
