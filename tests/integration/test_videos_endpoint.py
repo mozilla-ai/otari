@@ -1,9 +1,10 @@
 """The videos endpoint: a job starts under the budget, is read by its owner, and is billed once when it completes."""
 
 import asyncio
+import concurrent.futures
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -31,6 +32,7 @@ from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.error_codes import ERROR_CODE_HEADER, PRICING_REQUIRED
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.providers_exceptions import OrgProviderKeyInvalidSlugError
+from gateway.models.budgets import BudgetReservation
 from gateway.models.inference import VideoJobRecord
 from gateway.models.provider_keys import OrgProviderKey
 from gateway.models.tenancy import Organization, Workspace
@@ -43,6 +45,7 @@ from gateway.repositories.tenancy import (
     UserRepository,
 )
 from gateway.schemas.providers import OrgProviderKeyCreateRequest
+from gateway.services.budgets import _ledger as ledger
 from gateway.services.inference import VideoJobService
 from gateway.services.model_discovery_service import ProviderDiscovery
 from gateway.services.secret_box import generate_secret_key
@@ -732,6 +735,75 @@ def test_a_job_the_gateway_cannot_record_is_a_500(client: TestClient, master_key
 
     assert response.status_code == 500, response.text
     assert "connection reset" not in response.text
+
+
+class _Request:
+    """Tracks the task that runs the request, so a drop during the settle cancels it."""
+
+    def __init__(self) -> None:
+        self.task: asyncio.Task[Any] | None = None
+
+    def remember(self) -> None:
+        self.task = asyncio.current_task()
+
+    def cancel(self) -> None:
+        assert self.task is not None
+        self.task.cancel()
+
+
+def _remember(request: _Request, job: VideoJob) -> Callable[..., Awaitable[VideoJob]]:
+    """The provider's answer, taking the request's task first so the test can cancel it."""
+
+    async def render(*_args: Any, **_kwargs: Any) -> VideoJob:
+        request.remember()
+        return job
+
+    return render
+
+
+@contextmanager
+def _dropped_at_the_settle(request: _Request) -> Iterator[None]:
+    """Cancel the request once its settle has written its claim, then let the shield finish."""
+    original = ledger.try_terminate
+    dropped = False
+
+    async def terminating(db: Any, reservation_id: str | None, status: Any) -> bool:
+        nonlocal dropped
+        claimed = await original(db, reservation_id, status)
+        if claimed and not dropped:
+            dropped = True
+            request.cancel()
+        return claimed
+
+    with patch.object(ledger, "try_terminate", terminating):
+        yield
+
+
+def test_a_job_start_a_drop_cuts_out_of_its_settle_is_recorded_once_with_its_hold(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The job record runs inside the settle's shield, so a cancelled start still leaves one render to find."""
+    _per_second(client, master_key_header)
+    headers = _user_key(client, master_key_header)
+    request = _Request()
+
+    with (
+        patch("gateway.api.routes.videos.avideo_generation", new=AsyncMock(side_effect=_remember(request, _job()))),
+        patch("gateway.api.routes.videos.AnyLLM.get_provider_class", return_value=_ServesVideo),
+        _dropped_at_the_settle(request),
+        pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)),
+    ):
+        client.post(f"{API_ROOT}/videos", json={"model": _MODEL, "prompt": "a cat", "seconds": 4}, headers=headers)
+
+    with db_session_factory() as db:
+        records = list(db.scalars(select(VideoJobRecord)).all())
+        reservations = list(db.scalars(select(BudgetReservation).where(BudgetReservation.user_id == _OWNER)).all())
+    # One record for the render, so the read or the sweep finds it and charges it.
+    assert [record.id for record in records] == ["video_abc"]
+    # The start's hold settled, and the record is what carries the render to its billing read.
+    assert [(reservation.status, reservation.estimate) for reservation in reservations] == [
+        ("settled", Decimal("0.400000"))
+    ]
 
 
 def test_a_rate_limited_retrieval_is_a_429_and_a_rejected_credential_a_424(

@@ -198,6 +198,35 @@ async def create_video(
         input_video=input_video,
         generate_audio=request.generate_audio,
     )
+
+    # The job record is what a later read and the sweep find the render by, so it is written
+    # inside the request's shielded settle: a task cancelled after the provider answered still
+    # records it, and its hold, rather than leaving a render nothing can charge.
+    async def record_job(served: Any) -> None:
+        try:
+            await jobs.record(
+                video_id=served.result.id,
+                provider=served.resolved.instance,
+                model=served.resolved.model,
+                user_id=served.user_id,
+                api_key_id=api_key.id if api_key else None,
+                workspace_id=served.workspace_id,
+                seconds=request.seconds,
+                counts_toward_budget=api_key is None or not api_key.exclude_from_budget,
+                resolution=resolution,
+                aspect_ratio=request.aspect_ratio,
+                input_video=input_video,
+                generate_audio=request.generate_audio,
+                created_at=started,
+                deployment_paid=served.resolved.deployment_paid,
+                held=served.held,
+                hold_id=served.hold_id,
+                # Whether an organization's own credential ran this job, so its output keeps that rule for good.
+                on_tenant_credential=served.resolved.on_organization_key,
+            )
+        except DATABASE_ERRORS as exc:
+            raise database_error("Recording the video job", exc) from exc
+
     outcome = await run_passthrough(
         endpoint=USAGE_ENDPOINT,
         raw_request=raw_request,
@@ -217,31 +246,9 @@ async def create_video(
         refuse_unpriced=refuse_unpriced,
         relabel=False,
         keep_hold=VIDEO_HOLD,
+        on_served=record_job,
     )
     job = outcome.result
-    try:
-        await jobs.record(
-            video_id=job.id,
-            provider=outcome.resolved.instance,
-            model=outcome.resolved.model,
-            user_id=outcome.user_id,
-            api_key_id=api_key.id if api_key else None,
-            workspace_id=outcome.workspace_id,
-            seconds=request.seconds,
-            counts_toward_budget=api_key is None or not api_key.exclude_from_budget,
-            resolution=resolution,
-            aspect_ratio=request.aspect_ratio,
-            input_video=input_video,
-            generate_audio=request.generate_audio,
-            created_at=started,
-            deployment_paid=outcome.resolved.deployment_paid,
-            held=outcome.held,
-            hold_id=outcome.hold_id,
-            # Whether an organization's own credential ran this job, so its output keeps that rule for good.
-            on_tenant_credential=outcome.resolved.on_organization_key,
-        )
-    except DATABASE_ERRORS as exc:
-        raise database_error("Recording the video job", exc) from exc
     if job.status == "failed":
         charge = outcome.deployment_charge
         try:
