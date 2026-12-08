@@ -622,26 +622,26 @@ async def test_a_failed_settle_records_the_scoped_hold_when_the_user_held_nothin
             scope_ceilings=(),
         )
 
-    async def settle(_db: object, handle: ReservationHandle, cost: object, **_kwargs: object) -> None:
-        raise RuntimeError("settlement row is gone")
-
     _patch_scaffold(monkeypatch, ledger.refund)
     monkeypatch.setattr(f"{_SCAFFOLD}.reserve_budget", reserve)
-    monkeypatch.setattr(f"{_SCAFFOLD}.reconcile_reservation", settle)
-    # The rate prices nothing, which is the case the scoped hold is the only amount left for.
-    monkeypatch.setattr(_passthrough_module, "price_usage", lambda *_args, **_kwargs: None)
+
+    # The rate cannot price the answer, so pricing never ran and the holds are all it owes.
+    def price(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("the rate's rules do not fit these facts")
+
+    monkeypatch.setattr(_passthrough_module, "price_usage", price)
     settled: list[Decimal] = []
 
     async def record(_db: object, handle: ReservationHandle, cost: object, **_kwargs: object) -> None:
         settled.append(Decimal(str(cost)))
 
-    monkeypatch.setattr(f"{_SCAFFOLD}.reconcile_reservation", _fail_then(settle, record))
+    monkeypatch.setattr(f"{_SCAFFOLD}.reconcile_reservation", record)
 
     outcome = await run_passthrough(**_request_args(_answer))
 
     assert isinstance(outcome, PassthroughOutcome)
-    # Nothing priced it, so the fallback settles at what its scoped ceiling held rather than at
-    # the user's zero.
+    # The answer was never priced, so the fallback settles at what its scoped ceiling held rather
+    # than at the user's zero.
     assert settled == [scoped]
 
 
@@ -1052,6 +1052,95 @@ async def test_a_row_taken_unpriced_settles_at_zero_when_its_settle_fails(
     # estimate the charge never saw.
     assert [(row.status, row.cost) for row in rows] == [("success", None)]
     assert ledger.settled == [ZERO]
+
+
+@pytest.mark.asyncio
+async def test_a_bring_your_own_key_request_that_fails_to_settle_records_what_its_user_owes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deployment paid nothing, so the row and the outcome carry the user's hold, not the estimate."""
+    rows: list[UsageLog] = []
+    settled: list[Decimal] = []
+    # Larger than what the user held, which only a deployment-paid call is ever worth.
+    admitted_at = _HELD + Decimal("1.00")
+
+    async def record(_db: object, _handle: ReservationHandle, cost: object, **_kwargs: object) -> None:
+        settled.append(Decimal(str(cost)))
+
+    async def put(row: object) -> bool:
+        assert isinstance(row, UsageLog)
+        rows.append(row)
+        return True
+
+    _patch_scaffold(monkeypatch, _Ledger().refund)
+    # The rate raises before the settle reaches its reservation, so the recovery is the first
+    # settle asked; it lands, and the fallback lands the row beside it.
+    monkeypatch.setattr(f"{_SCAFFOLD}.reconcile_reservation", record)
+
+    # Nothing prices the answer, so the hold is all the request can be shown to be worth.
+    def price(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("the rate's rules do not fit these facts")
+
+    monkeypatch.setattr(_passthrough_module, "price_usage", price)
+    args = _request_args(_answer, log_writer=SimpleNamespace(put=put))
+    args["estimate"] = lambda _pricing: admitted_at
+
+    # The request is served on its own credential, so no deployment charge backs it.
+    outcome = await run_passthrough(**args)
+
+    assert isinstance(outcome, PassthroughOutcome)
+    # The user is charged what it held, not the larger estimate the call was admitted on.
+    assert settled == [_HELD]
+    assert [(row.status, row.cost) for row in rows] == [("success", _HELD)]
+    assert outcome.cost == _HELD
+
+
+@pytest.mark.asyncio
+async def test_a_pricing_answer_with_no_cost_settles_the_wallet_at_zero_when_the_writer_refuses_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pricing ran and answered nothing, so both legs settle at zero, whether or not the row landed."""
+    ledger = _Ledger()
+    charge = _Charge(holds=True)
+    charge.gate.set()
+    rows: list[UsageLog] = []
+    attempts = 0
+
+    async def settle(_db: object, _handle: ReservationHandle, cost: object, **_kwargs: object) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("settlement row is gone")
+        ledger.settled.append(Decimal(str(cost)))
+
+    async def put(row: object) -> bool:
+        assert isinstance(row, UsageLog)
+        rows.append(row)
+        # The settle's own write is the full queue the writer refuses; the recovery's lands.
+        return len(rows) > 1
+
+    _patch_scaffold(monkeypatch, ledger.refund)
+    monkeypatch.setattr(f"{_SCAFFOLD}.reconcile_reservation", settle)
+    # A rate with nothing to say about the answer prices it at no cost, which the normal path
+    # settles on both legs at zero.
+    monkeypatch.setattr(_passthrough_module, "price_usage", lambda *_args, **_kwargs: None)
+    _hosted(monkeypatch, charge)
+
+    outcome = await run_passthrough(**_request_args(_answer, log_writer=SimpleNamespace(put=put)))
+
+    assert isinstance(outcome, PassthroughOutcome)
+    # The refused row was not taken, so the recovery wrote the one that landed, and it is
+    # unpriced like the answer rather than carrying the estimate the recovery settled.
+    assert [(row.status, row.cost) for row in rows] == [("success", None), ("success", None)]
+    # Neither leg is charged for an answer the rate priced at no cost. The recovery charges the
+    # deployment under the call's key at zero, which is what a port that never saw the first
+    # charge records, and the user's spend settles at zero beside it.
+    assert ledger.settled == [ZERO]
+    assert charge.settled[0] in (None, ZERO)
+    assert charge.settled[1] == ZERO
+    assert len(set(charge.keys)) == 1
+    # The outcome reports the price the rate gave, which is none, matching the row.
+    assert outcome.cost is None
 
 
 @pytest.mark.asyncio

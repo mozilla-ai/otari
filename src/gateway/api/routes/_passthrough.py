@@ -1265,6 +1265,8 @@ async def run_passthrough(
     charge: UsageCharge | None = None
     # Whether the request's own row is in the log, which the failure path must not double.
     row_written = False
+    # Whether the answer was priced, which a row written without a cost cannot say on its own.
+    priced = False
     # What the call holds before the settle ends it, restored so the fallback can end it again.
     call_hold = held
     dropped: asyncio.CancelledError | None = None
@@ -1333,7 +1335,7 @@ async def run_passthrough(
 
     async def settle_answer() -> None:
         """Price the answer, record it, end its hold, charge the deployment and settle the reservation."""
-        nonlocal reported, cost, charge, row_written
+        nonlocal reported, cost, charge, row_written, priced
         reported = billing.report(result)
         row = _usage_row(
             "success",
@@ -1349,6 +1351,7 @@ async def run_passthrough(
             slot=billing.slot,
             facts=replace(price_facts, at=request_started(row)),
         )
+        priced = True
         cost = charge.cost if charge is not None else None
         if charge is not None:
             row.cost = charge.cost
@@ -1418,14 +1421,21 @@ async def run_passthrough(
         # key or a user with no budget holds nothing, so ``_owed`` is zero there while the
         # organization still owes the call the deployment paid for. A call billed when its job
         # completes owes nothing here either: its job folds the actual cost into the owner's spend
-        # when it is charged, so counting an estimate as well would take it twice.
+        # when it is charged, so counting an estimate as well would take it twice. A request
+        # served on the caller's own credential charges the deployment nothing, so it owes nothing.
+        # A price that ran and answered no cost owes nothing on either leg, as the normal path
+        # settles it, and the estimate it was admitted on is not a substitute for a price.
         charge_here = (
-            None if keep_hold is not None else _deployment_owed(reservation, cost, call_hold, estimate, pricing)
+            None
+            if deployment_charge is None or keep_hold is not None
+            else ZERO
+            if priced and cost is None
+            else _deployment_owed(reservation, cost, call_hold, estimate, pricing)
         )
         # The budget leg settles at what it would have settled at on the normal path. An exempt
-        # key adds no user spend, a job billed on completion settles here at zero, and a row the
-        # writer already took with no cost was unpriced, which the normal path settles at zero.
-        owed_here = ZERO if keep_hold is not None or (cost is None and row_written) else _owed(reservation, cost)
+        # key adds no user spend, a job billed on completion settles here at zero, and an answer
+        # the price could not price settles at zero too, as ``amount_due`` answers ``None``.
+        owed_here = ZERO if keep_hold is not None or (priced and cost is None) else _owed(reservation, cost)
         try:
             settled = await _record_what_was_owed(
                 db,
@@ -1450,14 +1460,20 @@ async def run_passthrough(
             # The settle failed before the answer's row went in, so the request lands one here, and
             # a served request is in the log either way. A settle that settled still lands a
             # success row: the caller is answered the call it paid for, so the log must not show an
-            # error beside it. Its cost is what the organization was charged, and a job billed on
-            # completion leaves it unpriced, as the normal path does, because the job records what
-            # it cost when it is charged.
+            # error beside it. Its cost is what the caller was charged: the deployment's charge
+            # where it served the call, the user's own spend otherwise, which are the same figure
+            # once the request was priced. A job billed on completion leaves it unpriced, as the
+            # normal path does, because the job records what it cost when it is charged.
             if settled:
                 row = _usage_row(
                     "success",
-                    cost=charge_here if charge_here is not None and charge_here > 0 else None,
+                    cost=charge_here if deployment_charge is not None else owed_here or None,
                 )
+                if priced and cost is None:
+                    # The rate priced the answer at no cost, so the row carries none, as the
+                    # normal path's does, rather than the estimate the recovery settled at.
+                    row.cost = None
+                    row.calculated_at = None
             else:
                 row = _usage_row(
                     "error",
@@ -1474,8 +1490,11 @@ async def run_passthrough(
             # an error for a call it has already paid for. A video start is recorded from this
             # outcome, so its hold outlives the request and its read or the sweep charges it.
             settlement_failure = None
-            # The answer was never priced, so the outcome reports what the fallback settled at.
-            cost = charge_here if charge_here is not None else cost
+            # A priced answer already reports its price, which is ``None`` when the rate priced it
+            # at no cost, as the normal path answers. One that was never priced reports what the
+            # recovery charged its caller.
+            if not priced:
+                cost = charge_here if charge_here is not None else owed_here
     if on_served is not None and settlement_failure is None:
         # The caller's own record of the answer runs under its own shield, once the settle that
         # may have fallen back has run. A cancellation that cut the settle short still lands the

@@ -198,13 +198,11 @@ async def create_video(
         input_video=input_video,
         generate_audio=request.generate_audio,
     )
+
     # The job record is what a later read and the sweep find the render by, so it is written
     # inside the request's shielded settle: a task cancelled after the provider answered still
     # records it, and its hold, rather than leaving a render nothing can charge.
-    recorded = False
-
     async def record_job(served: Any) -> None:
-        nonlocal recorded
         try:
             await jobs.record(
                 video_id=served.result.id,
@@ -228,7 +226,6 @@ async def create_video(
             )
         except DATABASE_ERRORS as exc:
             raise database_error("Recording the video job", exc) from exc
-        recorded = True
 
     outcome = await run_passthrough(
         endpoint=USAGE_ENDPOINT,
@@ -252,9 +249,6 @@ async def create_video(
         on_served=record_job,
     )
     job = outcome.result
-    if not recorded:
-        # A settle that fell back to the recovery ran no hook, so the job is recorded here.
-        await record_job(outcome)
     if job.status == "failed":
         charge = outcome.deployment_charge
         try:
