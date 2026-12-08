@@ -237,22 +237,27 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
     async def lock_for_a_first_password(self, user_id: uuid.UUID) -> bool:
         """Take the row for a first password, and say whether a password may be its way in.
 
-        False where the account names a provider, because an account has one kind of credential.
+        False where the account names a provider, because an account has one kind of credential,
+        and false where it already holds a password, which a concurrent write may have left there
+        after the caller read the row.
 
         The rule is a condition on a write rather than a check before one, which is the reason
         ``claim_first_password`` gives for deciding in its own ``UPDATE``: a check followed by a
         plain write lets a concurrent provider sign-in land between the two. A write the caller
         makes after this one is in the same transaction, so it is covered by what this took.
 
-        NOTE: Callers must ask this only for an account holding no password. Replacing a password an
-        account already holds is not this rule's business, and this answers False for one that holds
-        a password beside a provider.
+        NOTE: A false answer does not say which condition refused it. A caller that reports a
+        reason must re-read the row to find out which.
         """
         taken = cast(
             "CursorResult[Any]",
             await self.db.execute(
                 update(User)
-                .where(col(User.id) == user_id, col(User.oauth_provider).is_(None))
+                .where(
+                    col(User.id) == user_id,
+                    col(User.oauth_provider).is_(None),
+                    col(User.hashed_password).is_(None),
+                )
                 .values(id=User.id)
                 .execution_options(synchronize_session=False)
             ),

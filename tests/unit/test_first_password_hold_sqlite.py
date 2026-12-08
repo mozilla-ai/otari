@@ -78,3 +78,23 @@ async def test_the_hold_answers_from_the_row_and_not_from_the_callers_copy(
         await signing_in.commit()
 
         assert await UserRepository(caller).lock_for_a_first_password(account_id) is False
+
+
+async def test_the_hold_refuses_an_account_a_password_reached_first(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """A password committed after the caller read the account still refuses a first password.
+
+    The same order as the test above, with the other credential. Without this the caller replaces
+    a password it never proved, because it decided on a copy that held none.
+    """
+    async with sessions() as caller, sessions() as resetting:
+        account_id = await _account(caller, provider=None)
+        copy = await UserRepository(caller).get(account_id)
+        assert copy is not None
+        assert copy.hashed_password is None
+
+        await resetting.execute(update(User).where(col(User.id) == account_id).values(hashed_password="already-set"))
+        await resetting.commit()
+
+        assert await UserRepository(caller).lock_for_a_first_password(account_id) is False
