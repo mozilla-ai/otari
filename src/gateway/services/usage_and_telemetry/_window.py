@@ -70,19 +70,24 @@ def dense_series(
 
     ``empty`` builds the zero point for a gap; it is what lets another series type
     (the agent-telemetry summary's) share this fill rather than restate it.
+
+    Both bounds are read in UTC, the grid ``bucket_expr`` buckets on, so a window
+    handed in with a caller's offset keeps a point for every bucket the query
+    counted.
     """
     if not populated:
         return []
     make_empty = cast("Callable[[str], _PointT]", empty or _empty_usage_point)
     step = timedelta(hours=1) if bucket == "hour" else timedelta(days=1)
+    utc_start = start.astimezone(UTC)
     if bucket == "hour":
-        cursor = start.replace(minute=0, second=0, microsecond=0)
+        cursor = utc_start.replace(minute=0, second=0, microsecond=0)
         fmt = "%Y-%m-%dT%H:00:00Z"
     else:
-        cursor = start.replace(hour=0, minute=0, second=0, microsecond=0)
+        cursor = utc_start.replace(hour=0, minute=0, second=0, microsecond=0)
         fmt = "%Y-%m-%dT00:00:00Z"
     points: list[_PointT] = []
-    while cursor < end:
+    while cursor < end.astimezone(UTC):
         if len(points) >= MAX_SERIES_POINTS:
             return [populated[key] for key in sorted(populated)]
         key = cursor.strftime(fmt)
