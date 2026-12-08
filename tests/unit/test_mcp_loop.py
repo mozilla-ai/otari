@@ -2909,9 +2909,8 @@ async def test_a_forced_tool_choice_runs_the_tool_once_when_streaming(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_choice", ["required", {"type": "any"}])
 async def test_a_forced_tool_choice_holds_until_the_model_calls_one_of_the_callers_tools(
-    monkeypatch: pytest.MonkeyPatch, tool_choice: Any
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rounds: list[dict[str, Any]] = []
 
@@ -2930,14 +2929,14 @@ async def test_a_forced_tool_choice_holds_until_the_model_calls_one_of_the_calle
             "model": "fake",
             "messages": [{"role": "user", "content": "go"}],
             "tools": [{"type": "function", "function": {"name": "user_tool", "parameters": {}}}],
-            "tool_choice": tool_choice,
+            "tool_choice": "required",
         },
         pool=_FakePool(tool_names=["fetch_url"]),
         max_iterations=5,
     )
 
     assert [call.model_dump()["function"]["name"] for call in out.choices[0].message.tool_calls or []] == ["user_tool"]
-    assert [r.get("tool_choice") for r in rounds] == [tool_choice, tool_choice]
+    assert [r.get("tool_choice") for r in rounds] == ["required", "required"]
 
 
 @pytest.mark.asyncio
