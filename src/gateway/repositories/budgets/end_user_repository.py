@@ -87,6 +87,15 @@ class EndUserRepository(BaseRepository[User, Never, Never]):
         """
         await self.db.execute(select(User.user_id).where(User.user_id == owner_user_id).with_for_update())
 
+    async def has_live(self, owner_user_id: str) -> bool:
+        """Whether the owner has any live end user."""
+        result = await self.db.execute(
+            select(User.user_id)
+            .where(*_live_end_users(owner_user_id, external_id=None, budget_id=None, blocked=None))
+            .limit(1)
+        )
+        return result.scalar_one_or_none() is not None
+
     async def count_live_on_budgets(
         self, owner_user_id: str, budget_ids: list[str] | None, *, with_unbudgeted: bool = False
     ) -> int:

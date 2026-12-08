@@ -23,7 +23,7 @@ from gateway.models.tenancy import User
 from gateway.ports.api_key_format_port import ApiKeyFormatPort
 from gateway.repositories.api_keys import ApiKeyRepositories
 from gateway.schemas.api_keys import FederationRuleCreate, FederationRulePublic
-from gateway.services.api_keys._declared import apply_declared_key
+from gateway.services.api_keys._declared import apply_declared_key, declared_key_to_write
 from gateway.services.model_access import (
     KEY_MODELS_EXCEED_USER_DETAIL,
     KEY_TOOLS_EXCEED_USER_DETAIL,
@@ -179,6 +179,13 @@ class ApiKeyService:
             workspace_id=workspace_id,
             fingerprint=fingerprint,
         )
+
+    async def declared_key_to_write(self, config_name: str, spec: ApiKeyConfig) -> APIKey | None:
+        """The stored key a start would write this entry over, or None when it writes over no stored row.
+
+        An entry config.yml already wrote over its key, unchanged since, writes nothing.
+        """
+        return await declared_key_to_write(self._keys, config_name, spec)
 
     async def release_undeclared_keys(self, declared_names: Collection[str]) -> list[str]:
         """Stop marking as declared every key config.yml no longer declares, and return their former names.

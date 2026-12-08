@@ -11,6 +11,7 @@ from gateway.core.settings.api_keys import ApiKeyConfig
 from gateway.core.settings.budgets import BudgetConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions import TenancyError
+from gateway.exceptions.api_keys_exceptions import ServiceKeyHasEndUsersError
 from gateway.exceptions.budget_exceptions import (
     DeclaredAccessError,
     DeploymentBudgetIsEndUserDefaultError,
@@ -290,6 +291,9 @@ class BudgetService:
 
         A new key lands in ``workspace_id``, which may be None only when no key is declared.
 
+        An entry that changes a stored service key into a plain one is refused while that stored key's user has a live
+        end user, as the key's own update is.
+
         Raises:
             DeclaredAccessError: an entry cannot be applied. Nothing is written.
         """
@@ -317,6 +321,8 @@ class BudgetService:
                         key.end_user_budget_ids, key.end_user_budget_id, check_default=True, check_list=True
                     )
                     await self._end_users.require_assignable_budgets(to_check, None)
+                    if not key.is_service_key:
+                        await self._refuse_live_end_users(await self._api_keys.declared_key_to_write(name, key))
                     key_id, written = await self._api_keys.apply_declared_key(
                         name,
                         key,
@@ -595,6 +601,21 @@ class BudgetService:
         """Refuse a service key whose own user is blocked or deleted, so it manages none of its end users."""
         async with self._uow:
             await self._end_users.require_owner(api_key)
+
+    async def refuse_demotion_with_live_end_users(self, key: APIKey) -> None:
+        """Refuse making ``key`` a plain key while its user owns a live end user.
+
+        Raises:
+            ServiceKeyHasEndUsersError: the key's user has a live end user.
+        """
+        async with self._uow:
+            await self._refuse_live_end_users(key)
+
+    async def _refuse_live_end_users(self, key: APIKey | None) -> None:
+        if key is None or not key.is_service_key or key.user_id is None:
+            return
+        if await self._repositories.end_users.has_live(str(key.user_id)):
+            raise ServiceKeyHasEndUsersError
 
     async def get_end_user(self, *, api_key: APIKey, external_id: str) -> EndUserPublic:
         """Return the end user of the key's owner that the service named ``external_id``."""
