@@ -581,6 +581,7 @@ def _build_usage(event: ExternalUsageEvent) -> BillableUsage:
     return billable_usage(
         input_tokens=event.input_tokens,
         output_tokens=event.output_tokens,
+        reasoning_tokens=event.reasoning_tokens,
         cache_read_tokens=event.cache_read_tokens,
         cache_write_tokens=event.cache_write_tokens,
         cache_write_1h_tokens=event.cache_write_1h_tokens,

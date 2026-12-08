@@ -59,10 +59,11 @@ from gateway.core.usage import (
     cache_tokens_in_prompt_of,
     cache_write_1h_tokens_of,
     cache_write_tokens_of,
+    reasoning_tokens_of,
 )
 from gateway.log_config import logger
-from gateway.types.models_dev import ModelsDevPricing, ModelsDevUnitPrice
-from gateway.types.price_unit import PRICE_PER, PriceUnit, current_unit_name, models_dev_unit
+from gateway.types.models_dev import ModelsDevPricing, ModelsDevUnitPrice, parse_pricing
+from gateway.types.price_unit import PRICE_PER, PRICE_UNITS, PriceUnit, current_unit_name, models_dev_unit
 
 RATE_FIELDS: tuple[str, ...] = (
     "input_price_per_million",
@@ -112,6 +113,7 @@ class BillableUsage:
 
     total_input_tokens: int
     completion_tokens: int
+    reasoning_tokens: int
     cache_read_tokens: int
     cache_write_tokens: int
     cache_write_1h_tokens: int
@@ -123,6 +125,7 @@ class Rates:
 
     input_price_per_million: Decimal
     output_price_per_million: Decimal
+    reasoning_price_per_million: Decimal | None
     cache_read_price_per_million: Decimal | None
     cache_write_price_per_million: Decimal | None
     cache_write_1h_price_per_million: Decimal | None
@@ -211,6 +214,7 @@ def billable_usage(
     input_tokens: int,
     output_tokens: int,
     cache_tokens_included: bool,
+    reasoning_tokens: int = 0,
     cache_read_tokens: int = 0,
     cache_write_tokens: int = 0,
     cache_write_1h_tokens: int = 0,
@@ -232,6 +236,7 @@ def billable_usage(
     """
     prompt_tokens = max(input_tokens, 0)
     completion_tokens = max(output_tokens, 0)
+    reasoning_tokens = min(max(reasoning_tokens, 0), completion_tokens)
     cache_read = max(cache_read_tokens, 0)
     cache_write = max(cache_write_tokens, 0)
     cache_write_1h = min(max(cache_write_1h_tokens, 0), cache_write)
@@ -240,6 +245,7 @@ def billable_usage(
         return BillableUsage(
             total_input_tokens=prompt_tokens + cache_read + cache_write,
             completion_tokens=completion_tokens,
+            reasoning_tokens=reasoning_tokens,
             cache_read_tokens=cache_read,
             cache_write_tokens=cache_write,
             cache_write_1h_tokens=cache_write_1h,
@@ -260,6 +266,7 @@ def billable_usage(
     return BillableUsage(
         total_input_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
+        reasoning_tokens=reasoning_tokens,
         cache_read_tokens=cache_read,
         cache_write_tokens=cache_write,
         cache_write_1h_tokens=cache_write_1h,
@@ -276,6 +283,7 @@ def billable_usage_of(usage: CompletionUsage) -> BillableUsage:
     return billable_usage(
         input_tokens=max(int(usage.prompt_tokens or 0), 0),
         output_tokens=max(int(usage.completion_tokens or 0), 0),
+        reasoning_tokens=reasoning_tokens_of(usage),
         cache_read_tokens=cache_read_tokens_of(usage),
         cache_write_tokens=cache_write_tokens_of(usage),
         cache_write_1h_tokens=cache_write_1h_tokens_of(usage),
@@ -383,12 +391,31 @@ def effective_rates(pricing: typing.Any, total_input_tokens: int) -> Rates:
     return Rates(
         input_price_per_million=input_rate,
         output_price_per_million=output_rate,
+        reasoning_price_per_million=reasoning_rate(pricing),
         cache_read_price_per_million=values["cache_read_price_per_million"],
         cache_write_price_per_million=cache_write_rate,
         cache_write_1h_price_per_million=input_rate * CLAUDE_1H_CACHE_WRITE_INPUT_MULTIPLE
         if cache_write_rate and _is_claude(pricing)
         else None,
     )
+
+
+def reasoning_rate(pricing: typing.Any) -> Decimal | None:
+    """The text-output reasoning price, USD per million tokens, or ``None``.
+
+    Reasoning tokens are a subset of completion tokens, so the reasoning price
+    lives on the text output slot of the rate's ``rates`` block, beside the
+    output price. A slot priced in a unit other than tokens, or one that gives
+    no reasoning price, bills no reasoning meter, and its completion tokens
+    stay on the output meter.
+    """
+    raw = getattr(pricing, "rates", None)
+    if not raw:
+        return None
+    parsed, _ = parse_pricing(raw, units=PRICE_UNITS, path="rates")
+    slot = slot_price(parsed, "text", "output")
+    rate = unit_rate(slot, "reasoning") if slot is not None else None
+    return rate.price if rate is not None and rate.unit == "token" else None
 
 
 def meter_cost(tokens: int | Decimal, rate: Decimal) -> Decimal:
@@ -633,6 +660,8 @@ def _price_meters(
     if rates.cache_write_price_per_million is not None:
         fresh_input_tokens -= usage.cache_write_tokens
 
+    reasoning_tokens = usage.reasoning_tokens if rates.reasoning_price_per_million is not None else 0
+
     meters = {
         "total_input_tokens": usage.total_input_tokens,
         "fresh_input_tokens": fresh_input_tokens,
@@ -640,6 +669,7 @@ def _price_meters(
         "cache_write_tokens": usage.cache_write_tokens,
         "cache_write_1h_tokens": usage.cache_write_1h_tokens,
         "completion_tokens": usage.completion_tokens,
+        "reasoning_tokens": reasoning_tokens,
     }
     lines: list[ChargeLine] = []
     cost = Decimal(0)
@@ -652,7 +682,9 @@ def _price_meters(
             lines.append(_charge_line(meter, units, rate, amount))
 
     charge("input", fresh_input_tokens, rates.input_price_per_million)
-    charge("output", usage.completion_tokens, rates.output_price_per_million)
+    if rates.reasoning_price_per_million is not None:
+        charge("reasoning", reasoning_tokens, rates.reasoning_price_per_million)
+    charge("output", usage.completion_tokens - reasoning_tokens, rates.output_price_per_million)
     if rates.cache_read_price_per_million is not None:
         charge("cache_read", usage.cache_read_tokens, rates.cache_read_price_per_million)
     if rates.cache_write_price_per_million is not None:
@@ -787,7 +819,11 @@ def estimate_metered_cost(
         candidate_rates.append(rates.cache_write_1h_price_per_million)
     per_input_token_rate = max(candidate_rates)
 
-    estimate = meter_cost(input_tokens, per_input_token_rate) + meter_cost(
-        output_tokens, rates.output_price_per_million
-    )
+    # An output token may bill at the reasoning price, which can sit above the
+    # output price, so the reservation covers the dearest of the two.
+    per_output_token_rate = rates.output_price_per_million
+    if rates.reasoning_price_per_million is not None:
+        per_output_token_rate = max(per_output_token_rate, rates.reasoning_price_per_million)
+
+    estimate = meter_cost(input_tokens, per_input_token_rate) + meter_cost(output_tokens, per_output_token_rate)
     return quantize_cost(estimate)
