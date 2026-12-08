@@ -22,10 +22,14 @@ REAL_CLIENT = httpx.Client
 class Gateway:
     """The routes `otari limit` reads and writes, answered from one key's cap."""
 
-    def __init__(self, cap: float | None, spent: float = 0.0, *, refuses_the_route: bool = False) -> None:
+    def __init__(
+        self, cap: float | None, spent: float = 0.0, *, refuses_the_route: bool = False, reads_cap: bool = True
+    ) -> None:
         self.cap = cap
         self.spent = spent
         self.refuses_the_route = refuses_the_route
+        # False is a key without the usage:read scope: it works, but the budget route answers 403.
+        self.reads_cap = reads_cap
         self.seen: list[tuple[str, str]] = []
         self.revoked: list[str] = []
         self.valid = {OLD_KEY}
@@ -42,7 +46,11 @@ class Gateway:
         self.seen.append((request.method, path))
         token = request.headers.get("authorization", "").removeprefix("Bearer ")
         if path.endswith("/key/budget") and request.method == "GET":
-            return httpx.Response(200 if token in self.valid else 401, json=self._budget())
+            if token not in self.valid:
+                return httpx.Response(401, json={"detail": "Invalid API key"})
+            if not self.reads_cap:
+                return httpx.Response(403, json={"detail": "This key lacks the usage:read scope"})
+            return httpx.Response(200, json=self._budget())
         if path.endswith("/key/budget/limit"):
             if self.refuses_the_route:
                 return httpx.Response(403, json={"detail": "missing scope"})
@@ -274,3 +282,23 @@ def test_an_amount_that_is_not_a_positive_figure_is_a_usage_error(home: Path, am
     result = _run(amount)
 
     assert result.exit_code == 2
+
+
+def test_a_key_that_may_not_read_its_limit_still_works(home: Path, serve: Callable[[Gateway], Gateway]) -> None:
+    serve(Gateway(cap=5, reads_cap=False))
+    _stored()
+
+    result = _run("--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["limit_known"] is False
+
+
+def test_a_key_that_may_not_read_its_limit_can_still_lower_it(home: Path, serve: Callable[[Gateway], Gateway]) -> None:
+    gateway = serve(Gateway(cap=5, reads_cap=False))
+    _stored()
+
+    result = _run("3")
+
+    assert result.exit_code == 0, result.output
+    assert gateway.cap == 3

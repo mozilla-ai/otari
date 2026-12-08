@@ -51,15 +51,28 @@ class Cap:
         return f"{_usd(float(self.remaining))} of {_usd(float(self.limit))} left on this key"
 
 
-def _read_cap(client: httpx.Client, base: str, key: str) -> tuple[bool, Cap | None]:
-    """Whether the key works, and its own cap when it has one."""
+@dataclass(frozen=True)
+class KeyCheck:
+    """Whether the gateway accepts the key, whether it let the key read its own cap, and that cap."""
+
+    works: bool
+    readable: bool = False
+    cap: Cap | None = None
+
+
+def _read_cap(client: httpx.Client, base: str, key: str) -> KeyCheck:
+    """Ask the gateway about the key and its own cap.
+
+    Only a 401 means the key is dead: a key without the usage:read scope, or a gateway from before the route,
+    still works but cannot say what its cap is.
+    """
     try:
         response = client.get(f"{base}{API_ROOT}/key/budget", headers=_auth(key))
     except httpx.HTTPError:
         raise SetupError(f"Could not reach Otari at {base}. Check the address and your connection.") from None
-    if response.status_code != httpx.codes.OK:
-        return False, None
-    return True, _own_cap(response.json())
+    if response.status_code == httpx.codes.OK:
+        return KeyCheck(works=True, readable=True, cap=_own_cap(response.json()))
+    return KeyCheck(works=response.status_code in _NO_ROUTE)
 
 
 def _own_cap(body: Any) -> Cap | None:
@@ -130,15 +143,20 @@ def limit(usd: str | None, url: str | None, no_browser: bool, expiration: str, a
     store = KeyStore(base)
     key = store.load()
     with httpx.Client(timeout=30, follow_redirects=False) as client:
-        works, current = _read_cap(client, base, key) if key else (False, None)
-        if key is None or not works:
+        check = _read_cap(client, base, key) if key else KeyCheck(works=False)
+        if key is None or not check.works:
             reason = "No key is stored for" if key is None else "The stored key no longer works at"
             message = f"{reason} {base}. Run `otari setup` first."
             finish(EXIT_NOT_SET_UP, {"status": "not_set_up", "url": base, "error": message}, message)
             return
         assert key is not None  # noqa: S101
+        current = check.cap
 
         if wanted is None:
+            if not check.readable:
+                message = "This key may not read its own limit. See it on the dashboard's API keys page."
+                finish(0, {**_result("show", None, None), "limit_known": False}, message)
+                return
             finish(0, _result("show", current, None), current.line if current else "No spending limit on this key.")
             return
         if current is not None and abs(wanted - current.limit) <= _EPSILON:
@@ -174,7 +192,7 @@ def limit(usd: str | None, url: str | None, no_browser: bool, expiration: str, a
         store.save(new_key)
         claude_router_key(new_key)
         revoked = _revoke(client, base, key)
-        applied = _read_cap(client, base, new_key)[1]
+        applied = _read_cap(client, base, new_key).cap
         say(f"Approved. The new key ending in {new_key[-4:]} is stored in {store.where}.")
         say("  The key it replaced was revoked." if revoked else "  Revoke the old key in the dashboard.")
         outcome = _result("raised", applied, current)

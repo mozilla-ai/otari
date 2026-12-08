@@ -259,6 +259,23 @@ def _origin(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
+def _same_origin(first: str, second: str) -> bool:
+    """Whether two addresses name one origin, compared the way a browser serializes one."""
+
+    def normal(url: str) -> tuple[str, str, int | None] | None:
+        parsed = urllib.parse.urlsplit(url.strip())
+        scheme = parsed.scheme.lower()
+        try:
+            port = parsed.port
+        except ValueError:
+            return None
+        if not (scheme and parsed.hostname):
+            return None
+        return scheme, parsed.hostname.lower(), None if port == {"http": 80, "https": 443}.get(scheme) else port
+
+    return (found := normal(first)) is not None and found == normal(second)
+
+
 def _clock(seconds: float) -> str:
     whole = max(0, int(seconds + 0.999))
     return f"{whole // 60}m {whole % 60:02d}s"
@@ -328,7 +345,7 @@ def _approve(
         if params["error"] == "access_denied":
             raise SetupError("Approval denied in the browser. Nothing was created.")
         raise SetupError(f"Otari refused the approval: {params['error']}.")
-    if params.get("iss", "").rstrip("/") != _origin(url):
+    if not _same_origin(params.get("iss", ""), url):
         sender = params.get("iss") or "an unnamed server"
         raise SetupError(f"The approval came from {sender}, not {_origin(url)}. Nothing was stored.")
     response = client.post(
@@ -418,6 +435,10 @@ def _usd(amount: float) -> str:
     return f"${amount:.6f}"
 
 
+# A key without the usage:read scope, or a gateway from before the route, still works: only its cap is unknown.
+_KEY_WORKS = (httpx.codes.OK, httpx.codes.FORBIDDEN, httpx.codes.NOT_FOUND, httpx.codes.METHOD_NOT_ALLOWED)
+
+
 def _budget(client: httpx.Client, url: str, key: str) -> tuple[int, dict[str, Any]]:
     """The key's own budget (status code, body); status 0 when Otari cannot be reached."""
     try:
@@ -435,13 +456,6 @@ def _own_cap(budget: dict[str, Any]) -> dict[str, Any] | None:
         if limit.get("scope") == "api_token" and limit.get("limit_usd") is not None:
             return dict(limit)
     return None
-
-
-def _key_limit(client: httpx.Client, url: str, key: str) -> tuple[float, float] | None:
-    """Return (remaining, limit) in USD for the key's own spending limit."""
-    status, body = _budget(client, url, key)
-    cap = _own_cap(body) if status == httpx.codes.OK else None
-    return None if cap is None else (float(cap["remaining_usd"]), float(cap["limit_usd"]))
 
 
 def _limit_line(client: httpx.Client, url: str, key: str) -> str | None:
@@ -476,9 +490,14 @@ def _asks_for_other_key(client: httpx.Client, url: str, key: str, limit: str, ex
         wanted = float(limit)
     except ValueError:
         return None
-    found = _key_limit(client, url, key)
-    if found is not None and abs(found[1] - wanted) > 1e-9:
-        return f"The stored key has a {_usd(found[1])} limit and you asked for {_usd(wanted)}"
+    status, body = _budget(client, url, key)
+    if status != httpx.codes.OK:
+        return f"The stored key may not read its own limit and you asked for {_usd(wanted)}"
+    cap = _own_cap(body)
+    if cap is None:
+        return f"The stored key has no limit and you asked for {_usd(wanted)}"
+    if abs(float(cap["limit_usd"]) - wanted) > 1e-9:
+        return f"The stored key has a {_usd(float(cap['limit_usd']))} limit and you asked for {_usd(wanted)}"
     return None
 
 
@@ -721,10 +740,14 @@ def _write_manifest(
     expires_at: str | None = None,
     pi: dict[str, Any] | None = None,
 ) -> None:
-    """Record this run; `routing` and, unless pi was set up again, the pi record carry over from the last one."""
-    files = sorted({str(path) for item in configured for path in item.files})
-    document: dict[str, Any] = {"url": url, "model": model, "files": files, "expires_at": expires_at}
+    """Record this run; `routing` and, unless pi was set up again, the pi record carry over from the last one.
+
+    `files` keeps what earlier runs wrote too, so `otari logout` removes the tools a narrower rerun skipped.
+    """
     previous = _read_manifest()
+    earlier = [str(name) for name in previous.get("files") or [] if isinstance(name, str)]
+    files = sorted({*earlier, *(str(path) for item in configured for path in item.files)})
+    document: dict[str, Any] = {"url": url, "model": model, "files": files, "expires_at": expires_at}
     if routing := previous.get("routing"):
         document["routing"] = routing
     if record := pi if pi is not None else previous.get("pi"):
@@ -904,7 +927,7 @@ def setup(
         served_to_stored: list[str] | None = None
         if adopted is not None:
             status, _ = _budget(client, base, adopted)
-            if status != httpx.codes.OK:
+            if status not in _KEY_WORKS:
                 raise SetupError(
                     f"Otari at {base} did not accept that key (answered {status or 'nothing'}). Nothing was stored."
                 )
@@ -1257,6 +1280,7 @@ def status(url: str | None, as_json: bool) -> None:
         "key_stored": key is not None,
         "key_stored_in": store.where if store and key is not None else None,
         "limit_usd": None,
+        "limit_known": False,
         "remaining_usd": None,
         "spent_usd": None,
         "expires_at": manifest.get("expires_at"),
@@ -1274,18 +1298,22 @@ def status(url: str | None, as_json: bool) -> None:
             if code == 0:
                 report["problem"] = "unreachable"
                 lines.append(f"Could not reach Otari at {base}.")
-            elif code in (httpx.codes.UNAUTHORIZED, httpx.codes.FORBIDDEN):
+            elif code == httpx.codes.UNAUTHORIZED:
                 if _expired(report["expires_at"]):
                     report["problem"] = "key_expired"
                     lines.append(f"The stored key expired on {str(report['expires_at'])[:10]}.")
                 else:
                     report["problem"] = "key_rejected"
                     lines.append("Otari rejected the stored key (revoked or expired).")
-            elif code != httpx.codes.OK:
+            elif code not in _KEY_WORKS:
                 report["problem"] = "unexpected_answer"
                 lines.append(f"Otari answered {code} when asked about the key.")
+            elif code != httpx.codes.OK:
+                report["connected"] = True
+                report["spent_usd"] = _spent_usd(client, base, key, {})
             else:
                 report["connected"] = True
+                report["limit_known"] = True
                 cap = _own_cap(budget)
                 if cap is not None:
                     report["limit_usd"] = float(cap["limit_usd"])
@@ -1296,7 +1324,9 @@ def status(url: str | None, as_json: bool) -> None:
                     report["expires_at"] = None
     if report["connected"]:
         spent = report["spent_usd"]
-        if report["limit_usd"] is None:
+        if not report["limit_known"]:
+            limit = "unknown: this key may not read its own limit"
+        elif report["limit_usd"] is None:
             limit = NO_LIMIT_LINE + (f" ({_usd(spent)} spent in the last 30 days)" if spent is not None else "")
         else:
             limit = f"{_usd(report['remaining_usd'])} of {_usd(report['limit_usd'])} left" + (

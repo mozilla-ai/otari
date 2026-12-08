@@ -295,9 +295,12 @@ class _Gateway:
         limit: float | None = 10,
         spent: float = 0.5,
         models: tuple[str, ...] = ("z-ai/glm-5.3",),
+        reads_limit: bool = True,
         **_: object,
     ) -> None:
         self.key, self.limit, self.spent, self.models = key, limit, spent, models
+        # False is a key without the usage:read scope, which the budget route refuses with a 403.
+        self.reads_limit = reads_limit
         self.calls: list[str] = []
 
     def __enter__(self) -> "_Gateway":
@@ -310,6 +313,8 @@ class _Gateway:
         self.calls.append(path)
         if headers is not None and headers.get("Authorization") != f"Bearer {self.key}":
             return httpx.Response(401, json={"detail": "bad key"})
+        if path.endswith("/key/budget") and not self.reads_limit:
+            return httpx.Response(403, json={"detail": "This key lacks the usage:read scope"})
         if path.endswith("/key/budget"):
             limits = []
             if self.limit is not None:
@@ -433,6 +438,22 @@ def test_status_exits_1_when_the_server_rejects_the_key(home: Path, monkeypatch:
     assert "Run otari setup" in result.output
 
 
+def test_status_counts_a_key_that_may_not_read_its_limit_as_connected(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    KeyStore(URL).save(KEY)
+    otari_setup._write_manifest(URL, [], None)  # noqa: SLF001
+    _use_gateway(monkeypatch, reads_limit=False)
+
+    result = CliRunner().invoke(cli, ["status", "--json"])
+
+    report = json.loads(result.output)
+    assert result.exit_code == 0, result.output
+    assert report["connected"] is True
+    assert report["limit_known"] is False
+    assert report["problem"] is None
+
+
 def _fresh_setup_args() -> list[str]:
     return ["setup", "--url", URL, "--tool", "claude-code", "--no-test", "--no-browser"]
 
@@ -511,6 +532,97 @@ def test_setup_key_adopts_a_piped_key_and_never_echoes_it(home: Path, monkeypatc
     assert KeyStore(URL).load() == KEY
     assert KEY not in result.output
     assert "Already connected" not in result.output
+
+
+def test_setup_key_adopts_a_key_that_may_not_read_its_limit(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_gateway(monkeypatch, reads_limit=False)
+
+    result = CliRunner().invoke(cli, [*_fresh_setup_args(), "--key"], input=KEY + "\n")
+
+    assert result.exit_code == 0, result.output
+    assert KeyStore(URL).load() == KEY
+
+
+def test_setup_with_a_limit_asks_for_a_new_key_when_the_stored_one_has_none(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch, limit=None)
+    asked: list[object] = []
+
+    def approve(*_: object, **kwargs: object) -> tuple[str, list[str], str]:
+        asked.append(kwargs["limit"])
+        return "otk_v1_us_new-key", [], ""
+
+    monkeypatch.setattr(otari_setup, "_approve", approve)
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+
+    result = CliRunner().invoke(cli, [*_fresh_setup_args(), "--limit", "20"])
+
+    assert result.exit_code == 0, result.output
+    assert "has no limit" in result.output
+    assert asked == ["20"]
+
+
+def test_logout_removes_the_files_of_every_earlier_setup(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = KeyStore(URL)
+    store.save(KEY)
+    first = otari_setup._configure_claude_code(URL, store, ["vendor/model"])  # noqa: SLF001
+    otari_setup._write_manifest(URL, [first], "vendor/model")  # noqa: SLF001
+    second = otari_setup._configure_codex(URL, store, ["vendor/model"])  # noqa: SLF001
+    otari_setup._write_manifest(URL, [second], "vendor/model")  # noqa: SLF001
+    _use_gateway(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    assert not first.files[0].exists()
+    assert not second.files[0].exists()
+
+
+@pytest.mark.parametrize(
+    "issuer", ["https://api.otari.example", "https://API.otari.example:443", "https://api.otari.example/"]
+)
+def test_an_approval_from_the_same_origin_spelled_another_way_is_accepted(issuer: str) -> None:
+    assert otari_setup._same_origin(issuer, URL)  # noqa: SLF001
+    assert otari_setup._same_origin(URL, issuer)  # noqa: SLF001
+    assert otari_setup._same_origin(issuer, "https://api.otari.example:443/")  # noqa: SLF001
+
+
+def test_the_approval_accepts_its_gateway_named_with_the_default_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    def approve(approval: otari_setup.Approval, onward: str) -> tuple[object, str]:
+        approval.params = {"code": "c", "state": "", "iss": "https://api.otari.example"}
+        approval.done.set()
+
+        class Server:
+            def shutdown(self) -> None: ...
+            def server_close(self) -> None: ...
+
+        return Server(), "http://127.0.0.1:1/callback"
+
+    class Client:
+        def post(self, *_: object, **__: object) -> httpx.Response:
+            return httpx.Response(200, json={"access_token": KEY, "scope": "inference:run"})
+
+    monkeypatch.setattr(otari_setup, "_serve_callback", approve)
+    monkeypatch.setattr(secrets, "token_urlsafe", lambda *_: "")
+    key, _scopes, _manage = otari_setup._approve(  # noqa: SLF001
+        Client(),  # type: ignore[arg-type]
+        "https://api.otari.example:443",
+        limit=None,
+        expiration="30-days",
+        open_browser=False,
+        say=lambda *_: None,
+    )
+
+    assert key == KEY
+
+
+@pytest.mark.parametrize(
+    "issuer", ["", "http://api.otari.example", "https://api.otari.example:8443", "https://evil.example"]
+)
+def test_an_approval_from_another_origin_is_refused(issuer: str) -> None:
+    assert not otari_setup._same_origin(issuer, URL)  # noqa: SLF001
 
 
 def test_setup_key_refuses_a_key_the_server_rejects(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
