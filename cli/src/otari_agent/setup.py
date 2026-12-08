@@ -56,7 +56,7 @@ _LIFETIMES = {
     "180-days": timedelta(days=180),
     "1-year": timedelta(days=365),
 }
-APPROVAL_TIMEOUT_SEC = 300
+APPROVAL_TIMEOUT_SEC = 900
 # How often the wait says how long is left.
 WAIT_TICK_SEC = 30
 # How long the command that started a background setup waits for it to publish the approval link.
@@ -1140,7 +1140,8 @@ def _show_pending(pending: dict[str, Any], *, say: Any, as_json: bool, note: str
         if note is not None
         else (
             "Approve this in the browser. Setup finishes in the background; run "
-            f"{ui.command('otari status')} to see when it is done (the link works for 5 minutes)."
+            f"{ui.command('otari status')} to see when it is done "
+            f"(the link works for {APPROVAL_TIMEOUT_SEC // 60} minutes)."
         )
     )
     if as_json:

@@ -1439,3 +1439,12 @@ def test_show_pending_prints_a_note_instead_of_the_setup_paragraph() -> None:
     assert LINK in "\n".join(said)
     assert "Raise it in the browser." in said
     assert not any("Setup finishes in the background" in line for line in said)
+
+
+def test_the_pending_paragraph_counts_its_minutes_from_the_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(otari_setup, "APPROVAL_TIMEOUT_SEC", 120)
+    said: list[str] = []
+
+    otari_setup._show_pending({"url": LINK, "expires_at": _later()}, say=said.append, as_json=False)  # noqa: SLF001
+
+    assert "(the link works for 2 minutes)" in said[-1]
