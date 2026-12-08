@@ -1181,6 +1181,11 @@ def pi(arguments: tuple[str, ...]) -> None:
     _exec("pi", ["pi", *arguments], env)
 
 
+def _revoke_quietly(base: str, key: str) -> None:
+    with contextlib.suppress(httpx.HTTPError), httpx.Client(timeout=30) as client:
+        client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key})
+
+
 @click.command("logout")
 @click.option("--url", help="The Otari API address. Default: the one the last setup used.")
 def logout(url: str | None) -> None:
@@ -1191,7 +1196,12 @@ def logout(url: str | None) -> None:
     store = KeyStore(base)
     key = store.load()
     removed: list[Path] = []
+    # Can refuse (a plugin that will not uninstall), so it runs before the key is touched.
     routing_off_all(click.echo)
+    # The revoke round trip runs while the pi removals below wait on their own commands, which never raise.
+    revoking = threading.Thread(target=_revoke_quietly, args=(base, key)) if key is not None else None
+    if revoking is not None:
+        revoking.start()
     # Only what setup installed: a pi-otari the user already had stays.
     pi_installed = (_read_manifest().get("pi") or {}).get("installed", [])
     if pi_installed and shutil.which("pi") is not None:
@@ -1202,9 +1212,8 @@ def logout(url: str | None) -> None:
                 click.echo(ui.done("Removed pi-otari, which otari setup had installed in pi."))
             else:
                 click.echo(ui.warn(f"Could not remove pi-otari from pi. Run: pi remove {source}"))
-    if key is not None:
-        with contextlib.suppress(httpx.HTTPError), httpx.Client(timeout=30) as client:
-            client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key})
+    if revoking is not None:
+        revoking.join()
         if not store.uses_keychain and store._file.exists():  # noqa: SLF001
             removed.append(store._file)  # noqa: SLF001
         store.forget()
