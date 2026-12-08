@@ -42,7 +42,12 @@ from gateway.api.routes import chat, messages, responses
 from gateway.api.routes._attempts import CandidateCannotServe, walk_attempts
 from gateway.container import build_container
 from gateway.core.config import GatewayConfig
-from gateway.core.error_codes import ERROR_CODE_HEADER, INSUFFICIENT_FUNDS, PROVIDER_NOT_CONFIGURED
+from gateway.core.error_codes import (
+    ERROR_CODE_HEADER,
+    INSUFFICIENT_FUNDS,
+    PROVIDER_NOT_CONFIGURED,
+    RefusalException,
+)
 from gateway.core.settings.routing import AutomaticRouting
 from gateway.log_config import logger as gateway_logger
 from gateway.models.pricing import ModelPricing
@@ -809,6 +814,9 @@ async def test_a_walk_whose_candidate_budget_refuses_it_stops_without_serving_or
     ``_grow_reservation`` answers a refusal with a ``RefusalException``, which the walker already treats as terminal:
     it stops the chain, and answers it to the caller with nothing else held. Releasing or recording here as well
     refunds a hold the walk's own release refunds, and writes the drop twice for a caller who saw one refusal.
+
+    Only the first candidate's top-up is refused, so the second one's room is real: a refusal answered as a skip
+    serves the second candidate instead of stopping, which is what this pins.
     """
     released, rejections = _capture_settlement(monkeypatch)
     dispatched: list[int] = []
@@ -816,8 +824,17 @@ async def test_a_walk_whose_candidate_budget_refuses_it_stops_without_serving_or
     async def _price(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(pricing=_PRICING)
 
+    top_ups: list[int] = []
+
     async def _no_room(*_args: object, **_kwargs: object) -> None:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Budget exceeded")
+        top_ups.append(len(top_ups) + 1)
+        if len(top_ups) == 1:
+            # The refusal ``_grow_reservation`` raises, with the budget gate's code. Only this first candidate's
+            # room is gone; the second candidate's top-up is admitted, so a walk that reads the refusal as a skip
+            # sends that candidate and answers 200 instead of 403.
+            raise RefusalException(
+                status.HTTP_403_FORBIDDEN, "Budget exceeded", headers={ERROR_CODE_HEADER: "budget_exceeded"}
+            )
 
     async def _run(attempt: Attempt, _kwargs: object, _mark: object) -> str:
         dispatched.append(attempt.position)
@@ -846,7 +863,9 @@ async def test_a_walk_whose_candidate_budget_refuses_it_stops_without_serving_or
 
     assert refused.value.status_code == status.HTTP_403_FORBIDDEN
     assert str(refused.value.detail) == pipeline.budget_exhausted_mid_failover_detail()
-    # The refusal ended the chain before the walker had a candidate to send, so neither one was dispatched.
+    # The top-up's own code survived the walk, so the answer is the refusal it raised rather than a skip.
+    assert (refused.value.headers or {}).get(ERROR_CODE_HEADER) == "budget_exceeded"
+    # The refusal ended the chain, so the second candidate, whose own top-up would have been admitted, was never sent.
     assert dispatched == []
     assert released == []
     assert rejections == []
