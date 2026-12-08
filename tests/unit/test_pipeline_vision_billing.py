@@ -30,10 +30,12 @@ from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.error_codes import BUDGET_EXCEEDED, error_headers
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.log_config import logger as gateway_logger
+from gateway.models.pricing import ModelPricing
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.services import pricing_service
 from gateway.services.budgets import ReservationHandle, estimate_tokens
 from gateway.services.catalog import ModelLimits
+from gateway.services.pricing_service import ResolvedPricing
 from gateway.services.routing import CompiledPlan
 from gateway.services.tools import WorkspaceCodeExecutionPolicies
 from gateway.types.attempt import Attempt
@@ -41,6 +43,9 @@ from gateway.types.key_scope import KeyScopeSet
 from gateway.types.normalization_target import NormalizationTarget
 
 _VISION_USAGE = CompletionUsage(prompt_tokens=200, completion_tokens=50, total_tokens=250)
+# The describe model's rate, chosen so the call's 200 prompt and 50 output tokens cost exactly a cent.
+_DESCRIBE_PROMPT_RATE = Decimal("0.00001")
+_DESCRIBE_OUTPUT_RATE = Decimal("0.00016")
 
 
 class _Recorder:
@@ -142,10 +147,29 @@ async def _normalize_then_fail(target: NormalizationTarget) -> tuple[int, Comple
     raise HTTPException(status_code=404, detail="file not found")
 
 
+class _UsageRowWriter:
+    """A usage-log writer that keeps every row it writes and refuses the ones whose model names a miss."""
+
+    def __init__(self, *, refused_models: set[str] | None = None) -> None:
+        self.refused_models = refused_models or set()
+        self.rows: list[Any] = []
+
+    async def put(self, log: Any) -> bool:
+        self.rows.append(log)
+        return log.model not in self.refused_models
+
+    async def after_commit(self, logs: list[Any]) -> None:
+        pass
+
+    def model_calls(self, model: str) -> list[Any]:
+        return [row for row in self.rows if row.model == model]
+
+
 async def _resolve(
     config: GatewayConfig,
     normalize: Any = _normalize_with_vision,
     db: Any = None,
+    log_writer: Any = None,
 ) -> pipeline.RequestContext:
     app = SimpleNamespace(
         state=SimpleNamespace(
@@ -168,7 +192,7 @@ async def _resolve(
         db=cast(AsyncSession, object() if db is None else db),
         uow=cast(UnitOfWork, object()),
         config=config,
-        log_writer=cast(Any, object()),
+        log_writer=cast(Any, object() if log_writer is None else log_writer),
         model="openai:gpt-4",
         user_id_from_request=None,
         estimate_prompt_chars=_PROMPT_CHARS,
@@ -375,7 +399,7 @@ async def test_a_request_dropped_while_its_describe_call_is_billed_still_owes_th
     recorder.install(monkeypatch, topup_status=None)
     started = asyncio.Event()
     finish = asyncio.Event()
-    committed: list[Decimal] = []
+    committed: list[float] = []
 
     async def slow_reconcile(db: Any, handle: Any, actual_cost: float, *, actual_tokens: int = 0) -> None:
         if not handle.reserved:
@@ -412,18 +436,41 @@ async def test_a_served_request_charges_its_describe_calls_once_when_their_row_i
     """
     recorder = _Recorder()
     recorder.install(monkeypatch, topup_status=None)
+    writer = _UsageRowWriter(refused_models={"gpt-4o-mini"})
 
-    async def refused_put(_log: Any) -> bool:
-        return False
+    async def per_token_rate(*_args: Any, **_kwargs: Any) -> ResolvedPricing:
+        return ResolvedPricing(
+            ModelPricing(
+                model_key="openai:gpt-4o-mini",
+                input_price_per_million=_DESCRIBE_PROMPT_RATE * 1_000_000,
+                output_price_per_million=_DESCRIBE_OUTPUT_RATE * 1_000_000,
+            ),
+            "deployment",
+        )
 
-    ctx = await _resolve(_config(), db=SimpleNamespace(rollback=AsyncMock()))
-    ctx.log_writer = cast(Any, SimpleNamespace(put=refused_put, after_commit=AsyncMock()))
+    async def real_record_usage(**kwargs: Any) -> pipeline.LoggedUsage:
+        # A writer that refuses one row refuses every row alike, and the real path only sees the answer.
+        refused = not await kwargs["log_writer"].put(SimpleNamespace(model=kwargs["model"]))
+        if not refused:
+            return pipeline.LoggedUsage(Decimal("99.00"), None)
+        return pipeline.LoggedUsage(
+            _DESCRIBE_PROMPT_RATE * kwargs["usage_override"].prompt_tokens
+            + _DESCRIBE_OUTPUT_RATE * kwargs["usage_override"].completion_tokens,
+            None,
+        )
 
-    # The side-call charged its cost once, on its own unreserved handle, from the price it computed.
+    monkeypatch.setattr(
+        pipeline, "get_request_prices", lambda _db, _organization_id: SimpleNamespace(resolve=per_token_rate)
+    )
+    monkeypatch.setattr(pipeline, "log_usage", pipeline._cost_only(real_record_usage))
+    ctx = await _resolve(_config(), log_writer=writer)
+
+    # The writer ran a write for the describe row and refused it, and the side-call charged the cost it computed.
+    assert len(writer.model_calls("gpt-4o-mini")) == 1
     (side_call,) = recorder.reconciled_handles
     assert side_call.reserved is False
-    assert recorder.reconciled == [0.01]
+    assert recorder.reconciled == [Decimal("0.01")]
     # Served, so its release refunds the main hold it never spent, and charges the describe cost no second time.
     await pipeline.release_reservation(ctx)
     assert recorder.refunded == 1
-    assert recorder.reconciled == [0.01]
+    assert len(recorder.reconciled) == 1
