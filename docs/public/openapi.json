@@ -3873,7 +3873,7 @@
             "type": "boolean"
           },
           "signs_in_with_a_provider": {
-            "description": "Whether this identity signs in through Google, GitHub or an organization's own connection. PUT /api/v1/auth/password refuses a first password while this is true, because the provider is the account's one way in; a password it already holds can still be replaced. It is the caller's own identity, so this discloses nothing to anyone else.",
+            "description": "Whether this identity signs in through Google, GitHub or an organization's own connection. PUT /api/v1/auth/password refuses a first password while this is true, because the account signs in through that provider; a password it already holds can still be replaced. It is the caller's own identity, so this discloses nothing to anyone else.",
             "title": "Signs In With A Provider",
             "type": "boolean"
           },
@@ -37150,7 +37150,7 @@
     },
     "/api/v1/admin/users/{user_id}/password-link": {
       "post": {
-        "description": "Give an account a single-use link that sets its password, for someone who cannot sign in.\n\nWhere this deployment can mail links, the link goes to the account's address and is not returned, the\nsame as \"Forgot your password?\". Where it cannot, or the send fails, the response carries the link for\nyou to pass on, which is how a member who forgot their password gets back in on a deployment without\nmail. A password chosen through a link that was not mailed leaves the address verified rather\nthan proved. A new link replaces any earlier reset link for the account.\n\nRefused with 409 for a deactivated account, one with no address, one that has no password and signs in\nwith a provider or a passkey, and, where open_signup is disabled, an unverified address no organization\nstill has as a member or invitee. The bootstrap operator's account is refused too unless the request\ncarries the master key.",
+        "description": "Give an account a single-use link that sets its password, for someone who cannot sign in.\n\nWhere this deployment can mail links, the link goes to the account's address and is not returned, the\nsame as \"Forgot your password?\". Where it cannot, or the send fails, the response carries the link for\nyou to pass on, which is how a member who forgot their password gets back in on a deployment without\nmail. A password chosen through a link that was not mailed leaves the address verified rather\nthan proved. A new link replaces any earlier reset link for the account.\n\nRefused with 409 for a deactivated account, one with no address, one with a verified address and no\npassword, because a link does not give an account its first one, and, where open_signup is disabled,\nan unverified address no organization still has as a member or invitee. The bootstrap operator's\naccount is refused too unless the request carries the master key.",
         "operationId": "admin-issue_password_link",
         "parameters": [
           {
