@@ -25,7 +25,7 @@ from gateway.api.routes.messages import (
     _anthropic_error,
     _ensure_anthropic_error,
 )
-from gateway.core.error_codes import ErrorKind, RefusalException, error_headers
+from gateway.core.error_codes import PRICING_REQUIRED, ErrorKind, RefusalException, error_headers
 from gateway.services.inference import UpstreamFailure
 from gateway.streaming import ANTHROPIC_STREAM_FORMAT
 
@@ -55,6 +55,13 @@ def test_every_kind_renders() -> None:
 )
 def test_a_flattened_error_renders_the_type_its_status_has_always_given(status_code: int, expected: str) -> None:
     assert _rendered(_ensure_anthropic_error(HTTPException(status_code=status_code, detail="boom"))) == expected
+
+
+def test_a_walk_refused_for_pricing_renders_as_the_pricing_gate_does() -> None:
+    """A walk that skips every candidate as unpriced sends the 402 the gate renders as ``invalid_request_error``."""
+    refusal = HTTPException(status_code=402, detail="no price", headers=error_headers(PRICING_REQUIRED))
+
+    assert _rendered(_ensure_anthropic_error(refusal)) == "invalid_request_error"
 
 
 @pytest.mark.parametrize(

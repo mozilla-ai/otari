@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import gateway.api.routes._pipeline as pipeline
 from gateway.api.routes._attempts import CandidateCannotServe
 from gateway.core.config import GatewayConfig
-from gateway.core.error_codes import BUDGET_EXCEEDED, error_headers
+from gateway.core.error_codes import BUDGET_EXCEEDED, PRICING_REQUIRED, error_headers
 from gateway.exceptions.budget_exceptions import ProviderSpendCeilingExceededError, SpendCeilingExceededError
 from gateway.log_config import logger as gateway_logger
 from gateway.services import model_catalog_service, pricing_service
@@ -536,3 +536,84 @@ async def test_a_fallback_is_held_at_its_own_output_limit(monkeypatch: pytest.Mo
 
     # The smaller model's own limit, and no limit at all for the one models.dev does not describe.
     assert priced == [8_000, None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refusal", "skipped"),
+    [
+        (HTTPException(status_code=402, detail="no price", headers=error_headers(PRICING_REQUIRED)), True),
+        (HTTPException(status_code=403, detail="over budget", headers=error_headers(BUDGET_EXCEEDED)), False),
+    ],
+)
+async def test_a_hosted_candidate_with_no_rate_is_skipped_and_one_over_budget_stops_the_chain(
+    monkeypatch: pytest.MonkeyPatch, refusal: HTTPException, skipped: bool
+) -> None:
+    async def serve(*_args: Any, **_kwargs: Any) -> Any:
+        return SimpleNamespace(instance="openai", provider=LLMProvider.OPENAI, kwargs={})
+
+    async def grow(*_args: Any, **_kwargs: Any) -> None:
+        raise refusal
+
+    monkeypatch.setattr(pipeline, "serve_on_hosted_provider", serve)
+    monkeypatch.setattr(pipeline, "_grow_reservation", grow)
+    ctx = _ctx()
+    ctx.workspace_id = None
+    ctx.country_gate = None
+    ctx.plan = None
+    credential = pipeline._hosted_candidate(ctx, port=cast(Any, object()), billing=cast(Any, object()))
+
+    with pytest.raises(CandidateCannotServe if skipped else HTTPException) as exc_info:
+        await credential(_attempt(2, "openai", "gpt-4o"))
+
+    assert (exc_info.value.refusal if isinstance(exc_info.value, CandidateCannotServe) else exc_info.value) is refusal
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("priced_when_deployment_paid", "admitted"), [(True, True), (False, False)])
+async def test_a_fallback_priced_only_at_the_deployments_rate_admits_the_plan(
+    monkeypatch: pytest.MonkeyPatch, priced_when_deployment_paid: bool, admitted: bool
+) -> None:
+    """Who pays for a fallback is known only once the walk resolves its credential, so either rate admits it."""
+
+    class _Prices:
+        async def prime(self, _candidates: Any) -> None:
+            return None
+
+        async def resolve(self, _db: Any, _instance: str, _model: str, *, deployment_paid: bool) -> Any:
+            return SimpleNamespace(pricing=object() if deployment_paid and priced_when_deployment_paid else None)
+
+    monkeypatch.setattr(pipeline, "pricing_required_but_missing", lambda pricing, **_kwargs: pricing is None)
+    plan = SimpleNamespace(attempts=[_attempt(1, "openai", "brand-new"), _attempt(2, "openai", "hosted-only")])
+
+    admitting = await pipeline._first_priced_later_candidate(
+        cast(AsyncSession, object()), cast(Any, _Prices()), cast(Any, plan), require_pricing=True
+    )
+
+    assert (admitting is not None) is admitted
+
+
+@pytest.mark.asyncio
+async def test_the_later_candidates_prices_are_read_in_one_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pricing an unpriced head's fallbacks one model at a time would be an N+1 on the request path."""
+    primed: list[list[tuple[str, str]]] = []
+
+    class _Prices:
+        async def prime(self, candidates: Any) -> None:
+            primed.append(list(candidates))
+
+        async def resolve(self, _db: Any, _instance: str, model: str, *, deployment_paid: bool) -> Any:
+            return SimpleNamespace(pricing=object() if model == "priced" else None)
+
+    monkeypatch.setattr(pipeline, "pricing_required_but_missing", lambda pricing, **_kwargs: pricing is None)
+    plan = SimpleNamespace(
+        attempts=[_attempt(1, "openai", "head"), _attempt(2, "openai", "unpriced"), _attempt(3, "anthropic", "priced")]
+    )
+
+    admitting = await pipeline._first_priced_later_candidate(
+        cast(AsyncSession, object()), cast(Any, _Prices()), cast(Any, plan), require_pricing=True
+    )
+
+    assert admitting is not None
+    assert admitting[0].model == "priced"
+    assert primed == [[("openai", "unpriced"), ("anthropic", "priced")]]

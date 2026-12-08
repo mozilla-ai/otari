@@ -16,6 +16,7 @@ The invariants worth defending, and why:
 """
 
 import asyncio
+import concurrent.futures
 import json
 import uuid
 from collections.abc import Callable, Generator, Mapping
@@ -40,6 +41,7 @@ from any_llm.types.completion import (
 from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
@@ -57,11 +59,13 @@ from gateway.core.config import (
     GatewayConfig,
 )
 from gateway.core.error_codes import (
+    BUDGET_EXCEEDED,
     ERROR_CODE_HEADER,
     ERROR_PROVIDER_HEADER,
     ERROR_RETRYABLE_HEADER,
     ERROR_STATUS_HEADER,
     ERROR_TAG_HEADER,
+    PRICING_REQUIRED,
     PROVIDER_ERROR,
     UPSTREAM_RATE_LIMITED,
 )
@@ -374,6 +378,170 @@ def test_failover_serves_the_next_candidate_and_bills_it_once(client: TestClient
     # Every attempt keeps the name the caller sent, the policy, beside what it ran.
     assert served[0]["requested_model"] == "fast"
     assert absorbed[0]["requested_model"] == "fast"
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["unstreamed", "streamed"])
+def test_an_unpriced_first_candidate_is_skipped_for_a_priced_fallback(
+    routing_config: GatewayConfig, stream: bool
+) -> None:
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    calls: list[str] = []
+
+    async def serve(**kwargs: Any) -> Any:
+        calls.append(kwargs["model"])
+        if not kwargs.get("stream"):
+            return _completion("claude-haiku-4-5")
+
+        async def chunks() -> Any:
+            from any_llm.types.completion import ChatCompletionChunk, ChoiceDelta, ChunkChoice
+
+            yield ChatCompletionChunk(
+                id="c1",
+                choices=[ChunkChoice(delta=ChoiceDelta(content="hi"), index=0, finish_reason="stop")],
+                created=0,
+                model="claude-haiku-4-5",
+                object="chat.completion.chunk",
+                usage=CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+            )
+
+        return chunks()
+
+    for client in build_test_client(config):
+        _create_user(client)
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={
+                "model_key": "anthropic:claude-haiku-4-5",
+                "input_price_per_million": 1.0,
+                "output_price_per_million": 2.0,
+            },
+            headers=HEADERS,
+        )
+        assert priced.status_code == 200, priced.text
+        with patch("gateway.api.routes.chat.acompletion", new=serve):
+            resp = _chat(client, "fast", stream=stream)
+            resp.read()
+
+        assert resp.status_code == 200, resp.text
+        assert calls == ["anthropic:claude-haiku-4-5"]
+        assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "1", "true", "false")
+        served = [r for r in _usage_rows(client) if r["status"] == "success"]
+        assert [(r["model"], r["cost"] is not None) for r in served] == [("claude-haiku-4-5", True)]
+
+
+def test_a_policy_none_of_whose_candidates_is_priced_is_refused(routing_config: GatewayConfig) -> None:
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    serve = AsyncMock(return_value=_completion("claude-haiku-4-5"))
+
+    for client in build_test_client(config):
+        _create_user(client)
+        with patch("gateway.api.routes.chat.acompletion", new=serve):
+            resp = _chat(client, "fast")
+
+        assert resp.status_code == 402, resp.text
+        assert resp.headers[ERROR_CODE_HEADER] == PRICING_REQUIRED
+        serve.assert_not_called()
+
+
+def test_an_unpriced_head_is_held_at_the_priced_fallbacks_rate(routing_config: GatewayConfig) -> None:
+    """A user who cannot afford the fallback is refused at admission, not mid-failover."""
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    serve = AsyncMock(return_value=_completion("claude-haiku-4-5"))
+
+    for client in build_test_client(config):
+        budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 0.000001}, headers=HEADERS)
+        assert budget.status_code == 200, budget.text
+        _create_user(client, budget_id=budget.json()["budget_id"])
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={
+                "model_key": "anthropic:claude-haiku-4-5",
+                "input_price_per_million": 1000.0,
+                "output_price_per_million": 1000.0,
+            },
+            headers=HEADERS,
+        )
+        assert priced.status_code == 200, priced.text
+        with patch("gateway.api.routes.chat.acompletion", new=serve):
+            resp = _chat(client, "fast")
+
+        assert resp.status_code == 403, resp.text
+        assert resp.headers[ERROR_CODE_HEADER] == BUDGET_EXCEEDED
+        assert "failing over" not in resp.json()["detail"]
+        serve.assert_not_called()
+
+
+def test_an_unpriced_heads_full_provider_cap_does_not_refuse_its_fallback(routing_config: GatewayConfig) -> None:
+    """The head is never sent the request, so only the fallback's provider's ceilings hold it."""
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    serve = AsyncMock(return_value=_completion("claude-haiku-4-5"))
+
+    for client in build_test_client(config):
+        _create_user(client)
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={
+                "model_key": "anthropic:claude-haiku-4-5",
+                "input_price_per_million": 1.0,
+                "output_price_per_million": 5.0,
+            },
+            headers=HEADERS,
+        )
+        assert priced.status_code == 200, priced.text
+        capped = client.post(
+            f"{API_ROOT}/scoped-budgets",
+            json={
+                "scope_type": "workspace",
+                "scope_id": _a_workspace_id(client, HEADERS),
+                "provider_key_id": "openai",
+                "budget_id": _a_budget_id(client, HEADERS, max_budget=0.000001),
+            },
+            headers=HEADERS,
+        )
+        assert capped.status_code == 200, capped.text
+        with patch("gateway.api.routes.chat.acompletion", new=serve):
+            resp = _chat(client, "fast")
+
+        assert resp.status_code == 200, resp.text
+        assert _awaited_model(serve) == "anthropic:claude-haiku-4-5"
+
+
+@pytest.mark.parametrize(
+    ("failure", "abandon_failure"),
+    [
+        (RuntimeError("lost"), None),
+        (OperationalError("SELECT", {}, Exception("connection lost")), None),
+        (asyncio.CancelledError(), None),
+        (asyncio.CancelledError(), asyncio.CancelledError()),
+    ],
+    ids=["error", "db", "cancelled", "cancelled during the rollback"],
+)
+def test_a_failed_lookup_of_the_later_candidates_prices_releases_the_hold(
+    routing_config: GatewayConfig, failure: BaseException, abandon_failure: BaseException | None
+) -> None:
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    refund = AsyncMock()
+    abandon = AsyncMock(side_effect=abandon_failure)
+    # The test client hands the server's cancellation back as concurrent.futures' own.
+    raised = (
+        (asyncio.CancelledError, concurrent.futures.CancelledError)
+        if isinstance(failure, asyncio.CancelledError)
+        else type(failure)
+    )
+
+    for client in build_test_client(config):
+        _create_user(client)
+        with (
+            patch("gateway.api.routes._pipeline._first_priced_later_candidate", side_effect=failure),
+            patch("gateway.api.routes._pipeline.refund_reservation", new=refund),
+            patch("gateway.core.unit_of_work.UnitOfWork.abandon", new=abandon),
+            pytest.raises(raised),
+        ):
+            _chat(client, "fast")
+
+    refund.assert_awaited_once()
+    # A failed or interrupted statement leaves the session unusable, so it is rolled back before the release.
+    assert abandon.await_count == (0 if isinstance(failure, RuntimeError) else 1)
 
 
 def test_a_local_adapter_fault_still_fails_over(client: TestClient) -> None:

@@ -418,6 +418,10 @@ async def test_loop_accumulates_usage_across_iterations(monkeypatch: pytest.Monk
                 "cache_write_tokens_details": {"ttl_12h_tokens": 0, "ttl_30m_tokens": writes},
             }
         )
+    assert rounds[0].usage is not None
+    rounds[0].usage.output_tokens_details = OutputTokensDetails.model_validate(
+        {"reasoning_tokens": 1, "image_tokens": 2}
+    )
     responses = iter(rounds)
 
     async def fake_aresponses(**kwargs: Any) -> Response:
@@ -431,6 +435,7 @@ async def test_loop_accumulates_usage_across_iterations(monkeypatch: pytest.Monk
         max_iterations=5,
     )
     assert out.usage is not None
+    assert getattr(out.usage.output_tokens_details, "image_tokens", None) == 2
     assert out.usage.input_tokens == 22
     assert out.usage.input_tokens_details.cached_tokens == 15
     assert out.usage.input_tokens_details.cache_write_tokens == 6
@@ -592,6 +597,8 @@ async def test_loop_keeps_earlier_rounds_usage_when_the_final_round_omits_it(mon
         cached_tokens=6,
         reasoning_tokens=1,
     )
+    assert first.usage is not None
+    first.usage.output_tokens_details = OutputTokensDetails.model_validate({"reasoning_tokens": 1, "image_tokens": 2})
     final = _response(output=[])
     final.usage = None
     responses = iter([first, final])
@@ -612,6 +619,7 @@ async def test_loop_keeps_earlier_rounds_usage_when_the_final_round_omits_it(mon
     assert out.usage.input_tokens_details.cached_tokens == 6
     assert out.usage.output_tokens == 2
     assert out.usage.output_tokens_details.reasoning_tokens == 1
+    assert getattr(out.usage.output_tokens_details, "image_tokens", None) == 2
     assert out.usage.total_tokens == 12
     assert provider_web_searches(out) == 1
 

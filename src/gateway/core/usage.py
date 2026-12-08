@@ -46,6 +46,8 @@ class GatewayUsage(CompletionUsage):
     Recorded for attribution only: the provider already bills them as output, so they
     are never priced on top of ``completion_tokens``.
     """
+    image_output_tokens: int = 0
+    """Image tokens, a subset of ``completion_tokens`` that bills at the rate's image output price."""
     provider_web_searches: int = 0
     """Searches the provider ran itself during the call and bills per search.
 
@@ -115,11 +117,20 @@ class GatewayUsage(CompletionUsage):
             cache_write_1h_tokens=cache_write_1h_tokens,
             cache_tokens_in_prompt=cache_tokens_in_prompt,
             reasoning_tokens=reasoning_tokens,
+            image_output_tokens=image_output_tokens_of(usage),
             provider_web_searches=provider_web_searches_of(usage),
             service_tier=service_tier if service_tier is not None else service_tier_of(usage),
             inference_geo=usage.inference_geo,
         )
         return cls(**fields)
+
+
+def image_output_tokens_of(usage: CompletionUsage) -> int:
+    """The image tokens among ``usage``'s completion tokens, as a model that draws images reports them."""
+    if isinstance(usage, GatewayUsage):
+        return usage.image_output_tokens
+    details = usage.completion_tokens_details
+    return max(int(getattr(details, "image_tokens", None) or 0), 0) if details is not None else 0
 
 
 def cache_read_tokens_of(usage: CompletionUsage) -> int:

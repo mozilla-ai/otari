@@ -222,6 +222,7 @@ def _usage_to_completion_usage(
         cache_read_tokens=cache_read_tokens,
         cache_write_tokens=cache_write_tokens,
         reasoning_tokens=getattr(output_details, "reasoning_tokens", 0) or 0,
+        image_output_tokens=getattr(output_details, "image_tokens", None) or 0,
         provider_web_searches=provider_searches,
         service_tier=service_tier,
     )
