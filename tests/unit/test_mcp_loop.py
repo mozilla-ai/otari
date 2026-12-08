@@ -2908,6 +2908,9 @@ async def test_a_forced_tool_choice_runs_the_tool_once_when_streaming(
     assert [r.get("tool_choice") for r in rounds] == [tool_choice, None]
 
 
+_CALLER_TOOL = {"type": "function", "function": {"name": "user_tool", "parameters": {}}}
+
+
 @pytest.mark.asyncio
 async def test_a_forced_tool_choice_holds_until_the_model_calls_one_of_the_callers_tools(
     monkeypatch: pytest.MonkeyPatch,
@@ -2928,7 +2931,7 @@ async def test_a_forced_tool_choice_holds_until_the_model_calls_one_of_the_calle
         completion_kwargs={
             "model": "fake",
             "messages": [{"role": "user", "content": "go"}],
-            "tools": [{"type": "function", "function": {"name": "user_tool", "parameters": {}}}],
+            "tools": [_CALLER_TOOL],
             "tool_choice": "required",
         },
         pool=_FakePool(tool_names=["fetch_url"]),
@@ -2966,9 +2969,6 @@ async def test_a_kept_force_on_the_last_round_asks_for_a_call_rather_than_an_ans
     last = rounds[-1]
     assert last["tool_choice"] == "required"
     assert last["messages"][-1] == {"role": "user", "content": FORCED_FINAL_ROUND_NOTE}
-
-
-_CALLER_TOOL = {"type": "function", "function": {"name": "user_tool", "parameters": {}}}
 
 
 @pytest.mark.parametrize(

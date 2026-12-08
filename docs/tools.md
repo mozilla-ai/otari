@@ -438,7 +438,10 @@ model is free to answer, so forcing Otari's sandbox (`code_execution`) does not
 make it run on every round, though a later round may still call it. A force the
 request's own function tools must meet (`required`, Messages' `any`, an
 `allowed_tools` choice in `required` mode that lists one of them, or one of them
-by name) is kept on every round, so the response ends in a call of one of them.
+by name) is kept on every round, and the last round asks the model to call one of
+them rather than to answer, so the response ends in a call of one of them. A
+provider's own tool declared beside them (such as OpenAI's `file_search`) can meet
+`required` within the provider's response, so such a request can still end without one.
 
 A tool declared in a provider's own words is still [decided per
 attempt](#who-runs-a-tool), so on a fallback chain one attempt may run the
