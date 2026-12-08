@@ -93,8 +93,10 @@ def test_the_bootstrap_reports_the_full_surface_set(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert response.json() == {
         # The trace explorer, the Health page, the MCP catalog, organization SSO and the update check are core
-        # features, published on top of the declared surfaces while they are on.
-        "surfaces": sorted({*SURFACES, "health_checks", "mcp_catalog", "organization_sso", "traces", "update_check"}),
+        # features, published on top of the declared surfaces while they are on, and Files while it is switched on.
+        "surfaces": sorted(
+            {*SURFACES, "files", "health_checks", "mcp_catalog", "organization_sso", "traces", "update_check"}
+        ),
         "sign_in_methods": ["master_key"],
         "docs_url": None,
         "terms_url": None,
@@ -408,6 +410,7 @@ def test_open_signup_is_published_only_with_mail_to_carry_the_verification(tmp_p
 # mounted route has not.
 SURFACE_ROUTE_PREFIXES = {
     "agent_recommenders": f"{API_ROOT}/routing/recommenders",
+    "files": f"{API_ROOT}/workspace-files",
     "hosted_providers": f"{API_ROOT}/hosted-providers",
     "health_checks": f"{API_ROOT}/health-checks",
     "mcp_catalog": f"{API_ROOT}/mcp-catalog",
@@ -472,7 +475,7 @@ def test_every_surface_names_a_route_the_gateway_mounts(tmp_path: Path) -> None:
 
     # The fixed tuple and what the endpoint publishes, which adds each enabled
     # registry feature's surface: a feature whose route is not mounted fails here.
-    for surface in {*SURFACES, *published_surfaces(app.state.enabled_features)}:
+    for surface in {*SURFACES, *published_surfaces(app.state.enabled_features, app.state.config)}:
         prefix = SURFACE_ROUTE_PREFIXES.get(surface, f"{API_ROOT}/{surface}")
         assert any(path.startswith(prefix) for path in mounted), f"surface {surface!r} names no mounted /api/v1/ route"
 

@@ -113,15 +113,19 @@ def test_a_feature_route_is_a_core_route_with_no_capability_gate(
     assert response.json() == {"ok": "yes"}
 
 
+# Switches the files surface off, so a helper call publishes the fixed set and the features alone.
+_NO_SWITCHED_SURFACES = GatewayConfig(files_api_enabled=False)
+
+
 def test_an_enabled_feature_hosts_its_surface_beside_the_fixed_set() -> None:
     enabled = (_probe(enabled=True),)
-    assert published_surfaces(enabled) == sorted((*SURFACES, "probe"))
+    assert published_surfaces(enabled, _NO_SWITCHED_SURFACES) == sorted((*SURFACES, "probe"))
 
 
 def test_a_surface_the_deployment_already_hosts_is_published_once() -> None:
     """The published surfaces are a set, whatever the registry repeats."""
     enabled = (_probe(enabled=True, surface=Surface(SURFACES[0])),)
-    assert published_surfaces(enabled) == sorted(SURFACES)
+    assert published_surfaces(enabled, _NO_SWITCHED_SURFACES) == sorted(SURFACES)
 
 
 def test_a_disabled_feature_hosts_no_surface(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -131,12 +135,20 @@ def test_a_disabled_feature_hosts_no_surface(tmp_path: Path, monkeypatch: pytest
     with TestClient(app) as client:
         surfaces = client.get(f"{API_ROOT}/bootstrap").json()["surfaces"]
 
-    assert surfaces == sorted(SURFACES)
+    # Files is on by default, so its switched surface is the one beside the fixed set.
+    assert surfaces == sorted((*SURFACES, "files"))
 
 
 def test_a_feature_with_no_page_hosts_no_surface() -> None:
     enabled = (_probe(enabled=True, surface=None),)
-    assert published_surfaces(enabled) == sorted(SURFACES)
+    assert published_surfaces(enabled, _NO_SWITCHED_SURFACES) == sorted(SURFACES)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_files_surface_follows_files_api_enabled(enabled: bool) -> None:
+    """The dashboard gates its Files page on this, so it must agree with the switch the routes answer to."""
+    published = published_surfaces((), GatewayConfig(files_api_enabled=enabled))
+    assert ("files" in published) is enabled
 
 
 def test_the_bootstrap_publishes_an_enabled_feature_surface(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
