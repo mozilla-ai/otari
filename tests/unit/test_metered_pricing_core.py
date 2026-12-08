@@ -375,6 +375,7 @@ def test_charge_lines_explain_the_settled_total() -> None:
         "cache_write_tokens": 0,
         "cache_write_1h_tokens": 0,
         "completion_tokens": 500,
+        "reasoning_tokens": 0,
     }
     assert [line["meter"] for line in lines] == ["input", "output", "cache_read"]
     # The lines are JSON, so they carry floats; the settled amount is the Decimal.
@@ -796,3 +797,109 @@ def test_an_estimate_in_tokens_or_requests_ignores_a_unit_quantity() -> None:
     assert estimate_metered_cost(
         _pricing(unit="tokens"), estimated_input_tokens=1_000_000, estimated_output_tokens=0, estimated_units=5
     ) == Decimal("30")
+
+
+def _reasoning_rate(output: str, reasoning: str) -> dict[str, Any]:
+    """A ``rates`` block whose text output slot prices reasoning apart from output, as models.dev writes it."""
+    return {"text": {"output": {"price": Decimal(output), "reasoning": Decimal(reasoning)}}}
+
+
+def test_reasoning_tokens_bill_at_the_reasoning_price_and_the_rest_at_the_output_price() -> None:
+    # alibaba:qwen3-235b-a22b bills reasoning (8.4) above output (2.8), so the split raises the total.
+    pricing = _pricing(
+        output_price_per_million=Decimal("2.8"),
+        rates=_reasoning_rate("2.8", "8.4"),
+    )
+    usage = billable_usage(
+        input_tokens=0,
+        output_tokens=10_000,
+        reasoning_tokens=9_000,
+        cache_tokens_included=True,
+    )
+
+    cost, meters, lines = price_billable_usage(pricing, usage)
+
+    assert cost == Decimal("0.0784")
+    assert meters["reasoning_tokens"] == 9_000
+    assert [(line["meter"], line["units"], line["rate_per_million"]) for line in lines] == [
+        ("reasoning", 9_000, 8.4),
+        ("output", 1_000, 2.8),
+    ]
+
+
+def test_a_reasoning_price_below_the_output_price_lowers_the_total() -> None:
+    # perplexity:sonar-deep-research bills reasoning (3) below output (8), so the split lowers the total.
+    pricing = _pricing(
+        output_price_per_million=Decimal("8"),
+        rates=_reasoning_rate("8", "3"),
+    )
+    usage = billable_usage(
+        input_tokens=0,
+        output_tokens=10_000,
+        reasoning_tokens=9_000,
+        cache_tokens_included=True,
+    )
+
+    cost, _, lines = price_billable_usage(pricing, usage)
+
+    assert cost == Decimal("0.035")
+    assert [(line["meter"], line["units"], line["rate_per_million"]) for line in lines] == [
+        ("reasoning", 9_000, 3.0),
+        ("output", 1_000, 8.0),
+    ]
+
+
+def test_reasoning_tokens_bill_at_the_output_price_when_no_reasoning_price_is_given() -> None:
+    pricing = _pricing(output_price_per_million=Decimal("60"))
+
+    cost, meters, lines = price_billable_usage(
+        pricing,
+        billable_usage(
+            input_tokens=0,
+            output_tokens=10_000,
+            reasoning_tokens=9_000,
+            cache_tokens_included=True,
+        ),
+    )
+
+    assert cost == Decimal("0.6")
+    assert meters["reasoning_tokens"] == 0
+    assert [(line["meter"], line["units"], line["rate_per_million"]) for line in lines] == [
+        ("output", 10_000, 60.0),
+    ]
+
+
+def test_a_reasoning_count_never_exceeds_the_completion_total() -> None:
+    pricing = _pricing(
+        output_price_per_million=Decimal("2.8"),
+        rates=_reasoning_rate("2.8", "8.4"),
+    )
+    usage = billable_usage(
+        input_tokens=0,
+        output_tokens=10_000,
+        reasoning_tokens=20_000,
+        cache_tokens_included=True,
+    )
+
+    cost, meters, _ = price_billable_usage(pricing, usage)
+
+    assert meters["reasoning_tokens"] == 10_000
+    assert cost == Decimal("0.084")
+
+
+def test_a_reasoning_price_raises_the_reservation_when_it_sits_above_the_output_price() -> None:
+    pricing = _pricing(
+        output_price_per_million=Decimal("2.8"),
+        rates=_reasoning_rate("2.8", "8.4"),
+    )
+
+    assert estimate_metered_cost(pricing, estimated_input_tokens=0, estimated_output_tokens=10_000) == Decimal("0.084")
+
+
+def test_a_reasoning_price_below_the_output_price_does_not_lower_the_reservation() -> None:
+    pricing = _pricing(
+        output_price_per_million=Decimal("8"),
+        rates=_reasoning_rate("8", "3"),
+    )
+
+    assert estimate_metered_cost(pricing, estimated_input_tokens=0, estimated_output_tokens=10_000) == Decimal("0.08")
