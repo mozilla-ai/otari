@@ -1746,6 +1746,18 @@ class TestTogetherServingModes:
         assert [model.id for _, model in result] == ["served"]
 
 
+@pytest.mark.asyncio
+async def test_tinfoil_lists_its_models_as_any_provider_does() -> None:
+    listing = AsyncMock(return_value=[Model(id="gpt-oss-120b", created=1, object="model", owned_by="tinfoil")])
+
+    with patch("gateway.services.model_discovery_service.alist_models", listing):
+        result = await run_credentials_test("tinfoil", api_key="tk-key", declared=True)
+
+    assert result.error is None
+    assert result.discovery_unsupported is False
+    assert [model.id for model in result.models] == ["gpt-oss-120b"]
+
+
 def test_a_copy_of_a_discovery_keeps_that_its_models_are_declared_only() -> None:
     declared = ProviderDiscovery(provider="vllm", models=[], declared_only=True)
 
