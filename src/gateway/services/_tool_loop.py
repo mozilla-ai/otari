@@ -416,9 +416,9 @@ def _released_tool_choice(choice: Any) -> Any:
     """``choice`` once its round has run, with any force lifted; ``None`` drops it.
 
     A forced choice (``required``, Messages' ``any``, a named tool) is met by the
-    round that ran it, and the loop only reaches another round after one did. Sent
-    again, it would make the model call a tool every round and only answer on the
-    last one. Messages keeps ``disable_parallel_tool_use`` and an ``allowed_tools``
+    round that ran it, unless the caller's own tools must meet it (see
+    :func:`_forces_caller_tool`). Sent again, it would make the model call a tool every
+    round. Messages keeps ``disable_parallel_tool_use`` and an ``allowed_tools``
     choice keeps its list, since neither is a force.
     """
     if choice == "required":

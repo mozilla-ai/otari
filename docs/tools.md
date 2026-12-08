@@ -432,13 +432,13 @@ the round after every one of Otari's tools in the request has used up its
 calls only Otari's tools in that round, Otari does not run them: the round ends as
 the answer ([MCP](mcp.md) says how).
 
-A `tool_choice` that forces a tool (`required`, or one tool by name, such as
-`code_execution` for Otari's sandbox) applies to the first round only. Once that
-round has run the tool, the model is free to answer, so forcing the sandbox no
-longer makes it run on every round. A later round may still call the sandbox or
-another tool if the model chooses to. A request that declares function tools of
-its own keeps a force on them (`required`, or one of those tools by name) on
-every round, so its response still ends in a call of one of those tools.
+A `tool_choice` that forces a tool applies to the first round only, unless the
+request's own function tools must meet it. Once that round has run the tool, the
+model is free to answer, so forcing Otari's sandbox (`code_execution`) does not
+make it run on every round, though a later round may still call it. A force the
+request's own function tools must meet (`required`, Messages' `any`, an
+`allowed_tools` choice in `required` mode that lists one of them, or one of them
+by name) is kept on every round, so the response ends in a call of one of them.
 
 A tool declared in a provider's own words is still [decided per
 attempt](#who-runs-a-tool), so on a fallback chain one attempt may run the
