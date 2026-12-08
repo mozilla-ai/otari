@@ -425,6 +425,38 @@ async def test_a_request_dropped_while_its_describe_call_is_billed_still_owes_th
 
 
 @pytest.mark.asyncio
+async def test_a_request_dropped_while_its_successful_describe_call_is_billed_still_owes_that_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same drop on a normalization that succeeds: the describe commit still runs to its end."""
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    committed: list[float] = []
+
+    async def slow_reconcile(db: Any, handle: Any, actual_cost: float, *, actual_tokens: int = 0) -> None:
+        if not handle.reserved:
+            started.set()
+            await finish.wait()
+            committed.append(actual_cost)
+            return
+        recorder.refunded += 1
+
+    monkeypatch.setattr(pipeline, "reconcile_reservation", slow_reconcile)
+    dropping = asyncio.ensure_future(_resolve(_config()))
+    await started.wait()
+    dropping.cancel()
+    finish.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await dropping
+
+    assert recorder.usage_logged[0]["usage_override"] == _VISION_USAGE
+    assert committed == [0.01]
+
+
+@pytest.mark.asyncio
 async def test_a_served_request_charges_its_describe_calls_once_when_their_row_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

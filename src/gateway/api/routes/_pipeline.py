@@ -3403,8 +3403,9 @@ async def resolve_request_context(
                 except Exception:
                     logger.exception("Could not bill the vision describe calls of a request whose normalization failed")
                 raise
-            # Before the reservation top-up, whose 402 refunds only the main reservation.
-            await _bill_vision_spent(vision_usage)
+            # Before the reservation top-up, whose 402 refunds only the main reservation. Shielded: the
+            # describe row is already out, so a drop mid-commit must not leave its spend uncharged.
+            await run_to_completion(_bill_vision_spent(vision_usage))
             # Attachments expanded the payload, so the stored inputs must
             # follow or a later fallover would reprice against the pre-
             # normalization size.
