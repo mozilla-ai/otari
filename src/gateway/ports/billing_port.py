@@ -51,6 +51,33 @@ class BilledModel:
 
 
 @dataclass(frozen=True)
+class InvocationFacts:
+    """Server-derived facts about the effective invocation, independent of funding policy.
+
+    Missing context is deliberately unknown. No customer content is carried
+    across this seam.
+    """
+
+    operation: str = "unknown"
+    input_kinds: frozenset[str] = frozenset()
+    output_modalities: frozenset[str] = frozenset()
+    complete: bool = False
+
+
+UNKNOWN_INVOCATION = InvocationFacts()
+TOOL_EXECUTION = InvocationFacts("tool_execution", complete=True)
+"""A charge for gateway tools alone (web search, web fetch, code execution), with no model call."""
+
+
+@dataclass(frozen=True)
+class ModelUse:
+    """One invocation's cost and effective facts within a model/tool charge."""
+
+    amount: Decimal
+    invocation: InvocationFacts
+
+
+@dataclass(frozen=True)
 class ToolUse:
     """The successful calls of one gateway-run tool that a charge pays for, and their part of its amount."""
 
@@ -110,7 +137,9 @@ class BillingPort(Protocol):
 
         Counts what the organization has paid in and disregards holds, so it
         answers "may this organization be served at all", a question about the
-        account rather than about what is currently in flight. It claims
+        account rather than about what is currently in flight. Task-restricted
+        funds, such as signup credit, count here; whether a given call may draw
+        on them is :meth:`require_funds_for_invocation`'s question. It claims
         nothing: two callers can pass this gate on the same funds, and
         :meth:`hold` is what settles between them.
 
@@ -149,6 +178,30 @@ class BillingPort(Protocol):
         """
         return True
 
+    async def require_funds_for_invocation(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        billed: BilledModel,
+        invocation: InvocationFacts,
+        actor_user_id: uuid.UUID | None,
+        api_key_id: str | None = None,
+    ) -> None:
+        """Refuse unless funds that ``invocation`` is eligible for can pay for it.
+
+        Asked before each provider call of a request that passed
+        :meth:`require_funds_on_deposit`, with the facts of the request as it is
+        actually sent, so a tool-loop round is judged on its own. Unknown or
+        incomplete facts never establish eligibility for task-restricted
+        funding. It claims nothing, as :meth:`require_funds_on_deposit` does
+        not; :meth:`hold_for_call` follows it.
+
+        Raises:
+            InsufficientFundsError: If no funds this invocation may draw on remain.
+
+        """
+        ...
+
     async def concurrency_limit(
         self, *, organization_id: uuid.UUID, billed: BilledModel, actor_user_id: uuid.UUID | None
     ) -> int | None:
@@ -171,6 +224,7 @@ class BillingPort(Protocol):
         api_key_id: str | None,
         lasts: timedelta,
         hold_id: str,
+        invocation: InvocationFacts = UNKNOWN_INVOCATION,
     ) -> Decimal:
         """Claim what a model's call admitted by :meth:`require_funds_on_deposit` is estimated to charge.
 
@@ -232,6 +286,9 @@ class BillingPort(Protocol):
         actor_user_id: uuid.UUID | None = None,
         api_key_id: str | None = None,
         idempotency_key: str | None = None,
+        invocation: InvocationFacts = UNKNOWN_INVOCATION,
+        hold_ids: tuple[str, ...] = (),
+        model_uses: tuple[ModelUse, ...] = (),
     ) -> None:
         """Charge ``amount`` for a request already served on ``billed``.
 

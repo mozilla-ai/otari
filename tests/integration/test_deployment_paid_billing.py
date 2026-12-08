@@ -91,6 +91,8 @@ from gateway.ports.billing_port import BillingPort, InsufficientFundsError
 from gateway.ports.model_provider_port import HostedCredential, ModelProviderPort
 
 GATES = []  # Every gate call, landed or not.
+FACTS = []
+MODEL_USES = []
 BILLED = []  # The model each gate and charge was told it pays for.
 TOOLS = []  # The gateway-run tool calls each charge was told it pays for.
 GATE_TOOLS = []  # The gateway-run tools each gate was told a call may run.
@@ -139,6 +141,16 @@ class ProbeBilling:
         if FUNDS["available"] <= 0:
             raise InsufficientFundsError(FUNDS["available"], action_url=FUNDS.get("action_url"))
 
+    async def require_funds_for_invocation(
+        self, *, organization_id, billed, invocation, actor_user_id, api_key_id=None,
+    ):
+        # Kept off GATES: tests that count gates count the admission gate.
+        FACTS.append(invocation)
+        if "funds" in FAULTS:
+            raise RuntimeError("billing down")
+        if FUNDS["available"] <= 0:
+            raise InsufficientFundsError(FUNDS["available"], action_url=FUNDS.get("action_url"))
+
     async def has_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id):
         GATES.append(("has_funds_on_deposit", str(organization_id)))
         GATE_TOOLS.append(tools)
@@ -166,7 +178,10 @@ class ProbeBilling:
         self._stage_hold(hold_id, amount)
         HOLDS.append(("hold", amount))
 
-    async def hold_for_call(self, *, organization_id, amount, billed, actor_user_id, api_key_id, lasts, hold_id):
+    async def hold_for_call(
+        self, *, organization_id, amount, billed, actor_user_id, api_key_id, lasts, hold_id,
+        invocation=None, tools=frozenset(),
+    ):
         if FUNDING["plan"]:
             return Decimal("0")
         if self._unheld() < amount:
@@ -194,6 +209,9 @@ class ProbeBilling:
         actor_user_id=None,
         api_key_id=None,
         idempotency_key=None,
+        invocation=None,
+        hold_ids: tuple[str, ...] = (),
+        model_uses=(),
     ):
         if "charge" in FAULTS:
             raise RuntimeError("ledger down")
@@ -202,6 +220,7 @@ class ProbeBilling:
                 return
             KEYS_PENDING.setdefault(id(self.session), set()).add(idempotency_key)
         BILLED.append(("charge", billed))
+        MODEL_USES.append(model_uses)
         TOOLS.append(dict(tools))
         entry = ("charge", str(organization_id), amount, description, api_key_id)
         PENDING.setdefault(id(self.session), []).append(entry)
@@ -643,6 +662,8 @@ def test_an_organization_without_funds_is_refused_before_dispatch(
     assert BILLING_URL_HEADER not in response.headers
     chat_call.assert_not_called()
     responses_call.assert_not_called()
+    # Refused at admission, so no invocation was ever judged.
+    assert probe.FACTS == []
     assert probe.LEDGER == []
     # The preamble's hold is given back, and the refusal is on the activity log.
     assert _user(client)["reserved"] == pytest.approx(0.0)
@@ -2661,3 +2682,23 @@ def test_a_failed_decision_gives_its_hold_back_uncharged(billed_decisions: tuple
     assert [entry[0] for entry in probe.HOLDS] == ["hold", "release"]
     assert probe.HELD["amount"] == 0
     assert probe.LEDGER == []
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_effective_text_facts_reach_the_invocation_check_and_settlement(
+    billed: tuple[TestClient, ModuleType],
+    stream: bool,
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    response, provider = _chat(client, key, "openai:gpt-4o", stream=stream)
+    assert response.status_code == 200, response.text
+    provider.assert_awaited_once()
+    facts = probe.FACTS[-1]
+    assert facts.complete and facts.operation == "text_generation"
+    assert facts.input_kinds == {"text"} and facts.output_modalities == {"text"}
+    uses = probe.MODEL_USES[-1]
+    assert len(uses) == 1 and uses[0].invocation == facts
+    assert uses[0].amount == COST
+    assert probe.HELD["amount"] == 0

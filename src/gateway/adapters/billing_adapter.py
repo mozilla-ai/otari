@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.ports.billing_port import BilledModel, BillingPort, ToolUse
+from gateway.ports.billing_port import UNKNOWN_INVOCATION, BilledModel, BillingPort, InvocationFacts, ModelUse, ToolUse
 
 
 class NullBillingAdapter(BillingPort):
@@ -50,6 +50,17 @@ class NullBillingAdapter(BillingPort):
     ) -> bool:
         return True
 
+    async def require_funds_for_invocation(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        billed: BilledModel,
+        invocation: InvocationFacts,
+        actor_user_id: uuid.UUID | None,
+        api_key_id: str | None = None,
+    ) -> None:
+        return None
+
     async def concurrency_limit(
         self, *, organization_id: uuid.UUID, billed: BilledModel, actor_user_id: uuid.UUID | None
     ) -> int | None:
@@ -72,5 +83,8 @@ class NullBillingAdapter(BillingPort):
         actor_user_id: uuid.UUID | None = None,
         api_key_id: str | None = None,
         idempotency_key: str | None = None,
+        invocation: InvocationFacts = UNKNOWN_INVOCATION,
+        hold_ids: tuple[str, ...] = (),
+        model_uses: tuple[ModelUse, ...] = (),
     ) -> None:
         return None

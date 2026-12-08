@@ -102,6 +102,11 @@ class ProbeBilling:
     async def require_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id, api_key_id=None):
         pass
 
+    async def require_funds_for_invocation(
+        self, *, organization_id, billed, invocation, actor_user_id, api_key_id=None
+    ):
+        pass
+
     async def concurrency_limit(self, *, organization_id, billed, actor_user_id):
         return LIMIT["concurrency"]
 
@@ -130,6 +135,9 @@ class ProbeBilling:
         actor_user_id=None,
         api_key_id=None,
         idempotency_key=None,
+        invocation=None,
+        hold_ids: tuple[str, ...] = (),
+        model_uses=(),
     ):
         if "charge" in FAULTS:
             raise RuntimeError("ledger down")

@@ -16,7 +16,7 @@ import pytest
 from any_llm import LLMProvider
 
 from gateway.log_config import logger as gateway_logger
-from gateway.ports.billing_port import NO_TOOLS, BilledModel, BillingPort, InsufficientFundsError
+from gateway.ports.billing_port import NO_TOOLS, UNKNOWN_INVOCATION, BilledModel, BillingPort, InsufficientFundsError
 from gateway.services.inference import (
     DeploymentCharge,
     WorkspaceFunding,
@@ -169,6 +169,9 @@ async def test_a_charge_is_attributed_to_the_request() -> None:
             "actor_user_id": IDENTITY_ID,
             "api_key_id": "key-1",
             "idempotency_key": "req-1",
+            "invocation": UNKNOWN_INVOCATION,
+            "hold_ids": (),
+            "model_uses": (),
         },
     )
 

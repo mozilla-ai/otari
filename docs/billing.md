@@ -25,8 +25,27 @@ the Billing page, in the message, in a `billing_url` field and in the
 `Otari-Billing-Url` header. Owners and admins also see a banner across the
 dashboard, and a refused Playground message offers **Add funds** in place.
 
-The organization created for you at signup starts with a one-time $2 credit,
-so its first request can run before you add funds.
+When signup credit is offered, the organization created for you receives a
+one-time $2 credit for text-input, text-output generation. Text-only use on a multimodal model
+qualifies too. Images, audio, video, files sent to the model as files,
+embeddings, reranking and paid tool execution need other funds. A file Otari
+converts to text before sending counts as text.
+
+This applies to all remaining signup credit, including credit granted before
+the restriction. It changes neither the original grant nor completed charges.
+Billing shows **Signup credit: text generation only** separately from
+unrestricted funds. Availability depends on the task and excludes funds held
+by running requests. The original welcome-credit amount is not the remaining
+signup balance.
+
+Eligible model costs use signup credit first, then other promotional credit,
+then paid funds. Paid tools in a text conversation use other funds; each model
+invocation is classified separately. Subscription coverage and requests using
+your own provider credentials keep their existing terms.
+
+An excluded request can return `402` even with signup credit remaining. Its
+message explains the restriction and links to Billing so you can add other
+funds. Vouchers and paid deposits retain their existing terms.
 
 ## Three ways to add funds
 
