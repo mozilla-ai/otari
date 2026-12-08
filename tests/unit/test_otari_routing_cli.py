@@ -64,6 +64,7 @@ class Tools:
         self.calls: list[tuple[list[str], str | None]] = []
         self.pi_dir = pi_dir
         self.plugins: set[str] = set()
+        self.marketplaces: set[str] = set()
         self.failing: set[str] = set()
 
     def __call__(self, argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
@@ -76,6 +77,15 @@ class Tools:
             self.plugins.add(argv[3])
         if argv[:3] == ["claude", "plugin", "uninstall"]:
             self.plugins.discard(argv[3])
+        if argv[:4] == ["claude", "plugin", "marketplace", "list"]:
+            listed = [{"name": name} for name in sorted(self.marketplaces)]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(listed), "")
+        if argv[:4] == ["claude", "plugin", "marketplace", "add"]:
+            self.marketplaces.add(otari_routing.MARKETPLACE_NAME)
+        if argv[:4] == ["claude", "plugin", "marketplace", "remove"]:
+            if argv[4] not in self.marketplaces:
+                return subprocess.CompletedProcess(argv, 1, json.dumps({"failureCode": "not_configured"}), "")
+            self.marketplaces.discard(argv[4])
         if argv[:2] == ["pi", "--version"]:
             return subprocess.CompletedProcess(argv, 0, "1.7.0\n", "")
         if argv[:2] in (["pi", "install"], ["pi", "remove"]):
@@ -168,7 +178,9 @@ def test_claude_code_gets_the_plugin_and_its_key_through_stdin(
     assert all(KEY not in " ".join(argv) for argv in tools.argvs())
     assert KEY not in result.output
     assert ["simple", "haiku"] in [line.split() for line in result.output.splitlines()]
-    assert _manifest(home)["routing"] == {"claude-code": {"plugin": "otari-router@otari", "preinstalled": False}}
+    assert _manifest(home)["routing"] == {
+        "claude-code": {"plugin": "otari-router@otari", "preinstalled": False, "marketplace_preinstalled": False}
+    }
 
 
 def test_nothing_is_installed_when_no_router_would_answer(
@@ -256,6 +268,7 @@ def test_a_plugin_that_cannot_take_its_key_is_not_left_installed(
     assert result.exit_code != 0
     assert "secure storage" in result.output
     assert "otari-router@otari" not in tools.plugins
+    assert tools.marketplaces == set()
     assert "routing" not in _manifest(home)
 
 
@@ -377,3 +390,52 @@ def test_more_than_three_models_are_refused(home: Path, tools: Tools, serve: Cal
     assert result.exit_code == 2
     assert "simple, moderate, hard" in result.output
     assert not tools.calls
+
+
+def test_off_removes_the_marketplace_routing_added(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    serve(Gateway())
+    CliRunner().invoke(routing, ["on", "--tool", "claude-code"])
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert result.exit_code == 0, result.output
+    assert ["claude", "plugin", "marketplace", "remove", "otari", "--json"] in tools.argvs()
+    assert tools.marketplaces == set()
+
+
+def test_off_keeps_a_marketplace_the_user_already_had(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    tools.marketplaces.add("otari")
+    serve(Gateway())
+    CliRunner().invoke(routing, ["on", "--tool", "claude-code"])
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert result.exit_code == 0, result.output
+    assert not [argv for argv in tools.argvs() if argv[:4] == ["claude", "plugin", "marketplace", "remove"]]
+    assert tools.marketplaces == {"otari"}
+
+
+def test_off_removes_a_marketplace_a_record_from_before_the_flag_implies(home: Path, tools: Tools) -> None:
+    otari_setup.update_manifest(routing={"claude-code": {"plugin": "otari-router@otari", "preinstalled": False}})
+    tools.marketplaces.add("otari")
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert result.exit_code == 0, result.output
+    assert tools.marketplaces == set()
+
+
+def test_logout_removes_the_marketplace_routing_added(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    serve(Gateway())
+    CliRunner().invoke(routing, ["on", "--tool", "claude-code"])
+
+    result = CliRunner().invoke(logout, [])
+
+    assert result.exit_code == 0, result.output
+    assert tools.marketplaces == set()

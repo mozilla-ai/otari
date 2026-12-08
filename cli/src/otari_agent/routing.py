@@ -41,6 +41,8 @@ from otari_agent.setup import (
 
 PLUGIN = "otari-router@otari"
 MARKETPLACE = "mozilla-ai/otari"
+# What the marketplace is called once added: the name its own marketplace file declares.
+MARKETPLACE_NAME = PLUGIN.split("@", 1)[1]
 PI_EXTENSIONS = ("npm:@mozilla-ai/pi-otari", "npm:pi-subagents")
 PI_MIN_VERSION = (0, 99, 0)
 # The first pi-otari that takes a candidate by its catalog id, such as alibaba/qwen3.6.
@@ -230,9 +232,25 @@ def _claude_plugin_installed() -> bool:
     return any(isinstance(entry, dict) and entry.get("id") == PLUGIN for entry in listed)
 
 
+def _claude_marketplace_known() -> bool:
+    """Whether Claude Code already knew the Otari marketplace before `routing on` added it."""
+    done = _tool(["claude", "plugin", "marketplace", "list", "--json"])
+    try:
+        listed = json.loads(done.stdout or "[]")
+    except ValueError:
+        return False
+    return any(isinstance(entry, dict) and entry.get("name") == MARKETPLACE_NAME for entry in listed)
+
+
 def _claude_on(base: str, key: str, previous: dict[str, Any] | None) -> dict[str, Any]:
-    # A plugin the user had before routing was on stays when it goes off; a second `on` keeps the first answer.
+    # A plugin or marketplace the user had before routing was on stays when it goes off; a second `on` keeps the
+    # first answer.
     preinstalled = previous["preinstalled"] if previous and "preinstalled" in previous else _claude_plugin_installed()
+    known = (
+        previous["marketplace_preinstalled"]
+        if previous and "marketplace_preinstalled" in previous
+        else _claude_marketplace_known()
+    )
     marketplace = os.environ.get("OTARI_ROUTER_MARKETPLACE") or MARKETPLACE
     done = _tool(["claude", "plugin", "marketplace", "add", marketplace, "--json"])
     if done.returncode != 0:
@@ -246,19 +264,25 @@ def _claude_on(base: str, key: str, previous: dict[str, Any] | None) -> dict[str
         stdin=json.dumps({"otari_url": base, "otari_api_key": key}),
     )
     if done.returncode != 0:
-        # Nothing is recorded yet, so `routing off` could not find a plugin left installed here.
+        # Nothing is recorded yet, so `routing off` could not find what this left installed.
         if not preinstalled:
             _tool(["claude", "plugin", "uninstall", PLUGIN, "--json"])
+        if not known:
+            _tool(["claude", "plugin", "marketplace", "remove", MARKETPLACE_NAME, "--json"])
         raise _fail("Giving the otari-router plugin its key", done)
-    return {"plugin": PLUGIN, "preinstalled": preinstalled}
+    return {"plugin": PLUGIN, "preinstalled": preinstalled, "marketplace_preinstalled": known}
 
 
 def _claude_off(recorded: dict[str, Any]) -> None:
-    if recorded.get("preinstalled"):
-        return
-    done = _tool(["claude", "plugin", "uninstall", PLUGIN, "--json"])
-    if done.returncode != 0 and "not_installed" not in done.stdout:
-        raise _fail("Removing the otari-router plugin", done)
+    if not recorded.get("preinstalled"):
+        done = _tool(["claude", "plugin", "uninstall", PLUGIN, "--json"])
+        if done.returncode != 0 and "not_installed" not in done.stdout:
+            raise _fail("Removing the otari-router plugin", done)
+    # A record from before this flag existed was written by a version that always added the marketplace.
+    if not recorded.get("marketplace_preinstalled"):
+        done = _tool(["claude", "plugin", "marketplace", "remove", MARKETPLACE_NAME, "--json"])
+        if done.returncode != 0 and "not_configured" not in done.stdout:
+            raise _fail("Removing the Otari plugin marketplace from Claude Code", done)
 
 
 # --------------------------------------------------------------------------- pi
