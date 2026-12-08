@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import sys
+import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -34,6 +38,13 @@ class _Client:
             timeout=60.0,
         )
 
+    def _send(self, method: str, url: str, **kwargs: Any) -> Any:
+        try:
+            response = self._client.request(method, url, **kwargs)
+        except self._httpx.HTTPError as exc:
+            raise click.ClickException(f"request to Otari failed: {exc}") from exc
+        return self._check(response)
+
     def _check(self, response: Any) -> Any:
         if response.status_code >= 400:
             try:
@@ -44,28 +55,81 @@ class _Client:
         return response
 
     def tree(self, prefix: str = "", *, shared: bool = False) -> list[dict[str, Any]]:
+        """Every file under ``prefix``, following the listing page by page."""
         params: dict[str, str] = {"prefix": prefix} if prefix else {}
         if shared:
             params["shared"] = "true"
-        data: list[dict[str, Any]] = self._check(self._client.get("/fs", params=params)).json()["data"]
-        return data
+        entries: list[dict[str, Any]] = []
+        while True:
+            page = self._send("GET", "/fs", params=params).json()
+            entries.extend(page["data"])
+            cursor = page.get("next_cursor")
+            if not page.get("has_more") or not cursor:
+                return entries
+            params["cursor"] = cursor
 
     def read(self, path: str, *, shared: bool = False) -> bytes:
         params = {"shared": "true"} if shared else {}
-        content: bytes = self._check(self._client.get(f"/fs/{quote(path, safe='/')}", params=params)).content
+        content: bytes = self._send("GET", f"/fs/{quote(path, safe='/')}", params=params).content
         return content
 
     def write(self, path: str, data: bytes) -> dict[str, Any]:
-        entry: dict[str, Any] = self._check(self._client.put(f"/fs/{quote(path, safe='/')}", content=data)).json()
+        entry: dict[str, Any] = self._send("PUT", f"/fs/{quote(path, safe='/')}", content=data).json()
         return entry
 
     def delete(self, path: str) -> None:
-        self._check(self._client.delete(f"/fs/{quote(path, safe='/')}"))
+        self._send("DELETE", f"/fs/{quote(path, safe='/')}")
 
 
-def _skill_of(path: str) -> str:
-    """The skill folder a path under ``skills/`` sits in."""
-    return path[len(_SKILLS_PREFIX) :].split("/", 1)[0]
+def _skill_of(path: str) -> str | None:
+    """The skill folder a path under ``skills/`` sits in, or None for a file directly under ``skills/``."""
+    folder, separator, _ = path[len(_SKILLS_PREFIX) :].partition("/")
+    return folder if separator else None
+
+
+def _within(root: Path, relative: str) -> Path:
+    """``root / relative``, refusing a path that resolves outside ``root``."""
+    target = (root / relative).resolve()
+    if target == root or not target.is_relative_to(root):
+        raise click.ClickException(f"refusing to write outside {root}: {relative}")
+    return target
+
+
+def _install_skill(client: _Client, root: Path, skill: str, entries: list[dict[str, Any]], *, shared: bool) -> int:
+    """Download one skill into a fresh folder and put it in place of the old one, and return its file count.
+
+    The swap is two renames, so a skill is either the old copy or the new one
+    whole; a download that fails leaves the old copy as it was.
+    """
+    target = _within(root, skill)
+    if target.parent != root:
+        raise click.ClickException(f"refusing to write outside {root}: {skill}")
+    staging = Path(tempfile.mkdtemp(prefix=f".{skill}.", dir=root))
+    try:
+        for entry in entries:
+            relative = entry["path"][len(f"{_SKILLS_PREFIX}{skill}/") :]
+            local = _within(staging, relative)
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(client.read(entry["path"], shared=shared))
+        _swap_into_place(staging, target)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return len(entries)
+
+
+def _swap_into_place(staging: Path, target: Path) -> None:
+    """Rename ``staging`` to ``target``, moving whatever was there aside first and back on failure."""
+    if not target.exists():
+        os.replace(staging, target)
+        return
+    old = target.with_name(f".{target.name}.old-{uuid.uuid4().hex}")
+    os.replace(target, old)
+    try:
+        os.replace(staging, target)
+    except OSError:
+        os.replace(old, target)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def _connection(func: Any) -> Any:
@@ -146,26 +210,36 @@ def sync_skills(harness: str | None, user_level: bool, dest: Path | None, url: s
     """Copy every skill in Otari Files into a harness's skills folder.
 
     The workspace's shared skills come too. Where you keep a skill of the same name, yours is copied instead.
+    Each skill replaces its local copy whole, once all of it has downloaded; a skill that fails is reported
+    and left as it was, the rest still sync, and the command then exits nonzero.
     """
     if dest is None:
         if harness is None:
             raise click.UsageError("Pass --harness or --dest.")
         project_dir, user_dir = _HARNESS_SKILL_DIRS[harness]
         dest = Path(user_dir if user_level else project_dir).expanduser()
+    dest.mkdir(parents=True, exist_ok=True)
     root = dest.resolve()
     client = _Client(url, api_key)
-    own = client.tree(_SKILLS_PREFIX)
-    own_skills = {_skill_of(entry["path"]) for entry in own}
-    shared = [entry for entry in client.tree(_SKILLS_PREFIX, shared=True) if _skill_of(entry["path"]) not in own_skills]
+    skills: dict[str, tuple[list[dict[str, Any]], bool]] = {}
+    # Shared first, so a skill of the same name in your own tree replaces it.
+    for shared in (True, False):
+        found: dict[str, list[dict[str, Any]]] = {}
+        for entry in client.tree(_SKILLS_PREFIX, shared=shared):
+            skill = _skill_of(entry["path"])
+            if skill is None or entry["path"].rsplit("/", 1)[-1] == _FOLDER_KEEPER:
+                continue
+            found.setdefault(skill, []).append(entry)
+        skills.update({skill: (entries, shared) for skill, entries in found.items()})
     count = 0
-    for entry, from_shared in [*((e, True) for e in shared), *((e, False) for e in own)]:
-        if entry["path"].rsplit("/", 1)[-1] == _FOLDER_KEEPER:
-            continue
-        relative = entry["path"][len(_SKILLS_PREFIX) :]
-        target = (root / relative).resolve()
-        if not target.is_relative_to(root):
-            raise click.ClickException(f"refusing to write outside {root}: {entry['path']}")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(client.read(entry["path"], shared=from_shared))
-        count += 1
-    click.echo(f"synced {count} file(s) into {root}")
+    failed: list[str] = []
+    for skill, (entries, shared) in sorted(skills.items()):
+        try:
+            count += _install_skill(client, root, skill, entries, shared=shared)
+        except (click.ClickException, OSError) as exc:
+            message = exc.format_message() if isinstance(exc, click.ClickException) else str(exc)
+            click.echo(f"failed to sync skill {skill}: {message}", err=True)
+            failed.append(skill)
+    click.echo(f"synced {count} file(s) in {len(skills) - len(failed)} skill(s) into {root}")
+    if failed:
+        raise click.ClickException(f"{len(failed)} skill(s) failed to sync: {', '.join(failed)}")
