@@ -53,8 +53,9 @@ works for 15 minutes)." The rest of setup finishes in a detached process.
 
 Approve the link, then run `otari status` to see the result. While an approval is
 pending it shows the same link, and afterwards it shows whether setup finished,
-or why it did not and which command to run next. `--wait` waits in the
-foreground, which is the default when standard output is a terminal;
+or why it did not and which command to run next. In `--json`, a pending approval
+is `{"ok": false, "reason": "pending"}`, which is not a failure. `--wait` waits in
+the foreground, which is the default when standard output is a terminal;
 `--no-wait` prints the link and returns, which is the default when it is not.
 
 ## Start a tool
@@ -98,7 +99,11 @@ otari status --json
 shows whether you are connected, the key's limit, what is left on it, what it
 spent and when it expires. It exits with 1 when you are not connected, including
 while an approval is pending, 5 when Otari is unreachable, and 7 when the limit
-is used up, so a script can test it.
+is used up or the account has no funds, so a script can test it.
+
+A new account without credit connects, then fails its test request for
+insufficient funds: `otari status` still says Connected and shows where to add
+funds, and its next step is to add funds and run `otari setup` again.
 
 ## Set a limit
 
@@ -194,7 +199,7 @@ page revokes it.
 | 4 | Approval timed out |
 | 5 | Otari unreachable |
 | 6 | Test request failed |
-| 7 | The key cannot pay for a request (limit used up) |
+| 7 | The key cannot pay for a request (limit used up, or no funds) |
 | 8 | Otari refused the change |
 
 With `--json`, a failure prints `{"ok": false, "reason", "message", "next"}`.
@@ -228,10 +233,11 @@ otari logout
 ```
 
 revokes the key, removes it from this machine, turns subagent routing off and
-deletes the settings files the command wrote, listing each one. It also removes
-the Set up Otari skill copies it wrote and you did not edit, leaving any you
-changed, and the routing plugin's marketplace. It removes pi-otari from pi only
-when `otari setup` installed it.
+deletes the settings files the command wrote, listing each one. It stops an
+approval still waiting in the background, and removes the Set up Otari skill
+copies it wrote and you did not edit, leaving any you changed, and the routing
+plugin's marketplace. It removes pi-otari from pi only when `otari setup`
+installed it.
 
 It prints the command that uninstalls the CLI, without running it. That is
 `uv tool uninstall otari-agent`, `brew uninstall otari` or

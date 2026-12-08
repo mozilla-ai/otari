@@ -28,10 +28,10 @@ cannot create the account or approve the key: the user does both in the browser.
 3. Relay that link to the user verbatim and say they must sign in and click
    Approve. You cannot do that part.
 4. Run `otari status --json` every 10 seconds, for up to 15 minutes. Keep
-   polling while it reports a pending approval; stop when it reports connected
-   or a failure. Then run `otari status` and report the result, the test request
-   and the tools configured. While an approval is pending, `otari status` exits
-   1; that is not a setup failure.
+   polling while `reason` is `pending`, which is not a failure. Stop on
+   `ok: true` or any other reason, then relay that reason's `message` and
+   `next`. After a success, run `otari status` and report the test request and
+   the tools configured.
 5. Never wait on setup in the foreground, so do not pass `--wait`. Do not pass
    `--no-browser` unless the machine has no browser. Add `--url <gateway>` only
    if the user names a self-hosted gateway.
@@ -50,6 +50,9 @@ when there is none. Never read, print or copy it.
   revokes this one. Approve it in the browser." then, with no terminal, the
   link and "the new limit applies once you approve". Relay the link the same way
   and poll `otari status --json` for up to 15 minutes.
+- No funds: a new account without credit fails the test request with reason
+  `no_funds`. `otari status` still says Connected and names where to add funds.
+  Relay that URL, then run `otari setup` again once they have.
 
 ## Models
 
@@ -82,9 +85,9 @@ tool, for example `otari codex exec "fix the tests"`.
 ## Remove Otari
 
 1. Run `otari logout`. It revokes the key, removes every file setup wrote,
-   including the routing plugin and its marketplace, and removes the otari-setup
-   skill copies it wrote and you did not edit. It prints the command that
-   uninstalls the CLI.
+   including the routing plugin and its marketplace, removes the otari-setup
+   skill copies it wrote and you did not edit, and stops an approval still
+   waiting in the background. It prints the command that uninstalls the CLI.
 2. Run that command only if the user wants the CLI gone too.
 3. Never delete files or folders because their name contains "otari".
 4. Never run `brew autoremove`, and never uninstall anything else.
@@ -93,7 +96,7 @@ tool, for example `otari codex exec "fix the tests"`.
 
 0 done or approval pending, 1 failure or not set up, 2 usage error, 3 approval
 denied, 4 approval timed out, 5 Otari unreachable, 6 test request failed, 7 the
-key cannot pay (limit used up), 8 Otari refused the change. `otari status` exits
-1 when not connected or while an approval is pending, 5 when Otari is
-unreachable, and 7 when the limit is used up. With `--json`, a failure prints
-`{"ok": false, "reason", "message", "next"}`.
+key cannot pay (limit used up or no funds), 8 Otari refused the change.
+`otari status` exits 1 when not connected or while an approval is pending, 5 when
+Otari is unreachable, and 7 when the limit is used up or there are no funds. With
+`--json`, a failure prints `{"ok": false, "reason", "message", "next"}`.
