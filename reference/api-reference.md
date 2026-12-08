@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/db4d0fdf9acec099475ba9092743f84442b6b1f4/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/4ff5e994485f709b4f4a7a2f4fc65bd5054f090f/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -1167,7 +1167,7 @@ curl "$OTARI_URL/api/v1/routing/recommend" \
 | Field | Type | Meaning |
 |---|---|---|
 | `harness` | `claude-code` or `pi`, required | The harness asking. It decides the candidates (below). |
-| `candidates` | object | The models the subagent may be sent to, as Otari model ids (`<provider>:<model>`, up to 256 characters) mapped to what each is for (up to 1,024 characters, or `null` when the name says enough). Two to 255 entries. Required for `pi`, refused for `claude-code`. |
+| `candidates` | object | The models the subagent may be sent to, each named as a request names it: a catalog id (`<vendor>/<model>`), a bare slug the caller's catalog resolves to a model, or pinned to a provider (`<provider>:<model>`), up to 256 characters, mapped to what each is for (up to 1,024 characters, or `null` when the name says enough). Two to 255 entries. Required for `pi`, refused for `claude-code`. |
 | `session_id` | string, 1 to 256, required | The harness's own id for the session the spawn happens in. |
 | `tool_use_id` | string, 1 to 256, required | The harness's own id for the tool call that spawns the subagent. |
 | `agent_type` | string, 1 to 128, required | The subagent type: a built-in such as `Explore` or `Plan`, or a custom agent's name. |
@@ -1182,6 +1182,10 @@ curl "$OTARI_URL/api/v1/routing/recommend" \
 aliases by default, because Claude Code sends the subagent's requests to
 Anthropic itself and resolves the alias on its side; it may not send
 `candidates`. A `pi` request must send its own. Either mismatch is a `422`.
+A `pi` candidate named by a bare name is taken only where the caller's catalog
+resolves it the way it resolves a request's model: a model listed under a bare
+slug, or a vendored model's bare name such as `kimi-k3`. Claude Code's `sonnet`
+stays refused.
 
 **Response.**
 
