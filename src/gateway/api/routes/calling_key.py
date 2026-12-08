@@ -90,7 +90,7 @@ async def get_key_budget(
     return await budgets.key_budget(api_key, strategy=config.budget_strategy)
 
 
-@router.put("/budget/limit", openapi_extra=key_scope(KeyScope.USAGE_READ))
+@router.put("/budget/limit", openapi_extra=key_scope(KeyScope.USAGE_WRITE))
 async def put_key_budget_limit(
     api_key: CallingKey,
     body: KeyLimitUpdate,

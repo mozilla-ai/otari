@@ -152,17 +152,36 @@ def test_a_key_cannot_name_another_key_to_change(client: TestClient, master_key_
     assert _limit(client, mine) == 1.0
 
 
+def _key_with(client: TestClient, master_key_header: dict[str, str], scopes: list[str], name: str) -> dict[str, Any]:
+    response = client.post(f"{API_ROOT}/keys", json={"scopes": scopes, "key_name": name}, headers=master_key_header)
+    assert response.status_code == 200, response.text
+    created: dict[str, Any] = response.json()
+    return created
+
+
 def test_a_key_without_the_usage_scope_cannot_touch_its_limit(
     client: TestClient, master_key_header: dict[str, str]
 ) -> None:
-    response = client.post(
-        f"{API_ROOT}/keys",
-        json={"scopes": ["inference:run"], "key_name": "inference-only"},
-        headers=master_key_header,
-    )
-    key = response.json()
+    key = _key_with(client, master_key_header, ["inference:run"], "inference-only")
 
     assert _put(client, key, 1).status_code == 403
+
+
+def test_reading_the_limit_is_not_enough_to_change_it(client: TestClient, master_key_header: dict[str, str]) -> None:
+    key = _key_with(client, master_key_header, ["inference:run", "usage:read"], "read-only")
+    _cap(client, master_key_header, key, 5)
+
+    assert client.get(f"{API_ROOT}/key/budget", headers=_auth(key)).status_code == 200
+    assert _put(client, key, 1).status_code == 403
+    assert _limit(client, key) == 5.0
+
+
+def test_a_key_with_usage_write_may_lower_its_limit(client: TestClient, master_key_header: dict[str, str]) -> None:
+    key = _key_with(client, master_key_header, ["inference:run", "usage:read", "usage:write"], "writer")
+    _cap(client, master_key_header, key, 5)
+
+    assert _put(client, key, 1).status_code == 200
+    assert _limit(client, key) == 1.0
 
 
 def test_the_master_key_has_no_limit_to_set(client: TestClient, master_key_header: dict[str, str]) -> None:

@@ -50,14 +50,16 @@ oauth_apps:
     name: Otari CLI
     redirect_uris:
       - http://127.0.0.1/callback
-    scopes: [inference:run, usage:read]
+    scopes: [inference:run, usage:read, usage:write, agents:write]
     accept_client_user: true
 ```
 
 `usage:read` lets the command report the key's remaining limit and what its test
-request cost. Add tool scopes, such as `web:search` or `mcp:execute`, only if the
-coding tools on your gateway should use them. Where the app is registered, the
-setup guide's agent prompt hands the agent `otari setup` in place of a single request.
+request cost. `usage:write` lets `otari limit` lower the key's own spending limit
+without a browser approval, and `agents:write` lets `otari routing on` turn on
+routing. Add tool scopes, such as `web:search` or `mcp:execute`, only if the coding
+tools on your gateway should use them. Where the app is registered, the setup guide's
+agent prompt hands the agent `otari setup` in place of a single request.
 
 ## Let unregistered apps connect
 
