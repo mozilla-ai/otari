@@ -164,6 +164,11 @@ class BatchLogWriter:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
+            # A stop deadline that lands while the loop is flushing is swallowed
+            # by the loop, so it is raised again here rather than draining on.
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise asyncio.CancelledError
         await self._flush_all()
 
     async def _run(self) -> None:

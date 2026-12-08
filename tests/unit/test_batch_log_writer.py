@@ -187,3 +187,22 @@ async def test_stop_does_not_wait_out_an_idle_flush_interval(monkeypatch: pytest
     await asyncio.wait_for(writer.stop(), timeout=5)
 
     assert store.written == [row]
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_that_lands_mid_flush_also_ends_the_drain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The loop swallows the deadline's cancellation, so the drain must not carry on writing the queue."""
+    store = _Store(failures=100)
+    _install(monkeypatch, store)
+    writer = BatchLogWriter(flush_interval=0.01, max_batch=1, retries=50, retry_backoff=1, stop_timeout=0.2)
+    first, second = _rows(2)
+    await writer.put(first)
+    await writer.start()
+    await asyncio.wait_for(_until(lambda: store.commits >= 1), timeout=5)
+    await writer.put(second)
+    before = _dropped()
+
+    await asyncio.wait_for(writer.stop(), timeout=5)
+
+    assert store.written == []
+    assert _dropped() - before == 2
