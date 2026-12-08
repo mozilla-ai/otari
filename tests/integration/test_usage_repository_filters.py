@@ -1,15 +1,15 @@
-"""The Postgres half of reading a usage tag by a key holding a special character.
+"""The Postgres half of reading a usage tag by a key holding a double quote.
 
 ``tags`` is a JSON document, and a tag key is any string of 1 to 64 characters,
-so a key can hold a dot, a double quote, a space or a dollar sign. Reading one
-compiles a JSON path from the key, and a key spliced into that path unescaped
-names a different member or fails to parse. This pins what every key must do on
-Postgres: select the rows that carry it, and group them under its own name.
+so a key can hold a double quote. This pins what every key below must do on
+Postgres, which is select the rows that carry it and group them under its own
+name.
 
-Postgres reads this column as ``json`` and takes a key through ``->>``, which
-already handled the keys below, so this is a guard rather than a reproduction.
-The SQLite half, in ``tests/unit/test_usage_repository_filters_sqlite.py``,
-fails without the escape this shares a shape with.
+Postgres reads these keys correctly through ``->>`` on the ``json`` column
+already, so this is a guard rather than a reproduction: it holds the shape the
+SQLite half needed, which changes how every tag read is compiled, to the answers
+Postgres gave before. The SQLite half, in
+``tests/unit/test_usage_repository_filters_sqlite.py``, is the case that failed.
 """
 
 import uuid
@@ -35,12 +35,11 @@ pytestmark = pytest.mark.asyncio
 
 _WHEN = datetime(2026, 6, 1, tzinfo=UTC)
 
-# The plain key comes last, so a failure names the character that broke the path
-# rather than the ordinary key every path reads.
-_KEYS = ("team.eu", 'team"eu', "team eu", "team$eu", "team")
+# The quoted key first: it is the one the SQLite half failed on, so a failure names it.
+_KEYS = ('team"eu', "team.eu", "team eu", "team$eu", "team")
 
-# ``nested`` is what an unescaped ``team.eu`` reads, a ``team`` member inside a
-# ``team`` object.
+# ``nested`` is a ``team`` member inside a ``team`` object, which a path that read
+# the dot as a separator would take for the ``team.eu`` key.
 _ROWS: dict[str, dict[str, object]] = {
     "plain": {"team": "acme"},
     "nested": {"team": {"eu": "acme"}},

@@ -1,6 +1,5 @@
 """Data access for ``usage_logs``, one row per attempt the gateway served or imported. Flushes, never commits."""
 
-import json
 import uuid
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
@@ -8,10 +7,11 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Never, cast
 
-from sqlalchemy import ColumnElement, String, Text, and_, case, func, null, or_, select, tuple_, update
+from sqlalchemy import ColumnElement, String, and_, case, func, null, or_, select, tuple_, update
 from sqlalchemy import cast as sa_cast
 from sqlalchemy import literal as sa_literal
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy import literal_column as sa_literal_column
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import RowMapping
 
 from gateway.core.metered_pricing import ChargeLine
@@ -347,22 +347,33 @@ def _deployment_paid_cost_expr() -> Any:
 def _tag_expr(key: str, dialect_name: str) -> Any:
     """The value of tag ``key`` on a row, or null when the row does not carry it.
 
-    ``UsageLog.tags[key]`` compiles to a JSON path built from ``key``, and each
-    backend's stock form splices it in as a bare string: a key holding a dot then
-    reads a nested member, and one holding a double quote ends the member early,
-    so the query names a tag the caller never asked for or fails outright. Quoted
-    and escaped here instead, a key is one member whatever it holds.
+    A JSON path names a member by text, and the text SQLite's ``json_extract``
+    parses is not the text Postgres' ``#>>`` parses: a key holding a double quote
+    reads as itself under one and as nothing under the other, and a backslash
+    splits the difference again. Both engines also ship more than one such parser
+    across the versions in use, so no single escaping covers them.
+
+    The key's value is read from the object's own members instead, matched by
+    name, which is the key compared as a string rather than smuggled through a
+    path. SQLite's ``json_each`` returns the members of an object; Postgres'
+    ``jsonb_each_text`` does, once the column is cast, since the column is plain
+    ``json``.
     """
+    return sa_cast(_tag_members(key, dialect_name).correlate(UsageLog).scalar_subquery(), String)
+
+
+def _tag_members(key: str, dialect_name: str) -> Any:
+    """The row's members under the name ``key``, one row of ``value`` per occurrence."""
     if dialect_name == "postgresql":
-        # Postgres takes an array of keys, which is how it reads a quoted member
-        # and the backslashes around the characters inside it literally.
-        return sa_cast(UsageLog.tags.op("#>>")(sa_literal([key], type_=ARRAY(Text))), String)
-    return sa_cast(func.json_extract(UsageLog.tags, "$." + _json_path_member(key)), String)
-
-
-def _json_path_member(key: str) -> str:
-    """A key as one quoted JSON path member, escaped as both path syntaxes read it."""
-    return '"' + json.dumps(key)[1:-1] + '"'
+        # A row with no tags holds SQL NULL, and Postgres rejects every JSON value
+        # short of an object, so the members are read only of an object.
+        tags = sa_cast(UsageLog.tags, JSONB)
+        members = func.jsonb_each_text(case((func.jsonb_typeof(tags) == "object", tags), else_=None))
+    else:
+        # json_each() reads a NULL or a scalar as no members, so nothing to guard.
+        members = func.json_each(UsageLog.tags)
+    valued = members.table_valued("key", "value")
+    return select(sa_literal_column("value")).select_from(valued).where(valued.c.key == sa_literal(key))
 
 
 def _request_count_expr(status_filter: str | None = None) -> Any:

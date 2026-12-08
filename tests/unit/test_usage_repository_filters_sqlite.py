@@ -1,16 +1,16 @@
-"""Filtering and grouping usage by a tag key, whatever characters the key holds.
+"""Filtering and grouping usage by a tag key holding a double quote.
 
 ``tags`` is a JSON document, and a tag key is any string of 1 to 64 characters,
-so a key can hold a dot, a double quote, a space or a dollar sign. Reading one
-compiles a JSON path from the key, and both backends' stock form splices it in
-as a bare string: the dot then reads a nested member and the quote ends the
-member early, so the query names a tag nobody asked for or fails outright. Every
-key below must still select the rows that carry it, and group them under its own
+so a key can hold a double quote. Reading one compiles a JSON path from the key,
+and the quote ends the path's member early, so SQLite rejects the whole query:
+filtering or grouping usage by such a key raised a ``bad JSON path`` database
+error rather than reading its rows. The key is read from the object's own
+members now, so it selects the rows that carry it and groups them under its own
 name.
 
-This is the SQLite half, and the one that fails without the fix.
+Every key below must behave, and those without a quote already did.
 ``tests/integration/test_usage_repository_filters.py`` runs the same keys
-against Postgres, whose path syntax differs.
+against Postgres.
 """
 
 import uuid
@@ -20,6 +20,8 @@ from decimal import Decimal
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import create_mock_engine
+from sqlalchemy.engine import Dialect
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
@@ -30,6 +32,7 @@ from gateway.repositories.usage_and_telemetry.usage_log_repository import (
     UsageFilters,
     UsageLogRepository,
     UsageScope,
+    usage_conditions,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -37,12 +40,11 @@ pytestmark = pytest.mark.asyncio
 _WORKSPACE = uuid.UUID("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
 _WHEN = datetime(2026, 6, 1, tzinfo=UTC)
 
-# The plain key comes last, so a failure names the character that broke the path
-# rather than the ordinary key every path reads.
-_KEYS = ("team.eu", 'team"eu', "team eu", "team$eu", "team")
+# The quoted key first: it is the one that broke, so a failure names it.
+_KEYS = ('team"eu', "team.eu", "team eu", "team$eu", "team")
 
-# ``nested`` is what an unescaped ``team.eu`` reads, a ``team`` member inside a
-# ``team`` object.
+# ``nested`` is a ``team`` member inside a ``team`` object, which a path that read
+# the dot as a separator would take for the ``team.eu`` key.
 _ROWS: dict[str, dict[str, object]] = {
     "plain": {"team": "acme"},
     "nested": {"team": {"eu": "acme"}},
@@ -107,3 +109,28 @@ async def test_each_tag_key_filters_and_groups_its_own_rows(repo: UsageLogReposi
         # row does, so the group's spend is the rows the filter above selected.
         groups = await repo.groups(UsageFilters(), scope, tag_key=key, limit=None)
         assert {"acme": len(_carrying(key))}.items() <= {group.key: group.requests for group in groups}.items(), key
+
+
+def _dialect_of(name: str) -> Dialect:
+    """The dialect the repository would compile for, without a driver engine."""
+    return create_mock_engine("sqlite://" if name == "sqlite" else "postgresql://", None).dialect
+
+
+def _sql(condition: object, dialect: Dialect) -> str:
+    """A condition compiled for one engine, as the statement it would run."""
+    return str(condition.compile(dialect=dialect))  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql"])
+def test_the_key_reaches_neither_dialect_as_sql_text(dialect: str) -> None:
+    """A key is compared, not parsed: no quote, path member or its escape enters the statement."""
+    key = 'team"eu\\back'
+    engine = _dialect_of(dialect)
+    conditions = usage_conditions(UsageFilters(tags={key: ["acme"]}), UsageScope(workspaces={_WORKSPACE}), dialect)
+    assert not any(key in _sql(condition, engine) for condition in conditions)
+    assert any(key in bound.values() for condition in conditions if (bound := _bound(condition, engine)))
+
+
+def _bound(condition: object, dialect: Dialect) -> dict[str, object]:
+    """The values a condition binds, rather than writes into its text."""
+    return dict(condition.compile(dialect=dialect).params)  # type: ignore[attr-defined]
