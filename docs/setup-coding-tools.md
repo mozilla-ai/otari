@@ -16,7 +16,7 @@ otari setup
 ```
 
 The command opens your browser. Sign in or sign up, then approve the key. It
-waits up to 5 minutes for you. The key has no spending limit unless you set one,
+waits up to 15 minutes for you. The key has no spending limit unless you set one,
 and it expires in 30 days. To set a limit up front, run `otari setup --limit 20`
 (in USD). On a gateway you host yourself, add `--url https://your-gateway.example`.
 
@@ -28,8 +28,9 @@ When it finishes it has:
   installed;
 - installed the pi-otari extension in pi, if pi is installed and lacks it, and
   updated one older than 0.9.0;
-- installed the Set up Otari skill in Claude Code, so an agent there can run
-  these commands next time you ask about Otari;
+- installed the Set up Otari skill in Claude Code, Codex, OpenCode and pi, so an
+  agent there can run these commands next time you ask about Otari. It keeps a
+  skill of that name it did not write, and one you edited;
 - sent one request to the model the tools start on, and printed the reply and
   its cost.
 
@@ -38,7 +39,9 @@ behaves as before. pi is the exception: it takes Otari as a provider only throug
 an extension, so pi-otari is added to pi's own extensions. No settings file holds
 the key.
 
-Running `otari setup` again says "Already connected" and changes nothing.
+Running `otari setup` again keeps the stored key and says it checked it just now,
+then rewrites the tool files and sends the test request again. It asks for
+nothing in the browser.
 
 ## Run it from a coding agent
 
@@ -46,12 +49,13 @@ When `otari setup` runs with standard output that is not a terminal, as in a
 coding agent's shell, it prints the approval link at once and returns with exit
 code 0. The line after the link says: "Approve this in the browser. Setup
 finishes in the background; run `otari status` to see when it is done (the link
-works for 5 minutes)." The rest of setup finishes in a detached process.
+works for 15 minutes)." The rest of setup finishes in a detached process.
 
 Approve the link, then run `otari status` to see the result. While an approval is
 pending it shows the same link, and afterwards it shows whether setup finished,
-or why it did not and which command to run next. `--wait` forces the old
-foreground wait, which is what you want in a script that has to block.
+or why it did not and which command to run next. `--wait` waits in the
+foreground, which is the default when standard output is a terminal;
+`--no-wait` prints the link and returns, which is the default when it is not.
 
 ## Start a tool
 
@@ -65,6 +69,9 @@ otari pi
 Each starts the tool through Otari. Anything after the command name goes to the
 tool unchanged, so `otari codex exec "fix the tests"` works, and so does
 `otari claude --model anthropic:claude-sonnet-4-6`.
+
+A launcher refuses to start when the key's limit is used up, exiting with 7 and
+"Raise it: otari limit <usd>".
 
 `otari pi` offers every model your workspace serves, plus the subagent routing
 models when routing is on. Set `OTARI_MODELS` to a comma-separated list to offer
@@ -89,8 +96,9 @@ otari status --json
 ```
 
 shows whether you are connected, the key's limit, what is left on it, what it
-spent and when it expires. It exits with 1 when you are not connected, so a
-script can test it.
+spent and when it expires. It exits with 1 when you are not connected, including
+while an approval is pending, 5 when Otari is unreachable, and 7 when the limit
+is used up, so a script can test it.
 
 ## Set a limit
 
@@ -100,8 +108,11 @@ otari limit 20
 
 sets or lowers the key's limit, in USD, straight away. Raising it prints first:
 "Raising the limit creates a new key with the new limit and revokes this one.
-Approve it in the browser." Approve the link it prints, then run `otari status`
-to follow the result.
+Approve it in the browser." With standard output that is not a terminal, it then
+prints the approval link and returns; the line after it says: "Approve this in
+the browser. The new limit applies once you approve; run `otari status` to see it
+(the link works for 15 minutes)." Approve the link, then run `otari status` to
+follow the result. `--wait` waits in the foreground instead.
 
 ## Let Otari pick each subagent's model
 
@@ -146,10 +157,11 @@ adopts an existing key read from standard input instead of opening the browser.
 
 ## Let a coding agent set it up
 
-`otari setup` installs the Set up Otari skill for you, so an agent session in
-Claude Code can do the whole setup when you say "set me up on Otari",
-"remove Otari", "how much did I spend" or "switch model". To install the skill
-yourself, or into another agent, copy it from the repository:
+`otari setup` installs the Set up Otari skill for you, in Claude Code, Codex,
+OpenCode and pi, so an agent session there can do the whole setup when you say
+"set me up on Otari", "remove Otari", "how much did I spend" or "switch model".
+It keeps a skill of that name it did not write, and one you edited. To install
+the skill yourself, or into another agent, copy it from the repository:
 
 ```bash
 mkdir -p ~/.claude/skills/otari-setup
@@ -186,6 +198,8 @@ page revokes it.
 | 8 | Otari refused the change |
 
 With `--json`, a failure prints `{"ok": false, "reason", "message", "next"}`.
+`otari limit` uses the same codes except 6 and 7: 1 is not set up or another
+failure, and a raise adds 3 and 4.
 
 ## Options
 
@@ -200,9 +214,10 @@ With `--json`, a failure prints `{"ok": false, "reason", "message", "next"}`.
 | `--new-key` | Ask for a new key even when a working one is stored. |
 | `--no-browser` | Print the approval link without opening it. |
 | `--no-test` | Skip the test request. |
-| `--yes` | Accepted for scripts and agents; the command never asks a question. |
+| `--yes` | Accepted for scripts and agents. The command never asks a question. |
 | `--json` | Print one JSON object when done. It never contains the key. |
-| `--wait` | Wait in the foreground for the approval, instead of returning with the link. |
+| `--wait` | Wait here for the approval. Default when stdout is a terminal. |
+| `--no-wait` | Print the approval link and return; setup finishes in the background. Default when stdout is not a terminal. |
 
 Run `otari setup --help` for the full list.
 
@@ -214,6 +229,11 @@ otari logout
 
 revokes the key, removes it from this machine, turns subagent routing off and
 deletes the settings files the command wrote, listing each one. It also removes
-the Set up Otari skill it installed and the routing plugin's marketplace, and it
-prints the command that uninstalls the CLI without running it. It removes
-pi-otari from pi only when `otari setup` installed it.
+the Set up Otari skill copies it wrote and you did not edit, leaving any you
+changed, and the routing plugin's marketplace. It removes pi-otari from pi only
+when `otari setup` installed it.
+
+It prints the command that uninstalls the CLI, without running it. That is
+`uv tool uninstall otari-agent`, `brew uninstall otari` or
+`pipx uninstall otari-agent`, judged from how this copy was installed, or
+"remove it the way you installed it" when it cannot tell.
