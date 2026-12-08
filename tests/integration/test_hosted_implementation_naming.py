@@ -467,6 +467,27 @@ def test_the_region_that_serves_is_held_at_its_implementation(
     assert OUTPUT_LIMIT < hold < DECLARED_CAP
 
 
+def test_a_request_admitted_on_a_slugs_name_is_held_at_its_implementation(
+    slug_client: TestClient, db_session_factory: Callable[[], Session], public_dns: None
+) -> None:
+    """Admission prices a single-attempt request on the slug the caller asked for, by the implementation behind it.
+
+    Asked by the slug's name the catalog finds no output limit, so the caller's declared million is held in
+    full; asked by the implementation the key resolved to, the four thousand the model writes bounds the hold.
+    """
+    client = slug_client
+    _offered(client)
+    _price(client, f"{SLUG}:{BARE}")
+    headers = _key(client)
+
+    with patch("gateway.api.routes.chat.acompletion", new=_answer(USAGE, stream=False)):
+        response = _chat(client, headers, f"{SLUG}:{BARE}")
+
+    assert response.status_code == 200, response.text
+    hold = _token_hold(db_session_factory)
+    assert OUTPUT_LIMIT < hold < DECLARED_CAP
+
+
 @pytest.mark.parametrize("streamed", [False, True], ids=["completion", "stream"])
 def test_a_plans_answer_without_usage_settles_by_the_candidate_that_served_it(
     client: TestClient, db_session_factory: Callable[[], Session], streamed: bool
