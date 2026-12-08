@@ -34,6 +34,7 @@ from gateway.exceptions.providers_exceptions import (
     HostedProviderNotFoundError,
     HostedProviderUnknownOrganizationError,
     HostedProviderUnknownProviderError,
+    HostedProviderUnsafeApiBaseError,
 )
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.models.pricing import API_ORIGIN, SEED_ORIGIN, ModelPricing, OrganizationModelPricing
@@ -383,6 +384,22 @@ async def test_repointing_the_base_at_another_origin_needs_the_key_again(
         "openai", HostedProviderUpdateRequest(api_base="https://b/v1", api_key="sk-live-moved-4321")
     )
     assert (moved.api_base, moved.api_key_last4) == ("https://b/v1", "4321")
+
+
+@pytest.mark.parametrize("api_base", ["https://a:99999/v1", "https://a:not-a-port/v1"])
+async def test_a_base_whose_port_will_not_parse_is_refused(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, api_base: str
+) -> None:
+    """The port is parsed lazily, so reading it is what a typo trips; it is a refusal on create and on update alike."""
+    _discovery(monkeypatch)
+    service = _service(async_db)
+    with pytest.raises(HostedProviderUnsafeApiBaseError):
+        await service.create_provider(HostedProviderCreateRequest(provider="openai", api_key=KEY, api_base=api_base))
+
+    await service.create_provider(HostedProviderCreateRequest(provider="openai", api_key=KEY, api_base="https://a/v1"))
+    with pytest.raises(HostedProviderUnsafeApiBaseError):
+        await service.update_provider("openai", HostedProviderUpdateRequest(api_base=api_base))
+    assert (await service.update_provider("openai", HostedProviderUpdateRequest(api_base="https://a/v2"))).api_base
 
 
 async def test_echoing_the_mask_back_keeps_the_stored_secret_and_null_clears_it(
