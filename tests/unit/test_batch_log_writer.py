@@ -174,6 +174,55 @@ async def test_stop_gives_up_after_its_timeout_and_counts_what_it_was_flushing(
 
 
 @pytest.mark.asyncio
+async def test_a_row_put_after_stop_is_refused_rather_than_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stopped writer has no drain left, so it must refuse the row instead of accepting it and losing it."""
+    store = _Store()
+    _install(monkeypatch, store)
+    writer = BatchLogWriter(flush_interval=60)
+    await writer.start()
+
+    await asyncio.wait_for(writer.stop(), timeout=5)
+    before = _dropped()
+    late = _rows(1)[0]
+
+    accepted = await writer.put(late)
+
+    assert accepted is False
+    assert store.written == []
+    assert _dropped() - before == 1
+
+
+@pytest.mark.asyncio
+async def test_a_writer_that_stopped_without_starting_refuses_a_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A writer with no drain left to run, which is every writer stop returns, refuses the row."""
+    store = _Store()
+    _install(monkeypatch, store)
+    writer = BatchLogWriter(flush_interval=60)
+    await asyncio.wait_for(writer.stop(), timeout=5)
+    before = _dropped()
+
+    assert await writer.put(_rows(1)[0]) is False
+    assert store.written == []
+    assert _dropped() - before == 1
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_writer_accepts_rows_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _Store()
+    _install(monkeypatch, store)
+    writer = BatchLogWriter(flush_interval=60)
+    await writer.start()
+    await writer.stop()
+
+    await writer.start()
+    row = _rows(1)[0]
+    assert await writer.put(row) is True
+    await writer.stop()
+
+    assert store.written == [row]
+
+
+@pytest.mark.asyncio
 async def test_stop_does_not_wait_out_an_idle_flush_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     store = _Store()
     _install(monkeypatch, store)
