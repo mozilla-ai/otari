@@ -126,8 +126,9 @@ def _record(pings: list[Any], connection: Any) -> bool:
     return True
 
 
-def _pinged_engine(monkeypatch: pytest.MonkeyPatch, ping: Any) -> tuple[Any, _Clock]:
+def _pinged_engine(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, ping: Any) -> tuple[Any, _Clock]:
     engine = create_engine("sqlite://", poolclass=QueuePool)
+    request.addfinalizer(engine.dispose)
     clock = _Clock()
     monkeypatch.setattr(time, "monotonic", clock)
     monkeypatch.setattr(engine.dialect, "do_ping", ping)
@@ -135,9 +136,11 @@ def _pinged_engine(monkeypatch: pytest.MonkeyPatch, ping: Any) -> tuple[Any, _Cl
     return engine, clock
 
 
-def test_a_connection_used_moments_ago_is_handed_out_without_a_ping(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_connection_used_moments_ago_is_handed_out_without_a_ping(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
     pings: list[Any] = []
-    engine, clock = _pinged_engine(monkeypatch, lambda connection: _record(pings, connection))
+    engine, clock = _pinged_engine(request, monkeypatch, lambda connection: _record(pings, connection))
 
     with engine.connect():
         pass
@@ -148,9 +151,9 @@ def test_a_connection_used_moments_ago_is_handed_out_without_a_ping(monkeypatch:
     assert pings == []
 
 
-def test_a_connection_that_sat_idle_is_pinged(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_connection_that_sat_idle_is_pinged(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     pings: list[Any] = []
-    engine, clock = _pinged_engine(monkeypatch, lambda connection: _record(pings, connection))
+    engine, clock = _pinged_engine(request, monkeypatch, lambda connection: _record(pings, connection))
 
     with engine.connect():
         pass
@@ -161,7 +164,9 @@ def test_a_connection_that_sat_idle_is_pinged(monkeypatch: pytest.MonkeyPatch) -
     assert len(pings) == 1
 
 
-def test_a_connection_that_fails_its_ping_is_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_connection_that_fails_its_ping_is_replaced(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
     failures = [sqlite3.OperationalError("server closed the connection")]
 
     def ping(_connection: Any) -> bool:
@@ -169,7 +174,7 @@ def test_a_connection_that_fails_its_ping_is_replaced(monkeypatch: pytest.Monkey
             raise failures.pop()
         return True
 
-    engine, clock = _pinged_engine(monkeypatch, ping)
+    engine, clock = _pinged_engine(request, monkeypatch, ping)
     with engine.connect() as first:
         stale = first.connection.dbapi_connection
     clock.now += PING_AFTER_IDLE_SEC + 1

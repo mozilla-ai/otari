@@ -83,8 +83,11 @@ def _claim(client: TestClient, *, email: str = EMAIL, password: str = PASSWORD) 
 
 def _sessions(tmp_path: Path) -> list[DashboardSession]:
     engine = create_engine(f"sqlite:///{tmp_path / 'password-test.db'}")
-    with sessionmaker(bind=engine)() as session:
-        return list(session.execute(select(DashboardSession)).scalars().all())
+    try:
+        with sessionmaker(bind=engine)() as session:
+            return list(session.execute(select(DashboardSession)).scalars().all())
+    finally:
+        engine.dispose()
 
 
 # =============================================================================
@@ -236,25 +239,28 @@ def test_the_email_conflict_detector_reads_sqlite_and_ignores_other_constraints(
     since that is what the unit suite runs on.
     """
     engine = create_engine(f"sqlite:///{tmp_path / 'conflict.db'}")
-    with engine.begin() as connection:
-        # Named "user" on purpose: SQLite reports the *table* and column, so a
-        # stand-in name would prove the detector matches a string this codebase
-        # never produces.
-        connection.execute(text('CREATE TABLE "user" (id INTEGER PRIMARY KEY, email TEXT)'))
-        connection.execute(text('CREATE UNIQUE INDEX ix_user_email ON "user" (email)'))
-        connection.execute(text("INSERT INTO \"user\" (id, email) VALUES (1, 'taken@example.com')"))
-
-    with pytest.raises(IntegrityError) as duplicate_email:
+    try:
         with engine.begin() as connection:
-            connection.execute(text("INSERT INTO \"user\" (id, email) VALUES (2, 'taken@example.com')"))
-    assert _is_email_conflict(duplicate_email.value)
+            # Named "user" on purpose: SQLite reports the *table* and column, so a
+            # stand-in name would prove the detector matches a string this codebase
+            # never produces.
+            connection.execute(text('CREATE TABLE "user" (id INTEGER PRIMARY KEY, email TEXT)'))
+            connection.execute(text('CREATE UNIQUE INDEX ix_user_email ON "user" (email)'))
+            connection.execute(text("INSERT INTO \"user\" (id, email) VALUES (1, 'taken@example.com')"))
 
-    with pytest.raises(IntegrityError) as duplicate_id:
-        with engine.begin() as connection:
-            connection.execute(text("INSERT INTO \"user\" (id, email) VALUES (1, 'other@example.com')"))
-    # A different constraint must keep its own error rather than being reported
-    # to the caller as "that address is taken".
-    assert not _is_email_conflict(duplicate_id.value)
+        with pytest.raises(IntegrityError) as duplicate_email:
+            with engine.begin() as connection:
+                connection.execute(text("INSERT INTO \"user\" (id, email) VALUES (2, 'taken@example.com')"))
+        assert _is_email_conflict(duplicate_email.value)
+
+        with pytest.raises(IntegrityError) as duplicate_id:
+            with engine.begin() as connection:
+                connection.execute(text("INSERT INTO \"user\" (id, email) VALUES (1, 'other@example.com')"))
+        # A different constraint must keep its own error rather than being reported
+        # to the caller as "that address is taken".
+        assert not _is_email_conflict(duplicate_id.value)
+    finally:
+        engine.dispose()
 
 
 def test_resubmitting_the_same_address_with_a_new_password_is_not_a_change(tmp_path: Path) -> None:
@@ -305,10 +311,13 @@ def test_claiming_an_identity_that_already_has_an_address_stamps_it_verified(tmp
 
     with engine.begin() as connection:
         verified = connection.execute(text('SELECT email_verified_at FROM "user"')).scalar_one()
+    engine.dispose()
     assert verified is not None
 
 
-def test_an_ordinary_password_change_does_not_stamp_the_address_verified(tmp_path: Path) -> None:
+def test_an_ordinary_password_change_does_not_stamp_the_address_verified(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
     """Proving the current password says the caller owns the account, not the address.
 
     The session is established *before* ``email_verified_at`` is nulled out, and
@@ -324,6 +333,7 @@ def test_an_ordinary_password_change_does_not_stamp_the_address_verified(tmp_pat
         assert client.post(f"{API_ROOT}/auth/session", json={"email": EMAIL, "password": PASSWORD}).status_code == 200
 
         engine = create_engine(f"sqlite:///{tmp_path / 'password-test.db'}")
+        request.addfinalizer(engine.dispose)
         with engine.begin() as connection:
             connection.execute(text('UPDATE "user" SET email_verified_at = NULL'))
 
@@ -510,6 +520,7 @@ def test_a_deactivated_identity_cannot_sign_in(tmp_path: Path) -> None:
     engine = create_engine(f"sqlite:///{tmp_path / 'password-test.db'}")
     with engine.begin() as connection:
         connection.execute(text('UPDATE "user" SET is_active = 0'))
+    engine.dispose()
 
     with _client(tmp_path) as client:
         assert client.post(f"{API_ROOT}/auth/session", json={"email": EMAIL, "password": PASSWORD}).status_code == 401
@@ -528,6 +539,7 @@ def test_an_unverified_identity_with_the_right_password_is_refused(tmp_path: Pat
     engine = create_engine(f"sqlite:///{tmp_path / 'password-test.db'}")
     with engine.begin() as connection:
         connection.execute(text('UPDATE "user" SET email_verified_at = NULL'))
+    engine.dispose()
 
     with _client(tmp_path) as client:
         response = client.post(f"{API_ROOT}/auth/session", json={"email": EMAIL, "password": PASSWORD})
@@ -591,6 +603,7 @@ def test_the_membership_context_reports_whether_a_password_claims_the_deployment
     engine = create_engine(f"sqlite:///{tmp_path / 'password-test.db'}")
     with engine.begin() as connection:
         connection.execute(text('UPDATE "user" SET email = :email'), {"email": EMAIL})
+    engine.dispose()
 
     with _client(tmp_path) as client:
         _sign_in_with_master_key(client)
@@ -717,6 +730,7 @@ def test_a_session_that_outlived_its_expiry_does_not_authenticate_a_change(tmp_p
             text("UPDATE dashboard_sessions SET expires_at = :past"),
             {"past": (datetime.now(UTC) - timedelta(hours=1)).isoformat(sep=" ")},
         )
+    engine.dispose()
 
     with _client(tmp_path) as client:
         response = client.put(f"{API_ROOT}/auth/password", json={"email": EMAIL, "new_password": PASSWORD})
@@ -854,6 +868,7 @@ def _add_a_password(tmp_path: Path, email: str, password: str) -> None:
             ),
             {"hashed": hash_password(password), "verified": datetime.now(UTC), "email": email},
         )
+    engine.dispose()
     assert updated.rowcount == 1
 
 
@@ -987,6 +1002,7 @@ def test_an_identity_that_arrived_with_a_password_does_not_claim_the_deployment(
                     "now": datetime.now(UTC),
                 },
             )
+        engine.dispose()
 
         assert client.get(f"{API_ROOT}/bootstrap").json()["sign_in_methods"] == ["master_key", "password"]
 

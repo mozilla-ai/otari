@@ -41,10 +41,13 @@ def _load(connection: Connection, monkeypatch: pytest.MonkeyPatch) -> ModuleType
 @pytest.fixture
 def conn() -> Iterator[Connection]:
     engine = create_engine("sqlite://")
-    with engine.connect() as connection:
-        for statement in _SCHEMA:
-            connection.execute(text(statement))
-        yield connection
+    try:
+        with engine.connect() as connection:
+            for statement in _SCHEMA:
+                connection.execute(text(statement))
+            yield connection
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize(
