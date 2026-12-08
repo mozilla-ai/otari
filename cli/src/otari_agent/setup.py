@@ -543,12 +543,10 @@ TOOLS: tuple[Tool, ...] = (
     Tool("claude-code", "Claude Code", "claude", f"{GUIDES}/claude-code"),
     Tool("codex", "Codex", "codex", f"{GUIDES}/codex"),
     Tool("opencode", "OpenCode", "opencode", f"{GUIDES}/opencode"),
+    Tool("pi", "Pi", "pi", f"{GUIDES}/pi"),
 )
 # Tools Otari has a guide for and this command does not configure yet.
-GUIDE_ONLY: tuple[Tool, ...] = (
-    Tool("pi", "Pi", "pi", f"{GUIDES}/pi"),
-    Tool("hermes", "Hermes", "hermes", f"{GUIDES}/hermes"),
-)
+GUIDE_ONLY: tuple[Tool, ...] = (Tool("hermes", "Hermes", "hermes", f"{GUIDES}/hermes"),)
 
 
 def _claude_settings() -> Path:
@@ -641,6 +639,49 @@ _CONFIGURE = {
 }
 
 
+PI_OTARI = "npm:@mozilla-ai/pi-otari"
+
+
+def _pi_otari_present() -> bool:
+    """Whether pi has the pi-otari extension user-wide, in any spelling of its source, pinned or not."""
+    from otari_agent.routing import _pi_otari_version, _pi_settings, _read_json  # noqa: PLC0415
+
+    if _pi_otari_version() is not None:
+        return True
+    try:
+        packages = _read_json(_pi_settings()).get("packages", [])
+    except SetupError:
+        return False
+    for package in packages if isinstance(packages, list) else []:
+        source = package.get("source") if isinstance(package, dict) else package
+        if isinstance(source, str) and (source == PI_OTARI or source.startswith(f"{PI_OTARI}@")):
+            return True
+    return False
+
+
+def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured, dict[str, Any]]:
+    """Give pi the Otari provider by installing pi-otari, and record only an install this command made.
+
+    pi reads the key and address from the environment `otari pi` starts it with, so no file is written.
+    """
+    from otari_agent.routing import PI_OTARI_MIN_VERSION, _fail, _pi_otari_version, _tool  # noqa: PLC0415
+
+    installed = [source for source in (previous or {}).get("installed", []) if source == PI_OTARI]
+    if not _pi_otari_present():
+        say(ui.dim(f"  Installing pi-otari in pi ({PI_OTARI})..."))
+        done = _tool(["pi", "install", PI_OTARI])
+        if done.returncode != 0:
+            raise _fail("Installing pi-otari in pi", done)
+        if PI_OTARI not in installed:
+            installed.append(PI_OTARI)
+    if (found := _pi_otari_version()) is not None and found < PI_OTARI_MIN_VERSION:
+        say(ui.dim("  Updating pi-otari to a version that lists Otari's models..."))
+        done = _tool(["pi", "update", PI_OTARI])
+        if done.returncode != 0:
+            raise _fail("Updating pi-otari", done)
+    return Configured("pi", "Pi", "pi", []), {"installed": installed}
+
+
 def _installed(tools: tuple[Tool, ...]) -> list[Tool]:
     return [tool for tool in tools if shutil.which(tool.binary) is not None]
 
@@ -657,12 +698,21 @@ def _read_manifest() -> dict[str, Any]:
 
 
 def _write_manifest(
-    url: str, configured: list[Configured], model: str | None, *, expires_at: str | None = None
+    url: str,
+    configured: list[Configured],
+    model: str | None,
+    *,
+    expires_at: str | None = None,
+    pi: dict[str, Any] | None = None,
 ) -> None:
+    """Record this run; `routing` and, unless pi was set up again, the pi record carry over from the last one."""
     files = sorted({str(path) for item in configured for path in item.files})
-    document = {"url": url, "model": model, "files": files, "expires_at": expires_at}
-    if routing := _read_manifest().get("routing"):
+    document: dict[str, Any] = {"url": url, "model": model, "files": files, "expires_at": expires_at}
+    previous = _read_manifest()
+    if routing := previous.get("routing"):
         document["routing"] = routing
+    if record := pi if pi is not None else previous.get("pi"):
+        document["pi"] = record
     _write_private(_manifest_path(), json.dumps(document, indent=2) + "\n")
 
 
@@ -724,7 +774,8 @@ def _configured_tools() -> list[str]:
         "Codex": _codex_profile(),
         "OpenCode": _opencode_config(),
     }
-    return [label for label, path in present.items() if path.exists()]
+    labels = [label for label, path in present.items() if path.exists()]
+    return labels + (["Pi"] if "pi" in _read_manifest() else [])
 
 
 def _written_files(store: KeyStore, configured: list[Configured]) -> list[Path]:
@@ -918,6 +969,7 @@ def setup(
             say(ui.warn(f"Your workspace does not serve {model}, so the tools start on {offered[0]}."))
         selected = [tool for tool in TOOLS if tool.id in tools] if tools else _installed(TOOLS)
         configured: list[Configured] = []
+        pi_record: dict[str, Any] | None = None
         if not offered:
             say(ui.warn("Your workspace serves no models yet, so no tool was configured."))
         else:
@@ -926,6 +978,15 @@ def setup(
             for tool in selected:
                 if tool.id == "claude-code":
                     item = _configure_claude_code(base, store, offered, served)
+                elif tool.id == "pi":
+                    if shutil.which("pi") is None:
+                        say(f"  {ui.skipped(ui.dim(f'{tool.label:<12} not installed: no `pi` command was found.'))}")
+                        continue
+                    try:
+                        item, pi_record = _configure_pi(previous.get("pi"), say)
+                    except SetupError as error:
+                        say(f"  {ui.failed(ui.bad(f'{tool.label:<12} {error}'))}")
+                        continue
                 else:
                     item = _CONFIGURE[tool.id](base, store, offered)
                 configured.append(item)
@@ -943,7 +1004,7 @@ def setup(
                         + ui.accent("uv tool install otari-agent")
                     )
             say()
-        _write_manifest(base, configured, offered[0] if offered else None, expires_at=expires_at)
+        _write_manifest(base, configured, offered[0] if offered else None, expires_at=expires_at, pi=pi_record)
         written = _written_files(store, configured)
         say(ui.heading("Files written"))
         for path in written:
@@ -1065,8 +1126,8 @@ def opencode(arguments: tuple[str, ...]) -> None:
 def pi(arguments: tuple[str, ...]) -> None:
     """Start pi on Otari with this machine's key. Arguments go to `pi` unchanged.
 
-    Needs the pi-otari extension (`otari routing on --tool pi` installs it). A key saved in pi with
-    `/login otari` takes precedence over this one.
+    Needs the pi-otari extension, which `otari setup` installs. A key saved in pi with `/login otari`
+    takes precedence over this one.
     """
     url = _read_manifest().get("url")
     key = KeyStore(str(url)).load() if url else None
@@ -1074,11 +1135,21 @@ def pi(arguments: tuple[str, ...]) -> None:
         raise SetupError("pi is not set up for Otari on this machine. Run otari setup first.")
     if shutil.which("pi") is None:
         raise SetupError("pi is not installed: no `pi` command was found.")
+    if not _pi_otari_present():
+        raise SetupError(
+            f"pi has no Otari provider: the pi-otari extension is not installed. "
+            f"Run otari setup, or pi install {PI_OTARI}, then try again."
+        )
     env = {**os.environ, "OTARI_BASE_URL": f"{url}{API_ROOT}", "OTARI_API_KEY": key}
-    # pi lists a discovered model only once it is scoped in; named here, the routing candidates are there at once.
-    named = list((_read_manifest().get("routing") or {}).get("pi", {}).get("candidates", {}))
-    if named and "OTARI_MODELS" not in env:
-        env["OTARI_MODELS"] = ",".join(named)
+    # pi lists a discovered model only once it is scoped in or named here.
+    if "OTARI_MODELS" not in env:
+        named: list[str] = []
+        with contextlib.suppress(httpx.HTTPError, ValueError), httpx.Client(timeout=10) as client:
+            named = _models(client, str(url), key)
+        candidates = (_read_manifest().get("routing") or {}).get("pi", {}).get("candidates", {})
+        named += [name for name in candidates if name not in named]
+        if named:
+            env["OTARI_MODELS"] = ",".join(named)
     pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent")
     with contextlib.suppress(OSError, ValueError):
         if "otari" in json.loads((pi_dir / "auth.json").read_text(encoding="utf-8")):
@@ -1101,6 +1172,14 @@ def logout(url: str | None) -> None:
     key = store.load()
     removed: list[Path] = []
     routing_off_all(click.echo)
+    # Only what setup installed: a pi-otari the user already had stays.
+    pi_installed = (_read_manifest().get("pi") or {}).get("installed", [])
+    if pi_installed and shutil.which("pi") is not None:
+        from otari_agent.routing import _tool  # noqa: PLC0415
+
+        for source in pi_installed:
+            _tool(["pi", "remove", source])
+        click.echo(ui.done("Removed pi-otari, which otari setup had installed in pi."))
     if key is not None:
         with contextlib.suppress(httpx.HTTPError), httpx.Client(timeout=30) as client:
             client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key})

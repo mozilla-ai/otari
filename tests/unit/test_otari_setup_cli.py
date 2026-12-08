@@ -4,6 +4,7 @@ import json
 import secrets
 import shutil
 import stat
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -12,6 +13,7 @@ import httpx
 import pytest
 from click.testing import CliRunner
 
+from otari_agent import routing as otari_routing
 from otari_agent import setup as otari_setup
 from otari_agent.cli import cli
 from otari_agent.setup import KeyStore, pick_models
@@ -29,6 +31,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("OTARI_SETUP_NO_KEYCHAIN", "1")
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.delenv("OTARI_URL", raising=False)
+    monkeypatch.delenv("OTARI_MODELS", raising=False)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
     return tmp_path
 
 
@@ -489,3 +493,163 @@ def test_logout_lists_each_file_it_removes(home: Path, monkeypatch: pytest.Monke
     assert str(item.files[0]) in listed
     assert str(otari_setup._manifest_path()) in listed  # noqa: SLF001
     assert any(line.endswith(".key") for line in listed)
+
+
+class _Pi:
+    """Stands in for the `pi` CLI: installs and removes packages in its settings the way pi does."""
+
+    def __init__(self, pi_dir: Path) -> None:
+        self.pi_dir = pi_dir
+        self.argvs: list[list[str]] = []
+        self.inputs: list[object] = []
+        self.failing = False
+
+    def have(self, source: str, version: str) -> None:
+        self._settings_add(source)
+        self._package(version)
+
+    def _settings_add(self, source: str) -> None:
+        path = self.pi_dir / "settings.json"
+        settings = json.loads(path.read_text()) if path.exists() else {}
+        settings.setdefault("packages", []).append(source)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings))
+
+    def _package(self, version: str | None) -> None:
+        package = self.pi_dir / "npm" / "node_modules" / "@mozilla-ai" / "pi-otari" / "package.json"
+        if version is None:
+            package.unlink()
+            return
+        package.parent.mkdir(parents=True, exist_ok=True)
+        package.write_text(json.dumps({"version": version}))
+
+    def __call__(self, argv: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+        self.argvs.append(list(argv))
+        self.inputs.append(options.get("input"))
+        if self.failing:
+            return subprocess.CompletedProcess(argv, 1, "", "npm error network unreachable")
+        if argv[:2] == ["pi", "install"]:
+            self.have(argv[2], "0.9.1")
+        elif argv[:2] == ["pi", "update"]:
+            self._package("0.9.1")
+        elif argv[:2] == ["pi", "remove"]:
+            path = self.pi_dir / "settings.json"
+            settings = json.loads(path.read_text())
+            settings["packages"].remove(argv[2])
+            path.write_text(json.dumps(settings))
+            self._package(None)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+@pytest.fixture
+def pi(home: Path, monkeypatch: pytest.MonkeyPatch) -> _Pi:
+    fake = _Pi(home / "pi")
+    monkeypatch.setattr(otari_routing, "_run", fake)
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    _use_gateway(monkeypatch, models=("alibaba/qwen3.6", "google/gemma4"))
+    KeyStore(URL).save(KEY)
+    return fake
+
+
+def _setup(*tools: str) -> list[str]:
+    return ["setup", "--url", URL, "--no-test", "--no-browser", *[arg for tool in tools for arg in ("--tool", tool)]]
+
+
+def test_setup_gives_pi_the_otari_provider_and_logout_takes_it_back(home: Path, pi: _Pi) -> None:
+    result = CliRunner().invoke(cli, _setup("pi"))
+
+    assert result.exit_code == 0, result.output
+    assert pi.argvs == [["pi", "install", otari_setup.PI_OTARI]]
+    assert all(given == "" for given in pi.inputs), "pi waits forever on an open stdin"
+    assert "Pi" in result.output
+    assert "otari pi" in result.output
+    assert "Pi           not set up yet" not in result.output
+    assert KEY not in result.output
+
+    # Neither another tool's setup nor pi's own again forgets what was installed, or installs it twice.
+    assert CliRunner().invoke(cli, _setup("claude-code")).exit_code == 0
+    assert CliRunner().invoke(cli, _setup("pi")).exit_code == 0
+    assert pi.argvs == [["pi", "install", otari_setup.PI_OTARI]]
+
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    assert pi.argvs[-1] == ["pi", "remove", otari_setup.PI_OTARI]
+    assert not otari_setup._pi_otari_present()  # noqa: SLF001
+
+
+def test_setup_and_logout_leave_a_pi_otari_the_user_already_had(home: Path, pi: _Pi) -> None:
+    pi.have(f"{otari_setup.PI_OTARI}@0.9.3", "0.9.3")
+
+    assert CliRunner().invoke(cli, _setup("pi")).exit_code == 0
+    assert CliRunner().invoke(cli, _setup("pi")).exit_code == 0
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    assert pi.argvs == []
+    assert otari_setup._pi_otari_present()  # noqa: SLF001
+
+
+def test_setup_updates_an_old_pi_otari_but_logout_does_not_remove_it(home: Path, pi: _Pi) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.8.0")
+
+    assert CliRunner().invoke(cli, _setup("pi")).exit_code == 0
+    assert pi.argvs == [["pi", "update", otari_setup.PI_OTARI]]
+    assert CliRunner().invoke(cli, ["logout"]).exit_code == 0
+
+    assert ["pi", "remove", otari_setup.PI_OTARI] not in pi.argvs
+
+
+def test_a_failed_pi_install_is_reported_and_the_other_tools_still_set_up(home: Path, pi: _Pi) -> None:
+    pi.failing = True
+
+    result = CliRunner().invoke(cli, _setup("claude-code", "pi"))
+
+    assert result.exit_code == 0, result.output
+    assert "network unreachable" in result.output
+    assert _settings_path(home).exists()
+    assert "pi" not in json.loads(otari_setup._manifest_path().read_text())  # noqa: SLF001
+
+
+@pytest.fixture
+def pi_launched(pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str], dict[str, str]]]:
+    otari_setup._write_manifest(URL, [], "alibaba/qwen3.6")  # noqa: SLF001
+    calls: list[tuple[str, list[str], dict[str, str]]] = []
+    monkeypatch.setattr(otari_setup, "_exec", lambda binary, argv, env: calls.append((binary, argv, env)))
+    return calls
+
+
+def test_otari_pi_names_every_model_the_workspace_serves(
+    pi: _Pi, pi_launched: list[tuple[str, list[str], dict[str, str]]]
+) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.9.1")
+
+    result = CliRunner().invoke(cli, ["pi", "-p", "hi"])
+
+    assert result.exit_code == 0, result.output
+    binary, argv, env = pi_launched[0]
+    assert (binary, argv) == ("pi", ["pi", "-p", "hi"])
+    assert env["OTARI_MODELS"] == "alibaba/qwen3.6,google/gemma4"
+    assert env["OTARI_API_KEY"] == KEY
+    assert env["OTARI_BASE_URL"] == f"{URL}/api/v1"
+
+
+def test_otari_pi_keeps_the_models_the_user_named(
+    pi: _Pi, pi_launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.9.1")
+    monkeypatch.setenv("OTARI_MODELS", "google/gemma4")
+
+    assert CliRunner().invoke(cli, ["pi"]).exit_code == 0
+    assert pi_launched[0][2]["OTARI_MODELS"] == "google/gemma4"
+
+
+def test_otari_pi_without_pi_otari_says_how_to_fix_it_instead_of_starting_an_empty_pi(
+    pi: _Pi, pi_launched: list[tuple[str, list[str], dict[str, str]]]
+) -> None:
+    result = CliRunner().invoke(cli, ["pi"])
+
+    assert result.exit_code != 0
+    assert "pi-otari" in result.output
+    assert "otari setup" in result.output
+    assert pi_launched == []
