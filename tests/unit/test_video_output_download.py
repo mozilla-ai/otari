@@ -93,9 +93,15 @@ async def test_inline_data_is_decoded_without_a_fetch(connections: type[_Recorde
 
 
 @pytest.mark.asyncio
-async def test_inline_data_that_is_not_base64_is_the_providers_failure() -> None:
+@pytest.mark.parametrize("data", ["aGk", "@@@@", "aGk\u00e9"])
+async def test_inline_data_that_is_not_base64_is_the_providers_failure(data: str) -> None:
     with pytest.raises(ProviderError):
-        await _download(VideoOutput(b64_data="aGk"), LLMProvider.OPENAI)
+        await _download(VideoOutput(b64_data=data), LLMProvider.OPENAI)
+
+
+@pytest.mark.asyncio
+async def test_inline_data_wrapped_over_lines_is_decoded() -> None:
+    assert await _download(VideoOutput(b64_data="aGVs\nbG8=\n"), LLMProvider.OPENAI) == b"hello"
 
 
 @pytest.mark.asyncio

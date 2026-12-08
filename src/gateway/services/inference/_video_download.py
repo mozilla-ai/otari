@@ -22,7 +22,6 @@ answer with an address the gateway reaches and a tenant does not.
 """
 
 import base64
-import binascii
 from collections.abc import Mapping
 from typing import Any
 
@@ -120,8 +119,9 @@ async def download_output(
     """
     if output.b64_data is not None:
         try:
-            return base64.b64decode(output.b64_data)
-        except binascii.Error as exc:
+            # Strict, so a stray character fails rather than being dropped; whitespace is line wrapping.
+            return base64.b64decode("".join(output.b64_data.split()), validate=True)
+        except ValueError as exc:  # binascii.Error, or non-ASCII input
             raise ProviderError("Video output's inline data is not valid base64.") from exc
     if output.url is None:
         raise InvalidRequestError("Video output has neither a URL nor inline data to download.")
