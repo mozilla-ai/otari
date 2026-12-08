@@ -404,7 +404,7 @@ def test_status_without_a_stored_key_says_what_to_run(home: Path) -> None:
     result = CliRunner().invoke(cli, ["status", "--url", URL])
 
     assert result.exit_code == 1
-    assert "Run otari setup" in result.output
+    assert "Run: otari setup" in result.output
 
 
 def test_status_reads_the_key_without_a_paid_request(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -444,7 +444,7 @@ def test_status_exits_1_when_the_server_rejects_the_key(home: Path, monkeypatch:
 
     assert result.exit_code == 1
     assert "expired on 2020-01-01" in result.output
-    assert "Run otari setup" in result.output
+    assert "Run: otari setup" in result.output
 
 
 def test_status_counts_a_key_that_may_not_read_its_limit_as_connected(
@@ -1729,3 +1729,84 @@ def test_otari_pi_does_not_start_on_a_key_that_cannot_pay(
     assert result.exit_code == 7
     assert "not enough for a request. Raise it: otari limit <usd>" in result.output
     assert pi_launched == []
+
+
+# --------------------------------------------------------------------------- what status says when it cannot help
+
+
+@pytest.mark.parametrize(
+    ("error", "cause"),
+    [
+        (httpx.ConnectError("Connection refused"), "the connection was refused"),
+        (httpx.ConnectError("[Errno 8] nodename nor servname provided"), "the name did not resolve (DNS)"),
+        (
+            httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"),
+            "the TLS certificate was refused",
+        ),
+        (httpx.ProxyError("proxy refused"), "the proxy refused the connection"),
+        (httpx.ConnectTimeout("timed out"), "the connection timed out"),
+    ],
+)
+def test_status_names_what_stopped_the_connection(
+    home: Path, monkeypatch: pytest.MonkeyPatch, error: httpx.HTTPError, cause: str
+) -> None:
+    KeyStore(URL).save(KEY)
+
+    class _Broken:
+        def __init__(self, **_: object) -> None: ...
+        def __enter__(self) -> "_Broken":
+            return self
+
+        def __exit__(self, *_: object) -> None: ...
+        def get(self, *_: object, **__: object) -> httpx.Response:
+            raise error
+
+    monkeypatch.setattr(httpx, "Client", lambda **_: _Broken())
+
+    result = CliRunner().invoke(cli, ["status", "--url", URL])
+
+    assert result.exit_code == 5
+    assert f"Could not reach Otari at {URL}: {cause}." in result.output
+    assert f"Check that Otari is running at {URL}, then run otari status again." in result.output
+    assert "otari setup --url" not in result.output
+    assert "(from --url)" in result.output
+
+
+@pytest.mark.parametrize(
+    ("argument", "variable", "source"),
+    [("--url", False, "--url"), (None, True, "OTARI_URL"), (None, False, "saved setup")],
+)
+def test_status_says_where_the_address_came_from(
+    home: Path, monkeypatch: pytest.MonkeyPatch, argument: str | None, variable: bool, source: str
+) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    if variable:
+        monkeypatch.setenv("OTARI_URL", URL)
+    if not variable and argument is None:
+        otari_setup._write_manifest(URL, [], "vendor/model")  # noqa: SLF001
+
+    result = CliRunner().invoke(cli, ["status", *([argument, URL] if argument else [])])
+
+    assert result.exit_code == 0, result.output
+    assert f"{URL} (from {source})" in result.output
+
+
+def test_status_reports_a_limit_too_small_for_a_request(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch, limit=10, spent=9.995)
+
+    result = CliRunner().invoke(cli, ["status", "--url", URL])
+
+    assert result.exit_code == 7
+    assert "Limit used up: $0.005000 of $10.00 left" in result.output
+    assert "Run: otari limit <usd>" in result.output
+
+    report = json.loads(CliRunner().invoke(cli, ["status", "--json", "--url", URL]).stdout)
+
+    assert report == {
+        "ok": False,
+        "reason": "limit_reached",
+        "message": "Limit used up: $0.005000 of $10.00 left. Run: otari limit <usd>",
+        "next": "otari limit <usd>",
+    }

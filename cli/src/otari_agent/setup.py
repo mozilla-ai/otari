@@ -530,16 +530,40 @@ def _usd(amount: float) -> str:
 _KEY_WORKS = (httpx.codes.OK, httpx.codes.FORBIDDEN)
 
 
+def _cause(error: httpx.HTTPError) -> str:
+    """What stopped the connection, in the words someone can act on."""
+    if isinstance(error, httpx.ProxyError):
+        return "the proxy refused the connection"
+    if isinstance(error, httpx.TimeoutException):
+        return "the connection timed out"
+    text = str(error).lower()
+    if isinstance(error, httpx.ConnectError):
+        markers = ("name or service", "nodename nor servname", "getaddrinfo", "name resolution")
+        if any(marker in text for marker in markers):
+            return "the name did not resolve (DNS)"
+        if any(marker in text for marker in ("certificate", "ssl", "tls")):
+            return "the TLS certificate was refused"
+        if "proxy" in text:
+            return "the proxy refused the connection"
+        return "the connection was refused"
+    return "the connection failed"
+
+
 def _budget(client: httpx.Client, url: str, key: str) -> tuple[int, dict[str, Any]]:
-    """The key's own budget (status code, body); status 0 when Otari cannot be reached."""
+    status, body, _ = _budget_result(client, url, key)
+    return status, body
+
+
+def _budget_result(client: httpx.Client, url: str, key: str) -> tuple[int, dict[str, Any], str]:
+    """The key's own budget; status 0 and the cause when Otari cannot be reached."""
     try:
         response = client.get(f"{url}{API_ROOT}/key/budget", headers=_auth(key))
-    except httpx.HTTPError:
-        return 0, {}
+    except httpx.HTTPError as error:
+        return 0, {}, _cause(error)
     body: Any = {}
     with contextlib.suppress(ValueError):
         body = response.json()
-    return response.status_code, body if isinstance(body, dict) else {}
+    return response.status_code, body if isinstance(body, dict) else {}, ""
 
 
 def _own_cap(budget: dict[str, Any]) -> dict[str, Any] | None:
@@ -1876,6 +1900,14 @@ def status(url: str | None, as_json: bool) -> None:
     Otari rejects it.
     """
     manifest = _read_manifest()
+    if url:
+        source = "--url"
+    elif os.environ.get("OTARI_URL"):
+        source = "OTARI_URL"
+    elif manifest.get("url"):
+        source = "saved setup"
+    else:
+        source = ""
     base = url or os.environ.get("OTARI_URL") or manifest.get("url")
     base = str(base).rstrip("/") if base else ""
     store = KeyStore(base) if base else None
@@ -1938,10 +1970,10 @@ def status(url: str | None, as_json: bool) -> None:
         lines.append(f"Not connected: no key is stored{f' for {base}' if base else ''}.")
     else:
         with httpx.Client(timeout=30, follow_redirects=False) as client:
-            code, budget = _budget(client, base, key)
+            code, budget, cause = _budget_result(client, base, key)
             if code == 0:
                 report["problem"] = "unreachable"
-                lines.append(f"Could not reach Otari at {base}.")
+                lines.append(f"Could not reach Otari at {base}: {cause}.")
             elif code == httpx.codes.UNAUTHORIZED:
                 if _expired(report["expires_at"]):
                     report["problem"] = "key_expired"
@@ -1966,7 +1998,8 @@ def status(url: str | None, as_json: bool) -> None:
                 if _expired(report["expires_at"]):
                     # The server still accepts it: the approval page changed the lifetime.
                     report["expires_at"] = None
-    problem: tuple[str, str] | None = None
+    failure: dict[str, Any] | None = None
+    address = f"{base} (from {source})" if base and source else base
     if report["connected"]:
         spent = report["spent_usd"]
         if not report["limit_known"]:
@@ -1979,7 +2012,7 @@ def status(url: str | None, as_json: bool) -> None:
             )
         routed = {"claude-code": "Claude Code", "pi": "pi"}
         rows = [
-            ("Address", base),
+            ("Address", address),
             ("Key", f"stored in {report['key_stored_in']}"),
             ("Limit", limit),
         ]
@@ -1990,25 +2023,37 @@ def status(url: str | None, as_json: bool) -> None:
             ("Routing", ", ".join(routed.get(tool, tool) for tool in report["routing"]) or "off (otari routing on)")
         )
         lines = [ui.done(ui.heading("Connected"))] + [f"  {ui.dim(f'{label:<8}')} {value}" for label, value in rows]
+        remaining = report["remaining_usd"]
+        if remaining is not None and float(remaining) < MIN_REQUEST_USD:
+            used_up = f"Limit used up: {_usd(float(remaining))} of {_usd(float(report['limit_usd']))} left"
+            failure = {
+                "ok": False,
+                "reason": "limit_reached",
+                "message": f"{used_up}. Run: otari limit <usd>",
+                "next": "otari limit <usd>",
+            }
+            lines.append(ui.failed(ui.bad(used_up)))
+            lines.append("Run: " + ui.command("otari limit <usd>"))
     else:
         lead = lines[0] if lines else "Not connected."
-        problem = _STATUS_PROBLEMS.get(str(report["problem"]), ("failed", NEXT_STATUS))
-        lines = [ui.failed(ui.bad(line)) for line in lines]
-        lines.append(
-            "Run "
-            + ui.command("otari setup" + (f" --url {base}" if base and report["problem"] != "no_key" else ""))
-            + "."
-        )
+        reason, next_command = _STATUS_PROBLEMS.get(str(report["problem"]), ("failed", NEXT_STATUS))
+        if report["problem"] == "unreachable":
+            failure = {
+                "ok": False,
+                "reason": reason,
+                "message": f"{lead} Check that Otari is running at {base}, then run {NEXT_STATUS} again.",
+                "next": next_command,
+            }
+        else:
+            failure = _failure(reason, lead, next_command)
+        lines = [ui.failed(ui.bad(str(failure["message"])))]
         if base:
-            lines.insert(1, f"  {ui.dim(f'{"Address":<8}')} {base}")
+            lines.append(f"  {ui.dim(f'{"Address":<8}')} {address}")
     if notices:
         lines = notices + lines
     if as_json:
-        if problem is None:
-            click.echo(json.dumps({**report, "ok": True}))
-        else:
-            click.echo(json.dumps(_failure(problem[0], lead, problem[1])))
+        click.echo(json.dumps({**report, "ok": True}) if failure is None else json.dumps(failure))
     else:
         click.echo("\n".join(lines))
-    if problem is not None:
-        raise click.exceptions.Exit(_exit_code(problem[0]))
+    if failure is not None:
+        raise click.exceptions.Exit(_exit_code(str(failure["reason"])))
