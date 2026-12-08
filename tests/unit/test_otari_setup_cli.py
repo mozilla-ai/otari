@@ -434,6 +434,32 @@ def test_setup_again_with_a_working_key_mints_nothing(home: Path, monkeypatch: p
     assert "Files written" in result.output
 
 
+def test_setup_again_asks_for_the_models_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    gateway = _Gateway(models=("z-ai/glm-5.3", "moonshotai/kimi-k3"))
+    monkeypatch.setattr(httpx, "Client", lambda **_: gateway)
+
+    result = CliRunner().invoke(cli, _fresh_setup_args())
+
+    assert result.exit_code == 0, result.output
+    # One probe that Otari answers, one with the key, which also names the models the tools start on.
+    assert gateway.calls.count("/api/v1/models") == 2
+    assert otari_setup._read_manifest()["model"] == pick_models(list(gateway.models), None)[0]  # noqa: SLF001
+
+
+def test_setup_names_itself_before_the_first_round_trip(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Down(_Gateway):
+        def get(self, url: str, headers: dict[str, str] | None = None, **_: object) -> httpx.Response:
+            raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx, "Client", lambda **_: _Down())
+
+    result = CliRunner().invoke(cli, _fresh_setup_args())
+
+    assert result.exit_code != 0
+    assert result.output.index("Otari setup") < result.output.index("Could not reach Otari")
+
+
 def _settings_path(home: Path) -> Path:
     return home / ".claude" / "otari.json"
 

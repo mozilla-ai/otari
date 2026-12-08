@@ -369,16 +369,16 @@ def _auth(key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
 
-def _key_works(client: httpx.Client, url: str, key: str) -> bool:
+def _served(client: httpx.Client, url: str, key: str) -> list[str] | None:
+    """The models the key may use, or None when Otari does not accept the key."""
     response = client.get(f"{url}{API_ROOT}/models", headers=_auth(key))
-    return response.status_code == httpx.codes.OK
+    if response.status_code != httpx.codes.OK:
+        return None
+    return [str(model["id"]) for model in response.json().get("data", []) if model.get("id")]
 
 
 def _models(client: httpx.Client, url: str, key: str) -> list[str]:
-    response = client.get(f"{url}{API_ROOT}/models", headers=_auth(key))
-    if response.status_code != httpx.codes.OK:
-        return []
-    return [str(model["id"]) for model in response.json().get("data", []) if model.get("id")]
+    return _served(client, url, key) or []
 
 
 _CLAUDE_ID = re.compile(r"(?:anthropic/)?claude-(opus|sonnet|haiku)-(\d+(?:[.-]\d+)*)")
@@ -887,19 +887,21 @@ def setup(
         click.echo(text, err=as_json)
         (sys.stderr if as_json else sys.stdout).flush()
 
+    # The title goes out before the first round trip, so the command answers at once on a slow connection.
+    say(f"{ui.title('Otari setup')}  {ui.dim(base)}")
+    say()
     with httpx.Client(timeout=30, follow_redirects=False) as client:
         try:
             client.get(f"{base}{API_ROOT}/models").status_code
         except httpx.HTTPError:
             raise SetupError(f"Could not reach Otari at {base}. Check the address and your connection.") from None
 
-        say(f"{ui.title('Otari setup')}  {ui.dim(base)}")
-        say()
         previous = _read_manifest()
         key: str | None
         expires_at: str | None = None
         manage_url = ""
         reused = replaced = False
+        served_to_stored: list[str] | None = None
         if adopted is not None:
             status, _ = _budget(client, base, adopted)
             if status != httpx.codes.OK:
@@ -912,7 +914,8 @@ def setup(
             say(ui.done(f"The key ending in {ui.heading(key[-4:])} is stored in {store.where}."))
         else:
             stored = store.load()
-            working = stored is not None and _key_works(client, base, stored)
+            served_to_stored = _served(client, base, stored) if stored is not None else None
+            working = served_to_stored is not None
             if stored is not None and not working:
                 if _expired(previous.get("expires_at")):
                     say(
@@ -979,7 +982,8 @@ def setup(
             say(ui.dim(f"  {limit_line}"))
         say()
 
-        served = _models(client, base, key)
+        # A reused key already answered with its models; a new one asks.
+        served = served_to_stored if reused and served_to_stored is not None else _models(client, base, key)
         offered = pick_models(served, model)
         if model and offered and offered[0] != model:
             say(ui.warn(f"Your workspace does not serve {model}, so the tools start on {offered[0]}."))
