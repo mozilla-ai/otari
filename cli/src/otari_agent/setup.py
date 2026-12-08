@@ -38,6 +38,8 @@ from typing import Any
 import click
 import httpx
 
+from otari_agent import ui
+
 CLIENT_ID = "otari-cli"
 KEYCHAIN_SERVICE = "Otari"
 API_ROOT = "/api/v1"
@@ -77,6 +79,9 @@ GUIDES = "https://docs.otari.ai/guides/integrations"
 
 class SetupError(click.ClickException):
     """A failure the person can act on, shown without a traceback."""
+
+    def show(self, file: Any = None) -> None:
+        click.echo(ui.failed(self.format_message()), err=True, file=file)
 
 
 # --------------------------------------------------------------------------- paths
@@ -289,12 +294,13 @@ def _approve(
             }
         )
         link = f"{url}{API_ROOT}/oauth/apps/authorize?{query}"
-        say("Approve the key in your browser:")
-        say(f"  {link}")
+        say(ui.heading("Approve the key in your browser"))
+        say(f"  {ui.link(link)}")
+        say("")
         if open_browser:
             with contextlib.suppress(Exception):
                 webbrowser.open(link)
-        say(f"Waiting for your approval. {_clock(APPROVAL_TIMEOUT_SEC)} left.")
+        say(ui.dim(f"Waiting for your approval. {_clock(APPROVAL_TIMEOUT_SEC)} left."))
         deadline = time.monotonic() + APPROVAL_TIMEOUT_SEC
         while not approval.done.wait(max(0.0, min(WAIT_TICK_SEC, deadline - time.monotonic()))):
             left = deadline - time.monotonic()
@@ -303,7 +309,7 @@ def _approve(
                     f"Approval timed out after {_clock(APPROVAL_TIMEOUT_SEC)}. Nothing was created. "
                     "Run otari setup again for a new link."
                 )
-            say(f"  Still waiting for your approval. {_clock(left)} left.")
+            say(ui.dim(f"  Still waiting for your approval. {_clock(left)} left."))
     finally:
         # Let the page finish sending before the listener goes away.
         time.sleep(0.2)
@@ -820,7 +826,7 @@ def setup(
         except httpx.HTTPError:
             raise SetupError(f"Could not reach Otari at {base}. Check the address and your connection.") from None
 
-        say("Otari setup")
+        say(f"{ui.title('Otari setup')}  {ui.dim(base)}")
         say()
         previous = _read_manifest()
         key: str | None
@@ -836,15 +842,23 @@ def setup(
             key = adopted
             store.save(key)
             claude_router_key(key)
-            say(f"The key ending in {key[-4:]} is stored in {store.where}.")
+            say(ui.done(f"The key ending in {ui.heading(key[-4:])} is stored in {store.where}."))
         else:
             stored = store.load()
             working = stored is not None and _key_works(client, base, stored)
             if stored is not None and not working:
                 if _expired(previous.get("expires_at")):
-                    say(f"The stored key expired on {str(previous['expires_at'])[:10]}, so this asks for a new one.")
+                    say(
+                        ui.warn(
+                            f"The stored key expired on {str(previous['expires_at'])[:10]}, so this asks for a new one."
+                        )
+                    )
                 else:
-                    say("Otari no longer accepts the stored key (revoked or expired), so this asks for a new one.")
+                    say(
+                        ui.warn(
+                            "Otari no longer accepts the stored key (revoked or expired), so this asks for a new one."
+                        )
+                    )
             key = None if new_key else stored
             reused = key is not None and working
             replaced = working and new_key
@@ -858,15 +872,15 @@ def setup(
                     click.get_current_context().get_parameter_source("expiration") is not unset,
                 )
                 if mismatch:
-                    say(f"{mismatch}, so this asks for a new key.")
-                    say("The stored key keeps working until you approve the new one.")
+                    say(ui.warn(f"{mismatch}, so this asks for a new key."))
+                    say(ui.dim("The stored key keeps working until you approve the new one."))
                     reused, replaced = False, True
             if reused:
                 expires_at = previous.get("expires_at")
-                say(f"Already connected to {base}.")
-                say(f"  Key stored in {store.where}.")
+                say(ui.done(f"Already connected to {base}."))
+                say(ui.dim(f"  Key stored in {store.where}."))
                 if (line := _expiry_line(expires_at)) is not None:
-                    say(f"  {line}")
+                    say(ui.dim(f"  {line}"))
             else:
                 _require_cli_app(client, base)
                 issued: dict[str, Any] = {}
@@ -882,27 +896,32 @@ def setup(
                 store.save(key)
                 claude_router_key(key)
                 expires_at = _expiry_for(expiration, issued)
-                say(f"Approved. The key ending in {key[-4:]} is stored in {store.where}.")
+                say()
+                say(ui.done(f"Approved. The key ending in {ui.heading(key[-4:])} is stored in {store.where}."))
                 if (line := _expiry_line(expires_at)) is not None:
-                    say(f"  {line}")
+                    say(ui.dim(f"  {line}"))
                 if replaced:
-                    say("  The key it replaced is still active. Revoke it in the dashboard if you no longer need it.")
+                    say(
+                        ui.dim(
+                            "  The key it replaced still works. Revoke it in the dashboard if you no longer need it."
+                        )
+                    )
         assert key is not None  # noqa: S101
         limit_line = _limit_line(client, base, key)
         if limit_line:
-            say(f"  {limit_line}")
+            say(ui.dim(f"  {limit_line}"))
         say()
 
         served = _models(client, base, key)
         offered = pick_models(served, model)
         if model and offered and offered[0] != model:
-            say(f"Your workspace does not serve {model}, so the tools start on {offered[0]}.")
+            say(ui.warn(f"Your workspace does not serve {model}, so the tools start on {offered[0]}."))
         selected = [tool for tool in TOOLS if tool.id in tools] if tools else _installed(TOOLS)
         configured: list[Configured] = []
         if not offered:
-            say("Your workspace serves no models yet, so no tool was configured.")
+            say(ui.warn("Your workspace serves no models yet, so no tool was configured."))
         else:
-            say("Coding tools")
+            say(ui.heading("Coding tools"))
             otari = _invocation()
             for tool in selected:
                 if tool.id == "claude-code":
@@ -910,39 +929,44 @@ def setup(
                 else:
                     item = _CONFIGURE[tool.id](base, store, offered)
                 configured.append(item)
-                say(f"  {tool.label:<12} ready. Start it with: {otari} {tool.binary}")
+                say(f"  {ui.done(f'{tool.label:<12}')} {ui.command(f'{otari} {tool.binary}')}")
             for tool in _installed(GUIDE_ONLY):
-                say(f"  {tool.label:<12} found, not set up by this command yet: {tool.guide}")
+                say(f"  {ui.skipped(ui.dim(f'{tool.label:<12} not set up yet:'))} {ui.link(tool.guide)}")
             if not selected:
-                say("  No supported coding tool found on this machine.")
+                say(ui.dim("  No supported coding tool found on this machine."))
             elif configured:
-                say("  Your own settings for these tools were not changed.")
+                say()
+                say(ui.dim("  Your own settings for these tools were not changed."))
                 if otari != "otari":
-                    say("  To shorten those commands, install otari: uv tool install otari-agent")
+                    say(
+                        ui.dim("  To shorten those commands, install otari: ")
+                        + ui.accent("uv tool install otari-agent")
+                    )
+            say()
         _write_manifest(base, configured, offered[0] if offered else None, expires_at=expires_at)
         written = _written_files(store, configured)
-        say("Files written")
+        say(ui.heading("Files written"))
         for path in written:
-            say(f"  {path}")
+            say(ui.dim(f"  {path}"))
         say()
 
         result: TestResult | None = None
         if offered and not no_test:
-            say(f"Test request to {offered[0]}...")
+            say(ui.heading("Test request ") + ui.dim(f"to {offered[0]}..."))
             result = _test_request(client, base, key, offered[0])
             if result.ok:
-                say(f'  It worked. The model replied: "{result.reply[:200]}"')
+                say("  " + ui.done("It worked. ") + ui.dim("The model replied: ") + f'"{result.reply[:200]}"')
                 if result.cost_usd is not None:
-                    say(f"  Cost {_usd(result.cost_usd)}")
+                    say(ui.dim(f"  Cost {_usd(result.cost_usd)}"))
                 after = _limit_line(client, base, key)
                 if after:
-                    say(f"  {after}")
+                    say(ui.dim(f"  {after}"))
             else:
-                say(f"  The test request failed: {result.error}")
+                say("  " + ui.failed(ui.bad(f"The test request failed: {result.error}")))
             say()
 
     if manage_url:
-        say(f"See and revoke this key at {manage_url}")
+        say(ui.dim("See and revoke this key at ") + ui.link(manage_url))
     if as_json:
         click.echo(
             json.dumps(
@@ -1083,9 +1107,9 @@ def logout(url: str | None) -> None:
         if not store.uses_keychain and store._file.exists():  # noqa: SLF001
             removed.append(store._file)  # noqa: SLF001
         store.forget()
-        click.echo("The key is revoked and removed from this machine.")
+        click.echo(ui.done("The key is revoked and removed from this machine."))
         if store.uses_keychain:
-            click.echo(f"  Removed from {store.where}")
+            click.echo(ui.dim(f"  Removed from {store.where}"))
     candidates = [Path(name) for name in _read_manifest().get("files", [])] + [_manifest_path()]
     for path in candidates:
         with contextlib.suppress(FileNotFoundError):
@@ -1096,11 +1120,11 @@ def logout(url: str | None) -> None:
         with contextlib.suppress(OSError):
             folder.rmdir()
     if removed:
-        click.echo("Files removed")
+        click.echo(ui.heading("Files removed"))
         for path in removed:
-            click.echo(f"  {path}")
+            click.echo(ui.dim(f"  {path}"))
     else:
-        click.echo("No files from otari setup were found.")
+        click.echo(ui.dim("No files from otari setup were found."))
 
 
 @click.command("status")
@@ -1168,24 +1192,28 @@ def status(url: str | None, as_json: bool) -> None:
             limit = f"{_usd(report['remaining_usd'])} of {_usd(report['limit_usd'])} left" + (
                 f" ({_usd(spent)} spent)" if spent is not None else ""
             )
-        lines = [
-            "Connected",
-            f"  Address  {base}",
-            f"  Key      stored in {report['key_stored_in']}",
-            f"  Limit    {limit}",
+        routed = {"claude-code": "Claude Code", "pi": "pi"}
+        rows = [
+            ("Address", base),
+            ("Key", f"stored in {report['key_stored_in']}"),
+            ("Limit", limit),
         ]
         if (expiry := _expiry_line(report["expires_at"])) is not None:
-            lines.append(f"  {expiry.replace('Expires ', 'Expires  ', 1)}")
-        lines.append(f"  Tools    {', '.join(report['tools']) or 'none configured'}")
-        routed = {"claude-code": "Claude Code", "pi": "pi"}
-        lines.append(
-            "  Routing  "
-            + (", ".join(routed.get(tool, tool) for tool in report["routing"]) or "off (otari routing on)")
+            rows.append(("Expires", expiry.removeprefix("Expires ")))
+        rows.append(("Tools", ", ".join(report["tools"]) or "none configured"))
+        rows.append(
+            ("Routing", ", ".join(routed.get(tool, tool) for tool in report["routing"]) or "off (otari routing on)")
         )
+        lines = [ui.done(ui.heading("Connected"))] + [f"  {ui.dim(f'{label:<8}')} {value}" for label, value in rows]
     else:
-        lines.append("Run otari setup" + (f" --url {base}" if base and report["problem"] != "no_key" else "") + ".")
+        lines = [ui.failed(ui.bad(line)) for line in lines]
+        lines.append(
+            "Run "
+            + ui.command("otari setup" + (f" --url {base}" if base and report["problem"] != "no_key" else ""))
+            + "."
+        )
         if base:
-            lines.insert(1, f"  Address  {base}")
+            lines.insert(1, f"  {ui.dim(f'{"Address":<8}')} {base}")
     if as_json:
         click.echo(json.dumps(report))
     else:
