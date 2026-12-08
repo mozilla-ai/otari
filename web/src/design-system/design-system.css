@@ -293,7 +293,7 @@
 /* The sizes, as modifiers rather than a value the component sets inline:
  * what the unlayered rule above beats is a `width`, and nothing declares these,
  * so a class here has nothing to lose to. The phone block below is later still,
- * which is what lets a sheet ignore all four. */
+ * which is what lets a sheet ignore every one. */
 .otari-form-dialog--sm,
 .otari-dialog--sm {
   width: 27.5rem;
@@ -306,6 +306,7 @@
 .otari-dialog--lg {
   width: 40rem;
 }
+.otari-form-dialog--xl,
 .otari-dialog--xl {
   width: 56rem;
 }
