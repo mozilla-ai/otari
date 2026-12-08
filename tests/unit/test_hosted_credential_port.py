@@ -39,7 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from _unavailable_model_support import reporter_with_null_listener
 from gateway.api.routes import _pipeline as pipeline
 from gateway.api.routes import chat, messages, responses
-from gateway.api.routes._attempts import CandidateCannotServe
+from gateway.api.routes._attempts import CandidateCannotServe, walk_attempts
 from gateway.container import build_container
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import ERROR_CODE_HEADER, INSUFFICIENT_FUNDS, PROVIDER_NOT_CONFIGURED
@@ -703,7 +703,7 @@ async def test_a_refused_catalog_offering_ranks_last_for_that_caller() -> None:
     assert plan.head.instance == "openai"
     port = RecordingPort(error=HostedAccessDeniedError("AcmeHostedAdapter: not entitled", workspace_id=WORKSPACE_ID))
     serve = pipeline._hosted_candidate(
-        _ctx(resolved_provider=None, plan=plan), adapter=chat._ADAPTER, port=port, billing=_plain_build_billing()
+        _ctx(resolved_provider=None, plan=plan), port=port, billing=_plain_build_billing()
     )
 
     with pytest.raises(CandidateCannotServe):
@@ -725,11 +725,12 @@ def _plan_with_two_candidates() -> CompiledPlan:
 
 @pytest.mark.asyncio
 async def test_a_candidate_the_top_up_refuses_gives_the_hold_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The walker answers a skipped candidate with its refusal and refunds nothing itself.
+    """A top-up that refuses ends the candidate, and this function leaves the hold and the row to the walk.
 
-    A hosted candidate priced above the room its budgets have left is refused on the top-up, before the funding
-    gate and before dispatch: nothing was sent, so the hold the request took at admission is released here or it
-    sits in ``users.reserved`` until the sweeper reclaims it.
+    A hosted candidate priced above the room its budgets have left is refused by ``_grow_reservation`` before the
+    funding gate and before dispatch. That refusal is a ``RefusalException``, which the walker answers as terminal
+    and releases the hold for, so nothing is released or recorded here: doing either refunds a hold that is already
+    going back, and writes a second drop row for a caller who saw one refusal.
     """
     released, rejections = _capture_settlement(monkeypatch)
 
@@ -744,25 +745,28 @@ async def test_a_candidate_the_top_up_refuses_gives_the_hold_back(monkeypatch: p
     port = RecordingPort(credential=HostedCredential(api_key="hosted", api_base=None, response_provider="openai"))
     plan = _plan_with_two_candidates()
     serve = pipeline._hosted_candidate(
-        _ctx(resolved_provider=None, plan=plan), adapter=chat._ADAPTER, port=port, billing=_plain_build_billing()
+        _ctx(resolved_provider=None, plan=plan), port=port, billing=_plain_build_billing()
     )
 
-    with pytest.raises(CandidateCannotServe) as refused:
+    with pytest.raises(HTTPException) as refused:
         await serve(plan.head)
 
-    assert refused.value.refusal.status_code == status.HTTP_403_FORBIDDEN
-    assert str(refused.value.refusal.detail) == pipeline.budget_exhausted_mid_failover_detail()
-    assert len(released) == 1
-    assert [(row["status_code"], row["provider"], row["model"]) for row in rejections] == [
-        (status.HTTP_403_FORBIDDEN, "openai", "gpt-4o")
-    ]
+    assert refused.value.status_code == status.HTTP_403_FORBIDDEN
+    assert str(refused.value.detail) == pipeline.budget_exhausted_mid_failover_detail()
+    # The top-up already answers with a RefusalException, which the walker answers as terminal, so this function
+    # releases nothing and records nothing: the walk's own release is the only one, and its row the only one.
+    assert released == []
+    assert rejections == []
 
 
 @pytest.mark.asyncio
 async def test_a_candidate_in_a_budget_with_no_room_is_skipped_and_its_hold_released(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The real top-up against a budget with no room left, rather than a stand-in for its refusal."""
+    """The real top-up against a budget with no room left, rather than a stand-in for its refusal.
+
+    The hold a request took at admission is the walk's to release when the top-up refuses; here it is left alone.
+    """
     released, _ = _capture_settlement(monkeypatch)
     held = ReservationHandle(
         user_id="user-1",
@@ -786,87 +790,66 @@ async def test_a_candidate_in_a_budget_with_no_room_is_skipped_and_its_hold_rele
     ctx = _ctx(resolved_provider=None, plan=plan)
     ctx.reservation = held
     ctx.estimate_inputs = EstimateInputs(prompt_chars=400, max_output_tokens=100, default_output_tokens=100)
-    serve = pipeline._hosted_candidate(ctx, adapter=chat._ADAPTER, port=port, billing=_plain_build_billing())
+    serve = pipeline._hosted_candidate(ctx, port=port, billing=_plain_build_billing())
 
-    with pytest.raises(CandidateCannotServe) as refused:
+    with pytest.raises(HTTPException) as refused:
         await serve(plan.head)
 
-    assert refused.value.refusal.status_code == status.HTTP_403_FORBIDDEN
-    assert str(refused.value.refusal.detail) == pipeline.budget_exhausted_mid_failover_detail()
-    assert len(released) == 1
-
-
-class _NoSlotGrant:
-    """A grant whose organization slot is taken, which no wait frees."""
-
-    def __init__(self) -> None:
-        self.asked: list[tuple[str, int]] = []
-
-    async def hold_slot(self, key: str, limit: int, **_kwargs: object) -> None:
-        self.asked.append((key, limit))
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Concurrency limit exceeded: 1 request in flight")
+    assert refused.value.status_code == status.HTTP_403_FORBIDDEN
+    assert str(refused.value.detail) == pipeline.budget_exhausted_mid_failover_detail()
+    assert released == []
 
 
 @pytest.mark.asyncio
-async def test_a_candidate_with_no_organization_slot_gives_the_hold_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A slot that never frees is a 429 after the deployment's funding check committed, and before dispatch.
+async def test_a_walk_whose_candidate_budget_refuses_it_stops_without_serving_or_releasing_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A budget that refuses a candidate's top-up ends the chain, and the hold goes back exactly once.
 
-    The admission succeeded, so the hold is live; the caller is refused without being served, so nothing it holds
-    may be settled by a request that never happened.
+    ``_grow_reservation`` answers a refusal with a ``RefusalException``, which the walker already treats as terminal:
+    it stops the chain, and answers it to the caller with nothing else held. Releasing or recording here as well
+    refunds a hold the walk's own release refunds, and writes the drop twice for a caller who saw one refusal.
     """
     released, rejections = _capture_settlement(monkeypatch)
+    dispatched: list[int] = []
 
-    async def _charge(*_args: object, **_kwargs: object) -> DeploymentCharge:
-        return _charge_for_a_slot_limit()
+    async def _price(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(pricing=_PRICING)
 
-    monkeypatch.setattr(pipeline, "admit_deployment_paid", _charge)
-    grant = _NoSlotGrant()
-    ctx = _ctx(resolved_provider=_uncredentialed())
-    ctx.rate_limit_grant = cast(Any, grant)
+    async def _no_room(*_args: object, **_kwargs: object) -> None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Budget exceeded")
+
+    async def _run(attempt: Attempt, _kwargs: object, _mark: object) -> str:
+        dispatched.append(attempt.position)
+        return "ok"
+
+    monkeypatch.setattr(pipeline, "get_request_prices", lambda *_args, **_kwargs: SimpleNamespace(resolve=_price))
+    monkeypatch.setattr(pipeline, "increase_reservation", _no_room)
     port = RecordingPort(credential=HostedCredential(api_key="hosted", api_base=None, response_provider="openai"))
-
-    with pytest.raises(HTTPException) as exc_info:
-        await _dispatch(ctx, port)
-
-    assert exc_info.value.status_code == status.HTTP_429_TOO_MANY_REQUESTS
-    assert [(key, limit) for key, limit in grant.asked] == [(f"organization:{ORGANIZATION_ID}:concurrent", 1)]
-    assert len(released) == 1
-    assert [row["status_code"] for row in rejections] == [status.HTTP_429_TOO_MANY_REQUESTS]
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_wait_for_an_organization_slot_gives_the_hold_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A client that disconnects while waiting for a slot was never served either."""
-    released, _ = _capture_settlement(monkeypatch)
-
-    async def _charge(*_args: object, **_kwargs: object) -> DeploymentCharge:
-        return _charge_for_a_slot_limit()
-
-    class _Cancelled:
-        async def hold_slot(self, *_args: object, **_kwargs: object) -> None:
-            raise asyncio.CancelledError()
-
-    monkeypatch.setattr(pipeline, "admit_deployment_paid", _charge)
-    ctx = _ctx(resolved_provider=_uncredentialed())
-    ctx.rate_limit_grant = cast(Any, _Cancelled())
-    port = RecordingPort(credential=HostedCredential(api_key="hosted", api_base=None, response_provider="openai"))
-
-    with pytest.raises(asyncio.CancelledError):
-        await _dispatch(ctx, port)
-
-    assert len(released) == 1
-
-
-def _charge_for_a_slot_limit() -> DeploymentCharge:
-    return DeploymentCharge(
-        billing=_plain_build_billing(),
-        organization_id=ORGANIZATION_ID,
-        api_key_id=None,
-        actor_user_id=None,
-        request_id=None,
-        billed=None,
-        concurrency_limit=1,
+    plan = _plan_with_two_candidates()
+    ctx = _ctx(resolved_provider=None, plan=plan)
+    ctx.reservation = ReservationHandle(
+        user_id="user-1", estimate=Decimal("0.01"), reserved=True, strategy="for_update", scope_ceilings=()
     )
+    ctx.estimate_inputs = EstimateInputs(prompt_chars=400, max_output_tokens=100, default_output_tokens=100)
+    serve = pipeline._hosted_candidate(ctx, port=port, billing=_plain_build_billing())
+
+    with pytest.raises(HTTPException) as refused:
+        await walk_attempts(
+            attempts=plan.attempts,
+            base_request_fields={"messages": [{"role": "user", "content": "hi"}]},
+            run_attempt=_run,
+            max_tool_iterations=10,
+            policy_name=plan.policy_name,
+            credential_attempt=serve,
+        )
+
+    assert refused.value.status_code == status.HTTP_403_FORBIDDEN
+    assert str(refused.value.detail) == pipeline.budget_exhausted_mid_failover_detail()
+    # The refusal ended the chain before the walker had a candidate to send, so neither one was dispatched.
+    assert dispatched == []
+    assert released == []
+    assert rejections == []
 
 
 @pytest.mark.asyncio

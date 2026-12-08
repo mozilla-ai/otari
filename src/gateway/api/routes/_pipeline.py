@@ -1180,7 +1180,7 @@ async def _prepare_for_dispatch(
 ) -> ResolvedProvider:
     """Prepare credentials and enforce admission, or pin the network client for an owned endpoint."""
     if ctx.plan is not None and (len(ctx.plan.attempts) > 1 or ctx.plan.automatic is not None):
-        ctx.credential_candidate = _hosted_candidate(ctx, adapter=adapter, port=port, billing=billing)
+        ctx.credential_candidate = _hosted_candidate(ctx, port=port, billing=billing)
     if resolved.owned_endpoint is not None:
         # The client re-checks and pins the endpoint's address on every request
         # and follows no redirect; see ``services/providers``.
@@ -1575,11 +1575,7 @@ async def _warn_if_hosted_upstream_is_unpriced(
 
 
 def _hosted_candidate(
-    ctx: RequestContext,
-    *,
-    adapter: FormatAdapter[Any, Any],
-    port: ModelProviderPort,
-    billing: BillingPort,
+    ctx: RequestContext, *, port: ModelProviderPort, billing: BillingPort
 ) -> Callable[[Attempt], Awaitable[Attempt]]:
     """Serve each candidate of a walk that nothing declared serves on the deployment's own credential.
 
@@ -1633,37 +1629,14 @@ def _hosted_candidate(
         )
         if ctx.plan is not None and ctx.plan.automatic is not None:
             ctx.plan.automatic.dispatched_as(attempt, hosted)
-        try:
-            await _grow_reservation(
-                ctx,
-                hosted.instance,
-                hosted.model,
-                deployment_paid=True,
-                refused_detail=budget_exhausted_mid_failover_detail(),
-                provider_type=hosted.provider.value,
-            )
-        except HTTPException as exc:
-            # The walker answers a candidate that cannot serve with the refusal and does not refund, so the hold
-            # this request took at admission goes back here, as it does when the port or the funding gate refuses.
-            detail = str(exc.detail)
-            await release_reservation(ctx)
-            await log_gateway_rejection(
-                db=ctx.db,
-                log_writer=ctx.log_writer,
-                api_key_id=ctx.api_key_id,
-                user_id=ctx.user_id,
-                model=hosted.model,
-                requested_model=ctx.requested_model,
-                provider=hosted.instance,
-                endpoint=adapter.endpoint,
-                detail=detail,
-                status_code=exc.status_code,
-                started_at=ctx.started_at,
-                request_id=ctx.request_id,
-                tags=ctx.tags,
-                safety_identifier=ctx.upstream_user,
-            )
-            raise CandidateCannotServe(exc) from exc
+        await _grow_reservation(
+            ctx,
+            hosted.instance,
+            hosted.model,
+            deployment_paid=True,
+            refused_detail=budget_exhausted_mid_failover_detail(),
+            provider_type=hosted.provider.value,
+        )
         try:
             charge = await admit_deployment_paid(
                 billing,
