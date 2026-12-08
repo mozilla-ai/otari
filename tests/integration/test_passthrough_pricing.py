@@ -224,16 +224,21 @@ def test_a_served_call_whose_settlement_fails_is_charged_not_refunded(
     target: str,
     replacement: Any,
 ) -> None:
-    """The provider spoke the eleven characters, so their $0.000165 is spent even though the request errs."""
+    """The provider spoke the eleven characters, so they are spent and the caller still gets them.
+
+    The settle that failed is rolled back and settled again at what the call owed. The request
+    was served and is paid for, so it is answered rather than failed: a 502 here would charge the
+    caller for an answer it never got.
+    """
     _price_rates(client, master_key_header, "openai:tts-1", {"text": {"input": {"price": 15, "unit": "character"}}})
     headers = _user_key(client, master_key_header)
 
     with patch(target, new=replacement):
         response = _speak(client, headers, "Hello world")
 
-    assert response.status_code == 502, response.text
+    assert response.status_code == 200, response.text
     row = _row(db_session_factory)
-    assert row.status == "error"
+    assert row.status == "success"
     assert row.cost == Decimal("0.000165")
     _settled(client, master_key_header, 0.000165)
 
@@ -256,7 +261,7 @@ def test_a_served_call_whose_settlement_fails_after_its_row_is_written_keeps_tha
     with patch("gateway.api.routes._passthrough.reconcile_reservation", new=first_settlement_fails):
         response = _speak(client, headers, "Hello world")
 
-    assert response.status_code == 502, response.text
+    assert response.status_code == 200, response.text
     row = _row(db_session_factory)
     assert (row.status, row.cost) == ("success", Decimal("0.000165"))
     _settled(client, master_key_header, 0.000165)

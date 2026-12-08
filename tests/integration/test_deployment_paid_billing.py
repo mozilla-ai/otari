@@ -76,6 +76,7 @@ from gateway.models.tenancy import Organization
 from gateway.models.usage import UsageLog
 from gateway.ports.billing_port import BilledModel, ToolUse
 from gateway.ports.rate_limit_store_port import RateLimitStorePort
+from gateway.services.budgets import reconcile_reservation
 from gateway.services.inference import DecisionProviderError
 from gateway.services.secret_box import generate_secret_key
 
@@ -1252,6 +1253,50 @@ def test_a_video_its_provider_forgot_with_no_stored_completion_is_left_unsettled
     assert settled == 0
     assert _charges(probe) == []
     assert probe.HELD["amount"] == VIDEO_ESTIMATE
+
+
+def test_a_video_start_whose_settle_fails_is_still_recorded_and_charged_on_its_read(
+    billed: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    """A start whose settle failed is answered, so the job is recorded and its hold reaches the read.
+
+    The provider rendered and the deployment paid for it. Answering the start with a 502 would
+    leave the job unrecorded, its hold claimed, and nothing to charge: the read and the sweep both
+    find jobs by record.
+    """
+    client, probe = billed
+    _price_video(client)
+    key = _key(client)
+    attempts = 0
+
+    async def first_settlement_fails(*args: Any, **kwargs: Any) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("settlement commit failed")
+        await reconcile_reservation(*args, **kwargs)
+
+    with patch("gateway.api.routes._passthrough.reconcile_reservation", new=first_settlement_fails):
+        started, _ = _start_video(client, key, "video_settle_failed")
+
+    assert started.status_code == status.HTTP_200_OK, started.text
+    with db_session_factory() as db:
+        assert db.scalar(select(VideoJobRecord.id).where(VideoJobRecord.id == "video_settle_failed")) is not None
+    # Settled on the fallback, and the hold it kept is the job's, not the request's.
+    assert probe.HELD["amount"] == VIDEO_ESTIMATE
+    assert _charges(probe) == []
+
+    read = _read_video(client, key, _video("video_settle_failed", "completed", seconds=8))
+
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert _charges(probe) == [VIDEO_ESTIMATE]
+    assert probe.HELD["amount"] == 0
+    # A start settles at zero, because its completion folds the real cost into the owner's spend.
+    # Settling the start at its estimate too would count the render twice.
+    assert _user(client)["spend"] == pytest.approx(float(VIDEO_ESTIMATE))
+    with db_session_factory() as db:
+        costs = db.scalars(select(UsageLog.cost).where(UsageLog.user_id == "billed").order_by(UsageLog.timestamp)).all()
+    assert [cost for cost in costs if cost is not None] == [VIDEO_ESTIMATE]
 
 
 def test_a_video_whose_charge_fails_on_a_read_is_refused_and_charged_on_the_next(
