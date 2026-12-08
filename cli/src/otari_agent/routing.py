@@ -24,6 +24,7 @@ from typing import Any
 import click
 import httpx
 
+from otari_agent import ui
 from otari_agent.setup import (
     API_ROOT,
     KeyStore,
@@ -44,12 +45,17 @@ PI_EXTENSIONS = ("npm:@mozilla-ai/pi-otari", "npm:pi-subagents")
 PI_MIN_VERSION = (0, 99, 0)
 # The first pi-otari that takes a candidate by its catalog id, such as alibaba/qwen3.6.
 PI_OTARI_MIN_VERSION = (0, 9, 0)
-# What each candidate is for, cheapest first. Two candidates take the first and the last.
+# What each candidate is for, simplest work first. Two candidates take the first and the last.
 TIERS = (
     "Simple, mechanical work: find, search, read and report.",
     "Moderate reasoning: contained code changes, tests.",
     "Hard reasoning: design choices, subtle bugs, large refactors.",
 )
+# How the output names the kind of task each candidate takes.
+_TASKS = {TIERS[0]: "simple", TIERS[1]: "moderate", TIERS[2]: "hard"}
+_TASK_WIDTH = max(map(len, _TASKS.values()))
+# The gateway's default candidates for Claude Code, shown when its answer does not list them.
+CLAUDE_MODELS = ("haiku", "sonnet", "opus")
 # The probe's task reads as simple work, so a router that answers shows its cheapest pick.
 PROBE_TASK = "Find where the config file is read and report the function names."
 TOOL_IDS = ("claude-code", "pi")
@@ -67,6 +73,7 @@ class Probe:
     status: int
     model: str | None = None
     detail: str = ""
+    probabilities: dict[str, float] | None = None
 
 
 def _pi_dir() -> Path:
@@ -113,7 +120,14 @@ def _probe(client: httpx.Client, base: str, key: str, tool: str, candidates: dic
         answer = {}
     detail = answer.get("detail") if isinstance(answer, dict) else None
     model = answer.get("model") if isinstance(answer, dict) else None
-    return Probe(response.status_code, model if isinstance(model, str) else None, str(detail or ""))
+    # Its keys are the models the router chose among, which an operator may have changed from the defaults.
+    odds = answer.get("probabilities") if isinstance(answer, dict) else None
+    return Probe(
+        response.status_code,
+        model if isinstance(model, str) else None,
+        str(detail or ""),
+        odds if isinstance(odds, dict) and odds else None,
+    )
 
 
 def _served(client: httpx.Client, base: str, key: str) -> list[tuple[str, float]]:
@@ -129,8 +143,13 @@ def _served(client: httpx.Client, base: str, key: str) -> list[tuple[str, float]
     return served
 
 
+def _tiered(names: list[str]) -> dict[str, str]:
+    tiers = [TIERS[0], TIERS[-1]] if len(names) == 2 else list(TIERS[: len(names)])  # noqa: PLR2004
+    return dict(zip(names, tiers, strict=True))
+
+
 def pick_candidates(served: list[tuple[str, float]], wanted: list[str] | None) -> dict[str, str]:
-    """Up to three models to choose among, cheapest first, each with what it is for.
+    """Up to three models to choose among, simplest work first, each with what it is for.
 
     `wanted` names them in that order; otherwise the cheapest, the middle and the dearest served model.
     """
@@ -139,8 +158,13 @@ def pick_candidates(served: list[tuple[str, float]], wanted: list[str] | None) -
     else:
         ordered = [name for name, _ in sorted(served, key=lambda item: item[1])]
         names = list(dict.fromkeys([ordered[0], ordered[len(ordered) // 2], ordered[-1]])) if ordered else []
-    tiers = [TIERS[0], TIERS[-1]] if len(names) == 2 else list(TIERS[: len(names)])  # noqa: PLR2004
-    return dict(zip(names, tiers, strict=True))
+    return _tiered(names)
+
+
+def _model_lines(candidates: dict[str, str]) -> list[str]:
+    return [
+        f"  {ui.dim(f'{_TASKS.get(use, ""):<{_TASK_WIDTH}}')}  {ui.accent(name)}" for name, use in candidates.items()
+    ]
 
 
 def _refused(probe: Probe, base: str) -> SetupError:
@@ -352,7 +376,10 @@ def routing() -> None:
 )
 @click.option(
     "--models",
-    help="For pi: the models to choose among, cheapest first, comma-separated. Default: three your workspace serves.",
+    help=(
+        "For pi: the models for simple, moderate and hard tasks, in that order, comma-separated. Two models "
+        "are for simple and hard tasks. Default: the cheapest, a middle and the dearest model your workspace serves."
+    ),
 )
 @click.option("--url", help="The Otari API address. Default: the one `otari setup` used.")
 @click.option("--no-browser", is_flag=True, help="Print the approval link without opening it, if a new key is needed.")
@@ -376,13 +403,16 @@ def routing_on(tools: tuple[str, ...], models: str | None, url: str | None, no_b
         raise SetupError("Not set up. Run otari setup first.")
     chosen = _selected(tools)
     wanted = [name.strip() for name in models.split(",") if name.strip()] if models else None
-    if wanted is not None and len(wanted) < 2:  # noqa: PLR2004
-        raise click.BadParameter("Name at least two models.", param_hint="--models")
+    if wanted is not None and not 2 <= len(wanted) <= len(TIERS):  # noqa: PLR2004
+        raise click.BadParameter(
+            "Name two models (simple, hard) or three (simple, moderate, hard).", param_hint="--models"
+        )
     results: dict[str, Any] = {}
     with httpx.Client(timeout=30, follow_redirects=False) as client:
         key = _key_that_may_ask(client, base, store, key, open_browser=not no_browser, say=say)
         recorded = dict(_read_manifest().get("routing") or {})
-        say("Subagent routing")
+        # Printed once every tool is on, so a failure part way never follows a line saying it worked.
+        lines: list[str] = []
         for tool in chosen:
             candidates = None
             if tool == "pi":
@@ -399,18 +429,27 @@ def routing_on(tools: tuple[str, ...], models: str | None, url: str | None, no_b
             )
             update_manifest(routing=recorded)
             results[tool] = {"check_pick": probe.model, "candidates": candidates}
+            lines.append("")
             if tool == "claude-code":
-                say(f"  Claude Code  on, in every session, plain claude too. A simple task got: {probe.model}")
-                say("               Otari picks among haiku, sonnet and opus.")
+                names = list(probe.probabilities or CLAUDE_MODELS)
+                lines.append(ui.heading("Claude Code"))
+                lines += _model_lines(_tiered(names) if len(names) <= len(TIERS) else dict.fromkeys(names, ""))
             else:
-                say(f"  pi           on. A simple task got: {probe.model}")
-                if recorded[tool].get("updated_pi_otari"):
-                    say("               pi-otari was updated to a version that takes these model ids.")
-                width = max(map(len, candidates or {"": ""}))
-                for name, use in (candidates or {}).items():
-                    say(f"               {name:<{width}}  {use}")
-                say("               Start pi with Otari's key: otari pi")
-        say("Each pick is one decision call billed to your Otari key. Turn it off with: otari routing off")
+                lines.append(ui.heading("pi") + ui.dim("  start it with ") + ui.command("otari pi"))
+                lines += _model_lines(candidates or {})
+        footer = [("Turn off", "otari routing off")]
+        if pi := results.get("pi"):
+            footer.insert(
+                0, ("Change pi's models", f"otari routing on --tool pi --models {','.join(pi['candidates'])}")
+            )
+        width = max(len(label) for label, _ in footer)
+        say(ui.done(ui.heading("Subagent routing is on")))
+        for line in lines:
+            say(line)
+        say()
+        for label, command in footer:
+            say(f"{ui.dim(f'{label:<{width}}')}  {ui.command(command)}")
+        say(ui.dim("Each pick is one small call billed to your Otari key."))
     if as_json:
         click.echo(json.dumps({"status": "ok", "url": base, "routing": results}))
 

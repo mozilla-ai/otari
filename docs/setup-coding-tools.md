@@ -88,7 +88,10 @@ recommendation, so nothing is installed when no router would answer.
 - **pi** gets pi-otari and pi-subagents if they are missing, and the models to
   choose among in `~/.pi/agent/settings.json`: by default the cheapest, a
   middle and the dearest model your workspace serves, or the ones you name with
-  `--models`. Start pi with `otari pi`, which hands it this machine's key.
+  `--models`: three for simple, moderate and hard tasks, or two for simple and
+  hard, in that order. `routing on` prints which model takes which kind of
+  task, and the command to change them. Start pi with `otari pi`, which hands
+  it this machine's key.
 
 Each pick is one decision call billed to the key. A key approved before routing
 existed is replaced, after your approval in the browser, by one that may ask.

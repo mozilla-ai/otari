@@ -167,7 +167,7 @@ def test_claude_code_gets_the_plugin_and_its_key_through_stdin(
     assert json.loads(configure or "") == {"otari_url": URL, "otari_api_key": KEY}
     assert all(KEY not in " ".join(argv) for argv in tools.argvs())
     assert KEY not in result.output
-    assert "plain claude too" in result.output
+    assert ["simple", "haiku"] in [line.split() for line in result.output.splitlines()]
     assert _manifest(home)["routing"] == {"claude-code": {"plugin": "otari-router@otari", "preinstalled": False}}
 
 
@@ -338,3 +338,32 @@ def test_status_names_where_routing_is_on(home: Path, tools: Tools, serve: Calla
     result = CliRunner().invoke(status, ["--json"])
 
     assert json.loads(result.output)["routing"] == ["pi"]
+
+
+def test_the_output_says_which_model_takes_which_task_and_how_to_change_them(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    serve(Gateway())
+
+    result = CliRunner().invoke(routing, ["on"])
+
+    assert result.exit_code == 0, result.output
+    lines = [line.split() for line in result.output.splitlines()]
+    assert [["simple", "haiku"], ["moderate", "sonnet"], ["hard", "opus"]] == [
+        line for line in lines[lines.index(["Claude", "Code"]) + 1 :][:3]
+    ]
+    assert ["simple", "alibaba/qwen3.8-27b"] in lines
+    assert ["moderate", "openai/gpt-oss-120b"] in lines
+    assert ["hard", "deepseek/deepseek-v4-pro"] in lines
+    change = "otari routing on --tool pi --models alibaba/qwen3.8-27b,openai/gpt-oss-120b,deepseek/deepseek-v4-pro"
+    assert change in result.output
+
+
+def test_more_than_three_models_are_refused(home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]) -> None:
+    serve(Gateway())
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "pi", "--models", "a/1,b/2,c/3,d/4"])
+
+    assert result.exit_code == 2
+    assert "simple, moderate, hard" in result.output
+    assert not tools.calls
