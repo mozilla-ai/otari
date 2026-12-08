@@ -29,8 +29,9 @@ place number exactly for any amount this schema will hold.
 """
 
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
 
+from pydantic import Field
 from sqlalchemy import Numeric
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.types import TypeDecorator
@@ -46,10 +47,22 @@ COST_PRECISION = 18
 # The largest USD amount a cost column holds, ~$1T less one micro-dollar.
 MAX_USD_COST = Decimal(10) ** (COST_PRECISION - COST_SCALE) - Decimal(1).scaleb(-COST_SCALE)
 
-# The largest rate a rate column holds, ~$10B per million units. The exponent is
-# one short of the column's width, because a rate has its own scale: wider than
-# this, PostgreSQL refuses the write with a bare numeric overflow.
-MAX_USD_RATE = float(Decimal(10) ** (RATE_PRECISION - RATE_SCALE - 1))
+# The largest rate a rate column holds, ten billion minus one, and the bound the
+# OpenAPI schemas advertise. One dollar short of the column's own ceiling for the
+# same reason as :data:`MAX_USD_LIMIT` below: the ceiling with a fraction on it is
+# not representable in the float the wire and these schemas carry, so a value at
+# the ceiling would be read back as one that binds wide. Wider than this,
+# PostgreSQL refuses the write with a bare numeric overflow.
+MAX_USD_RATE = float(Decimal(10) ** (RATE_PRECISION - RATE_SCALE) - 1)
+
+USDRate = Annotated[float, Field(ge=0, le=MAX_USD_RATE)]
+"""A rate per million units, bounded to what its column holds.
+
+One bound for every writer: the wire bodies, an organization's override, a
+hosted model's price and a configured one all store these same columns, so a
+rate that one surface accepts and another refuses would be a stored row nobody
+can edit back.
+"""
 
 # The largest budget limit a request body may set, and the bound the OpenAPI
 # schema advertises. A *cap* is operator-typed where a settled cost is not, and

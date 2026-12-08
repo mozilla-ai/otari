@@ -21,6 +21,7 @@ from typing import TypeVar, cast
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
@@ -28,7 +29,7 @@ import gateway.models  # noqa: F401  (registers every table on the shared metada
 from gateway.core.config import GatewayConfig
 from gateway.exceptions import TenancyValidationError
 from gateway.exceptions.pricing_exceptions import OrganizationPricingOverlapError
-from gateway.models.money import MAX_USD_RATE
+from gateway.models.money import MAX_USD_RATE, UsdRate
 from gateway.models.pricing import API_ORIGIN, OPERATOR_ORIGIN, SEED_ORIGIN, ModelPricing, OrganizationModelPricing
 from gateway.models.tenancy import Organization
 from gateway.ports.model_provider_port import HostedCredential, HostedModels, ModelProviderPort
@@ -613,6 +614,23 @@ def test_a_non_finite_or_oversized_rate_is_refused_before_the_column_bind(rate: 
 def test_the_largest_rate_the_column_holds_is_accepted() -> None:
     """The bound refuses what cannot be stored, not what an operator can reasonably set."""
     validate_rates(_override_input(input_price_per_million=MAX_USD_RATE))
+
+
+def test_the_rate_bound_is_inside_the_column() -> None:
+    """The ceiling the schemas advertise is one the column binds, not one past it.
+
+    ``Numeric(18, 8)`` holds ten billion once the scale is spent, and the bound is
+    a dollar under that because the ceiling with a fraction is read back from the
+    float it travels as one past what it was.
+    """
+    assert MAX_USD_RATE == 9_999_999_999.0
+    assert UsdRate().process_bind_param(MAX_USD_RATE, create_engine("sqlite://").dialect) == Decimal("9999999999")
+
+
+def test_a_rate_just_past_the_bound_is_refused() -> None:
+    """The boundary is exclusive of the next dollar up."""
+    with pytest.raises(TenancyValidationError):
+        validate_rates(_override_input(input_price_per_million=MAX_USD_RATE + 1))
 
 
 def test_a_tier_rate_is_held_to_the_same_bound() -> None:

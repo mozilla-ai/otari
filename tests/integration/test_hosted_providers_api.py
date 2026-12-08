@@ -254,6 +254,30 @@ def test_half_a_price_is_a_422(client: TestClient, master_key_header: dict[str, 
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize(
+    "rate", [pytest.param("1e309", id="infinity"), pytest.param("1e10", id="past-the-column-ceiling")]
+)
+def test_a_hosted_model_rate_the_column_cannot_hold_is_refused(
+    client: TestClient, master_key_header: dict[str, str], rate: str
+) -> None:
+    """A 422 at the body on both writes, rather than a failure storing the price row.
+
+    Sent as raw JSON text, since ``1e309`` is the form a client writes for a price
+    no float literal spells.
+    """
+    _create(client, master_key_header)
+    rates = f'"input_price_per_million": {rate}, "output_price_per_million": 0'
+    content_type = {**master_key_header, "Content-Type": "application/json"}
+
+    added = client.post(f"{PATH}/openai/models", content='{"model": "o3", ' + rates + "}", headers=content_type)
+    updated = client.patch(f"{PATH}/openai/models/{uuid.uuid4()}", content="{" + rates + "}", headers=content_type)
+
+    assert added.status_code == 422, added.text
+    assert "input_price_per_million" in added.text
+    assert updated.status_code == 422, updated.text
+    assert "input_price_per_million" in updated.text
+
+
 def test_without_a_secret_key_a_create_is_a_500_that_names_no_library(
     client: TestClient, master_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

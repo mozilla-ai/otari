@@ -33,7 +33,7 @@ from gateway.api.routes._helpers import database_error
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.core.settings.pricing import rates_shorthand, token_prices_not_required
-from gateway.models.money import MAX_USD_RATE, as_float
+from gateway.models.money import USDRate, as_float
 from gateway.models.pricing import MODEL_KIND, OrganizationModelPricing, PricingKind, rates_of
 
 # The tier shape comes from the deployment pricing route rather than a second
@@ -86,19 +86,15 @@ class OrganizationModelPricingRates(BaseModel):
 
     model_config = ConfigDict(json_schema_extra=token_prices_not_required)
 
-    input_price_per_million: float = Field(
-        ge=0,
-        le=MAX_USD_RATE,
-        description="Price per 1M of the rate's unit: input tokens, requests, images or characters",
+    input_price_per_million: USDRate = Field(
+        description="Price per 1M of the rate's unit: input tokens, requests, images or characters"
     )
-    output_price_per_million: float = Field(
-        ge=0, le=MAX_USD_RATE, description="Price per 1M output tokens; unused by a rate per request or per image"
+    output_price_per_million: USDRate = Field(
+        description="Price per 1M output tokens; unused by a rate per request or per image"
     )
-    cache_read_price_per_million: float | None = Field(
-        default=None, ge=0, le=MAX_USD_RATE, description="Price per 1M cached-input tokens"
-    )
-    cache_write_price_per_million: float | None = Field(
-        default=None, ge=0, le=MAX_USD_RATE, description="Price per 1M cache-write (creation) tokens"
+    cache_read_price_per_million: USDRate | None = Field(default=None, description="Price per 1M cached-input tokens")
+    cache_write_price_per_million: USDRate | None = Field(
+        default=None, description="Price per 1M cache-write (creation) tokens"
     )
     pricing_tiers: list[PricingTier] | None = Field(
         default=None,

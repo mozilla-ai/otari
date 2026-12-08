@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Self
 
 from pydantic import BaseModel, Field, model_validator
 
-from gateway.models.money import MAX_USD_RATE
+from gateway.models.money import USDRate
 from gateway.models.pricing import MODEL_KIND, PricingKind, is_tool_price_key
 from gateway.types.price_unit import PriceUnit
 
@@ -56,10 +56,10 @@ class PricingTier(BaseModel):
     """Whole-request price cliff selected by total billable input tokens."""
 
     min_input_tokens: int = Field(gt=0)
-    input_price_per_million: float | None = Field(default=None, ge=0, le=MAX_USD_RATE)
-    output_price_per_million: float | None = Field(default=None, ge=0, le=MAX_USD_RATE)
-    cache_read_price_per_million: float | None = Field(default=None, ge=0, le=MAX_USD_RATE)
-    cache_write_price_per_million: float | None = Field(default=None, ge=0, le=MAX_USD_RATE)
+    input_price_per_million: USDRate | None = None
+    output_price_per_million: USDRate | None = None
+    cache_read_price_per_million: USDRate | None = None
+    cache_write_price_per_million: USDRate | None = None
 
     @model_validator(mode="after")
     def validate_has_rate_override(self) -> "PricingTier":

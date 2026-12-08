@@ -113,6 +113,27 @@ def test_a_block_the_api_cannot_take_is_refused(
     assert reason in response.text
 
 
+@pytest.mark.parametrize(
+    "rate", [pytest.param("1e309", id="infinity"), pytest.param("1e10", id="past-the-column-ceiling")]
+)
+def test_a_rate_the_column_cannot_hold_is_refused(client: TestClient, master_key_header: Headers, rate: str) -> None:
+    """A 422 at the body, rather than a numeric overflow answered as a 500 with nothing named.
+
+    Sent as raw JSON text: ``1e309`` is a number no float literal spells, and it is
+    what a client writing an out-of-range price puts on the wire.
+    """
+    response = client.post(
+        _ENDPOINT,
+        content=(
+            '{"model_key": "openai:gpt-4o", "input_price_per_million": ' + rate + ', "output_price_per_million": 0}'
+        ),
+        headers={**master_key_header, "Content-Type": "application/json"},
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, response.text
+    assert "input_price_per_million" in response.text
+
+
 def test_a_search_price_given_as_rates_is_per_request(client: TestClient, master_key_header: Headers) -> None:
     response = client.post(
         _ENDPOINT,

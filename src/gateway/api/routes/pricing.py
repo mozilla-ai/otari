@@ -29,7 +29,7 @@ from gateway.core.settings.pricing import (
 )
 from gateway.core.surface import Surface
 from gateway.models.api_keys import APIKey
-from gateway.models.money import as_float, to_usd, to_usd_or_none
+from gateway.models.money import USDRate, as_float, to_usd, to_usd_or_none
 from gateway.models.pricing import API_ORIGIN, MODEL_KIND, ModelPricing, PricingKind, rates_of
 from gateway.models.pricing_schemas import PRICING_KIND_DESCRIPTION, PricedKind, PricingTier
 from gateway.models.tenancy import User as TenancyUser
@@ -122,17 +122,15 @@ class SetPricingRequest(PricedKind):
     model_key: str = Field(
         description="Model identifier in format 'provider:model', or a search or fetch instance's name for those kinds"
     )
-    input_price_per_million: float = Field(
-        ge=0, description="Price per 1M of the rate's unit: input tokens, requests, images or characters"
+    input_price_per_million: USDRate = Field(
+        description="Price per 1M of the rate's unit: input tokens, requests, images or characters"
     )
-    output_price_per_million: float = Field(
-        ge=0, description="Price per 1M output tokens; unused by a rate per request or per image"
+    output_price_per_million: USDRate = Field(
+        description="Price per 1M output tokens; unused by a rate per request or per image"
     )
-    cache_read_price_per_million: float | None = Field(
-        default=None, ge=0, description="Price per 1M cached-input tokens"
-    )
-    cache_write_price_per_million: float | None = Field(
-        default=None, ge=0, description="Price per 1M cache-write (creation) tokens"
+    cache_read_price_per_million: USDRate | None = Field(default=None, description="Price per 1M cached-input tokens")
+    cache_write_price_per_million: USDRate | None = Field(
+        default=None, description="Price per 1M cache-write (creation) tokens"
     )
     pricing_tiers: list[PricingTier] | None = Field(
         default=None,
