@@ -136,7 +136,8 @@ class AppliedRate:
         ``path`` is the price every line bills at. Without it a line bills at
         the price the columns were read from: the ``output`` line at the output
         price, a cache line at the input price's cache price, the ``image_output``
-        line at ``image.output``, and every other line at the input price. A line no rule changed is left as it is.
+        line at ``image.output``, and every other line at the input price. A line
+        no rule changed is left as it is.
         """
         explained: list[ChargeLine] = []
         for line in lines:
