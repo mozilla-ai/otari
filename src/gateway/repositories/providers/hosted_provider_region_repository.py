@@ -12,11 +12,13 @@ from typing import Any, Never, cast
 from sqlalchemy import CursorResult, inspect, select, update
 from sqlalchemy.exc import IntegrityError
 
+from gateway.core.database import database_refusal
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.providers import HostedProviderRegion
 from gateway.repositories.base_repository import BaseRepository
 
 _SLUG_CONSTRAINT = "uq_hosted_provider_regions_provider_slug"
+_UNIQUE_VIOLATION = frozenset({"23505", "SQLITE_CONSTRAINT_UNIQUE"})
 
 
 class HostedRegionConflict(Exception):
@@ -132,7 +134,10 @@ class HostedProviderRegionRepository(BaseRepository[HostedProviderRegion, Never,
         try:
             await self.db.flush()
         except IntegrityError as exc:
-            if _SLUG_CONSTRAINT not in str(exc.orig):
+            code, constraint = database_refusal(exc)
+            # SQLite names no constraint, but the pair is the table's only unique one
+            # besides the generated primary key.
+            if code not in _UNIQUE_VIOLATION or constraint not in (_SLUG_CONSTRAINT, None):
                 raise
             raise HostedRegionConflict(row.slug) from exc
         await self.db.refresh(row)
