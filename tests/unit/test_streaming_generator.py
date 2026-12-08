@@ -1560,3 +1560,40 @@ async def test_a_failed_stream_is_logged_at_the_level_its_cause_calls_for(
 
     [record] = [r for r in caplog.records if r.getMessage().startswith("Streaming error for test:model")]
     assert record.levelno == expected_level
+
+
+@pytest.mark.asyncio
+async def test_a_failed_settle_on_close_does_not_replace_the_disconnect() -> None:
+    """Reading usage off the chunk nobody took can fail; the stream still closes as the client leaving."""
+    source = _UsageAfterIdle()
+    incomplete: list[bool] = []
+
+    def _broken_usage(chunk: str) -> CompletionUsage | None:
+        raise ValueError(chunk)
+
+    async def _on_incomplete() -> None:
+        incomplete.append(True)
+
+    gen = streaming_generator(
+        stream=source,
+        format_chunk=_format_chunk,
+        extract_usage=_broken_usage,
+        fmt=OPENAI_STREAM_FORMAT,
+        on_complete=_noop_complete,
+        on_error=_fail_on_error,
+        label="test:model",
+        on_incomplete=_on_incomplete,
+        keepalive_interval_seconds=_KEEPALIVE_INTERVAL,
+    )
+
+    async def leaves_after_the_prefetched_read_returns(received: list[str]) -> bool:
+        if received[-1] != OPENAI_STREAM_FORMAT.keepalive:
+            return False
+        source.release.set()
+        await asyncio.sleep(0)
+        return True
+
+    observed = await _read_until_the_client_leaves(gen, leaves_after_the_prefetched_read_returns)
+
+    assert observed == [asyncio.CancelledError]
+    assert incomplete == [True]

@@ -237,7 +237,10 @@ async def _settle_the_chunk_nobody_took(pending: asyncio.Task[Any], settle_unrea
         # nobody to report to.
         logger.debug("Upstream read failed as its stream closed: %s", type(exc).__name__)
         return
-    await settle_unread(chunk)
+    try:
+        await settle_unread(chunk)
+    except Exception as exc:  # noqa: BLE001 - a failed settle must not replace the disconnect closing the stream
+        logger.warning("Could not settle the usage of a chunk the client left before: %s", type(exc).__name__)
 
 
 async def streaming_generator(
