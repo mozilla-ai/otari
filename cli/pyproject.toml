@@ -37,7 +37,7 @@ where = ["src"]
 include = ["otari_agent*"]
 
 [tool.setuptools.package-data]
-otari_agent = ["py.typed"]
+otari_agent = ["py.typed", "skills/otari-setup/SKILL.md"]
 
 # The version comes from the repository's own Git tag, the same source
 # RELEASE.md names for the gateway's, so every way of installing this

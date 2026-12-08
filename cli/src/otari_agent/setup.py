@@ -809,6 +809,124 @@ def _installed(tools: tuple[Tool, ...]) -> list[Tool]:
     return [tool for tool in tools if shutil.which(tool.binary) is not None]
 
 
+# --------------------------------------------------------------------------- skills
+
+SKILL_NAME = "otari-setup"
+_SKILL_PATH = Path(__file__).parent / "skills" / SKILL_NAME / "SKILL.md"
+
+
+def _skill_text() -> str | None:
+    """The packaged skill, or None for a build that did not carry it."""
+    try:
+        return _SKILL_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _skills_dir(tool_id: str) -> Path | None:
+    """The user-level skills directory each tool documents, or None for a tool that has none."""
+    if tool_id == "claude-code":
+        return Path(os.environ.get("CLAUDE_CONFIG_DIR") or _home() / ".claude") / "skills"
+    if tool_id == "codex":
+        return Path(os.environ.get("CODEX_HOME") or _home() / ".codex") / "skills"
+    if tool_id == "opencode":
+        return Path(os.environ.get("XDG_CONFIG_HOME") or _home() / ".config") / "opencode" / "skills"
+    if tool_id == "pi":
+        return Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent") / "skills"
+    return None
+
+
+def _lstat_mode(path: Path) -> int | None:
+    """A path's own mode, without following a link at any point."""
+    try:
+        return path.lstat().st_mode
+    except OSError:
+        return None
+
+
+def _sha256_file(path: Path) -> str | None:
+    """The hash of a regular file, refusing to read through a link that replaced it."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    with os.fdopen(descriptor, "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
+
+
+def _write_skill(target: Path, text: str) -> None:
+    # O_NOFOLLOW: a link placed here after the check is refused, never written through.
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def _skill_record(records: list[Any], target: Path) -> dict[str, Any] | None:
+    for record in records:
+        if isinstance(record, dict) and record.get("path") == str(target):
+            return record
+    return None
+
+
+def _install_skill(tool: Tool, directory: Path, records: list[Any], say: Any) -> dict[str, Any] | None:
+    """Write the skill into a tool's skills dir, never over one the person owns or has edited."""
+    text = _skill_text()
+    if text is None:
+        return None
+    folder = directory / SKILL_NAME
+    target = folder / "SKILL.md"
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    mode = _lstat_mode(folder)
+    if mode is None:
+        folder.mkdir(parents=True)
+        _write_skill(target, text)
+        return {"path": str(target), "sha256": digest, "created_dir": str(folder), "tool": tool.label}
+    record = _skill_record(records, target)
+    # A link, a file where the folder belongs, or a folder this command did not create is the person's.
+    if not stat.S_ISDIR(mode) or record is None or record.get("created_dir") != str(folder):
+        say(ui.dim(f"  Kept your own otari-setup skill in {tool.label}."))
+        return None
+    target_mode = _lstat_mode(target)
+    if target_mode is not None and not stat.S_ISREG(target_mode):
+        say(ui.dim(f"  Kept your own otari-setup skill in {tool.label}."))
+        return None
+    if target_mode is not None and _sha256_file(target) != record.get("sha256"):
+        say(ui.dim(f"  Kept your edited otari-setup skill in {tool.label}."))
+        return None
+    _write_skill(target, text)
+    return {"path": str(target), "sha256": digest, "created_dir": str(folder), "tool": tool.label}
+
+
+def _remove_skills(records: list[Any], say: Any) -> list[Path]:
+    """Remove the skills this command installed, leaving any the person changed or replaced."""
+    removed: list[Path] = []
+    for record in records:
+        if not isinstance(record, dict) or not record.get("path"):
+            continue
+        target = Path(str(record["path"]))
+        folder = target.parent
+        label = str(record.get("tool") or "this tool")
+        folder_mode = _lstat_mode(folder)
+        if folder_mode is None:
+            continue
+        if not stat.S_ISDIR(folder_mode):
+            say(ui.dim(f"Left the otari-setup skill in {label}: it was changed."))
+            continue
+        target_mode = _lstat_mode(target)
+        if target_mode is not None:
+            if not stat.S_ISREG(target_mode) or _sha256_file(target) != record.get("sha256"):
+                say(ui.dim(f"Left the otari-setup skill in {label}: it was changed."))
+                continue
+            target.unlink()
+            removed.append(target)
+        if record.get("created_dir") == str(folder):
+            with contextlib.suppress(OSError):
+                if not any(folder.iterdir()):
+                    folder.rmdir()
+                    removed.append(folder)
+    return removed
+
+
 # --------------------------------------------------------------------------- manifest
 
 
@@ -827,8 +945,9 @@ def _write_manifest(
     *,
     expires_at: str | None = None,
     pi: dict[str, Any] | None = None,
+    skills: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Record this run; `routing` and, unless pi was set up again, the pi record carry over from the last one.
+    """Record this run; `routing`, the pi record and untouched skills carry over from the last one.
 
     `files` keeps what earlier runs wrote too, so `otari logout` removes the tools a narrower rerun skipped.
     """
@@ -840,6 +959,15 @@ def _write_manifest(
         document["routing"] = routing
     if record := pi if pi is not None else previous.get("pi"):
         document["pi"] = record
+    installed = {str(record["path"]): record for record in skills or [] if record.get("path")}
+    kept = {
+        str(record["path"]): record
+        for record in previous.get("skills") or []
+        if isinstance(record, dict) and record.get("path")
+    }
+    kept.update(installed)
+    if kept:
+        document["skills"] = [kept[path] for path in sorted(kept)]
     _write_private(_manifest_path(), json.dumps(document, indent=2) + "\n")
 
 
@@ -1412,6 +1540,7 @@ def _connect(
             say(ui.warn(f"Your workspace does not serve {model}, so the tools start on {offered[0]}."))
         selected = [tool for tool in TOOLS if tool.id in tools] if tools else _installed(TOOLS)
         configured: list[Configured] = []
+        skills: list[dict[str, Any]] = []
         pi_record: dict[str, Any] | None = None
         if not offered:
             say(ui.warn("Your workspace serves no models yet, so no tool was configured."))
@@ -1434,6 +1563,14 @@ def _connect(
                     item = _CONFIGURE[tool.id](base, store, offered)
                 configured.append(item)
                 say(f"  {ui.done(f'{tool.label:<12}')} {ui.command(f'{otari} {tool.binary}')}")
+            for item in configured:
+                directory = _skills_dir(item.tool)
+                if directory is None:
+                    continue
+                record = _install_skill(item, directory, previous.get("skills") or [], say)
+                if record is not None:
+                    skills.append(record)
+                    say(f"  {ui.done(f'{item.label:<12}')} {ui.dim('otari-setup skill')}")
             for tool in _installed(GUIDE_ONLY):
                 say(f"  {ui.skipped(ui.dim(f'{tool.label:<12} not set up yet:'))} {ui.link(tool.guide)}")
             if not selected:
@@ -1447,7 +1584,14 @@ def _connect(
                         + ui.accent("uv tool install otari-agent")
                     )
             say()
-        _write_manifest(base, configured, offered[0] if offered else None, expires_at=expires_at, pi=pi_record)
+        _write_manifest(
+            base,
+            configured,
+            offered[0] if offered else None,
+            expires_at=expires_at,
+            pi=pi_record,
+            skills=skills,
+        )
         written = _written_files(store, configured)
         say(ui.heading("Files written"))
         for path in written:
@@ -1643,6 +1787,7 @@ def logout(url: str | None) -> None:
         click.echo(ui.done("The key is revoked and removed from this machine."))
         if store.uses_keychain:
             click.echo(ui.dim(f"  Removed from {store.where}"))
+    skill_records = _read_manifest().get("skills") or []
     candidates = [Path(name) for name in _read_manifest().get("files", [])] + [
         _manifest_path(),
         _pending_path(),
@@ -1653,6 +1798,7 @@ def logout(url: str | None) -> None:
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
             removed.append(path)
+    removed.extend(_remove_skills(skill_records, click.echo))
     for folder in (_state_dir() / "keys", _state_dir()):
         # Only when empty: anything else in there is not this command's to remove.
         with contextlib.suppress(OSError):

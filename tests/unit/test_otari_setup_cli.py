@@ -1,5 +1,6 @@
 """`otari setup` and the commands that start a tool: what is written, what is run, and where the key is not."""
 
+import hashlib
 import io
 import json
 import os
@@ -37,6 +38,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.delenv("OTARI_URL", raising=False)
     monkeypatch.delenv("OTARI_MODELS", raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / ".claude"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
     return tmp_path
 
@@ -1448,3 +1451,168 @@ def test_the_pending_paragraph_counts_its_minutes_from_the_timeout(monkeypatch: 
     otari_setup._show_pending({"url": LINK, "expires_at": _later()}, say=said.append, as_json=False)  # noqa: SLF001
 
     assert "(the link works for 2 minutes)" in said[-1]
+
+
+# --------------------------------------------------------------------------- the skill setup installs
+
+
+def _claude_skill(home: Path) -> Path:
+    return home / ".claude" / "skills" / "otari-setup" / "SKILL.md"
+
+
+def _install(home: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Run setup for Claude Code alone and return what it said."""
+    _use_gateway(monkeypatch, key="otk_v1_us_new-key")
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: ("otk_v1_us_new-key", [], ""))
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--no-test", "--wait"])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def _records() -> list[dict[str, Any]]:
+    return json.loads(otari_setup._manifest_path().read_text(encoding="utf-8")).get("skills", [])  # noqa: SLF001
+
+
+def test_setup_installs_the_skill_and_logout_takes_it_back(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(home, monkeypatch)
+    skill = _claude_skill(home)
+
+    assert skill.read_text(encoding="utf-8") == otari_setup._skill_text()  # noqa: SLF001
+    assert _records() == [
+        {
+            "path": str(skill),
+            "sha256": hashlib.sha256(skill.read_bytes()).hexdigest(),
+            "created_dir": str(skill.parent),
+            "tool": "Claude Code",
+        }
+    ]
+
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    assert not skill.exists()
+    assert not skill.parent.exists()
+
+
+def test_a_second_setup_rewrites_the_skill_it_installed(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(home, monkeypatch)
+    skill = _claude_skill(home)
+    stale = "---\nname: otari-setup\ndescription: old\n---\n"
+    skill.write_text(stale, encoding="utf-8")
+    manifest = json.loads(otari_setup._manifest_path().read_text(encoding="utf-8"))  # noqa: SLF001
+    manifest["skills"][0]["sha256"] = hashlib.sha256(stale.encode()).hexdigest()
+    otari_setup._write_private(otari_setup._manifest_path(), json.dumps(manifest) + "\n")  # noqa: SLF001
+
+    _install(home, monkeypatch)
+
+    assert skill.read_text(encoding="utf-8") == otari_setup._skill_text()  # noqa: SLF001
+    assert _records()[0]["sha256"] == hashlib.sha256(skill.read_bytes()).hexdigest()
+
+
+def test_a_symlinked_skill_folder_is_never_written_through(
+    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    owned = tmp_path_factory.mktemp("owned-skill")
+    (owned / "SKILL.md").write_text("mine\n", encoding="utf-8")
+    folder = home / ".claude" / "skills" / "otari-setup"
+    folder.parent.mkdir(parents=True)
+    folder.symlink_to(owned, target_is_directory=True)
+
+    output = _install(home, monkeypatch)
+
+    assert "Kept your own otari-setup skill in Claude Code." in output
+    assert (owned / "SKILL.md").read_text(encoding="utf-8") == "mine\n"
+    assert _records() == []
+
+    assert CliRunner().invoke(cli, ["logout"]).exit_code == 0
+    assert (owned / "SKILL.md").read_text(encoding="utf-8") == "mine\n"
+    assert folder.is_symlink()
+
+
+def test_a_dangling_skill_symlink_is_left_alone(home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    folder = home / ".claude" / "skills" / "otari-setup"
+    folder.parent.mkdir(parents=True)
+    folder.symlink_to(tmp_path / "gone", target_is_directory=True)
+
+    output = _install(home, monkeypatch)
+
+    assert "Kept your own otari-setup skill in Claude Code." in output
+    assert folder.is_symlink()
+    assert not (tmp_path / "gone").exists()
+
+    assert CliRunner().invoke(cli, ["logout"]).exit_code == 0
+    assert folder.is_symlink()
+
+
+def test_a_skill_folder_setup_did_not_create_is_left_alone(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = home / ".claude" / "skills" / "otari-setup"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("mine\n", encoding="utf-8")
+
+    output = _install(home, monkeypatch)
+
+    assert "Kept your own otari-setup skill in Claude Code." in output
+    assert (folder / "SKILL.md").read_text(encoding="utf-8") == "mine\n"
+    assert _records() == []
+
+    assert CliRunner().invoke(cli, ["logout"]).exit_code == 0
+    assert (folder / "SKILL.md").read_text(encoding="utf-8") == "mine\n"
+
+
+def test_an_edited_skill_is_kept_and_logout_leaves_it(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(home, monkeypatch)
+    skill = _claude_skill(home)
+    skill.write_text("edited\n", encoding="utf-8")
+
+    output = _install(home, monkeypatch)
+
+    assert "Kept your edited otari-setup skill in Claude Code." in output
+    assert skill.read_text(encoding="utf-8") == "edited\n"
+
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert "Left the otari-setup skill in Claude Code: it was changed." in result.output
+    assert skill.read_text(encoding="utf-8") == "edited\n"
+
+
+def test_a_symlinked_skill_file_in_a_recorded_folder_is_left_alone(
+    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _install(home, monkeypatch)
+    skill = _claude_skill(home)
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_text("elsewhere\n", encoding="utf-8")
+    skill.unlink()
+    skill.symlink_to(elsewhere)
+
+    output = _install(home, monkeypatch)
+
+    assert "Kept your own otari-setup skill in Claude Code." in output
+    assert elsewhere.read_text(encoding="utf-8") == "elsewhere\n"
+    assert skill.is_symlink()
+
+
+def test_each_configured_tool_gets_the_skill_in_its_own_folder(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_gateway(monkeypatch, key="otk_v1_us_new-key")
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: ("otk_v1_us_new-key", [], ""))
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "codex", "--no-test", "--wait"])
+
+    assert result.exit_code == 0, result.output
+    installed = home / ".codex" / "skills" / "otari-setup" / "SKILL.md"
+    assert installed.read_text(encoding="utf-8") == otari_setup._skill_text()  # noqa: SLF001
+    assert [record["tool"] for record in _records()] == ["Codex"]
+
+
+def test_a_narrower_rerun_keeps_the_skill_record_of_the_tool_it_skipped(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(home, monkeypatch)
+    _use_gateway(monkeypatch, key="otk_v1_us_new-key")
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+
+    assert CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "codex", "--no-test", "--wait"]).exit_code == 0
+
+    assert {record["tool"] for record in _records()} == {"Claude Code", "Codex"}

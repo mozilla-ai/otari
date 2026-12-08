@@ -1,0 +1,1 @@
+../../../../../skills/otari-setup/SKILL.md
