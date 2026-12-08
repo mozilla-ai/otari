@@ -1,58 +1,91 @@
 ---
 name: otari-setup
-description: Set the user up on Otari and get their project running through it. Use when asked to "set me up on Otari", connect Claude Code, Codex or OpenCode to Otari, or run the project through Otari. Installs the otari CLI, runs `otari setup`, and waits while the user approves a key in the browser.
+description: Connect this machine to Otari and manage it with the `otari` CLI. Use whenever the user mentions Otari: setting up or connecting Claude Code, Codex, OpenCode or pi; checking spend, balance or the spending limit; changing the limit or the model; turning routing on or off; running a project through Otari; `otari claude` failing; or removing Otari from the machine.
 ---
 
-# Set up Otari
+# Otari
 
-Connect this machine's coding tools to Otari with the `otari` CLI. You cannot
-create the account or approve the key: the user does both in the browser.
+`otari` connects this machine's coding tools to Otari and manages the key. You
+cannot create the account or approve the key: the user does both in the browser.
 
 ## Never
 
-- Read, print, copy or ask for the API key. `otari setup` stores it in the
-  Keychain itself. Do not open `~/.config/otari/` or the tools' settings files.
-- Edit the user's Claude Code, Codex or OpenCode settings by hand.
-- Set a spending limit unless the user asks for one.
+- Read, print, copy or ask for the API key. The CLI stores it itself.
+- Read the key to call the API by hand.
+- Edit the user's Claude Code, Codex, OpenCode or pi settings.
+- Delete files or folders because their name contains "otari".
+- Change the limit or routing unless the user asks.
 
-## Steps
+## Set up
 
-1. Check for the CLI: `otari --version`. If it is missing, install it with
-   `brew install mozilla-ai/tap/otari`. If `brew` is missing too, tell the user
-   to install Homebrew from https://brew.sh and stop. Do not use uvx or pip.
-2. Tell the user, before you run anything: "A browser window will open. Sign up
-   or sign in to Otari and click Approve. I can't do that part for you."
-3. Run `otari setup`. It waits up to 5 minutes for the approval, so give the
-   command a shell timeout of at least 6 minutes, or run it in the background
-   and poll `otari status --json` every 10 seconds until it reports connected.
-   Add `--url <gateway>` only if the user names a self-hosted gateway.
-4. Confirm with `otari status`. Report to the user: connected, the test
-   request's reply and cost, and the tools that were configured.
-5. Only if the user asks for a spending limit, run `otari limit <usd>`.
-   Lowering or setting a limit is immediate. Raising one needs the user to
-   approve it again in the browser.
-6. Only if the user asks for subagent routing (Otari picking each subagent's
-   model), run `otari routing on`. It installs a Claude Code plugin and pi
-   extensions, so say that first.
-7. Tell the user how to start a tool through Otari: `otari claude`,
-   `otari codex` or `otari opencode`. Anything after the name goes to the tool,
-   for example `otari codex exec "fix the tests"`. A plain `claude` or `codex`
-   is unchanged.
-8. If asked to get the project running, start it with the tool through Otari,
-   or run the project's own start command if it does not need Otari.
+1. Check for the CLI: `otari --version`. If it is missing, run
+   `brew install mozilla-ai/tap/otari`. If `brew` is missing too, point the user
+   to https://brew.sh and stop. Do not use uvx or pip.
+2. Run `otari setup`. It returns at once with an approval link. If it is
+   already connected it says so and reuses the stored key; running it again
+   while an approval is pending prints the same link.
+3. Relay that link to the user verbatim and say they must sign in and click
+   Approve. You cannot do that part.
+4. Run `otari status --json` every 10 seconds, for up to 5 minutes, until it
+   reports connected or a failure. Then run `otari status` and report the
+   result, the test request and the tools configured.
+5. Never wait on setup in the foreground, so do not pass `--wait`. Do not pass
+   `--no-browser` unless the machine has no browser. Add `--url <gateway>` only
+   if the user names a self-hosted gateway.
 
-## If something goes wrong
+The key is stored in the Keychain, or in a file under `~/.config/otari/keys`
+when there is none. Never read, print or copy it.
 
-- Already connected: `otari setup` says "Already connected". Run
-  `otari status`, report it, and carry on. Do not set up again.
-- Approval timed out: nobody approved within 5 minutes. Ask the user whether
-  they are ready, then run `otari setup` again.
-- Not connected: `otari status` exits with 1. Run `otari setup`. If the user
-  already has a key they want to use, they can run `otari setup --key` and
-  paste it on stdin themselves. Never handle the key yourself.
-- Limit reached: requests fail with a spending limit error, and `otari status`
-  shows nothing remaining. Tell the user. They can raise the limit with
-  `otari limit <usd>` and approve in the browser.
-- Key expired (30 days): `otari status` shows it. Run `otari setup` again so the user can approve a new key.
-- Undo everything: `otari logout` removes the key and the files setup wrote.
-  Run it only if the user asks.
+## Spend and limit
+
+- `otari status` shows the key's limit, what is left, what it spent and when it
+  expires. It does not show the organization's balance: for that, point to the
+  dashboard.
+- `otari limit` with no amount shows the limit. `otari limit <usd>` sets or
+  lowers it, which is instant.
+- Raising it replaces the key and needs browser approval. Run
+  `otari limit <usd>`, relay the link the same way, and poll
+  `otari status --json`.
+
+## Models
+
+- `otari setup --model <id>` sets the model the tools start on.
+- A launcher passes `--model` through to the tool, so `otari claude --model
+  <id>` starts Claude Code on that model. The same works for `otari codex`,
+  `otari opencode` and `otari pi`.
+- To see the models: the dashboard's Models page (`/models`), or
+  `otari opencode models`.
+- Never read the key to call the API.
+
+## If `otari claude` fails or hangs
+
+Run `otari status`. If the limit is used up, offer `otari limit <usd>`. If it is
+not connected, run `otari setup`. If Otari is unreachable, check the address.
+
+## Routing
+
+Only if the user asks: `otari routing on` or `otari routing off`. It installs a
+Claude Code plugin and pi extensions, so say that first.
+
+## Run a project
+
+If asked to get the project running, start it through Otari with `otari claude`,
+`otari codex`, `otari opencode` or `otari pi`, or run the project's own start
+command when it does not need Otari. Anything after the launcher goes to the
+tool, for example `otari codex exec "fix the tests"`.
+
+## Remove Otari
+
+1. Run `otari logout`. It revokes the key, removes every file setup wrote,
+   including the routing plugin and its marketplace, and prints the command that
+   uninstalls the CLI.
+2. Run that command only if the user wants the CLI gone too.
+3. Never delete files or folders because their name contains "otari".
+4. Never run `brew autoremove`, and never uninstall anything else.
+
+## Exit codes
+
+0 done or approval pending, 1 failure or not set up, 2 usage error, 3 approval
+denied, 4 approval timed out, 5 Otari unreachable, 6 test request failed, 7 the
+key cannot pay (limit used up), 8 Otari refused the change. With `--json`, a
+failure prints `{"ok": false, "reason", "message", "next"}`.
