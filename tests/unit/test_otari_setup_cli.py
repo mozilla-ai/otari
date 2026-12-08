@@ -2556,7 +2556,9 @@ def test_the_parent_never_overwrites_a_link_the_waiter_already_published(
 
     assert result.exit_code == 0, result.output
     assert LINK in result.output
-    assert otari_setup._pending(op="setup")["url"] == LINK  # noqa: SLF001
+    pending = otari_setup._pending(op="setup")  # noqa: SLF001
+    assert pending is not None
+    assert pending["url"] == LINK
 
 
 def test_a_waiting_setup_that_finds_another_waiter_alive_says_so(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
