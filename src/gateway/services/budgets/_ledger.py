@@ -23,7 +23,7 @@ from sqlalchemy.orm import Mapped
 
 from gateway.core.database import create_session
 from gateway.log_config import logger
-from gateway.models.budgets import RESERVATION_EXPIRED, ReservationStatus
+from gateway.models.budgets import RESERVATION_EXPIRED, RESERVATION_SETTLED, ReservationStatus
 from gateway.models.users import User
 from gateway.repositories.budgets import HeldAmounts, ReservationRepository
 from gateway.services.budgets._scoped_enforcement import release as release_scoped
@@ -171,6 +171,28 @@ async def grow(
         return False
     await db.commit()
     return True
+
+
+async def claim_request(db: AsyncSession, reservation_id: str, *, user_id: str, ttl_seconds: int) -> bool:
+    """Claim a request that holds nothing, reporting whether this settlement is the one that lands.
+
+    Admission writes no row for a request that holds nothing (:func:`record`), so its settlement
+    would otherwise have no identity at all, and a retry of it after a commit that landed and still
+    reported failure recorded the same spend again. The claim takes no hold and releases none, so
+    the sweep hands nothing back for it; its only job is to be claimed once.
+
+    ``False`` when an earlier settlement of this request already landed: this one is its retry.
+    The claim's ``ACTIVE -> SETTLED`` transition stays for the caller, in the transaction that
+    records the spend. Never commits, so the claim and that spend land together.
+    """
+    repository = ReservationRepository(db)
+    if await repository.add_claim(
+        reservation_id, user_id=user_id, expires_at=datetime.now(UTC) + timedelta(seconds=ttl_seconds)
+    ):
+        return True
+    # Its id is taken, so this settlement is a retry of one that wrote the claim. A claim still
+    # active one wrote but never settled is this one's to finish instead.
+    return (await repository.status(reservation_id)) != RESERVATION_SETTLED
 
 
 async def try_terminate(db: AsyncSession, reservation_id: str | None, status: ReservationStatus) -> bool:

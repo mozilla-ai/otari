@@ -401,10 +401,12 @@ async def test_terminal_rows_are_pruned_past_the_retention_window(async_db: Asyn
 
 @pytest.mark.asyncio
 async def test_a_request_that_holds_nothing_writes_no_row(async_db: AsyncSession, tenancy: Fixture) -> None:
-    """No budget and no ceiling means nothing to reclaim, so no row.
+    """No budget and no ceiling means nothing to reclaim, so admission writes no row.
 
     The ledger is on the hot path of every billable request; a row for a hold
-    that does not exist would be pure write amplification.
+    that does not exist would be pure write amplification. The request's
+    settlement writes its own claim instead, which is what makes a retried settle
+    a no-op (``test_passthrough_settle.py``).
     """
     handle = await reserve_budget(async_db, tenancy.user_id, 1.0)
 

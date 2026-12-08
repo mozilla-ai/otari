@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from math import ceil
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from any_llm import AnyLLM
 from any_llm.exceptions import AnyLLMError
@@ -489,6 +489,9 @@ class ReservationHandle:
     scoped_request_estimate: int = 0
     # This is None when the request holds nothing: a free model under no cap, a budget-exempt key, or nothing capped.
     reservation_id: str | None = None
+    # The id this request's row is claimed under when it holds nothing, which is ``reservation_id``
+    # whenever there is one. Fixed at admission so every settlement of it claims the same identity.
+    _claim_id: str | None = field(default=None, repr=False, compare=False)
     # The time to live of a ledger row written for this reservation after admission.
     reservation_ttl_sec: int = DEFAULT_RESERVATION_TTL_SEC
     # Every ceiling on the request's scopes, whichever provider it caps, so a fallback finds its own without a query.
@@ -499,6 +502,29 @@ class ReservationHandle:
     def scoped_budget_ids(self) -> tuple[str, ...]:
         """The ids of the scoped ceilings this reservation holds against."""
         return tuple(applicable.budget_id for applicable in self.scoped_budgets)
+
+    @property
+    def holds_nothing(self) -> bool:
+        """Whether no leg holds anything, which admission writes no ledger row for.
+
+        An empty handle standing for spend already incurred (``record_external_spend``) is not a request that
+        holds nothing, so the two are told apart here rather than by a caller's guess.
+        """
+        return not self.reserved and not self.scoped_budgets
+
+    def __post_init__(self) -> None:
+        """Fix the id this request settles under when it holds nothing, so every settlement of it claims it."""
+        if self._claim_id is None:
+            self._claim_id = str(uuid.uuid4())
+
+    @property
+    def claim_id(self) -> str:
+        """The id this request's settlement claims: its row's when it has one, else the one fixed at admission.
+
+        A retried settle of the request claims the same id and finds it taken, where a fresh id per
+        settlement would let two of them record the spend.
+        """
+        return self.reservation_id or cast("str", self._claim_id)
 
 
 @dataclass(frozen=True)
@@ -1350,18 +1376,16 @@ async def _stage_settlement(
     db: AsyncSession, handle: ReservationHandle, actual_cost: Decimal | float, *, actual_tokens: int
 ) -> None:
     """Write what :func:`reconcile_reservation` settles, in the caller's transaction, without committing it."""
-    # The settled cost reaches ``users.spend`` unchanged: both are exact to the
-    # micro-dollar, so the sum of a user's rows is the counter a 403 is decided
-    # against. A caller still holding a float (an imported amount, a platform
-    # report) is widened rather than the counter narrowed. Never let a negative
-    # cost reduce recorded spend.
-    # Claim the terminal transition first: whoever wins it is the only caller that
-    # releases the hold and records the spend. Without this the second reconcile
-    # for one request would subtract the hold again, and because the release
-    # expression clamps at zero that would pass silently as an under-count of
-    # live holds rather than fail.
+    # Claim the terminal transition first: whoever wins it is the only caller that releases the hold
+    # and records the spend. A request that holds nothing has no row to win, so its settlement writes
+    # the claim, and a claim an earlier settlement of it already terminated makes this one its retry.
+    row = handle.reservation_id
+    if row is None and handle.holds_nothing:
+        row = handle.claim_id
+        if not await ledger.claim_request(db, row, user_id=handle.user_id, ttl_seconds=handle.reservation_ttl_sec):
+            return
     reclaimed_early = False
-    if not await ledger.try_terminate(db, handle.reservation_id, RESERVATION_SETTLED):
+    if not await ledger.try_terminate(db, row, RESERVATION_SETTLED):
         # Losing that claim has two causes and they settle differently. Another
         # settlement site for this request already ran, and there is nothing left
         # to do; or the TTL sweep reclaimed the hold while the request was still
@@ -1369,15 +1393,19 @@ async def _stage_settlement(
         # is still owed. Dropping it would leave ``users.spend`` permanently short
         # of the sum of that user's rows, which is the counter a 403 is decided
         # against.
-        if not await ledger.try_settle_reclaimed(db, handle.reservation_id):
+        if not await ledger.try_settle_reclaimed(db, row):
             return
         reclaimed_early = True
         logger.warning(
             "Reservation %s was reclaimed as leaked before its request settled; recording the spend "
             "without releasing a hold. Raise budget_reservation_ttl_sec above the slowest request served.",
-            handle.reservation_id,
+            row,
         )
-
+    # The settled cost reaches ``users.spend`` unchanged: both are exact to the
+    # micro-dollar, so the sum of a user's rows is the counter a 403 is decided
+    # against. A caller still holding a float (an imported amount, a platform
+    # report) is widened rather than the counter narrowed. Never let a negative
+    # cost reduce recorded spend.
     spent = max(to_usd(actual_cost), ZERO)
     settled_tokens = max(actual_tokens, 0)
     values: dict[str, object] = {}
