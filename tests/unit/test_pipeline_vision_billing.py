@@ -4,9 +4,11 @@ The vision describe call happens inside ``normalize_messages``, so by the time
 the reservation top-up runs its cost is already incurred. These tests pin the
 guarantee documented on ``_bill_vision_side_call``: the side-call is billed
 even when the top-up rejects with 402, while the main reservation is still
-refunded.
+refunded; a commit the request is dropped during still finishes; and a
+describe row the writer refuses is charged once, not twice.
 """
 
+import asyncio
 import uuid
 from decimal import Decimal
 from types import SimpleNamespace
@@ -48,6 +50,8 @@ class _Recorder:
         self.usage_logged: list[dict[str, Any]] = []
         self.reserve_calls: list[dict[str, Any]] = []
         self.reconciled: list[float] = []
+        # The handle each reconcile was asked to settle, so an empty one tells the side-call from the request.
+        self.reconciled_handles: list[Any] = []
         self.refunded = 0
 
     def install(
@@ -101,8 +105,9 @@ class _Recorder:
             self.usage_logged.append(kwargs)
             return 0.01
 
-        async def fake_reconcile(db: Any, handle: Any, actual_cost: float) -> None:
+        async def fake_reconcile(db: Any, handle: Any, actual_cost: float, *, actual_tokens: int = 0) -> None:
             self.reconciled.append(actual_cost)
+            self.reconciled_handles.append(handle)
 
         async def fake_refund(db: Any, handle: Any) -> None:
             self.refunded += 1
@@ -355,3 +360,70 @@ async def test_a_database_error_billing_the_side_calls_is_logged_without_its_row
     assert "OperationalError" in record.getMessage()
     assert "sk-leaked" not in caplog.text
     assert record.exc_info is None
+
+
+@pytest.mark.asyncio
+async def test_a_request_dropped_while_its_describe_call_is_billed_still_owes_that_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client's connection goes while the failing describe call is being committed.
+
+    The describe row is out, so the call is owed. The drop cancels the request, and the commit is
+    shielded from it: it runs to its end, so the row and its spend agree, and the drop then unwinds.
+    """
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    committed: list[Decimal] = []
+
+    async def slow_reconcile(db: Any, handle: Any, actual_cost: float, *, actual_tokens: int = 0) -> None:
+        if not handle.reserved:
+            # The describe side-call's own handle: the commit the drop lands in, slow but not cancelled.
+            started.set()
+            await finish.wait()
+            committed.append(actual_cost)
+            return
+        recorder.refunded += 1
+
+    monkeypatch.setattr(pipeline, "reconcile_reservation", slow_reconcile)
+    dropping = asyncio.ensure_future(_resolve(_config(), _normalize_then_fail))
+    await started.wait()
+    dropping.cancel()
+    finish.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await dropping
+
+    # The row is out and the call is owed, so its spend landed before the drop unwound.
+    assert recorder.usage_logged[0]["usage_override"] == _VISION_USAGE
+    assert committed == [0.01]
+
+
+@pytest.mark.asyncio
+async def test_a_served_request_charges_its_describe_calls_once_when_their_row_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A describe row the writer refuses is still charged, once, by the side-call's own reconcile.
+
+    A writer that cannot write a row answers ``False`` and raises nothing, so the row is lost. The side-call
+    settles its cost at once, from the price it computed rather than the row, so the request's later release
+    must not charge it a second time.
+    """
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+
+    async def refused_put(_log: Any) -> bool:
+        return False
+
+    ctx = await _resolve(_config(), db=SimpleNamespace(rollback=AsyncMock()))
+    ctx.log_writer = cast(Any, SimpleNamespace(put=refused_put, after_commit=AsyncMock()))
+
+    # The side-call charged its cost once, on its own unreserved handle, from the price it computed.
+    (side_call,) = recorder.reconciled_handles
+    assert side_call.reserved is False
+    assert recorder.reconciled == [0.01]
+    # Served, so its release refunds the main hold it never spent, and charges the describe cost no second time.
+    await pipeline.release_reservation(ctx)
+    assert recorder.refunded == 1
+    assert recorder.reconciled == [0.01]

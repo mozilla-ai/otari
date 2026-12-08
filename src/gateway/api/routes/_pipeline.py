@@ -151,6 +151,7 @@ from gateway.core.metered_pricing import (
     priced_per_request,
     quantize_cost,
 )
+from gateway.core.run_to_completion import run_to_completion
 from gateway.core.settings.tools import effective_web_search_max_calls
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.core.usage import (
@@ -3387,9 +3388,10 @@ async def resolve_request_context(
             try:
                 post_chars, vision_usage = await normalize_messages(target)
             except BaseException:
-                # The describe calls that ran are owed whatever failed after them.
+                # The describe calls that ran are owed whatever failed after them. The commit runs to
+                # its end even when the request is dropped during it, so the row and its spend agree.
                 try:
-                    await _bill_vision_spent(target.vision_spend.usage())
+                    await run_to_completion(_bill_vision_spent(target.vision_spend.usage()))
                 except DATABASE_ERRORS as billing_error:
                     logger.error(
                         "Could not bill the vision describe calls of a request whose normalization failed: %s",
