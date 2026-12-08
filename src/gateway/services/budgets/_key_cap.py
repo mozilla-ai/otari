@@ -8,8 +8,6 @@ from gateway.models.api_keys import APIKey
 from gateway.models.budgets import SCOPE_API_TOKEN, Budget
 from gateway.repositories.budgets import BudgetRepositories
 
-_COPIED = ("token_limit", "request_limit", "rpm_limit", "tpm_limit", "budget_duration_sec", "reset_alignment")
-
 
 class _KeyCap:
     """The lifetime dollar cap on one key, which the key itself may only lower."""
@@ -52,14 +50,7 @@ class _KeyCap:
             await self._repositories.budgets.update(current, {"max_budget": limit})
             return
         # A budget others share is never edited from here: it would move their cap too.
-        copy = await self._repositories.budgets.add(
-            Budget(
-                organization_id=current.organization_id,
-                name=current.name,
-                max_budget=limit,
-                **{field: getattr(current, field) for field in _COPIED},
-            )
-        )
+        copy = await self._repositories.budgets.add_copy(current, max_budget=limit)
         await ceilings.update(ceiling, {"budget_id": copy.budget_id})
 
     async def _owned_by(self, ceiling_id: str, budget: Budget) -> bool:

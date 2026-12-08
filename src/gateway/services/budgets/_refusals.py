@@ -11,7 +11,7 @@ from gateway.services.budgets._periods import seconds_until
 _MICRO_DOLLAR = Decimal("0.000001")
 
 # The OAuth app the Otari CLI registers as, whose keys their holders re-limit with ``otari limit``.
-CLI_CLIENT_ID = "otari-cli"
+_CLI_CLIENT_ID = "otari-cli"
 
 
 @dataclass(frozen=True)
@@ -92,6 +92,11 @@ class KeyRefusalHint:
 
     cli_key: bool = False
     dashboard_url: str | None = None
+
+    @classmethod
+    def for_client(cls, oauth_client_id: object, dashboard_url: str | None) -> KeyRefusalHint:
+        """The hint for a key minted through the OAuth app ``oauth_client_id`` (None for any other key)."""
+        return cls(cli_key=oauth_client_id == _CLI_CLIENT_ID, dashboard_url=dashboard_url)
 
 
 def key_limit_detail(

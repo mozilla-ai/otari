@@ -12,6 +12,9 @@ from gateway.models.budgets import BUDGET_ORIGIN_CONFIG, Budget, BudgetResetLog
 from gateway.models.users import User
 from gateway.repositories.base_repository import BaseRepository
 
+# The caps besides the dollar one that a copied budget keeps.
+_COPIED_CAPS = ("token_limit", "request_limit", "rpm_limit", "tpm_limit", "budget_duration_sec", "reset_alignment")
+
 
 def _in_reach_of(organization_id: uuid.UUID) -> ColumnElement[bool]:
     """Match a budget the deployment owns, or one this organization owns."""
@@ -35,6 +38,17 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
         """Stage a budget that caps spend at ``max_budget`` and never resets, returning its ID."""
         budget = await self.add(Budget(organization_id=organization_id, name=name, max_budget=max_budget))
         return budget.budget_id
+
+    async def add_copy(self, budget: Budget, *, max_budget: Decimal) -> Budget:
+        """Stage a copy of ``budget`` with its own ``max_budget``, keeping its organization, name and other caps."""
+        return await self.add(
+            Budget(
+                organization_id=budget.organization_id,
+                name=budget.name,
+                max_budget=max_budget,
+                **{field: getattr(budget, field) for field in _COPIED_CAPS},
+            )
+        )
 
     async def add_if_absent(self, budget_id: str) -> bool:
         """Stage an empty budget under ``budget_id``, returning False when a concurrent request created it first.

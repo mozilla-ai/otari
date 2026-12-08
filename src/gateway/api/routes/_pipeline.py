@@ -233,7 +233,6 @@ from gateway.schemas.inference import SettledCost
 from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE, DroppedCandidateRecord, RoutingPlanRecord
 from gateway.services.api_keys import names_end_user, resolve_user_id
 from gateway.services.budgets import (
-    CLI_CLIENT_ID,
     ZERO,
     BudgetScopeRequest,
     EstimateInputs,
@@ -2187,9 +2186,9 @@ async def move_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) ->
 
 def _key_refusal_hint(api_key: APIKey | None, config: GatewayConfig) -> KeyRefusalHint:
     """How a refusal on this key's own spending limit tells its holder to raise it."""
-    return KeyRefusalHint(
-        cli_key=api_key is not None and (api_key.metadata_ or {}).get("oauth_client_id") == CLI_CLIENT_ID,
-        dashboard_url=config.ui_link("/keys") if config.effective_ui_base_url else None,
+    return KeyRefusalHint.for_client(
+        (api_key.metadata_ or {}).get("oauth_client_id") if api_key is not None else None,
+        config.ui_link("/keys") if config.effective_ui_base_url else None,
     )
 
 
