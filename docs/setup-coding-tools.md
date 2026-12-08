@@ -22,11 +22,14 @@ and it expires in 30 days. To set a limit up front, run `otari setup --limit 20`
 
 When it finishes it has:
 
-- stored the key in the macOS Keychain;
+- stored the key in the macOS Keychain, or in an owner-only file under
+  `~/.config/otari/keys` where there is no Keychain;
 - written a settings file for each of Claude Code, Codex and OpenCode that is
   installed;
 - installed the pi-otari extension in pi, if pi is installed and lacks it, and
   updated one older than 0.9.0;
+- installed the Set up Otari skill in Claude Code, so an agent there can run
+  these commands next time you ask about Otari;
 - sent one request to the model the tools start on, and printed the reply and
   its cost.
 
@@ -36,6 +39,19 @@ an extension, so pi-otari is added to pi's own extensions. No settings file hold
 the key.
 
 Running `otari setup` again says "Already connected" and changes nothing.
+
+## Run it from a coding agent
+
+When `otari setup` runs with standard output that is not a terminal, as in a
+coding agent's shell, it prints the approval link at once and returns with exit
+code 0. The line after the link says: "Approve this in the browser. Setup
+finishes in the background; run `otari status` to see when it is done (the link
+works for 5 minutes)." The rest of setup finishes in a detached process.
+
+Approve the link, then run `otari status` to see the result. While an approval is
+pending it shows the same link, and afterwards it shows whether setup finished,
+or why it did not and which command to run next. `--wait` forces the old
+foreground wait, which is what you want in a script that has to block.
 
 ## Start a tool
 
@@ -47,11 +63,23 @@ otari pi
 ```
 
 Each starts the tool through Otari. Anything after the command name goes to the
-tool unchanged, so `otari codex exec "fix the tests"` works.
+tool unchanged, so `otari codex exec "fix the tests"` works, and so does
+`otari claude --model anthropic:claude-sonnet-4-6`.
 
 `otari pi` offers every model your workspace serves, plus the subagent routing
 models when routing is on. Set `OTARI_MODELS` to a comma-separated list to offer
 only those.
+
+## Choose the model
+
+```bash
+otari setup --model z-ai/glm-5.3
+```
+
+sets the model the tools start on. To change it later, pass `--model` to a
+launcher, or run `otari setup --model <id>` again. The dashboard's Models page
+lists every model your workspace serves, and `otari opencode models` prints them
+from a terminal.
 
 ## Check the connection
 
@@ -60,8 +88,9 @@ otari status
 otari status --json
 ```
 
-shows whether you are connected, the key's limit, what is left on it and when it
-expires. It exits with 1 when you are not connected, so a script can test it.
+shows whether you are connected, the key's limit, what is left on it, what it
+spent and when it expires. It exits with 1 when you are not connected, so a
+script can test it.
 
 ## Set a limit
 
@@ -69,8 +98,10 @@ expires. It exits with 1 when you are not connected, so a script can test it.
 otari limit 20
 ```
 
-sets or lowers the key's limit, in USD, straight away. Raising it needs your
-approval in the browser.
+sets or lowers the key's limit, in USD, straight away. Raising it prints first:
+"Raising the limit creates a new key with the new limit and revokes this one.
+Approve it in the browser." Approve the link it prints, then run `otari status`
+to follow the result.
 
 ## Let Otari pick each subagent's model
 
@@ -115,8 +146,10 @@ adopts an existing key read from standard input instead of opening the browser.
 
 ## Let a coding agent set it up
 
-Install the Set up Otari skill once, and any Claude Code session can do the
-whole setup when you say "set me up on Otari":
+`otari setup` installs the Set up Otari skill for you, so an agent session in
+Claude Code can do the whole setup when you say "set me up on Otari",
+"remove Otari", "how much did I spend" or "switch model". To install the skill
+yourself, or into another agent, copy it from the repository:
 
 ```bash
 mkdir -p ~/.claude/skills/otari-setup
@@ -124,18 +157,35 @@ curl -fsSL https://raw.githubusercontent.com/mozilla-ai/otari/main/skills/otari-
   -o ~/.claude/skills/otari-setup/SKILL.md
 ```
 
-The agent installs the CLI with Homebrew, runs `otari setup` and waits. The one
-step left to you is signing in and clicking approve in the browser: the agent
-cannot create your account. It never reads or prints the key.
+The agent installs the CLI with Homebrew, runs `otari setup`, relays the approval
+link and polls `otari status` until it finishes. The one step left to you is
+signing in and clicking approve in the browser: the agent cannot create your
+account. It never reads or prints the key.
 
 Without the skill, paste this into your coding agent:
 
-> Set me up on Otari: install the otari CLI with brew, run `otari setup`, and
-> wait while I approve in the browser.
+> Set me up on Otari: install the otari CLI with brew, run `otari setup`, relay
+> the approval link, and poll `otari status` until it finishes.
 
 An agent that can run commands as you can read anything you can, a stored key
 included. The limit and expiry bound what that key can spend, and the API keys
 page revokes it.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done, or approval pending |
+| 1 | Other failure, including not set up |
+| 2 | Usage error |
+| 3 | Approval denied |
+| 4 | Approval timed out |
+| 5 | Otari unreachable |
+| 6 | Test request failed |
+| 7 | The key cannot pay for a request (limit used up) |
+| 8 | Otari refused the change |
+
+With `--json`, a failure prints `{"ok": false, "reason", "message", "next"}`.
 
 ## Options
 
@@ -143,8 +193,16 @@ page revokes it.
 | --- | --- |
 | `--url` | The gateway's API address. Defaults to otari.ai in the US; pass `https://eu.api.otari.ai` for an EU account, or your own gateway's address. Also read from `OTARI_URL`. |
 | `--limit` | Set a spending limit in USD on the new key. |
+| `--expiration` | The key's lifetime, from `1-hour` to `never`. Defaults to `30-days`. |
+| `--model` | The model the tools start on. Defaults to the first coding model your workspace serves. |
 | `--tool` | Configure only this tool: `claude-code`, `codex`, `opencode` or `pi`. Repeat for several. |
 | `--key` | Adopt an existing key from standard input. |
+| `--new-key` | Ask for a new key even when a working one is stored. |
+| `--no-browser` | Print the approval link without opening it. |
+| `--no-test` | Skip the test request. |
+| `--yes` | Accepted for scripts and agents; the command never asks a question. |
+| `--json` | Print one JSON object when done. It never contains the key. |
+| `--wait` | Wait in the foreground for the approval, instead of returning with the link. |
 
 Run `otari setup --help` for the full list.
 
@@ -154,4 +212,8 @@ Run `otari setup --help` for the full list.
 otari logout
 ```
 
-revokes the key, removes it from this machine, turns subagent routing off and deletes the settings files the command wrote, listing each one. It removes pi-otari from pi only when `otari setup` installed it.
+revokes the key, removes it from this machine, turns subagent routing off and
+deletes the settings files the command wrote, listing each one. It also removes
+the Set up Otari skill it installed and the routing plugin's marketplace, and it
+prints the command that uninstalls the CLI without running it. It removes
+pi-otari from pi only when `otari setup` installed it.
