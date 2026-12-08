@@ -1346,10 +1346,16 @@ class HostedProviderService:
             return
         try:
             await validate_provider_api_base(api_base)
-            # The port is parsed lazily, so reading it is what refuses one out of range or not a number.
-            _ = urlsplit(api_base).port
+            parts = urlsplit(api_base)
+            # The port is parsed lazily, so reading it is what refuses one out of range or not a number. An
+            # empty one after the colon reads as the default unless it is named here.
+            _ = parts.port
         except (UnsafeURLError, ValueError) as exc:
             raise HostedProviderUnsafeApiBaseError(str(exc)) from None
+        if parts.netloc.rpartition("@")[2].endswith(":"):
+            raise HostedProviderUnsafeApiBaseError(
+                "provider api_base port is empty; leave the colon out or give a number"
+            )
 
     @staticmethod
     def _public(source: HostedSource) -> HostedProviderPublic:

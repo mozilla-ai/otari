@@ -213,7 +213,8 @@ class HostedProviderRegions:
             HostedProviderInvalidRegionSlugError: a slug a selector could not pin.
             HostedProviderRegionAlreadyExistsError: the provider has a region of that slug, or a provider is
                 configured under the selector it would take.
-            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate, or carries a key over http.
+            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate, or carries a key over
+                http, or its port cannot be parsed
             HostedProviderKeyRequiredError: the region points the provider's key at another origin.
             HostedProviderApiKeyMissingError: the region is left with no key where one is needed.
             SecretBoxUnavailableTenancyError: no usable ``OTARI_SECRET_KEY``.
@@ -274,7 +275,8 @@ class HostedProviderRegions:
             HostedProviderNotFoundError: no such provider.
             HostedProviderReadOnlyError: the provider is defined in configuration.
             HostedProviderRegionNotFoundError: the provider has no region of that slug.
-            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate, or carries a key over http.
+            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate, or carries a key over
+                http, or its port cannot be parsed
             HostedProviderApiBaseMaskedError: ``api_base`` carries the mask but is not the stored one echoed back.
             HostedProviderKeyRequiredError: the region's endpoint moves to another origin and no key came
                 with it, or it points the provider's key at another origin.
