@@ -13,7 +13,9 @@ from otari_agent import LOADED_NS, __version__
 
 # What gateway.cli.register attaches, named here so a light install can say why
 # the command is missing rather than that it does not exist.
-SERVER_COMMANDS = frozenset({"serve", "init-db", "migrate", "gen-secret-key", "gen-provider-account-pepper", "routing"})
+SERVER_COMMANDS = frozenset({"serve", "init-db", "migrate", "gen-secret-key", "gen-provider-account-pepper"})
+# Groups both CLIs define; the light one gains the gateway's subcommands where the gateway is installed.
+SHARED_GROUPS = frozenset({"routing"})
 
 # Each command's module loads only when that command runs: `otari status` has no use for the 5,000 lines of
 # hook.py, and `otari hook`, which runs on every tool call, has none for httpx.
@@ -52,6 +54,24 @@ class OtariGroup(click.Group):
         super().__init__(*args, **kwargs)
         self._gateway_attached = False
         self._lazy_commands = lazy_commands or {}
+        self._loaded: set[str] = set()
+
+    def add_command(self, cmd: click.Command, name: str | None = None) -> None:
+        """Add a command; a group named like one already here gains its subcommands instead of replacing it.
+
+        Both CLIs have a `routing` group (`on`/`off` here, `explain` in the gateway), and either can arrive
+        first, so `otari routing` answers all three wherever the gateway is installed.
+        """
+        name = name or cmd.name
+        existing = self.commands.get(name or "")
+        if isinstance(existing, click.Group) and isinstance(cmd, click.Group) and existing is not cmd:
+            ours, theirs = (
+                (cmd, existing) if name in self._lazy_commands and name not in self._loaded else (existing, cmd)
+            )
+            for sub_name, sub in theirs.commands.items():
+                ours.commands.setdefault(sub_name, sub)
+            cmd = ours
+        super().add_command(cmd, name)
 
     def _attach_gateway_commands(self) -> None:
         if self._gateway_attached:
@@ -73,9 +93,20 @@ class OtariGroup(click.Group):
         if module_name == "otari_agent.hook" and _console_loaded_ns is not None:
             module.time_checks_from(_console_loaded_ns)
         self.add_command(getattr(module, attribute), cmd_name)
+        self._loaded.add(cmd_name)
+
+    def resolve_command(
+        self, ctx: click.Context, args: list[str]
+    ) -> tuple[str | None, click.Command | None, list[str]]:
+        name, command, rest = super().resolve_command(ctx, args)
+        # `otari routing explain` (or `--help`) reaches past the light group's own subcommands to the gateway's.
+        if name in SHARED_GROUPS and isinstance(command, click.Group) and rest and rest[0] not in command.commands:
+            self._attach_gateway_commands()
+            command = self.commands.get(name, command)
+        return name, command, rest
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
-        if cmd_name not in self.commands and cmd_name in self._lazy_commands:
+        if cmd_name in self._lazy_commands and cmd_name not in self._loaded:
             self._load(cmd_name)
         command = super().get_command(ctx, cmd_name)
         if command is None:

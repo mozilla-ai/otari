@@ -18,9 +18,9 @@ from otari_agent.cli import SERVER_COMMANDS, OtariGroup, cli
 
 # Spelled out rather than read from either side, so a command dropped from
 # SERVER_COMMANDS or from the gateway group fails here instead of vanishing.
-_EXPECTED_SERVER_COMMANDS = frozenset(
-    {"serve", "init-db", "migrate", "gen-secret-key", "gen-provider-account-pepper", "routing"}
-)
+_EXPECTED_SERVER_COMMANDS = frozenset({"serve", "init-db", "migrate", "gen-secret-key", "gen-provider-account-pepper"})
+# The gateway's `routing` group shares its name with the light CLI's, which merges the two.
+_GATEWAY_COMMANDS = _EXPECTED_SERVER_COMMANDS | {"routing"}
 
 # What a Homebrew install of the light CLI does not have. The gateway is the
 # reason the split exists; the rest is what gateway.core.config drags in.
@@ -133,7 +133,20 @@ def test_version_prefers_the_deployment_version() -> None:
 def test_register_attaches_every_server_command() -> None:
     group = click.Group("probe")
     gateway_cli.register(group)
-    assert set(group.commands) == _EXPECTED_SERVER_COMMANDS
+    assert set(group.commands) == _GATEWAY_COMMANDS
+
+
+@pytest.mark.parametrize("gateway_first", [False, True])
+def test_routing_answers_both_clis_subcommands_whichever_loads_first(gateway_first: bool) -> None:
+    group = OtariGroup(lazy_commands={"routing": ("otari_agent.routing", "routing")})
+    if gateway_first:
+        group.list_commands(click.Context(group))
+
+    explained = CliRunner().invoke(group, ["routing", "explain", "--help"])
+    listed = CliRunner().invoke(group, ["routing", "--help"])
+
+    assert explained.exit_code == 0, explained.output
+    assert all(f"  {name} " in listed.output for name in ("on", "off", "explain")), listed.output
 
 
 def test_the_light_cli_names_every_server_command() -> None:
