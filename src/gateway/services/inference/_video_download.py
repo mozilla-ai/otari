@@ -27,7 +27,7 @@ from typing import Any
 
 import httpx
 from any_llm import LLMProvider, adownload_video
-from any_llm.exceptions import InvalidRequestError
+from any_llm.exceptions import InvalidRequestError, ProviderError
 from any_llm.types.video import VideoOutput
 
 from gateway.services.providers import OwnedEndpointTransport
@@ -118,7 +118,11 @@ async def download_output(
     and ``operator_instance`` says whether that provider is Gemini.
     """
     if output.b64_data is not None:
-        return base64.b64decode(output.b64_data)
+        try:
+            # Strict, so a stray character fails rather than being dropped; whitespace is line wrapping.
+            return base64.b64decode("".join(output.b64_data.split()), validate=True)
+        except ValueError as exc:  # binascii.Error, or non-ASCII input
+            raise ProviderError("Video output's inline data is not valid base64.") from exc
     if output.url is None:
         raise InvalidRequestError("Video output has neither a URL nor inline data to download.")
     api_base = _api_base(kwargs)

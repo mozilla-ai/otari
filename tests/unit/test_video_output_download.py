@@ -9,7 +9,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from any_llm import LLMProvider
-from any_llm.exceptions import InvalidRequestError
+from any_llm.exceptions import InvalidRequestError, ProviderError
 from any_llm.types.video import VideoOutput
 from google.genai._transformers import t_file_name
 
@@ -90,6 +90,18 @@ def destinations(monkeypatch: pytest.MonkeyPatch) -> Iterator[type[_Recorder]]:
 async def test_inline_data_is_decoded_without_a_fetch(connections: type[_Recorder]) -> None:
     assert await _download(VideoOutput(b64_data="aGk="), LLMProvider.OPENAI) == b"hi"
     assert connections.hosts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data", ["aGk", "@@@@", "aGk\u00e9"])
+async def test_inline_data_that_is_not_base64_is_the_providers_failure(data: str) -> None:
+    with pytest.raises(ProviderError):
+        await _download(VideoOutput(b64_data=data), LLMProvider.OPENAI)
+
+
+@pytest.mark.asyncio
+async def test_inline_data_wrapped_over_lines_is_decoded() -> None:
+    assert await _download(VideoOutput(b64_data="aGVs\nbG8=\n"), LLMProvider.OPENAI) == b"hello"
 
 
 @pytest.mark.asyncio
