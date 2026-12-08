@@ -3379,9 +3379,11 @@ async def resolve_request_context(
         except _UNUSABLE_SESSION_ERRORS:
             # The hold is committed, and a failed or interrupted statement leaves the session unusable
             # for its release, so the transaction is rolled back first.
-            await uow.abandon()
-            with contextlib.suppress(*DATABASE_ERRORS):
-                await refund_reservation(db, reservation)
+            try:
+                await uow.abandon()
+            finally:
+                with contextlib.suppress(*DATABASE_ERRORS):
+                    await refund_reservation(db, reservation)
             raise
         except BaseException:
             # The hold is placed, and nothing after this would release it.

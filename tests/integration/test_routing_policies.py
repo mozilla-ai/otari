@@ -16,6 +16,7 @@ The invariants worth defending, and why:
 """
 
 import asyncio
+import concurrent.futures
 import json
 import uuid
 from collections.abc import Callable, Generator, Mapping
@@ -506,14 +507,27 @@ def test_an_unpriced_heads_full_provider_cap_does_not_refuse_its_fallback(routin
 
 
 @pytest.mark.parametrize(
-    "failure", [RuntimeError("lost"), OperationalError("SELECT", {}, Exception("connection lost"))], ids=["error", "db"]
+    ("failure", "abandon_failure"),
+    [
+        (RuntimeError("lost"), None),
+        (OperationalError("SELECT", {}, Exception("connection lost")), None),
+        (asyncio.CancelledError(), None),
+        (asyncio.CancelledError(), asyncio.CancelledError()),
+    ],
+    ids=["error", "db", "cancelled", "cancelled during the rollback"],
 )
 def test_a_failed_lookup_of_the_later_candidates_prices_releases_the_hold(
-    routing_config: GatewayConfig, failure: Exception
+    routing_config: GatewayConfig, failure: BaseException, abandon_failure: BaseException | None
 ) -> None:
     config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
     refund = AsyncMock()
-    abandon = AsyncMock()
+    abandon = AsyncMock(side_effect=abandon_failure)
+    # The test client hands the server's cancellation back as concurrent.futures' own.
+    raised = (
+        (asyncio.CancelledError, concurrent.futures.CancelledError)
+        if isinstance(failure, asyncio.CancelledError)
+        else type(failure)
+    )
 
     for client in build_test_client(config):
         _create_user(client)
@@ -521,13 +535,13 @@ def test_a_failed_lookup_of_the_later_candidates_prices_releases_the_hold(
             patch("gateway.api.routes._pipeline._first_priced_later_candidate", side_effect=failure),
             patch("gateway.api.routes._pipeline.refund_reservation", new=refund),
             patch("gateway.core.unit_of_work.UnitOfWork.abandon", new=abandon),
-            pytest.raises(type(failure)),
+            pytest.raises(raised),
         ):
             _chat(client, "fast")
 
     refund.assert_awaited_once()
-    # A failed statement leaves the session unusable, so it is rolled back before the release.
-    assert abandon.await_count == (1 if isinstance(failure, OperationalError) else 0)
+    # A failed or interrupted statement leaves the session unusable, so it is rolled back before the release.
+    assert abandon.await_count == (0 if isinstance(failure, RuntimeError) else 1)
 
 
 def test_a_local_adapter_fault_still_fails_over(client: TestClient) -> None:
