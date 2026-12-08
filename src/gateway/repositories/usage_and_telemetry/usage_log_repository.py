@@ -7,7 +7,11 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Never, cast
 
-from sqlalchemy import ColumnElement, and_, case, func, null, or_, select, tuple_, update
+from sqlalchemy import ColumnElement, String, and_, case, func, null, or_, select, tuple_, update
+from sqlalchemy import cast as sa_cast
+from sqlalchemy import literal as sa_literal
+from sqlalchemy import literal_column as sa_literal_column
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import RowMapping
 
 from gateway.core.metered_pricing import ChargeLine
@@ -268,7 +272,7 @@ def _scope_conditions(scope: UsageScope) -> list[ColumnElement[bool]]:
     return conditions
 
 
-def usage_conditions(filters: UsageFilters, scope: UsageScope) -> list[ColumnElement[bool]]:
+def usage_conditions(filters: UsageFilters, scope: UsageScope, dialect: str) -> list[ColumnElement[bool]]:
     """Build the WHERE conditions every usage read shares.
 
     Keeping this in one place is what makes a paginator's total match the rows
@@ -314,7 +318,7 @@ def usage_conditions(filters: UsageFilters, scope: UsageScope) -> list[ColumnEle
         conditions.append(UsageLog.source == filters.source)
     if filters.source_label is not None:
         conditions.append(UsageLog.source_label == filters.source_label)
-    conditions.extend(match_any(_tag_expr(key), values) for key, values in filters.tags.items())
+    conditions.extend(match_any(_tag_expr(key, dialect), values) for key, values in filters.tags.items())
     if filters.api_key_id:
         conditions.append(match_any(UsageLog.api_key_id, filters.api_key_id))
     if filters.request_group_id:
@@ -340,9 +344,36 @@ def _deployment_paid_cost_expr() -> Any:
     return func.coalesce(UsageLog.deployment_paid_cost, case((UsageLog.deployment_paid, UsageLog.cost), else_=None))
 
 
-def _tag_expr(key: str) -> Any:
-    """The value of tag ``key`` on a row, or null when the row does not carry it."""
-    return UsageLog.tags[key].as_string()
+def _tag_expr(key: str, dialect_name: str) -> Any:
+    """The value of tag ``key`` on a row, or null when the row does not carry it.
+
+    A JSON path names a member by text, and the text SQLite's ``json_extract``
+    parses is not the text Postgres' ``#>>`` parses: a key holding a double quote
+    reads as itself under one and as nothing under the other, and a backslash
+    splits the difference again. Both engines also ship more than one such parser
+    across the versions in use, so no single escaping covers them.
+
+    The key's value is read from the object's own members instead, matched by
+    name, which is the key compared as a string rather than smuggled through a
+    path. SQLite's ``json_each`` returns the members of an object; Postgres'
+    ``jsonb_each_text`` does, once the column is cast, since the column is plain
+    ``json``.
+    """
+    return sa_cast(_tag_members(key, dialect_name).correlate(UsageLog).scalar_subquery(), String)
+
+
+def _tag_members(key: str, dialect_name: str) -> Any:
+    """The row's members under the name ``key``, one row of ``value`` per occurrence."""
+    if dialect_name == "postgresql":
+        # A row with no tags holds SQL NULL, and Postgres rejects every JSON value
+        # short of an object, so the members are read only of an object.
+        tags = sa_cast(UsageLog.tags, JSONB)
+        members = func.jsonb_each_text(case((func.jsonb_typeof(tags) == "object", tags), else_=None))
+    else:
+        # json_each() reads a NULL or a scalar as no members, so nothing to guard.
+        members = func.json_each(UsageLog.tags)
+    valued = members.table_valued("key", "value")
+    return select(sa_literal_column("value")).select_from(valued).where(valued.c.key == sa_literal(key))
 
 
 def _request_count_expr(status_filter: str | None = None) -> Any:
@@ -676,7 +707,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         """The rows matching these filters inside this scope, most recent first."""
         stmt = (
             select(UsageLog)
-            .where(*usage_conditions(filters, scope))
+            .where(*usage_conditions(filters, scope, dialect_name(self.db)))
             .order_by(UsageLog.timestamp.desc())
             .offset(skip)
             .limit(limit)
@@ -685,7 +716,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
 
     async def count_matching(self, filters: UsageFilters, scope: UsageScope, *, imported_only: bool = False) -> int:
         """How many rows match these filters inside this scope; with ``imported_only``, only rows not served here."""
-        conditions = usage_conditions(filters, scope)
+        conditions = usage_conditions(filters, scope, dialect_name(self.db))
         if imported_only:
             conditions.append(UsageLog.source != SERVED_HERE_SLUG)
         stmt: Any = select(func.count()).select_from(UsageLog).where(*conditions)
@@ -729,7 +760,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
     async def cost_and_requests(self, filters: UsageFilters, scope: UsageScope) -> tuple[float, int]:
         """The spend and the request count over the matching rows."""
         stmt = select(func.coalesce(func.sum(UsageLog.cost), 0.0), _request_count_expr(filters.status)).where(
-            *usage_conditions(filters, scope)
+            *usage_conditions(filters, scope, dialect_name(self.db))
         )
         cost, requests = (await self.db.execute(stmt)).one()
         return float(cost), int(requests)
@@ -737,7 +768,11 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
     async def totals(self, filters: UsageFilters, scope: UsageScope) -> UsageTotals:
         """Grand totals over the matching rows."""
         row = (
-            await self.db.execute(select(*_totals_aggregates(filters.status)).where(*usage_conditions(filters, scope)))
+            await self.db.execute(
+                select(*_totals_aggregates(filters.status)).where(
+                    *usage_conditions(filters, scope, dialect_name(self.db))
+                )
+            )
         ).one()
         return _totals_from_mapping(row._mapping)
 
@@ -777,7 +812,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         values = [column.label(f"value_{i}") for i, column in enumerate(columns)]
         grouped = (
             select(*indicators, *values, *_totals_aggregates(filters.status))
-            .where(*usage_conditions(filters, scope))
+            .where(*usage_conditions(filters, scope, dialect_name(self.db)))
             .group_by(func.grouping_sets(*[tuple_(column) for column in columns], tuple_()))
             .subquery()
         )
@@ -839,7 +874,9 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         output), the same quantity both series report, so every analytics surface
         agrees on what a token count means.
         """
-        column = _tag_expr(tag_key) if tag_key is not None else _GROUP_COLUMNS[cast("str", dimension)]
+        column = (
+            _tag_expr(tag_key, dialect_name(self.db)) if tag_key is not None else _GROUP_COLUMNS[cast("str", dimension)]
+        )
         cost_sum = func.coalesce(func.sum(UsageLog.cost), 0.0)
         stmt = (
             select(
@@ -848,7 +885,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
                 _billed_input_sum() + _billed_output_sum(),
                 _request_count_expr(filters.status),
             )
-            .where(*usage_conditions(filters, scope))
+            .where(*usage_conditions(filters, scope, dialect_name(self.db)))
             .group_by(column)
             .order_by(cost_sum.desc())
         )
@@ -875,7 +912,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         requests, so the two answer different questions on purpose: "how much tool work
         did we do" and "how many requests used a tool".
         """
-        conditions = usage_conditions(filters, scope)
+        conditions = usage_conditions(filters, scope, dialect_name(self.db))
         out: list[UsageToolRow] = []
         for tool in GATEWAY_TOOL_NAMES:
             calls = _tool_calls_expr(tool)
@@ -909,7 +946,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         rows = (
             await self.db.execute(
                 select(UsageLog.status_code, request_count)
-                .where(*usage_conditions(filters, scope), UsageLog.status == "error")
+                .where(*usage_conditions(filters, scope, dialect_name(self.db)), UsageLog.status == "error")
                 .group_by(UsageLog.status_code)
                 .order_by(request_count.desc())
                 .limit(limit)
@@ -933,7 +970,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
                     func.coalesce(func.sum(_billed_expr("cache_write_tokens", UsageLog.cache_write_tokens)), 0),
                     _billed_output_sum(),
                 )
-                .where(*usage_conditions(filters, scope))
+                .where(*usage_conditions(filters, scope, dialect_name(self.db)))
                 .group_by(expr)
             )
         ).all()
@@ -992,7 +1029,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
                     _billed_input_sum() + _billed_output_sum(),
                     _request_count_expr(filters.status),
                 )
-                .where(*usage_conditions(filters, scope))
+                .where(*usage_conditions(filters, scope, dialect_name(self.db)))
                 .group_by(expr, key_expr, fold_expr)
             )
         ).all()
