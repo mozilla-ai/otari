@@ -458,6 +458,7 @@ export function usePlayground() {
       }
 
       const dispatchVersion = dispatchVersionRef.current
+      setUploadError(undefined)
       isResolvingToolsRef.current = true
       setIsResolvingTools(true)
       let freshTools: ToolSelection
@@ -479,7 +480,6 @@ export function usePlayground() {
           (attachment) => !submittedAttachmentKeys.has(attachment.key),
         ),
       )
-      setUploadError(undefined)
       invalidateSavedState()
 
       // Both comparison panels receive the same question and stream independently.
