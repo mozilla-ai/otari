@@ -340,11 +340,14 @@ def _prepare(
 
 
 def _tool_name(entry: Any) -> str | None:
-    """The function name a tool or ``tool_choice`` entry names, in any of the three wire shapes."""
+    """The name a tool or ``tool_choice`` entry names, in any of the three wire shapes.
+
+    Chat Completions nests it under ``function``, or ``custom`` for a custom tool.
+    """
     if not isinstance(entry, dict):
         return None
-    function = entry.get("function")
-    name = function.get("name") if isinstance(function, dict) else entry.get("name")
+    nested = entry.get("function") or entry.get("custom")
+    name = nested.get("name") if isinstance(nested, dict) else entry.get("name")
     return name if isinstance(name, str) else None
 
 

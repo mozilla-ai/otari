@@ -2948,6 +2948,12 @@ _CALLER_TOOL = {"type": "function", "function": {"name": "user_tool", "parameter
         ("required", [_CALLER_TOOL], True),
         ({"type": "any"}, [{"name": "user_tool", "input_schema": {}}], True),
         ({"type": "function", "function": {"name": "user_tool"}}, [_CALLER_TOOL], True),
+        ("required", [{"type": "custom", "custom": {"name": "user_tool"}}], True),
+        (
+            {"type": "custom", "custom": {"name": "user_tool"}},
+            [{"type": "custom", "custom": {"name": "user_tool"}}],
+            True,
+        ),
         (
             {"type": "allowed_tools", "mode": "required", "tools": [{"type": "function", "name": "user_tool"}]},
             [_CALLER_TOOL],
