@@ -21,14 +21,17 @@ cannot create the account or approve the key: the user does both in the browser.
 1. Check for the CLI: `otari --version`. If it is missing, run
    `brew install mozilla-ai/tap/otari`. If `brew` is missing too, point the user
    to https://brew.sh and stop. Do not use uvx or pip.
-2. Run `otari setup`. It returns at once with an approval link. If it is
-   already connected it says so and reuses the stored key; running it again
-   while an approval is pending prints the same link.
+2. Run `otari setup`. With no terminal it returns at once with an approval link.
+   If it is already connected it says it checked the key just now, then rewrites
+   the tool files and sends the test request again. Running it again while an
+   approval is pending prints the same link.
 3. Relay that link to the user verbatim and say they must sign in and click
    Approve. You cannot do that part.
-4. Run `otari status --json` every 10 seconds, for up to 5 minutes, until it
-   reports connected or a failure. Then run `otari status` and report the
-   result, the test request and the tools configured.
+4. Run `otari status --json` every 10 seconds, for up to 15 minutes. Keep
+   polling while it reports a pending approval; stop when it reports connected
+   or a failure. Then run `otari status` and report the result, the test request
+   and the tools configured. While an approval is pending, `otari status` exits
+   1; that is not a setup failure.
 5. Never wait on setup in the foreground, so do not pass `--wait`. Do not pass
    `--no-browser` unless the machine has no browser. Add `--url <gateway>` only
    if the user names a self-hosted gateway.
@@ -43,9 +46,10 @@ when there is none. Never read, print or copy it.
   dashboard.
 - `otari limit` with no amount shows the limit. `otari limit <usd>` sets or
   lowers it, which is instant.
-- Raising it replaces the key and needs browser approval. Run
-  `otari limit <usd>`, relay the link the same way, and poll
-  `otari status --json`.
+- Raising it prints "Raising the limit creates a new key with the new limit and
+  revokes this one. Approve it in the browser." then, with no terminal, the
+  link and "the new limit applies once you approve". Relay the link the same way
+  and poll `otari status --json` for up to 15 minutes.
 
 ## Models
 
@@ -59,7 +63,8 @@ when there is none. Never read, print or copy it.
 
 ## If `otari claude` fails or hangs
 
-Run `otari status`. If the limit is used up, offer `otari limit <usd>`. If it is
+Run `otari status`. If the limit is used up, a launcher refuses to start with
+exit 7 and "Raise it: otari limit <usd>", so offer `otari limit <usd>`. If it is
 not connected, run `otari setup`. If Otari is unreachable, check the address.
 
 ## Routing
@@ -77,7 +82,8 @@ tool, for example `otari codex exec "fix the tests"`.
 ## Remove Otari
 
 1. Run `otari logout`. It revokes the key, removes every file setup wrote,
-   including the routing plugin and its marketplace, and prints the command that
+   including the routing plugin and its marketplace, and removes the otari-setup
+   skill copies it wrote and you did not edit. It prints the command that
    uninstalls the CLI.
 2. Run that command only if the user wants the CLI gone too.
 3. Never delete files or folders because their name contains "otari".
@@ -87,5 +93,7 @@ tool, for example `otari codex exec "fix the tests"`.
 
 0 done or approval pending, 1 failure or not set up, 2 usage error, 3 approval
 denied, 4 approval timed out, 5 Otari unreachable, 6 test request failed, 7 the
-key cannot pay (limit used up), 8 Otari refused the change. With `--json`, a
-failure prints `{"ok": false, "reason", "message", "next"}`.
+key cannot pay (limit used up), 8 Otari refused the change. `otari status` exits
+1 when not connected or while an approval is pending, 5 when Otari is
+unreachable, and 7 when the limit is used up. With `--json`, a failure prints
+`{"ok": false, "reason", "message", "next"}`.
