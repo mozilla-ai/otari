@@ -2978,6 +2978,46 @@ def test_hook_run_check_verifier_times_out_on_a_real_slow_script(tmp_path: Path)
     assert "did not respond" in detail
 
 
+def test_hook_run_check_verifier_allows_run_past_thirty_seconds_within_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Slow local verifiers (such as the architecture check) get up to the 60s budget."""
+    assert hook_cli._HOOK_CHECK_TIMEOUT_SECONDS == 60
+    assert hook_cli._HOOK_CHECK_TIMEOUT_SECONDS <= hook_cli._HOOK_CHECK_TOTAL_BUDGET_SECONDS
+    assert hook_cli._HOOK_CHECK_TIMEOUT_SECONDS < hook_cli._HOOK_JUDGE_TIMEOUT_SECONDS
+
+    _write_verifier(tmp_path, "v.sh", "exit 0")
+    recorded_timeouts: list[float | None] = []
+
+    class _FakeProcess:
+        returncode = 0
+
+        def __enter__(self) -> "_FakeProcess":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+            recorded_timeouts.append(timeout)
+            return "", ""
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: _FakeProcess())
+
+    outcome, _ = hook_cli._hook_run_check_verifier(
+        tmp_path, "v.sh", scope=_repo_scope(tmp_path), deadline=time.monotonic() + 120
+    )
+    assert outcome == "pass"
+    assert recorded_timeouts == [float(hook_cli._HOOK_CHECK_TIMEOUT_SECONDS)]
+
+    outcome, _ = hook_cli._hook_run_check_verifier(
+        tmp_path, "v.sh", scope=_repo_scope(tmp_path), deadline=time.monotonic() + 5
+    )
+    assert outcome == "pass"
+    assert recorded_timeouts[1] is not None
+    assert 0 < recorded_timeouts[1] <= 5.0
+
+
 def test_hook_run_check_verifier_timeout_also_kills_a_background_child(tmp_path: Path) -> None:
     """A timed-out verifier takes anything it backgrounded with it.
 

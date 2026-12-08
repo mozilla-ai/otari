@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 from click.testing import CliRunner, Result
 
 import otari_agent.hook as hook_cli
@@ -391,3 +392,11 @@ def test_a_judge_gate_cap_outside_its_range_is_a_usage_error(repo: Path, value: 
     result = _invoke("--max-judges", value)
     assert result.exit_code == 2
     assert "--max-judges" in result.output
+
+
+def test_guardrails_check_workflow_enables_setup_uv_cache() -> None:
+    workflow_path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "otari-guardrails-check.yml"
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["gates"]["steps"]
+    setup_uv = next(step for step in steps if str(step.get("uses", "")).startswith("astral-sh/setup-uv@"))
+    assert setup_uv["with"].get("enable-cache") is True

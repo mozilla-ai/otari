@@ -2229,12 +2229,9 @@ def _hook_collect_judge_verdicts(
         return [*executor.map(run_one, judge_gates), *skipped]
 
 
-# A verifier script is expected to be fast and deterministic (a grep, a lint
-# rule, a small local test), not a model call, so this is bounded an order of
-# magnitude tighter than the judge gate's own per-call timeout
-# (_HOOK_JUDGE_TIMEOUT_SECONDS). One call taking this long is already a sign
-# something is wrong, not a slow-but-normal case to accommodate.
-_HOOK_CHECK_TIMEOUT_SECONDS = 30
+# Verifiers run deterministic local checks rather than model calls, so each
+# script is capped at the shared run budget, well under _HOOK_JUDGE_TIMEOUT_SECONDS.
+_HOOK_CHECK_TIMEOUT_SECONDS = 60
 
 # Each verifier gate costs one subprocess run, not a near-instant pattern
 # match, so an unbounded gate count must not turn one Stop event into
