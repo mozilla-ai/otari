@@ -241,6 +241,29 @@ def test_a_rate_above_the_column_ceiling_is_a_400_not_a_500(
     assert "input_price_per_million" in response.text
 
 
+def test_a_stored_tier_above_the_bound_still_lists(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_db: Session,
+) -> None:
+    """An override written before tiers were bounded is readable, not a 500 on every listing.
+
+    The tier goes straight into the column, since no request can write one now.
+    """
+    created = client.post(_ENDPOINT, json=_body(), headers=master_key_header)
+    assert created.status_code == status.HTTP_201_CREATED, created.text
+    row = test_db.query(OrganizationModelPricing).filter(OrganizationModelPricing.model_key == _MODEL_KEY).one()
+    row.pricing_tiers = [{"min_input_tokens": 1000, "input_price_per_million": 1e10}]
+    test_db.commit()
+
+    listed = client.get(_ENDPOINT, headers=master_key_header)
+
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    [tier] = listed.json()["data"][0]["pricing_tiers"]
+    assert tier["min_input_tokens"] == 1000
+    assert tier["input_price_per_million"] == 1e10
+
+
 def test_a_model_key_with_no_provider_prefix_is_refused(
     client: TestClient,
     master_key_header: dict[str, str],

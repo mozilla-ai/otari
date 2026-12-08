@@ -40,7 +40,7 @@ from gateway.models.pricing import MODEL_KIND, OrganizationModelPricing, Pricing
 # copy here. An override resolves into a transient ``ModelPricing`` and is read by
 # the same cost-math core, so a tier that meant something different on this
 # surface would be a silent mispricing.
-from gateway.models.pricing_schemas import PRICING_KIND_DESCRIPTION, PricedKind, PricingTier
+from gateway.models.pricing_schemas import PRICING_KIND_DESCRIPTION, PricedKind, PricingTier, StoredPricingTier
 from gateway.services.organization_pricing_service import (
     OrganizationPricingService,
     PricingOverrideInput,
@@ -185,7 +185,7 @@ class OrganizationModelPricingPublic(BaseModel):
     output_price_per_million: float
     cache_read_price_per_million: float | None
     cache_write_price_per_million: float | None
-    pricing_tiers: list[PricingTier]
+    pricing_tiers: list[StoredPricingTier]
     unit: str
     rates: RatesDocument = Field(description=RATES_DESCRIPTION)
     effective_from: datetime
@@ -207,7 +207,7 @@ class OrganizationModelPricingPublic(BaseModel):
             output_price_per_million=float(override.output_price_per_million),
             cache_read_price_per_million=as_float(override.cache_read_price_per_million),
             cache_write_price_per_million=as_float(override.cache_write_price_per_million),
-            pricing_tiers=[PricingTier.model_validate(tier) for tier in override.pricing_tiers or []],
+            pricing_tiers=[StoredPricingTier.model_validate(tier) for tier in override.pricing_tiers or []],
             unit=override.unit or "token",
             rates=stored_rates(rates_of(override)),
             effective_from=override.effective_from,

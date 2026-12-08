@@ -21268,7 +21268,7 @@
           },
           "pricing_tiers": {
             "items": {
-              "$ref": "#/components/schemas/PricingTier"
+              "$ref": "#/components/schemas/StoredPricingTier"
             },
             "title": "Pricing Tiers",
             "type": "array"
@@ -23661,7 +23661,7 @@
           },
           "pricing_tiers": {
             "items": {
-              "$ref": "#/components/schemas/PricingTier"
+              "$ref": "#/components/schemas/StoredPricingTier"
             },
             "title": "Pricing Tiers",
             "type": "array"
@@ -23699,7 +23699,7 @@
         "type": "object"
       },
       "PricingTier": {
-        "description": "Whole-request price cliff selected by total billable input tokens.",
+        "description": "Whole-request price cliff selected by total billable input tokens, as a request writes it.",
         "properties": {
           "cache_read_price_per_million": {
             "anyOf": [
@@ -28407,6 +28407,65 @@
           "uploaded_at"
         ],
         "title": "StoredCountryDatabasePublic",
+        "type": "object"
+      },
+      "StoredPricingTier": {
+        "description": "A tier read back from a price row, held to no bound its writer did not have.\n\nA read shape rather than ``PricingTier``, deliberately: a tier stored before\nits rates were bounded must still list, and validating it on read would turn\nan old row into a 500 on a listing nobody could then repair through it. The\nwrite shapes are ``PricingTier`` and ``PricingTierConfig``.",
+        "properties": {
+          "cache_read_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Read Price Per Million"
+          },
+          "cache_write_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write Price Per Million"
+          },
+          "input_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Price Per Million"
+          },
+          "min_input_tokens": {
+            "exclusiveMinimum": 0.0,
+            "title": "Min Input Tokens",
+            "type": "integer"
+          },
+          "output_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Price Per Million"
+          }
+        },
+        "required": [
+          "min_input_tokens"
+        ],
+        "title": "StoredPricingTier",
         "type": "object"
       },
       "StoredSearchToolSchema": {

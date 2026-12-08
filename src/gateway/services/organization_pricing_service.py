@@ -693,7 +693,10 @@ def _require_storable_rate(field: str, value: object) -> None:
         return
     if not isinstance(value, int | float):
         raise TenancyValidationError(f"{field} must be a number; got {value!r}")
-    if not math.isfinite(value):
+    # Only a float has infinity to ask about, and ``isfinite`` would first
+    # convert an int too large for a float, raising where a refusal belongs. An
+    # int like that then fails the ceiling below.
+    if isinstance(value, float) and not math.isfinite(value):
         raise TenancyValidationError(f"{field} must be a finite number; got {value}")
     if value < 0:
         raise TenancyValidationError(f"{field} must be non-negative; got {value}")

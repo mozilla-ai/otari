@@ -595,13 +595,23 @@ def test_an_open_ended_period_is_always_valid() -> None:
     validate_period(_NOW, None)
 
 
-@pytest.mark.parametrize("rate", [float("inf"), float("nan"), 1e13])
+@pytest.mark.parametrize(
+    "rate",
+    [
+        pytest.param(float("inf"), id="infinity"),
+        pytest.param(float("nan"), id="not-a-number"),
+        pytest.param(1e13, id="past-the-ceiling"),
+        pytest.param(10**400, id="an-int-too-large-for-a-float"),
+    ],
+)
 def test_a_non_finite_or_oversized_rate_is_refused_before_the_column_bind(rate: float) -> None:
     """A 400 naming the field, rather than an InvalidOperation at flush that reads as a 500.
 
     JSON has no exponent limit, so ``1e309`` arrives as Infinity, which the rate
     column cannot quantize. The finite bound is that column's own ceiling
-    (``Numeric(18, 8)``), because a larger finite rate fails the same bind.
+    (``Numeric(18, 8)``), because a larger finite rate fails the same bind. A
+    caller reaching the service directly can also hand over an int too large to
+    be a float at all, which must be refused rather than raising on the way.
     """
 
     with pytest.raises(TenancyValidationError) as caught:
