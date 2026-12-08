@@ -9,29 +9,9 @@ Each person has their own files in a workspace, which a colleague in the same
 workspace does not see, and neither does a key that belongs to someone else.
 Beside them, the workspace has **shared files** that every member and every key
 in it reads: a team's skills library, one `AGENTS.md`, runbooks. Only an owner
-or admin of the workspace or its organization changes them, on the dashboard.
+or admin of the workspace or its organization changes them, and a key never does.
 On a self-hosted deployment this is how a team gives every harness the same
 skills without anything leaving its own infrastructure.
-
-## Manage files on the dashboard
-
-Open **Files** in the sidebar. **My files** shows your own tree and
-**Workspace** the shared one. The page shows one folder at a time; click a
-folder to open it and use the breadcrumb above the table to go back up. In
-the shared tree a member who is not an owner or admin reads files but sees none
-of the actions below.
-
-- **New file** writes a text file into the folder you are viewing.
-- **Upload** adds files from your computer. You can also drag files anywhere
-  onto the page. Uploading a file whose name is already in the folder asks
-  before replacing it.
-- **New folder** creates an empty folder in the one you are viewing. It is held
-  by a `.keep` file inside it, which the dashboard does not list and
-  `otari files sync-skills` does not copy. **Delete folder**, shown inside a
-  folder, removes it and every file under it once you confirm.
-- Click a file to read or edit it. **Move file** moves it to another folder,
-  **Delete** removes it, and a file that is not text (a PDF, an image) offers
-  **Download** instead of an editor.
 
 ## Reach files from a harness
 
@@ -44,7 +24,8 @@ an API key with the `files:read` scope (and `files:write` to change files).
 Its tools are `list_skills`, `load_skill`, `list_files`, `read_file`,
 `write_file` and `delete_file`. `list_skills` and `load_skill` include the
 workspace's shared skills, and where you keep a skill of the same name, yours
-wins. `list_files` and `read_file` reach the shared files with `workspace` set
+wins. A skill's name is its folder, so `skills/review/SKILL.md` is the skill
+`review` whatever its front matter's `name` says. `list_files` and `read_file` reach the shared files with `workspace` set
 to true. Writes always go to your own tree. For opencode:
 
 ```jsonc
@@ -82,7 +63,10 @@ otari files sync-skills --harness opencode
 ```
 
 The workspace's shared skills are copied too, and your own skill of the same
-name replaces a shared one. `--harness` takes `opencode`, `pi`, `claude` or `codex`, `--global` picks the
+name replaces a shared one. Each skill is downloaded whole before it replaces
+the local copy, so a skill that fails to download stays as it was; the others
+still sync, and the command reports the failures and exits nonzero. A `.keep`
+file, which holds an empty folder, is not copied. `--harness` takes `opencode`, `pi`, `claude` or `codex`, `--global` picks the
 harness's per-user folder over the project's, and `--dest` names any other
 folder. This is the way in for a harness that does not speak MCP, such as pi.
 
@@ -102,18 +86,29 @@ files. The same operations are plain HTTP under `/api/v1/fs`:
 write and remove one file. A `PUT` replaces whatever was at the path. The two
 reads take `?shared=true` for the shared files, which a key never writes.
 
+A listing returns at most `limit` files (1,000 by default and at most), in path
+order. When more follow, its `has_more` is true and `next_cursor` names the
+last path on the page; pass that back as `?cursor=` for the next page. `otari
+files ls` follows every page.
+
 ## Paths and limits
 
 - A path is relative, uses `/` between folders, and has no empty, `.` or `..`
-  segment. A leading `/` is dropped.
+  segment. A leading `/` is dropped. A path is at most 1,024 bytes of UTF-8,
+  and a folder or file name at most 255 characters.
 - Any file type may be stored. A file is shown as text only when its type is
   text (Markdown, JSON, YAML, code) and its bytes are UTF-8.
 - One file may be as large as the deployment's `files_max_bytes`
-  ([Configuration](files.md#configuration)). A folder listing returns at most
-  1,000 files.
+  ([Configuration](files.md#configuration)). A listing returns at most 1,000
+  files per page.
 - Files count against their workspace's storage limit
   (`files_workspace_max_bytes` and `files_workspace_max_files`), and unlike
   other uploads they never expire. Rewriting a file at its path is allowed even
   when the workspace is full, as long as the new version fits.
-- Rewriting or moving a file keeps its creation time; the version it replaced is
-  removed by the same sweep that reclaims other deleted files.
+- Rewriting or moving a file keeps its creation time. The bytes of the version
+  it replaced, or of a file or folder you delete, are removed as soon as the
+  change is saved; if that fails, the sweep that reclaims other deleted files
+  removes them later.
+- Two writes to one path at the same moment do not fail: the one saved last
+  is the file served. A write that keeps colliding answers 409, and trying it
+  again succeeds.
