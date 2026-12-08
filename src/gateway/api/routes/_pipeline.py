@@ -4894,17 +4894,15 @@ async def _resolve_code_execution_policy(
     return await policies.for_request(ctx.workspace_id)
 
 
-def _implementation_for(ctx: RequestContext, instance: str) -> LLMProvider | None:
-    """The any-llm provider behind the ``instance`` that served the request, if known."""
-    if ctx.resolved_provider is not None and ctx.resolved_provider.instance == instance:
-        return ctx.resolved_provider.provider
-    candidates = [attempt.provider for attempt in ctx.plan.attempts if attempt.instance == instance] if ctx.plan else []
-    for name in [*candidates, instance]:
-        try:
-            return LLMProvider(name)
-        except ValueError:
-            continue
-    return None
+def _single_candidate_implementation(ctx: RequestContext) -> LLMProvider | None:
+    """The any-llm provider a request's only candidate was sent to.
+
+    The deployment's upstream when the hosted rung served it, whose instance (a
+    region's ``<name>@<slug>``, say) names no provider, else the one its selector resolved to.
+    """
+    if ctx.served_provider_type is not None:
+        return LLMProvider(ctx.served_provider_type)
+    return ctx.resolved_provider.provider if ctx.resolved_provider is not None else None
 
 
 async def _copy_provider_files(
@@ -4912,17 +4910,16 @@ async def _copy_provider_files(
     files_bridge: SandboxFileBridge | None,
     files: list[ProviderFile],
     *,
+    provider: LLMProvider | None,
     instance: Any,
     call_kwargs: Mapping[str, Any],
 ) -> None:
     """Copy the files a provider's own sandbox produced for this request into ``/v1/files``.
 
-    ``instance`` is the entry that served and ``call_kwargs`` what it was sent, whose credential can read the files.
+    ``provider`` and ``instance`` are the candidate that served and ``call_kwargs`` what it was sent, whose
+    credential can read the files.
     """
-    if files_bridge is None or not files or not isinstance(instance, str):
-        return
-    provider = _implementation_for(ctx, instance)
-    if provider is None:
+    if files_bridge is None or not files or provider is None or not isinstance(instance, str):
         return
     await files_bridge.copy_provider_files(
         files, provider=provider.value, provider_instance=instance, call_kwargs=call_kwargs
@@ -7379,12 +7376,14 @@ async def run_single_attempt_stream(
             finally:
                 await _absorbed_rows_written(absorbed_rows)
             provider, model, display_model = chosen.instance, chosen.model, chosen.display_model
+            served_provider: LLMProvider | None = chosen.provider
             uses_deployment_credential = chosen.deployment_paid
             stream_attribution = _attribution_for(ctx, chosen)
             served_by = _served_by_headers(ctx, provider, model, chosen, sent)
         else:
             call_kwargs = await _admitted_and_prepared(ctx, adapter, prepare_kwargs, provider, model, call_kwargs)
             served_kwargs = call_kwargs
+            served_provider = _single_candidate_implementation(ctx)
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
             # What the dispatch resolved to, which a hosted alternate region's instance name is not.
             streamed_provider_type = ctx.served_provider_type
@@ -7454,7 +7453,9 @@ async def run_single_attempt_stream(
     if files_bridge is not None or file_report is not None:
 
         async def _copy(files: list[ProviderFile]) -> None:
-            await _copy_provider_files(ctx, files_bridge, files, instance=provider, call_kwargs=served_kwargs)
+            await _copy_provider_files(
+                ctx, files_bridge, files, provider=served_provider, instance=provider, call_kwargs=served_kwargs
+            )
 
         stream = _copying_produced_files(stream, adapter.name, _copy, files_bridge, file_report)
 
@@ -7911,11 +7912,13 @@ async def run_non_stream(
             finally:
                 await _absorbed_rows_written(absorbed_rows)
             provider, model, display_model = chosen.instance, chosen.model, chosen.display_model
+            served_provider: LLMProvider | None = chosen.provider
             attribution = _attribution_for(ctx, chosen)
             served_by = _served_by_headers(ctx, provider, model, chosen, sent)
         else:
             call_kwargs = await _admitted_and_prepared(ctx, adapter, prepare_kwargs, provider, model, call_kwargs)
             served_kwargs = call_kwargs
+            served_provider = _single_candidate_implementation(ctx)
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
             result = await dispatch_non_stream(
                 adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs, on_dispatch=_on_dispatch(ctx)
@@ -8047,7 +8050,9 @@ async def run_non_stream(
                 file_report.record(files)
             if bridge is not None:
                 await bridge.store_inline_outputs(adapter.name, result)
-                await _copy_provider_files(ctx, bridge, files, instance=provider, call_kwargs=served_kwargs)
+                await _copy_provider_files(
+                    ctx, bridge, files, provider=served_provider, instance=provider, call_kwargs=served_kwargs
+                )
             if file_report is not None:
                 await file_report.add_header(response)
         if display_model is not None:

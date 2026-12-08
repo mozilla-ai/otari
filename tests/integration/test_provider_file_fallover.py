@@ -37,6 +37,9 @@ from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.files import FileObject, FileProviderCopy
 from gateway.models.routing import RoutingConfig
 from gateway.models.usage import UsageLog
+from gateway.ports.model_provider_port import HostedCredential
+
+from .hosted_port_helpers import HostedModelProvider, bind_model_provider
 
 _CODE_TOOL = {"type": "code_execution_20250825", "name": "code_execution"}
 _MODEL = "claude-sonnet-4-5"
@@ -62,6 +65,11 @@ def test_config(postgres_url: str) -> GatewayConfig:
                 "policies": {
                     "two-keys": {"select": [{"default": f"claude-a:{_MODEL}"}], "on_failure": [f"claude-b:{_MODEL}"]},
                     "then-openai": {"select": [{"default": f"claude-a:{_MODEL}"}], "on_failure": ["openai:gpt-5"]},
+                    # Nothing declares ``anthropic``, so the fallback is served on the deployment's credential.
+                    "then-hosted": {
+                        "select": [{"default": f"claude-a:{_MODEL}"}],
+                        "on_failure": [f"anthropic:{_MODEL}"],
+                    },
                 }
             }
         ),
@@ -348,3 +356,45 @@ def test_a_file_a_fallback_produced_is_read_back_with_the_fallbacks_key(
     row = db_session.get(FileObject, _PRODUCED)
     assert row is not None and row.storage_ref is not None
     assert (row.provider, row.provider_instance) == ("anthropic", "claude-b")
+
+
+class _HostedRegion(HostedModelProvider):
+    """Serves ``anthropic`` from a region, whose instance name is no provider's."""
+
+    async def resolve_hosted_credential(
+        self, *, organization_id: Any, workspace_id: Any, provider: str, model: str | None
+    ) -> HostedCredential | None:
+        del organization_id, workspace_id, model
+        if provider != "anthropic":
+            return None
+        return HostedCredential(
+            api_key="fleet-key", api_base=None, response_provider="anthropic@eu", implementation="anthropic"
+        )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("model", ["then-hosted", f"anthropic:{_MODEL}"], ids=["fallback", "single"])
+def test_a_file_a_hosted_region_produced_is_copied(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session: Session,
+    file_store: None,
+    account_files: _AccountFiles,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    stream: bool,
+) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    bind_model_provider(client, _HostedRegion("anthropic"))
+    head_fails = [_unavailable()] if model == "then-hosted" else []
+    provider = AsyncMock(side_effect=[*head_fails, _producing_reply(stream=stream)])
+
+    response = _run_producing(client, api_key_header, model, provider, stream=stream)
+
+    assert response.status_code == 200, response.text
+    assert provider.await_args_list[-1].kwargs["api_key"] == "fleet-key"
+    assert account_files.reads, "the produced file was never read back"
+    assert set(account_files.reads) == {"fleet-key"}
+    row = db_session.get(FileObject, _PRODUCED)
+    assert row is not None and row.storage_ref is not None
+    assert (row.provider, row.provider_instance) == ("anthropic", "anthropic@eu")
