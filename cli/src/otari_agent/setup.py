@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -66,6 +67,8 @@ WAITER_LOG_LINES = 20
 NO_LIMIT_LINE = "No spending limit on this key"
 # The first request to a model that has to be loaded can take a while.
 TEST_TIMEOUT_SEC = 180
+# Less than this left on a key cannot pay for any request, so a tool is not started on it.
+MIN_REQUEST_USD = 0.01
 TEST_MESSAGE = "Reply with one short sentence that says the setup worked."
 # How many models a tool with a picker of its own is given to choose from.
 OFFERED_MODELS = 7
@@ -1665,6 +1668,36 @@ def _invocation() -> str:
 _exec = os.execvpe
 
 
+def _refuse_an_unpayable_key(base: str, key: str) -> None:
+    """Stop before a tool starts on a key that cannot pay for one request; a read that fails still starts it."""
+    try:
+        with httpx.Client(timeout=10) as client:
+            status, budget = _budget(client, base, key)
+    except httpx.HTTPError:
+        return
+    cap = _own_cap(budget) if status == httpx.codes.OK else None
+    if cap is None:
+        return
+    remaining = float(cap["remaining_usd"])
+    if remaining >= MIN_REQUEST_USD:
+        return
+    raise SetupError(
+        f"This key has {_usd(remaining)} of its {_usd(float(cap['limit_usd']))} limit left, "
+        "not enough for a request. Raise it: otari limit <usd>",
+        reason="limit_reached",
+    )
+
+
+@contextlib.contextmanager
+def _launching() -> Iterator[None]:
+    """Report a launcher's failure with the exit code the shared table gives its reason."""
+    try:
+        yield
+    except SetupError as error:
+        click.echo(ui.failed(error.format_message()), err=True)
+        raise click.exceptions.Exit(_exit_code(error.reason)) from None
+
+
 def _launch(tool: Tool, config: Path, arguments: list[str], *, needs_key_in_env: bool = False) -> None:
     """Start a coding tool on Otari with the settings `otari setup` wrote for it."""
     url = _read_manifest().get("url")
@@ -1673,6 +1706,7 @@ def _launch(tool: Tool, config: Path, arguments: list[str], *, needs_key_in_env:
         raise SetupError(f"{tool.label} is not set up for Otari on this machine. Run otari setup first.")
     if shutil.which(tool.binary) is None:
         raise SetupError(f"{tool.label} is not installed: no `{tool.binary}` command was found.")
+    _refuse_an_unpayable_key(str(url), key)
     env = dict(os.environ)
     if needs_key_in_env:
         # Only for a tool that can read its key no other way; the others run a command for it.
@@ -1690,22 +1724,25 @@ _BY_ID = {tool.id: tool for tool in TOOLS}
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 def claude(arguments: tuple[str, ...]) -> None:
     """Start Claude Code on Otari. Arguments go to `claude` unchanged."""
-    settings = _claude_settings()
-    _launch(_BY_ID["claude-code"], settings, ["--settings", str(settings), *arguments])
+    with _launching():
+        settings = _claude_settings()
+        _launch(_BY_ID["claude-code"], settings, ["--settings", str(settings), *arguments])
 
 
 @click.command("codex", context_settings=_PASS_THROUGH)
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 def codex(arguments: tuple[str, ...]) -> None:
     """Start Codex on Otari. Arguments go to `codex` unchanged."""
-    _launch(_BY_ID["codex"], _codex_profile(), ["--profile", "otari", *arguments])
+    with _launching():
+        _launch(_BY_ID["codex"], _codex_profile(), ["--profile", "otari", *arguments])
 
 
 @click.command("opencode", context_settings=_PASS_THROUGH)
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 def opencode(arguments: tuple[str, ...]) -> None:
     """Start OpenCode on Otari. Arguments go to `opencode` unchanged."""
-    _launch(_BY_ID["opencode"], _opencode_config(), list(arguments), needs_key_in_env=True)
+    with _launching():
+        _launch(_BY_ID["opencode"], _opencode_config(), list(arguments), needs_key_in_env=True)
 
 
 @click.command("pi", context_settings=_PASS_THROUGH)
@@ -1716,36 +1753,38 @@ def pi(arguments: tuple[str, ...]) -> None:
     Needs the pi-otari extension, which `otari setup` installs. A key saved in pi with `/login otari`
     takes precedence over this one.
     """
-    url = _read_manifest().get("url")
-    key = KeyStore(str(url)).load() if url else None
-    if not url or key is None:
-        raise SetupError("pi is not set up for Otari on this machine. Run otari setup first.")
-    if shutil.which("pi") is None:
-        raise SetupError("pi is not installed: no `pi` command was found.")
-    if not _pi_otari_present():
-        raise SetupError(
-            f"pi has no Otari provider: the pi-otari extension is not installed. "
-            f"Run otari setup, or pi install {PI_OTARI}, then try again."
-        )
-    env = {**os.environ, "OTARI_BASE_URL": f"{url}{API_ROOT}", "OTARI_API_KEY": key}
-    # pi lists a discovered model only once it is scoped in or named here.
-    if "OTARI_MODELS" not in env:
-        named: list[str] = []
-        with contextlib.suppress(httpx.HTTPError, ValueError), httpx.Client(timeout=10) as client:
-            named = _models(client, str(url), key)
-        candidates = (_read_manifest().get("routing") or {}).get("pi", {}).get("candidates", {})
-        named += [name for name in candidates if name not in named]
-        if named:
-            env["OTARI_MODELS"] = ",".join(named)
-    pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent")
-    with contextlib.suppress(OSError, ValueError):
-        if "otari" in json.loads((pi_dir / "auth.json").read_text(encoding="utf-8")):
-            click.echo(
-                "pi has its own saved Otari login, which it uses instead of this machine's key. "
-                "Run /logout otari in pi to use this one.",
-                err=True,
+    with _launching():
+        url = _read_manifest().get("url")
+        key = KeyStore(str(url)).load() if url else None
+        if not url or key is None:
+            raise SetupError("pi is not set up for Otari on this machine. Run otari setup first.")
+        if shutil.which("pi") is None:
+            raise SetupError("pi is not installed: no `pi` command was found.")
+        if not _pi_otari_present():
+            raise SetupError(
+                f"pi has no Otari provider: the pi-otari extension is not installed. "
+                f"Run otari setup, or pi install {PI_OTARI}, then try again."
             )
-    _exec("pi", ["pi", *arguments], env)
+        _refuse_an_unpayable_key(str(url), key)
+        env = {**os.environ, "OTARI_BASE_URL": f"{url}{API_ROOT}", "OTARI_API_KEY": key}
+        # pi lists a discovered model only once it is scoped in or named here.
+        if "OTARI_MODELS" not in env:
+            named: list[str] = []
+            with contextlib.suppress(httpx.HTTPError, ValueError), httpx.Client(timeout=10) as client:
+                named = _models(client, str(url), key)
+            candidates = (_read_manifest().get("routing") or {}).get("pi", {}).get("candidates", {})
+            named += [name for name in candidates if name not in named]
+            if named:
+                env["OTARI_MODELS"] = ",".join(named)
+        pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent")
+        with contextlib.suppress(OSError, ValueError):
+            if "otari" in json.loads((pi_dir / "auth.json").read_text(encoding="utf-8")):
+                click.echo(
+                    "pi has its own saved Otari login, which it uses instead of this machine's key. "
+                    "Run /logout otari in pi to use this one.",
+                    err=True,
+                )
+        _exec("pi", ["pi", *arguments], env)
 
 
 def _revoke_quietly(base: str, key: str) -> None:

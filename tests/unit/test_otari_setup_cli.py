@@ -165,6 +165,7 @@ def launched(home: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, lis
     store.save(KEY)
     written = [configure(URL, store, ["vendor/model"]) for configure in otari_setup._CONFIGURE.values()]  # noqa: SLF001
     otari_setup._write_manifest(URL, written, "vendor/model")  # noqa: SLF001
+    _use_gateway(monkeypatch)
     calls: list[tuple[str, list[str], dict[str, str]]] = []
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(otari_setup, "_exec", lambda binary, argv, env: calls.append((binary, argv, env)))
@@ -1661,3 +1662,70 @@ def test_the_install_is_judged_before_the_interpreters_own_link_is_followed(
     monkeypatch.setattr(sys, "executable", str(python))
 
     assert otari_setup._uninstall_hint() == "uv tool uninstall otari-agent"  # noqa: SLF001
+
+
+# --------------------------------------------------------------------------- starting a tool on a key that can pay
+
+
+def test_a_launcher_does_not_start_a_tool_on_a_key_that_cannot_pay(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_gateway(monkeypatch, limit=10, spent=9.995)
+
+    result = CliRunner().invoke(cli, ["claude", "-p", "hi"])
+
+    assert result.exit_code == 7
+    assert (
+        "This key has $0.005000 of its $10.00 limit left, not enough for a request. Raise it: otari limit <usd>"
+        in result.output
+    )
+    assert launched == []
+
+
+def test_a_launcher_starts_the_tool_when_a_request_can_still_be_paid(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_gateway(monkeypatch, limit=10, spent=9.98)
+
+    assert CliRunner().invoke(cli, ["claude", "-p", "hi"]).exit_code == 0
+    assert launched[0][0] == "claude"
+
+
+def test_a_launcher_starts_the_tool_when_the_budget_cannot_be_read(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Down:
+        def __init__(self, **_: object) -> None: ...
+        def __enter__(self) -> "_Down":
+            return self
+
+        def __exit__(self, *_: object) -> None: ...
+        def get(self, *_: object, **__: object) -> httpx.Response:
+            raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx, "Client", lambda **_: _Down())
+
+    assert CliRunner().invoke(cli, ["claude"]).exit_code == 0
+    assert launched[0][0] == "claude"
+
+
+def test_a_key_with_no_limit_starts_the_tool(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_gateway(monkeypatch, limit=None)
+
+    assert CliRunner().invoke(cli, ["claude"]).exit_code == 0
+    assert launched[0][0] == "claude"
+
+
+def test_otari_pi_does_not_start_on_a_key_that_cannot_pay(
+    pi: _Pi, pi_launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.9.1")
+    _use_gateway(monkeypatch, models=("alibaba/qwen3.6",), limit=10, spent=9.999)
+
+    result = CliRunner().invoke(cli, ["pi", "-p", "hi"])
+
+    assert result.exit_code == 7
+    assert "not enough for a request. Raise it: otari limit <usd>" in result.output
+    assert pi_launched == []
