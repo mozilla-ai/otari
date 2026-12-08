@@ -2047,10 +2047,10 @@ def _row_status(*, error: str | None, attribution: RoutingAttribution | None, in
 _UNUSABLE_SESSION_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, asyncio.CancelledError)
 
 
-async def _a_later_candidate_is_priced(
+async def _first_priced_later_candidate(
     db: AsyncSession, prices: RequestPrices, plan: CompiledPlan | None, *, require_pricing: bool
-) -> bool:
-    """Whether a candidate after ``plan``'s first has a price ``require_pricing`` accepts.
+) -> tuple[Attempt, ModelPricing] | None:
+    """The first candidate after ``plan``'s first with a price ``require_pricing`` accepts, and that price.
 
     Who pays for a candidate is known only once the walk resolves its credential,
     and an organization's own override prices the request it pays for but not one
@@ -2060,11 +2060,53 @@ async def _a_later_candidate_is_priced(
     for attempt in plan.attempts[1:] if plan is not None else ():
         for deployment_paid in dict.fromkeys((attempt.deployment_paid, True)):
             resolved = await prices.resolve(db, attempt.instance, attempt.model, deployment_paid=deployment_paid)
-            if not pricing_required_but_missing(
-                resolved.pricing if resolved is not None else None, require_pricing=require_pricing
-            ):
-                return True
-    return False
+            pricing = resolved.pricing if resolved is not None else None
+            if pricing is not None and not pricing_required_but_missing(pricing, require_pricing=require_pricing):
+                return attempt, pricing
+    return None
+
+
+async def _hold_at_admitting_candidate(
+    uow: UnitOfWork,
+    db: AsyncSession,
+    prices: RequestPrices,
+    reservation: ReservationHandle,
+    estimate_inputs: EstimateInputs,
+    config: GatewayConfig,
+    organization_id: uuid.UUID | None,
+    attempt: Attempt,
+    pricing: ModelPricing,
+) -> None:
+    """Hold an unpriced head's reservation as the walk will for ``attempt``, the first candidate it can serve.
+
+    A ceiling on ``attempt``'s provider alone with no room leaves the hold as it is, since the walk then skips
+    ``attempt`` for a later candidate and holds that one. Any other refusal is raised as an ``HTTPException``.
+    """
+    held = _with_candidate_output_limit(
+        estimate_inputs, config, attempt.instance, attempt.model, organization_id, attempt.provider.value
+    )
+    try:
+        await get_budget_service(uow, db).move_reservation(
+            reservation,
+            attempt,
+            estimate_inputs=held,
+            price_of=_request_price_of(db, prices),
+            ceiling_instance=HostedRegionIndex.parent_of(attempt.instance),
+        )
+    except ProviderSpendCeilingExceededError:
+        return
+    except SpendCeilingExceededError as exc:
+        raise spend_ceiling_refusal(exc) from exc
+    estimate = held.estimate(pricing)
+    await increase_reservation(
+        db,
+        reservation,
+        estimate=estimate,
+        tokens=held.estimated_tokens(),
+        model=f"{attempt.instance}:{attempt.model}",
+        model_is_free=is_free_pricing(pricing) and estimate == 0,
+        strategy=config.budget_strategy,
+    )
 
 
 async def _refuse_unpriced(ctx: RequestContext, attempt: Attempt) -> None:
@@ -3302,17 +3344,38 @@ async def resolve_request_context(
             headers=error_headers(unresolved.code),
         )
     # require_pricing is a budget-enforcement safety gate: it refuses a request
-    # we cannot price because we then cannot debit it. A budget-exempt key is
-    # never debited, so the gate does not apply: the call proceeds and logs
-    # cost=null when unpriced.
-    # A plan whose first candidate is unpriced is served by a later one that is
-    # priced; the walk skips each candidate it cannot price (`_refuse_unpriced`).
+    # we cannot price because we then cannot debit it. A plan with an unpriced head
+    # is held at the first later candidate that is priced, which the walk reaches by
+    # skipping each one it cannot price. A budget-exempt key is never debited, so the
+    # gate does not apply: the call proceeds and logs cost=null when unpriced.
     refuse_unpriced = False
     if not budget_exempt and pricing_required_but_missing(gate_pricing, require_pricing=config.require_pricing):
         try:
-            refuse_unpriced = not await _a_later_candidate_is_priced(
-                db, prices, plan, require_pricing=config.require_pricing
+            admitting = await _first_priced_later_candidate(db, prices, plan, require_pricing=config.require_pricing)
+            refuse_unpriced = admitting is None
+            if admitting is not None:
+                await _hold_at_admitting_candidate(
+                    uow, db, prices, reservation, estimate_inputs, config, organization_id, *admitting
+                )
+        except HTTPException as exc:
+            await refund_reservation(db, reservation)
+            await log_gateway_rejection(
+                db=db,
+                log_writer=log_writer,
+                api_key_id=api_key_id,
+                user_id=user_id,
+                model=gate_model,
+                requested_model=model,
+                provider=gate_instance,
+                endpoint=adapter.endpoint,
+                detail=str(exc.detail),
+                status_code=exc.status_code,
+                started_at=started_at,
+                request_id=request_id,
+                tags=tags,
+                safety_identifier=upstream_user,
             )
+            raise
         except _UNUSABLE_SESSION_ERRORS:
             # The hold is committed, and a failed or interrupted statement leaves the session unusable
             # for its release, so the transaction is rolled back first.

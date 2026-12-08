@@ -583,9 +583,8 @@ async def test_a_fallback_priced_only_at_the_deployments_rate_admits_the_plan(
     monkeypatch.setattr(pipeline, "pricing_required_but_missing", lambda pricing, **_kwargs: pricing is None)
     plan = SimpleNamespace(attempts=[_attempt(1, "openai", "brand-new"), _attempt(2, "openai", "hosted-only")])
 
-    assert (
-        await pipeline._a_later_candidate_is_priced(
-            cast(AsyncSession, object()), cast(Any, _Prices()), cast(Any, plan), require_pricing=True
-        )
-        is admitted
+    admitting = await pipeline._first_priced_later_candidate(
+        cast(AsyncSession, object()), cast(Any, _Prices()), cast(Any, plan), require_pricing=True
     )
+
+    assert (admitting is not None) is admitted
