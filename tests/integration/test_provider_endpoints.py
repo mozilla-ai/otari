@@ -4,7 +4,7 @@ Endpoint URLs are public IP literals, so saving one needs no DNS. The provider
 call is mocked, so nothing is dialed.
 """
 
-from collections.abc import Generator, Iterator
+from collections.abc import AsyncIterator, Generator, Iterator
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -15,7 +15,15 @@ import httpx2
 import pytest
 from anthropic.types import CodeExecutionOutputBlock, CodeExecutionResultBlock, CodeExecutionToolResultBlock
 from any_llm.types.completion import ChatCompletion, ChatCompletionMessage, Choice, CompletionUsage
-from any_llm.types.messages import MessageResponse, MessageUsage, TextBlock
+from any_llm.types.messages import (
+    ContentBlockStartEvent,
+    MessageResponse,
+    MessageStartEvent,
+    MessageStopEvent,
+    MessageStreamEvent,
+    MessageUsage,
+    TextBlock,
+)
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -360,8 +368,9 @@ def test_an_anthropic_endpoint_serves_the_messages_route_with_its_defaults(clien
     assert call["extra_body"] == {"top_k": 5}
 
 
+@pytest.mark.parametrize("stream", [False, True])
 def test_a_file_an_anthropic_endpoints_sandbox_produced_is_read_back_with_the_endpoints_key(
-    client: TestClient, db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: bool
 ) -> None:
     cast(Any, client.app).state.file_store = LocalDirFileStore(str(tmp_path))
     headers = _user_with_key(client, "alice")
@@ -394,7 +403,7 @@ def test_a_file_an_anthropic_endpoints_sandbox_produced_is_read_back_with_the_en
 
     monkeypatch.setattr(httpx2.AsyncClient, "__init__", stubbed_init)
 
-    async def fake_amessages(**kwargs: Any) -> MessageResponse:
+    async def fake_amessages(**kwargs: Any) -> MessageResponse | AsyncIterator[MessageStreamEvent]:
         run = CodeExecutionToolResultBlock(
             type="code_execution_tool_result",
             tool_use_id="srvtoolu_01",
@@ -406,7 +415,7 @@ def test_a_file_an_anthropic_endpoints_sandbox_produced_is_read_back_with_the_en
                 content=[CodeExecutionOutputBlock(type="code_execution_output", file_id="file_01chart")],
             ),
         )
-        return MessageResponse(
+        reply = MessageResponse(
             id="msg_test",
             type="message",
             role="assistant",
@@ -416,6 +425,15 @@ def test_a_file_an_anthropic_endpoints_sandbox_produced_is_read_back_with_the_en
             stop_sequence=None,
             usage=MessageUsage(input_tokens=5, output_tokens=2),
         )
+        if not stream:
+            return reply
+
+        async def events() -> AsyncIterator[MessageStreamEvent]:
+            yield MessageStartEvent(type="message_start", message=reply.model_copy(update={"content": []}))
+            yield ContentBlockStartEvent(type="content_block_start", index=0, content_block=run)
+            yield MessageStopEvent(type="message_stop")
+
+        return events()
 
     with patch("gateway.api.routes.messages.amessages", side_effect=fake_amessages):
         resp = client.post(
@@ -425,11 +443,13 @@ def test_a_file_an_anthropic_endpoints_sandbox_produced_is_read_back_with_the_en
                 "max_tokens": 16,
                 "messages": [{"role": "user", "content": "plot it"}],
                 "tools": [{"type": "code_execution_20250825", "name": "code_execution"}],
+                "stream": stream,
             },
             headers=headers,
         )
 
     assert resp.status_code == 200, resp.text
+    assert "file_01chart" in resp.text
     # Through the client that checks the endpoint's address, as the completion was.
     assert reads and set(reads) == {("1.1.1.1", "sk-ant-alice", True)}
     row = db_session.get(FileObject, "file_01chart")
