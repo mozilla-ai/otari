@@ -1644,12 +1644,6 @@ async def _record_what_was_owed(
     ``False`` means the caller must not answer as though it had: neither the spend nor the charge
     the request owes is recorded, so the hold is left for the sweep and the request is reported as
     failed.
-
-    Known limitation: a request that holds nothing on either mechanism (a budget-exempt key, a
-    user with no budget) has no ledger row, so its settle is not idempotent. If that settle's
-    commit lands and then raises, the retry here adds ``users.spend`` a second time. Every other
-    request claims its reservation row first, which makes the retry land nothing. Closing this
-    needs a claim for a request with no hold, which is a change to the ledger rather than here.
     """
     owed = _owed(reservation, cost)
 
