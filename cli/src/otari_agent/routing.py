@@ -222,6 +222,9 @@ def _claude_on(base: str, key: str, previous: dict[str, Any] | None) -> dict[str
         stdin=json.dumps({"otari_url": base, "otari_api_key": key}),
     )
     if done.returncode != 0:
+        # Nothing is recorded yet, so `routing off` could not find a plugin left installed here.
+        if not preinstalled:
+            _tool(["claude", "plugin", "uninstall", PLUGIN, "--json"])
         raise _fail("Giving the otari-router plugin its key", done)
     return {"plugin": PLUGIN, "preinstalled": preinstalled}
 

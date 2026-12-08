@@ -64,9 +64,12 @@ class Tools:
         self.calls: list[tuple[list[str], str | None]] = []
         self.pi_dir = pi_dir
         self.plugins: set[str] = set()
+        self.failing: set[str] = set()
 
     def __call__(self, argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
         self.calls.append((list(argv), options.get("input")))
+        if " ".join(argv[:3]) in self.failing:
+            return subprocess.CompletedProcess(argv, 1, "", "Failed to save sensitive plugin options to secure storage")
         if argv[:3] == ["claude", "plugin", "list"]:
             return subprocess.CompletedProcess(argv, 0, json.dumps([{"id": name} for name in self.plugins]), "")
         if argv[:3] == ["claude", "plugin", "install"]:
@@ -240,6 +243,20 @@ def test_off_keeps_a_plugin_the_user_already_had(home: Path, tools: Tools, serve
 
     assert result.exit_code == 0, result.output
     assert "otari-router@otari" in tools.plugins
+
+
+def test_a_plugin_that_cannot_take_its_key_is_not_left_installed(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    tools.failing.add("claude plugin configure")
+    serve(Gateway())
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "claude-code"])
+
+    assert result.exit_code != 0
+    assert "secure storage" in result.output
+    assert "otari-router@otari" not in tools.plugins
+    assert "routing" not in _manifest(home)
 
 
 def test_a_second_on_still_lets_off_remove_what_the_first_added(
