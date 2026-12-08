@@ -9,8 +9,18 @@ import type {
 import { apiFetch } from "@/shared/api/client"
 import { OAUTH_APPS } from "@/shared/api/queryKeys"
 
-/** Resolve the registered app before displaying consent or following a redirect. */
-export function useOAuthApp(clientId: string, redirectUri: string) {
+/**
+ * Resolve the registered app before displaying consent or following a redirect.
+ *
+ * `enabled` lets a page that only sometimes knows which app to ask about skip
+ * the request entirely, rather than sending empty parameters to an endpoint
+ * that would refuse them.
+ */
+export function useOAuthApp(
+  clientId: string,
+  redirectUri: string,
+  { enabled = true }: { enabled?: boolean } = {},
+) {
   return useQuery({
     queryKey: [OAUTH_APPS, "client", clientId, redirectUri],
     queryFn: () =>
@@ -18,6 +28,7 @@ export function useOAuthApp(clientId: string, redirectUri: string) {
         `/oauth/apps/clients?${new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri })}`,
       ),
     retry: false,
+    enabled,
   })
 }
 
