@@ -6,6 +6,7 @@ import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { Dialog, DialogSection } from "@/design-system/feedback/Dialog"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
+import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageIntro } from "@/design-system/layout/PageIntro"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { Tab, TabRow } from "@/design-system/navigation/TabRow"
@@ -350,6 +351,11 @@ export function FilesPage() {
       ) : null}
 
       <ErrorBanner error={files.error ?? upload.error} />
+      {files.data?.has_more ? (
+        <InfoBanner tone="warning">
+          {`Showing the first ${files.data.data.length.toLocaleString("en-US")} files. Agents still reach the rest by path.`}
+        </InfoBanner>
+      ) : null}
 
       <TableScrollFrame className="min-w-0">
         <DataTable

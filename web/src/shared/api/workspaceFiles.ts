@@ -54,6 +54,31 @@ export function useDownloadWorkspaceFile(
   })
 }
 
+// The page builds folders from the whole tree, so it follows the pages up to a
+// bound; past it the list says it has more, and the page says so.
+const PAGE_SIZE = 1000
+const MAX_PAGES = 20
+
+async function fetchWholeTree(
+  workspaceId: string,
+  shared: boolean,
+): Promise<WorkspaceFileList> {
+  const base = `${ROOT}?${treeQuery(workspaceId, shared)}&limit=${PAGE_SIZE}`
+  let page = await apiFetch<WorkspaceFileList>(base)
+  const data = [...page.data]
+  for (
+    let pages = 1;
+    page.has_more && page.next_cursor && pages < MAX_PAGES;
+    pages++
+  ) {
+    page = await apiFetch<WorkspaceFileList>(
+      `${base}&cursor=${encodeURIComponent(page.next_cursor)}`,
+    )
+    data.push(...page.data)
+  }
+  return { ...page, data }
+}
+
 export function useWorkspaceFiles(
   workspaceId: string | undefined,
   shared = false,
@@ -61,10 +86,7 @@ export function useWorkspaceFiles(
   return useQuery({
     queryKey: [WORKSPACE_FILES, workspaceId, shared, "list"],
     meta: workspaceMeta(workspaceId),
-    queryFn: () =>
-      apiFetch<WorkspaceFileList>(
-        `${ROOT}?${treeQuery(workspaceId as string, shared)}`,
-      ),
+    queryFn: () => fetchWholeTree(workspaceId as string, shared),
     enabled: workspaceId !== undefined,
     staleTime: 10_000,
   })

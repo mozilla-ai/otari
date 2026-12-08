@@ -38,9 +38,15 @@ interface Call {
 function mockApi({
   files = FILES,
   inWorkspace = true,
+  pages,
 }: {
   files?: WorkspaceFileEntry[]
   inWorkspace?: boolean
+  /** Tree pages keyed by the cursor that asks for them ("" for the first). */
+  pages?: Record<
+    string,
+    { data: WorkspaceFileEntry[]; next?: string; has_more?: boolean }
+  >
 } = {}): Call[] {
   const calls: Call[] = []
   vi.spyOn(apiClient, "apiFetch").mockImplementation(async (path, init) => {
@@ -53,8 +59,16 @@ function mockApi({
           : [],
       }) as never
     }
-    if (path === `/workspace-files?${TREE}`) {
-      return { data: files, writable: true } as never
+    if (path.startsWith(`/workspace-files?${TREE}&limit=`)) {
+      const cursor =
+        new URL(path, "http://test").searchParams.get("cursor") ?? ""
+      const page = pages?.[cursor] ?? { data: files }
+      return {
+        data: page.data,
+        writable: true,
+        has_more: page.has_more ?? page.next !== undefined,
+        next_cursor: page.next ?? null,
+      } as never
     }
     if (path.startsWith("/workspace-files/content") && method === "GET") {
       const file = new URL(path, "http://test").searchParams.get("path")
@@ -104,6 +118,31 @@ describe("FilesPage", () => {
     expect(await within(table).findByText("skills")).toBeVisible()
     expect(within(table).getByText("AGENTS.md")).toBeVisible()
     expect(within(table).getByText("2 files")).toBeVisible()
+  })
+
+  it("follows the tree's pages so every folder shows", async () => {
+    const calls = mockApi({
+      pages: {
+        "": { data: [entry("AGENTS.md")], next: "AGENTS.md" },
+        "AGENTS.md": { data: [entry("skills/review/SKILL.md")] },
+      },
+    })
+    await renderPage()
+
+    const table = await screen.findByRole("grid", { name: "My files" })
+    expect(await within(table).findByText("skills")).toBeVisible()
+    expect(within(table).getByText("AGENTS.md")).toBeVisible()
+    expect(calls.some((call) => call.path.endsWith("&cursor=AGENTS.md"))).toBe(
+      true,
+    )
+    expect(screen.queryByText(/Showing the first/)).toBeNull()
+  })
+
+  it("says the list is cut short when the tree has more than it read", async () => {
+    mockApi({ pages: { "": { data: FILES, has_more: true } } })
+    await renderPage()
+
+    expect(await screen.findByText(/Showing the first 3 files/)).toBeVisible()
   })
 
   it("says there is no workspace rather than loading forever", async () => {
