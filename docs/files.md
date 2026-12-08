@@ -447,6 +447,10 @@ See [config.example.yml](../config.example.yml) for the full list. Key knobs:
   to N times that room. The limits bound the files a workspace holds, not an
   exact quota, and not physical storage: a deleted or expired file stops
   counting at once, but its bytes stay until the sweep reclaims them.
+  A build that bills (otari.ai, through its billing adapter) can grant one
+  member an allowance of their own instead, such as a plan's storage: that
+  member's uploads are then counted across their organization's workspaces and
+  held to it, and to its own per-file size, rather than to these limits.
   `files_api_enabled` turns off the `/api/v1/files` endpoints only: the sweep
   below keeps reclaiming expired and deleted files. With it off, a backend that
   cannot be built (an `s3` backend with no bucket, say) is logged at startup
