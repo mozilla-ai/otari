@@ -50,7 +50,8 @@ class LogWriter(Protocol):
         """Hand the writer a row, returning whether it accepted it.
 
         Accepted means committed for an inline writer and queued for a batching one,
-        which can still drop a queued row when a flush fails.
+        which can still drop a queued row when a flush fails. A writer that has
+        stopped accepts nothing.
         """
         ...
 
@@ -117,6 +118,9 @@ class BatchLogWriter:
         self._retry_backoff = retry_backoff
         self._stop_timeout = stop_timeout
         self._stopping = asyncio.Event()
+        # Set by ``stop`` and cleared by ``start``. Separate from ``_stopping`` so a
+        # put during the drain is still taken, and only a put after it is refused.
+        self._closed = False
         self._flushing = False
         # Rows taken off the queue and neither written nor counted as dropped yet,
         # so a stop that times out mid-flush counts them among what it drops.
@@ -124,6 +128,10 @@ class BatchLogWriter:
         self._task: asyncio.Task[None] | None = None
 
     async def put(self, log: UsageLog) -> bool:
+        if self._closed:
+            logger.error("BatchLogWriter is stopped; dropping a usage row")
+            ROWS.labels(writer="batch", result="dropped").inc()
+            return False
         try:
             self._queue.put_nowait(log)
         except asyncio.QueueFull:
@@ -138,6 +146,7 @@ class BatchLogWriter:
         ROWS.labels(writer="batch", result="written").inc(len(logs))
 
     async def start(self) -> None:
+        self._closed = False
         self._stopping.clear()
         self._task = asyncio.create_task(self._run())
 
@@ -148,6 +157,9 @@ class BatchLogWriter:
         # progress ends the loop quietly, so no ``TimeoutError`` reaches here.
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._drain(), timeout=self._stop_timeout)
+        # Set however the drain ended, so what it did not write is reported by the
+        # put that brought it here instead of being accepted and then dropped.
+        self._closed = True
         lost = self._queue.qsize() + self._taken
         if lost:
             self._taken = 0
