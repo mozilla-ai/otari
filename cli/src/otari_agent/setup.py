@@ -1753,6 +1753,20 @@ def _revoke_quietly(base: str, key: str) -> None:
         client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key})
 
 
+def _uninstall_hint() -> str:
+    """How to remove this install, judged from the interpreter that is running it. Never run."""
+    # The venv path names the install; a uv tool's python is a link into uv's own runtimes.
+    for path in (Path(sys.executable), Path(sys.executable).resolve()):
+        parts = path.parts
+        if "uv" in parts and "tools" in parts:
+            return "uv tool uninstall otari-agent"
+        if "Cellar" in parts:
+            return "brew uninstall otari"
+        if "pipx" in parts:
+            return "pipx uninstall otari-agent"
+    return "remove it the way you installed it"
+
+
 @click.command("logout")
 @click.option("--url", help="The Otari API address. Default: the one the last setup used.")
 def logout(url: str | None) -> None:
@@ -1809,6 +1823,8 @@ def logout(url: str | None) -> None:
             click.echo(ui.dim(f"  {path}"))
     else:
         click.echo(ui.dim("No files from otari setup were found."))
+    click.echo()
+    click.echo("To remove the otari command itself, run: " + ui.command(_uninstall_hint()))
 
 
 @click.command("status")

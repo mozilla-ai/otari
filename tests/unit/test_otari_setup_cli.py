@@ -1616,3 +1616,48 @@ def test_a_narrower_rerun_keeps_the_skill_record_of_the_tool_it_skipped(
     assert CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "codex", "--no-test", "--wait"]).exit_code == 0
 
     assert {record["tool"] for record in _records()} == {"Claude Code", "Codex"}
+
+
+# --------------------------------------------------------------------------- removing the install itself
+
+
+@pytest.mark.parametrize(
+    ("executable", "command"),
+    [
+        ("/home/u/.local/share/uv/tools/otari-agent/bin/python", "uv tool uninstall otari-agent"),
+        ("/opt/homebrew/Cellar/otari/1.2.3/libexec/bin/python", "brew uninstall otari"),
+        ("/home/u/.local/pipx/venvs/otari-agent/bin/python", "pipx uninstall otari-agent"),
+        ("/usr/bin/python3", "remove it the way you installed it"),
+    ],
+)
+def test_logout_names_how_to_remove_this_install(
+    monkeypatch: pytest.MonkeyPatch, executable: str, command: str
+) -> None:
+    monkeypatch.setattr(sys, "executable", executable)
+
+    assert otari_setup._uninstall_hint() == command  # noqa: SLF001
+
+
+def test_logout_prints_the_uninstall_command_without_running_it(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "executable", "/home/u/.local/share/uv/tools/otari-agent/bin/python")
+    ran: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **_: ran.append(list(argv)))
+
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    assert "uv tool uninstall otari-agent" in result.output
+    assert not any("uninstall" in argument for argv in ran for argument in argv)
+
+
+def test_the_install_is_judged_before_the_interpreters_own_link_is_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A uv tool's bin/python is a link into uv's runtime directory, which names no tool.
+    venv = tmp_path / "uv" / "tools" / "otari-agent" / "bin"
+    venv.mkdir(parents=True)
+    python = venv / "python"
+    python.symlink_to(sys.executable)
+    monkeypatch.setattr(sys, "executable", str(python))
+
+    assert otari_setup._uninstall_hint() == "uv tool uninstall otari-agent"  # noqa: SLF001
