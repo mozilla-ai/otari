@@ -79,9 +79,7 @@ def test_a_resync_replaces_a_skill_s_old_files(fake: type[_FakeClient], tmp_path
     assert [p.name for p in tmp_path.iterdir()] == ["style"]
 
 
-def test_a_skill_that_fails_is_left_as_it_was_and_the_rest_still_sync(
-    fake: type[_FakeClient], tmp_path: Path
-) -> None:
+def test_a_skill_that_fails_is_left_as_it_was_and_the_rest_still_sync(fake: type[_FakeClient], tmp_path: Path) -> None:
     kept = tmp_path / "broken"
     kept.mkdir()
     (kept / "SKILL.md").write_bytes(b"the copy from last time")
@@ -108,9 +106,7 @@ def test_a_skill_that_fails_is_left_as_it_was_and_the_rest_still_sync(
     "path",
     ["skills/../escape/SKILL.md", "skills/ok/../../escape.md", "skills/ok/../../../tmp/x", "skills/../SKILL.md"],
 )
-def test_sync_refuses_a_path_that_climbs_out_of_the_folder(
-    fake: type[_FakeClient], tmp_path: Path, path: str
-) -> None:
+def test_sync_refuses_a_path_that_climbs_out_of_the_folder(fake: type[_FakeClient], tmp_path: Path, path: str) -> None:
     dest = tmp_path / "skills-dest"
     fake.own = {path: b"x", "skills/ok/SKILL.md": b"ok"}
 
