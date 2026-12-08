@@ -957,7 +957,7 @@ async def test_a_workspace_member_add_is_refused_once_its_actor_stops_managing_b
     actor_id, joiner_id = actor.id, joiner.id
     actor_membership_id = (
         await OrganizationMemberRepository(async_db).create_membership(
-            organization_id=organization.id, user_id=actor_id, role="member"
+            organization_id=organization.id, user_id=actor_id, role="admin"
         )
     ).id
     await OrganizationMemberRepository(async_db).create_membership(
@@ -1033,7 +1033,7 @@ async def test_a_workspace_member_role_change_is_refused_once_its_actor_stops_ma
     actor_id, target_id = actor.id, target.id
     actor_membership_id = (
         await OrganizationMemberRepository(async_db).create_membership(
-            organization_id=organization.id, user_id=actor_id, role="member"
+            organization_id=organization.id, user_id=actor_id, role="admin"
         )
     ).id
     await OrganizationMemberRepository(async_db).create_membership(
@@ -1107,7 +1107,7 @@ async def test_a_workspace_member_removal_is_refused_once_its_actor_stops_managi
     actor_id, target_id = actor.id, target.id
     actor_membership_id = (
         await OrganizationMemberRepository(async_db).create_membership(
-            organization_id=organization.id, user_id=actor_id, role="member"
+            organization_id=organization.id, user_id=actor_id, role="admin"
         )
     ).id
     await OrganizationMemberRepository(async_db).create_membership(
