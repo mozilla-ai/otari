@@ -577,6 +577,9 @@ async def test_a_fallback_priced_only_at_the_deployments_rate_admits_the_plan(
     """Who pays for a fallback is known only once the walk resolves its credential, so either rate admits it."""
 
     class _Prices:
+        async def prime(self, _candidates: Any) -> None:
+            return None
+
         async def resolve(self, _db: Any, _instance: str, _model: str, *, deployment_paid: bool) -> Any:
             return SimpleNamespace(pricing=object() if deployment_paid and priced_when_deployment_paid else None)
 
@@ -588,3 +591,29 @@ async def test_a_fallback_priced_only_at_the_deployments_rate_admits_the_plan(
     )
 
     assert (admitting is not None) is admitted
+
+
+@pytest.mark.asyncio
+async def test_the_later_candidates_prices_are_read_in_one_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pricing an unpriced head's fallbacks one model at a time would be an N+1 on the request path."""
+    primed: list[list[tuple[str, str]]] = []
+
+    class _Prices:
+        async def prime(self, candidates: Any) -> None:
+            primed.append(list(candidates))
+
+        async def resolve(self, _db: Any, _instance: str, model: str, *, deployment_paid: bool) -> Any:
+            return SimpleNamespace(pricing=object() if model == "priced" else None)
+
+    monkeypatch.setattr(pipeline, "pricing_required_but_missing", lambda pricing, **_kwargs: pricing is None)
+    plan = SimpleNamespace(
+        attempts=[_attempt(1, "openai", "head"), _attempt(2, "openai", "unpriced"), _attempt(3, "anthropic", "priced")]
+    )
+
+    admitting = await pipeline._first_priced_later_candidate(
+        cast(AsyncSession, object()), cast(Any, _Prices()), cast(Any, plan), require_pricing=True
+    )
+
+    assert admitting is not None
+    assert admitting[0].model == "priced"
+    assert primed == [[("openai", "unpriced"), ("anthropic", "priced")]]

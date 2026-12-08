@@ -2057,7 +2057,9 @@ async def _first_priced_later_candidate(
     on the deployment's credential, so either rate admits the plan. The walk then
     skips each candidate at the rate it settles at.
     """
-    for attempt in plan.attempts[1:] if plan is not None else ():
+    later = plan.attempts[1:] if plan is not None else []
+    await prices.prime([(attempt.instance, attempt.model) for attempt in later if not attempt.deployment_paid])
+    for attempt in later:
         for deployment_paid in dict.fromkeys((attempt.deployment_paid, True)):
             resolved = await prices.resolve(db, attempt.instance, attempt.model, deployment_paid=deployment_paid)
             pricing = resolved.pricing if resolved is not None else None
