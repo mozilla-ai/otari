@@ -18,7 +18,7 @@ from unittest.mock import Mock
 
 import pytest
 from any_llm import LLMProvider
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from gateway.api.deps import build_file_service
 from gateway.core.config import GatewayConfig
@@ -400,6 +400,7 @@ async def test_a_plan_holder_is_held_to_their_plan_across_the_organization_inste
     assert files.usage_reads == []
     assert files.owner_reads == [(str(_MEMBER), (_WORKSPACE, _SIBLING_WORKSPACE))]
     assert store.blobs == {record.storage_ref: b"a,b\n"}
+    assert record.owner_allowance is True
 
 
 @pytest.mark.asyncio
@@ -445,10 +446,28 @@ async def test_a_billing_port_that_fails_leaves_the_member_on_the_workspace_limi
     files = _StubFiles()
     service = _service(_MemoryStore(), files, owner_allowances=_allowances(None, error=RuntimeError("down")))
 
-    await service.store(_member_upload(b"a,b\n"))
+    record = await service.store(_member_upload(b"a,b\n"))
 
     assert files.usage_reads == [_WORKSPACE]
     assert files.owner_reads == []
+    assert record.owner_allowance is False
+
+
+@pytest.mark.asyncio
+async def test_a_billing_port_database_error_fails_the_upload_closed() -> None:
+    """The port reads on the request's session, which the error leaves unusable for any usage read."""
+    store = _MemoryStore()
+    files = _StubFiles()
+    service = _service(
+        store, files, owner_allowances=_allowances(None, error=OperationalError("SELECT", {}, Exception()))
+    )
+
+    with pytest.raises(FileStorageError):
+        await service.store(_member_upload(b"a,b\n"))
+
+    assert files.usage_reads == []
+    assert files.added == []
+    assert store.blobs == {}
 
 
 @pytest.mark.asyncio

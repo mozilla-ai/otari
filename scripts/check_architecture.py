@@ -1784,7 +1784,6 @@ SERVICE_ROOT_EXPORT_BASELINE: dict[str, tuple[str, ...]] = {
         "RERANK_BILLING",
         "UPSTREAM_USER_FIELD",
         "VIDEO_BILLING",
-        "actor_user_id_for",
         "admit_deployment_paid",
         "aresponses_via_chat_completions",
         "audio_seconds",

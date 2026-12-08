@@ -55,11 +55,15 @@ _OUTPUT_AVAILABILITY_TIMEOUT_SECONDS = 1.0
 
 @dataclass(frozen=True)
 class _Room:
-    """How much one upload may take: its own size, what is left of its holder's allowance, and the refusal past it."""
+    """How much one upload may take: its own size, what is left of its holder's allowance, and the refusal past it.
+
+    ``on_owner`` says the holder is the upload's owner rather than its workspace.
+    """
 
     max_file_bytes: int
     remaining: int | None
     full: type[WorkspaceStorageFullError]
+    on_owner: bool = False
 
 
 class FileDialect(StrEnum):
@@ -239,7 +243,7 @@ class FileService:
             chunks = _within_allowance(chunks, room.remaining, room.full)
         file_id = new_file_id()
         storage_ref = await self._file_store.allocate(file_id)
-        record = await self._reserve(upload, file_id, storage_ref)
+        record = await self._reserve(upload, file_id, storage_ref, on_owner=room.on_owner)
         if await self._write(record, chunks) == 0:
             raise EmptyUploadError
         logger.info(
@@ -606,7 +610,7 @@ class FileService:
         max_file_bytes = self._config.files_max_bytes
         full: type[WorkspaceStorageFullError] = WorkspaceStorageFullError
         owner = upload.user_id
-        if max_bytes is None and max_files is None and (self._owner_allowances is None or owner is None):
+        if max_bytes is None and max_files is None and self._owner_allowances is None:
             return upload, _Room(max_file_bytes, None, full)
         try:
             async with self._uow:
@@ -614,7 +618,7 @@ class FileService:
                 if workspace_id is None:
                     workspace_id = await self._default_workspace()
                 plan = None
-                if self._owner_allowances is not None and owner is not None:
+                if self._owner_allowances is not None:
                     plan = await self._owner_allowances.for_owner(workspace_id, owner)
                 # Code-execution outputs are bounded per call and never refused, so
                 # they must not lock anyone out of uploading.
@@ -640,10 +644,12 @@ class FileService:
         remaining = None if max_bytes is None else max_bytes - used
         if remaining is not None and remaining <= 0:
             raise full
-        return replace(upload, workspace_id=workspace_id), _Room(max_file_bytes, remaining, full)
+        return replace(upload, workspace_id=workspace_id), _Room(max_file_bytes, remaining, full, plan is not None)
 
-    async def _reserve(self, upload: NewFile, file_id: str, storage_ref: str) -> FileObject:
+    async def _reserve(self, upload: NewFile, file_id: str, storage_ref: str, *, on_owner: bool) -> FileObject:
         """Record the file pending, so its bytes are named before they are written.
+
+        ``on_owner`` marks a file admitted on its owner's allowance, which its workspace's usage leaves out.
 
         Raises:
             FileStorageError: the row would not land, so no bytes are written.
@@ -666,6 +672,7 @@ class FileService:
                     created_at=now,
                     pending_since=now,
                     expires_at=expiry_for(self._config, now),
+                    owner_allowance=on_owner,
                 )
                 await self._files.add(record)
         except DATABASE_ERRORS as exc:

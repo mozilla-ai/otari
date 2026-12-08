@@ -4,9 +4,9 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
-from gateway.core.database import DATABASE_ERRORS, describe_database_error
+from gateway.core.database import DATABASE_ERRORS
 from gateway.log_config import logger
-from gateway.ports.billing_port import BillingPort
+from gateway.ports.billing_port import BillingPort, actor_user_id_for
 
 
 @dataclass(frozen=True)
@@ -35,9 +35,14 @@ class OwnerAllowances:
         """The allowance the file's owner holds, or ``None`` to hold them to their workspace's limits.
 
         A port that fails to answer is logged and reads as ``None``, so the
-        workspace's limits still bound the upload.
+        workspace's limits still bound the upload. A database error is not: the
+        port reads on the request's session, which that error leaves aborted, so
+        no usage could be read after it and the upload fails closed.
+
+        Raises:
+            SQLAlchemyError | TimeoutError: the port's read failed in the database.
         """
-        actor = _member_id(user_id)
+        actor = actor_user_id_for(user_id)
         if actor is None:
             return None
         organization_id = await self.organization_for(workspace_id)
@@ -45,11 +50,11 @@ class OwnerAllowances:
             return None
         try:
             allowance = await self.billing.file_allowance(organization_id=organization_id, actor_user_id=actor)
+        except DATABASE_ERRORS:
+            raise
         except Exception as exc:
             logger.error(
-                "BillingPort failed to read a file allowance: organization=%s: %s",
-                organization_id,
-                describe_database_error(exc) if isinstance(exc, DATABASE_ERRORS) else type(exc).__name__,
+                "BillingPort failed to read a file allowance: organization=%s: %s", organization_id, type(exc).__name__
             )
             return None
         if allowance is None:
@@ -60,12 +65,3 @@ class OwnerAllowances:
             max_files=allowance.max_files,
             workspace_ids=tuple(await self.workspaces_in(organization_id)),
         )
-
-
-def _member_id(user_id: str) -> uuid.UUID | None:
-    # A key a member minted for themselves carries their identity's uuid as its
-    # user id; any other user id names no member, and so holds no allowance.
-    try:
-        return uuid.UUID(user_id)
-    except ValueError:
-        return None

@@ -35,6 +35,20 @@ from typing import Protocol
 FUNDS_CHECK_UNAVAILABLE_DETAIL = "This organization's funds could not be checked. Retry later."
 
 
+def actor_user_id_for(user_id: str | None) -> uuid.UUID | None:
+    """The billed user as the dashboard identity it names, where it names one.
+
+    A key a member minted for themselves carries their identity's uuid as its
+    user id; any other user id is free-form and attributes to no one.
+    """
+    if user_id is None:
+        return None
+    try:
+        return uuid.UUID(user_id)
+    except ValueError:
+        return None
+
+
 @dataclass(frozen=True)
 class BilledModel:
     """The model a deployment-paid call is served on, so an adapter can fund models differently.
