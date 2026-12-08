@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import os
 from typing import Any
@@ -9,16 +10,31 @@ from typing import Any
 import click
 
 from otari_agent import LOADED_NS, __version__
-from otari_agent.hook import guardrails, hook, time_checks_from
-from otari_agent.limit import limit
-from otari_agent.operator import operator_group
-from otari_agent.routing import routing
-from otari_agent.setup import claude, codex, logout, opencode, pi, setup, status
-from otari_agent.usage_import import import_group
 
 # What gateway.cli.register attaches, named here so a light install can say why
 # the command is missing rather than that it does not exist.
 SERVER_COMMANDS = frozenset({"serve", "init-db", "migrate", "gen-secret-key", "gen-provider-account-pepper", "routing"})
+
+# Each command's module loads only when that command runs: `otari status` has no use for the 5,000 lines of
+# hook.py, and `otari hook`, which runs on every tool call, has none for httpx.
+_LAZY_COMMANDS = {
+    "hook": ("otari_agent.hook", "hook"),
+    "guardrails": ("otari_agent.hook", "guardrails"),
+    "import": ("otari_agent.usage_import", "import_group"),
+    "operator": ("otari_agent.operator", "operator_group"),
+    "setup": ("otari_agent.setup", "setup"),
+    "claude": ("otari_agent.setup", "claude"),
+    "pi": ("otari_agent.setup", "pi"),
+    "routing": ("otari_agent.routing", "routing"),
+    "codex": ("otari_agent.setup", "codex"),
+    "opencode": ("otari_agent.setup", "opencode"),
+    "logout": ("otari_agent.setup", "logout"),
+    "status": ("otari_agent.setup", "status"),
+    "limit": ("otari_agent.limit", "limit"),
+}
+
+# Set by main(): hook checks are timed from process start only under the console script, not under a test runner.
+_console_loaded_ns: int | None = None
 
 
 class OtariGroup(click.Group):
@@ -32,9 +48,10 @@ class OtariGroup(click.Group):
     the help.
     """
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, lazy_commands: dict[str, tuple[str, str]] | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._gateway_attached = False
+        self._lazy_commands = lazy_commands or {}
 
     def _attach_gateway_commands(self) -> None:
         if self._gateway_attached:
@@ -48,9 +65,18 @@ class OtariGroup(click.Group):
 
     def list_commands(self, ctx: click.Context) -> list[str]:
         self._attach_gateway_commands()
-        return super().list_commands(ctx)
+        return sorted(set(super().list_commands(ctx)) | set(self._lazy_commands))
+
+    def _load(self, cmd_name: str) -> None:
+        module_name, attribute = self._lazy_commands[cmd_name]
+        module = importlib.import_module(module_name)
+        if module_name == "otari_agent.hook" and _console_loaded_ns is not None:
+            module.time_checks_from(_console_loaded_ns)
+        self.add_command(getattr(module, attribute), cmd_name)
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
+        if cmd_name not in self.commands and cmd_name in self._lazy_commands:
+            self._load(cmd_name)
         command = super().get_command(ctx, cmd_name)
         if command is None:
             self._attach_gateway_commands()
@@ -71,30 +97,16 @@ class OtariGroup(click.Group):
 _REPORTED_VERSION = os.environ.get("OTARI_VERSION") or __version__
 
 
-@click.group(cls=OtariGroup)
+@click.group(cls=OtariGroup, lazy_commands=_LAZY_COMMANDS)
 @click.version_option(_REPORTED_VERSION, "--version", prog_name="otari")
 def cli() -> None:
     """Otari CLI."""
 
 
-cli.add_command(hook)
-cli.add_command(guardrails)
-cli.add_command(import_group)
-cli.add_command(operator_group)
-cli.add_command(setup)
-cli.add_command(claude)
-cli.add_command(pi)
-cli.add_command(routing)
-cli.add_command(codex)
-cli.add_command(opencode)
-cli.add_command(logout)
-cli.add_command(status)
-cli.add_command(limit)
-
-
 def main() -> None:
     """Entry point for the `otari` console script."""
-    time_checks_from(LOADED_NS)
+    global _console_loaded_ns  # noqa: PLW0603 - set once, before any command loads
+    _console_loaded_ns = LOADED_NS
     cli()
 
 

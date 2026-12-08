@@ -16,7 +16,6 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
-import http.server
 import json
 import os
 import re
@@ -29,16 +28,18 @@ import sys
 import threading
 import time
 import urllib.parse
-import webbrowser
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
 import httpx
 
 from otari_agent import ui
+
+if TYPE_CHECKING:
+    import http.server
 
 CLIENT_ID = "otari-cli"
 KEYCHAIN_SERVICE = "Otari"
@@ -219,6 +220,8 @@ def _callback_page(title: str, detail: str, *, onward: str | None = None) -> str
 
 
 def _serve_callback(approval: Approval, onward: str) -> tuple[http.server.HTTPServer, str]:
+    import http.server  # noqa: PLC0415 - only an approval needs a server; every other command skips the import
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
@@ -299,6 +302,8 @@ def _approve(
         say("")
         if open_browser:
             with contextlib.suppress(Exception):
+                import webbrowser  # noqa: PLC0415 - only an approval opens a browser
+
                 webbrowser.open(link)
         say(ui.dim(f"Waiting for your approval. {_clock(APPROVAL_TIMEOUT_SEC)} left."))
         deadline = time.monotonic() + APPROVAL_TIMEOUT_SEC
