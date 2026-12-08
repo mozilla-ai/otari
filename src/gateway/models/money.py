@@ -46,6 +46,11 @@ COST_PRECISION = 18
 # The largest USD amount a cost column holds, ~$1T less one micro-dollar.
 MAX_USD_COST = Decimal(10) ** (COST_PRECISION - COST_SCALE) - Decimal(1).scaleb(-COST_SCALE)
 
+# The largest rate a rate column holds, ~$10B per million units. The exponent is
+# one short of the column's width, because a rate has its own scale: wider than
+# this, PostgreSQL refuses the write with a bare numeric overflow.
+MAX_USD_RATE = float(Decimal(10) ** (RATE_PRECISION - RATE_SCALE - 1))
+
 # The largest budget limit a request body may set, and the bound the OpenAPI
 # schema advertises. A *cap* is operator-typed where a settled cost is not, and
 # an operator reaching for "no limit" reaches for a big round number: above the

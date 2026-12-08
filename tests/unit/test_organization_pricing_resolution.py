@@ -28,13 +28,16 @@ import gateway.models  # noqa: F401  (registers every table on the shared metada
 from gateway.core.config import GatewayConfig
 from gateway.exceptions import TenancyValidationError
 from gateway.exceptions.pricing_exceptions import OrganizationPricingOverlapError
+from gateway.models.money import MAX_USD_RATE
 from gateway.models.pricing import API_ORIGIN, OPERATOR_ORIGIN, SEED_ORIGIN, ModelPricing, OrganizationModelPricing
 from gateway.models.tenancy import Organization
 from gateway.ports.model_provider_port import HostedCredential, HostedModels, ModelProviderPort
 from gateway.services.external_usage_service import _load_pricing_index, _resolve_pricing
 from gateway.services.organization_pricing_service import (
     OrganizationPricingService,
+    PricingOverrideInput,
     validate_period,
+    validate_rates,
 )
 from gateway.services.pricing import ToolRate, UnpricedToolLabel
 from gateway.services.pricing_service import (
@@ -120,6 +123,21 @@ async def _override(
     session.add(row)
     await session.flush()
     return row
+
+
+def _override_input(**overrides: object) -> PricingOverrideInput:
+    """The service's input shape, for the validation the route's body would have done."""
+    fields: dict[str, object] = {
+        "input_price_per_million": _OVERRIDE_INPUT_RATE,
+        "output_price_per_million": _OVERRIDE_INPUT_RATE * 2,
+        "cache_read_price_per_million": None,
+        "cache_write_price_per_million": None,
+        "pricing_tiers": [],
+        "effective_from": _NOW,
+        "effective_to": None,
+    }
+    fields.update(overrides)
+    return PricingOverrideInput(**fields)  # type: ignore[arg-type]
 
 
 def test_an_override_wins_over_the_deployment_price_list() -> None:
@@ -574,6 +592,37 @@ def test_a_period_must_end_after_it_starts(offset_days: int, refused: bool) -> N
 def test_an_open_ended_period_is_always_valid() -> None:
     """No end is the common case, not a missing value to be rejected."""
     validate_period(_NOW, None)
+
+
+@pytest.mark.parametrize("rate", [float("inf"), float("nan"), 1e13])
+def test_a_non_finite_or_oversized_rate_is_refused_before_the_column_bind(rate: float) -> None:
+    """A 400 naming the field, rather than an InvalidOperation at flush that reads as a 500.
+
+    JSON has no exponent limit, so ``1e309`` arrives as Infinity, which the rate
+    column cannot quantize. The finite bound is that column's own ceiling
+    (``Numeric(18, 8)``), because a larger finite rate fails the same bind.
+    """
+
+    with pytest.raises(TenancyValidationError) as caught:
+        validate_rates(_override_input(input_price_per_million=rate))
+
+    assert "input_price_per_million" in caught.value.message
+    assert caught.value.status_code == 400
+
+
+def test_the_largest_rate_the_column_holds_is_accepted() -> None:
+    """The bound refuses what cannot be stored, not what an operator can reasonably set."""
+    validate_rates(_override_input(input_price_per_million=MAX_USD_RATE))
+
+
+def test_a_tier_rate_is_held_to_the_same_bound() -> None:
+    """A tier rate is stored in the same column as the base rate, so it is refused the same way."""
+    with pytest.raises(TenancyValidationError) as caught:
+        validate_rates(
+            _override_input(pricing_tiers=[{"min_input_tokens": 1000, "input_price_per_million": float("inf")}])
+        )
+
+    assert "pricing_tiers" in caught.value.message
 
 
 def test_the_tool_gate_and_the_settlement_agree_on_both_key_spellings() -> None:

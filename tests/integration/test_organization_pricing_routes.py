@@ -225,6 +225,22 @@ def test_a_negative_rate_is_refused(
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, response.text
 
 
+def test_a_rate_above_the_column_ceiling_is_a_400_not_a_500(
+    client: TestClient,
+    master_key_header: dict[str, str],
+) -> None:
+    """An out-of-range rate names the field, rather than failing the column bind.
+
+    The rate column is ``Numeric(18, 8)``, so 1e13 has no room in it and reaches
+    the database as a numeric overflow. Refused at the body is the one reading
+    the wire path can still surface as a client error.
+    """
+    response = client.post(_ENDPOINT, json=_body(input_price_per_million=1e13), headers=master_key_header)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, response.text
+    assert "input_price_per_million" in response.text
+
+
 def test_a_model_key_with_no_provider_prefix_is_refused(
     client: TestClient,
     master_key_header: dict[str, str],

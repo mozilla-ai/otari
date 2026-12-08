@@ -21046,6 +21046,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 1000000000.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21059,6 +21060,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 1000000000.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21097,6 +21099,7 @@
           },
           "input_price_per_million": {
             "description": "Price per 1M of the rate's unit: input tokens, requests, images or characters",
+            "maximum": 1000000000.0,
             "minimum": 0.0,
             "title": "Input Price Per Million",
             "type": "number"
@@ -21127,6 +21130,7 @@
           },
           "output_price_per_million": {
             "description": "Price per 1M output tokens; unused by a rate per request or per image",
+            "maximum": 1000000000.0,
             "minimum": 0.0,
             "title": "Output Price Per Million",
             "type": "number"
@@ -21301,6 +21305,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 1000000000.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21314,6 +21319,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 1000000000.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21345,12 +21351,14 @@
           },
           "input_price_per_million": {
             "description": "Price per 1M of the rate's unit: input tokens, requests, images or characters",
+            "maximum": 1000000000.0,
             "minimum": 0.0,
             "title": "Input Price Per Million",
             "type": "number"
           },
           "output_price_per_million": {
             "description": "Price per 1M output tokens; unused by a rate per request or per image",
+            "maximum": 1000000000.0,
             "minimum": 0.0,
             "title": "Output Price Per Million",
             "type": "number"
@@ -23688,6 +23696,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 1000000000.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -23700,6 +23709,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 1000000000.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -23712,6 +23722,7 @@
           "input_price_per_million": {
             "anyOf": [
               {
+                "maximum": 1000000000.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -23729,6 +23740,7 @@
           "output_price_per_million": {
             "anyOf": [
               {
+                "maximum": 1000000000.0,
                 "minimum": 0.0,
                 "type": "number"
               },
