@@ -75,7 +75,7 @@ from gateway.core.env import otari_env
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
 from gateway.log_config import logger
 from gateway.repositories.tenancy import OrganizationGuardrailDefinitionRepository
-from gateway.services.guardrails import GuardrailsNotReachableError
+from gateway.services.guardrails import GuardrailsNotReachableError, readable_score
 from gateway.services.providers import OwnedEndpointSyncTransport
 from gateway.services.tenancy.organization_guardrail_definition_service import (
     build_arguments,
@@ -233,7 +233,7 @@ class OrganizationGuardrailHandle:
         return GuardrailCheck(
             valid=output.valid,
             explanation=output.explanation,
-            score=output.score,
+            score=readable_score(output.score),
             categories=tuple(category.name for category in output.categories if category.triggered is True),
         )
 
