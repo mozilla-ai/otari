@@ -1045,7 +1045,7 @@ def test_a_waiter_that_dies_before_the_link_shows_its_log_and_the_next_command(
 
     assert result.exit_code == 1
     assert "Could not reach Otari" in result.output
-    assert "Run otari setup" in result.output
+    assert "Run: otari setup" in result.output
 
 
 def test_a_waiter_that_finishes_without_an_approval_reports_what_it_found(
@@ -1810,3 +1810,34 @@ def test_status_reports_a_limit_too_small_for_a_request(home: Path, monkeypatch:
         "message": "Limit used up: $0.005000 of $10.00 left. Run: otari limit <usd>",
         "next": "otari limit <usd>",
     }
+
+
+# --------------------------------------------------------------------------- every failure names what to run
+
+
+def test_a_setup_failure_ends_with_the_command_that_resolves_it(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Down(_Gateway):
+        def get(self, url: str, headers: dict[str, str] | None = None, **_: object) -> httpx.Response:
+            raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx, "Client", lambda **_: _Down())
+
+    result = CliRunner().invoke(cli, _fresh_setup_args())
+
+    assert result.output.strip().endswith("Run: otari status")
+
+
+def test_a_launcher_that_is_not_set_up_ends_with_the_command_that_fixes_it(home: Path) -> None:
+    result = CliRunner().invoke(cli, ["claude"])
+
+    assert result.output.strip().endswith("Run: otari setup")
+
+
+def test_a_launcher_for_a_missing_tool_ends_with_the_command_that_fixes_it(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+
+    result = CliRunner().invoke(cli, ["claude"])
+
+    assert result.output.strip().endswith("then run: otari setup")

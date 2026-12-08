@@ -104,7 +104,7 @@ _REASON_CODES = {
     "limit_reached": EXIT_LIMIT_REACHED,
     "refused": EXIT_REFUSED,
 }
-_REASON_NEXT = {"unreachable": NEXT_STATUS}
+_REASON_NEXT = {"unreachable": NEXT_STATUS, "limit_reached": "otari limit <usd>"}
 # How `otari status` turns the problem it found into the shared failure object.
 _STATUS_PROBLEMS = {
     "no_key": ("not_set_up", NEXT_SETUP),
@@ -418,8 +418,7 @@ def _approve(
             left = deadline - time.monotonic()
             if left <= 0:
                 raise SetupError(
-                    f"Approval timed out after {_clock(APPROVAL_TIMEOUT_SEC)}. Nothing was created. "
-                    "Run otari setup again for a new link.",
+                    f"Approval timed out after {_clock(APPROVAL_TIMEOUT_SEC)}. Nothing was created.",
                     reason="timeout",
                 )
             say(ui.dim(f"  Still waiting for your approval. {_clock(left)} left."))
@@ -450,7 +449,7 @@ def _approve(
         },
     )
     if response.status_code != httpx.codes.OK:
-        raise SetupError("Otari did not issue the key. Run otari setup again.")
+        raise SetupError("Otari did not issue the key. Nothing was stored.")
     body = response.json()
     if issued is not None and body.get("expires_in"):
         issued["expires_in"] = int(body["expires_in"])
@@ -1436,7 +1435,7 @@ def _start_waiter(
         raise click.exceptions.Exit(0)
     _say_log_tail(say)
     raise SetupError(
-        f"Setup failed before it could ask for approval. Run otari setup to try again. Its log is {log}.",
+        f"Setup failed before it could ask for approval. Its log is {log}.",
         reason="failed",
     )
 
@@ -1727,9 +1726,11 @@ def _launch(tool: Tool, config: Path, arguments: list[str], *, needs_key_in_env:
     url = _read_manifest().get("url")
     key = KeyStore(str(url)).load() if url else None
     if not url or key is None or not config.exists():
-        raise SetupError(f"{tool.label} is not set up for Otari on this machine. Run otari setup first.")
+        raise SetupError(f"{tool.label} is not set up for Otari on this machine. Run: otari setup")
     if shutil.which(tool.binary) is None:
-        raise SetupError(f"{tool.label} is not installed: no `{tool.binary}` command was found.")
+        raise SetupError(
+            f"{tool.label} is not installed: no `{tool.binary}` command was found. Install it, then run: otari setup"
+        )
     _refuse_an_unpayable_key(str(url), key)
     env = dict(os.environ)
     if needs_key_in_env:
@@ -1781,14 +1782,11 @@ def pi(arguments: tuple[str, ...]) -> None:
         url = _read_manifest().get("url")
         key = KeyStore(str(url)).load() if url else None
         if not url or key is None:
-            raise SetupError("pi is not set up for Otari on this machine. Run otari setup first.")
+            raise SetupError("pi is not set up for Otari on this machine. Run: otari setup")
         if shutil.which("pi") is None:
-            raise SetupError("pi is not installed: no `pi` command was found.")
+            raise SetupError("pi is not installed: no `pi` command was found. Install it, then run: otari setup")
         if not _pi_otari_present():
-            raise SetupError(
-                f"pi has no Otari provider: the pi-otari extension is not installed. "
-                f"Run otari setup, or pi install {PI_OTARI}, then try again."
-            )
+            raise SetupError("pi has no Otari provider: the pi-otari extension is not installed. Run: otari setup")
         _refuse_an_unpayable_key(str(url), key)
         env = {**os.environ, "OTARI_BASE_URL": f"{url}{API_ROOT}", "OTARI_API_KEY": key}
         # pi lists a discovered model only once it is scoped in or named here.
