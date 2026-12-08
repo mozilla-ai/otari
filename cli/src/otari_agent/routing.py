@@ -236,10 +236,13 @@ def _claude_plugin_installed() -> bool:
 def _claude_marketplace_known() -> bool:
     """Whether Claude Code already knew the Otari marketplace before `routing on` added it."""
     done = _tool(["claude", "plugin", "marketplace", "list", "--json"])
+    # An answer this cannot read counts as known: keeping a marketplace beats removing one the user relies on.
+    if done.returncode != 0:
+        return True
     try:
         listed = json.loads(done.stdout or "[]")
     except ValueError:
-        return False
+        return True
     return any(isinstance(entry, dict) and entry.get("name") == MARKETPLACE_NAME for entry in listed)
 
 
@@ -293,8 +296,8 @@ def _claude_off(recorded: dict[str, Any]) -> None:
         done = _tool(["claude", "plugin", "uninstall", PLUGIN, "--json"])
         if done.returncode != 0 and "not_installed" not in done.stdout:
             raise _fail("Removing the otari-router plugin", done)
-    # A record from before this flag existed was written by a version that always added the marketplace.
-    if not recorded.get("marketplace_preinstalled"):
+    # A record from before this flag existed says only whether the plugin was the user's; their plugin needs it.
+    if not recorded.get("marketplace_preinstalled", recorded.get("preinstalled", False)):
         done = _tool(["claude", "plugin", "marketplace", "remove", MARKETPLACE_NAME, "--json"])
         if done.returncode == 0:
             _drop_empty_marketplace_list()

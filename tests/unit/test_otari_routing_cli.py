@@ -448,6 +448,37 @@ def test_off_removes_a_marketplace_a_record_from_before_the_flag_implies(home: P
     assert tools.marketplaces == set()
 
 
+def test_off_keeps_the_marketplace_an_old_record_shows_the_users_plugin_needs(home: Path, tools: Tools) -> None:
+    otari_setup.update_manifest(routing={"claude-code": {"plugin": "otari-router@otari", "preinstalled": True}})
+    tools.marketplaces.add("otari")
+    tools.plugins.add("otari-router@otari")
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert result.exit_code == 0, result.output
+    assert tools.marketplaces == {"otari"}
+    assert tools.plugins == {"otari-router@otari"}
+
+
+def test_on_counts_a_marketplace_list_it_cannot_read_as_known(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve(Gateway())
+
+    def list_fails(argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        if argv[:4] == ["claude", "plugin", "marketplace", "list"]:
+            return subprocess.CompletedProcess(argv, 1, "", "unknown option --json")
+        return tools(argv, **options)
+
+    monkeypatch.setattr(otari_routing, "_run", list_fails)
+    CliRunner().invoke(routing, ["on", "--tool", "claude-code"])
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert result.exit_code == 0, result.output
+    assert tools.marketplaces == {"otari"}
+
+
 def test_logout_removes_the_marketplace_routing_added(
     home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
 ) -> None:
