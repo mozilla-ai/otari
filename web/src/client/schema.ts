@@ -20115,7 +20115,7 @@ export interface components {
             /** Output Price Per Million */
             output_price_per_million: number;
             /** Pricing Tiers */
-            pricing_tiers: components["schemas"]["PricingTier"][];
+            pricing_tiers: components["schemas"]["StoredPricingTier"][];
             /** @description Every price of the row as a models.dev cost block: each modality's input and output price with its unit, cache and overrides, web_search beside the modalities, and multipliers. A price is per its unit as published (one image, one million tokens, one thousand searches). Given instead of the per-million fields, which are then read out of it; a row always reads back with both. */
             rates: components["schemas"]["RatesDocument-Output"];
             /** Unit */
@@ -21297,7 +21297,7 @@ export interface components {
              */
             price_per_request?: number | null;
             /** Pricing Tiers */
-            pricing_tiers: components["schemas"]["PricingTier"][];
+            pricing_tiers: components["schemas"]["StoredPricingTier"][];
             /** @description Every price of the row as a models.dev cost block: each modality's input and output price with its unit, cache and overrides, web_search beside the modalities, and multipliers. A price is per its unit as published (one image, one million tokens, one thousand searches). Given instead of the per-million fields, which are then read out of it; a row always reads back with both. */
             rates: components["schemas"]["RatesDocument-Output"];
             /**
@@ -21310,7 +21310,7 @@ export interface components {
         };
         /**
          * PricingTier
-         * @description Whole-request price cliff selected by total billable input tokens.
+         * @description Whole-request price cliff selected by total billable input tokens, as a request writes it.
          */
         PricingTier: {
             /** Cache Read Price Per Million */
@@ -23621,6 +23621,27 @@ export interface components {
              * Format: date-time
              */
             uploaded_at: string;
+        };
+        /**
+         * StoredPricingTier
+         * @description A tier read back from a price row, held to no bound its writer did not have.
+         *
+         *     A read shape rather than ``PricingTier``, deliberately: a tier stored before
+         *     its rates were bounded must still list, and validating it on read would turn
+         *     an old row into a 500 on a listing nobody could then repair through it. The
+         *     write shapes are ``PricingTier`` and ``PricingTierConfig``.
+         */
+        StoredPricingTier: {
+            /** Cache Read Price Per Million */
+            cache_read_price_per_million?: number | null;
+            /** Cache Write Price Per Million */
+            cache_write_price_per_million?: number | null;
+            /** Input Price Per Million */
+            input_price_per_million?: number | null;
+            /** Min Input Tokens */
+            min_input_tokens: number;
+            /** Output Price Per Million */
+            output_price_per_million?: number | null;
         };
         /**
          * StoredSearchToolSchema
