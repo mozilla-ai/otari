@@ -1,3 +1,5 @@
+import type { ClipboardEvent } from "react"
+
 export type MiddleTruncateKind = "file" | "id"
 
 // Characters a tail may start just after, so it begins on a whole word of the id.
@@ -5,7 +7,27 @@ const BOUNDARY = /[-/:.]/
 const ID_TAIL = 14
 const ID_TAIL_MIN = 4
 const STEM_TAIL = 8
+const HEAD_MIN = 3
 const EXTENSION = /(\.tar)?\.[a-z0-9]{1,5}$/i
+
+const segmenter =
+  typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter("en-US", { granularity: "grapheme" })
+    : null
+
+/** The nearest grapheme boundary at or before `index`, so a cut never splits an emoji or a combining sequence. */
+function snapToGrapheme(text: string, index: number): number {
+  if (!segmenter) {
+    const unit = text.charCodeAt(index)
+    return unit >= 0xdc00 && unit <= 0xdfff ? index - 1 : index
+  }
+  let boundary = 0
+  for (const { index: at } of segmenter.segment(text)) {
+    if (at > index) break
+    boundary = at
+  }
+  return boundary
+}
 
 /**
  * Where to cut `text` so its distinguishing end stays on screen: `head` shrinks
@@ -18,8 +40,8 @@ export function splitForMiddleTruncate(
   const extension = kind === "file" ? EXTENSION.exec(text) : null
   // A leading dot is a hidden file's whole name, not an extension.
   if (extension && extension.index > 0) {
-    const start = extension.index - STEM_TAIL
-    if (start > 0)
+    const start = snapToGrapheme(text, extension.index - STEM_TAIL)
+    if (start >= HEAD_MIN)
       return { head: text.slice(0, start), tail: text.slice(start) }
     return { head: text, tail: "" }
   }
@@ -30,7 +52,7 @@ export function splitForMiddleTruncate(
       return { head: text.slice(0, i), tail: text.slice(i) }
     }
   }
-  const start = text.length - ID_TAIL + 2
+  const start = snapToGrapheme(text, text.length - ID_TAIL + 2)
   return { head: text.slice(0, start), tail: text.slice(start) }
 }
 
@@ -49,19 +71,37 @@ export function MiddleTruncate({
   text: string
   kind?: MiddleTruncateKind
   className?: string
-  /** The hover text, when something else already says more than `text` does. */
-  title?: string
+  /** The hover text, when something else already says more than `text` does; `null` sets none. */
+  title?: string | null
 }) {
   const { head, tail } = splitForMiddleTruncate(text, kind)
+  const hover = title ?? undefined
   if (!tail) {
     return (
       <span
-        title={title}
+        title={hover}
         className={`block max-w-full min-w-0 truncate ${className}`}
       >
         {text}
       </span>
     )
+  }
+  // Chromium serializes two flex items on separate lines, so a selection that
+  // stays inside the wrapper is copied without the break (checked in Chromium).
+  const copyWithoutBreak = (event: ClipboardEvent<HTMLSpanElement>) => {
+    const selection = window.getSelection()
+    const wrapper = event.currentTarget
+    if (
+      !selection?.anchorNode ||
+      !wrapper.contains(selection.anchorNode) ||
+      !wrapper.contains(selection.focusNode)
+    )
+      return
+    event.clipboardData.setData(
+      "text/plain",
+      selection.toString().replace("\n", ""),
+    )
+    event.preventDefault()
   }
   // `whitespace-pre` on both halves keeps a space at the split from collapsing
   // away, so text that fits reads exactly as one string. The head gives way
@@ -70,7 +110,8 @@ export function MiddleTruncate({
   // the wrapper never paints past its box.
   return (
     <span
-      title={title}
+      title={hover}
+      onCopy={copyWithoutBreak}
       className={`relative flex max-w-full min-w-0 overflow-hidden ${className}`}
     >
       <span

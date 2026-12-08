@@ -37,6 +37,30 @@ describe("splitForMiddleTruncate", () => {
     expect(tail).toHaveLength(12)
   })
 
+  it("does not cut inside an emoji at the cut", () => {
+    const text = `${"😀".repeat(9)}a.pdf`
+    const { head, tail } = splitForMiddleTruncate(text, "file")
+    expect(head + tail).toBe(text)
+    expect(head).toBe("😀".repeat(5))
+    const id = splitForMiddleTruncate(`${"x".repeat(11) + "😀".repeat(8)}a`)
+    expect(id.head + id.tail).toBe(`${"x".repeat(11) + "😀".repeat(8)}a`)
+    expect(id.tail).not.toMatch(/^[\udc00-\udfff]/)
+    expect(id.head).not.toMatch(/[\ud800-\udbff]$/)
+  })
+
+  it("does not cut a combining sequence apart", () => {
+    const text = `${"a".repeat(10) + "e\u0301".repeat(8)}.pdf`
+    const { tail } = splitForMiddleTruncate(text, "file")
+    expect(tail.startsWith("\u0301")).toBe(false)
+  })
+
+  it("does not split a short stem into a sliver of a head", () => {
+    expect(splitForMiddleTruncate("123456789.pdf", "file")).toEqual({
+      head: "123456789.pdf",
+      tail: "",
+    })
+  })
+
   it("does not split text that fits", () => {
     expect(splitForMiddleTruncate("gpt-4o-mini")).toEqual({
       head: "gpt-4o-mini",
@@ -65,6 +89,16 @@ describe("MiddleTruncate", () => {
     expect(head).toHaveClass("min-w-[3ch]", "text-ellipsis")
     expect(tail).toHaveClass("min-w-0", "shrink-[0.0001]")
     expect(tail).toHaveAttribute("aria-hidden", "true")
+  })
+
+  it("omits the title when it is null", () => {
+    const { container } = render(<MiddleTruncate text={NAME} title={null} />)
+    expect(container.firstElementChild).not.toHaveAttribute("title")
+  })
+
+  it("uses a title of its own", () => {
+    render(<MiddleTruncate text={NAME} title="Report" />)
+    expect(screen.getByTitle("Report")).toBeInTheDocument()
   })
 
   it("renders short text whole", () => {

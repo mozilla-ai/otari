@@ -33,6 +33,14 @@ export const Fits: Story = {
   args: { text: "gpt-4o-mini", kind: "id" },
 }
 
+/** A `title` of its own replaces the full text as the hover; `null` sets none. */
+export const TitleOverride: Story = {
+  args: {
+    text: "anthropic:claude-3-5-sonnet-20241022",
+    title: "Claude 3.5 Sonnet, October 2024",
+  },
+}
+
 /** From a lane that fits to one barely wider than the ellipsis. */
 export const NarrowWidths: Story = {
   decorators: [],

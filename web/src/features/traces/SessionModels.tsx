@@ -99,7 +99,7 @@ export function SessionModels({ models }: { models: readonly SessionModel[] }) {
           {/* The tooltip lists every spelling, so no title of its own. */}
           <MiddleTruncate
             text={main.name}
-            title=""
+            title={null}
             className="text-body decoration-foreground/60 decoration-dotted underline-offset-4 group-hover/models:underline"
           />
         </span>

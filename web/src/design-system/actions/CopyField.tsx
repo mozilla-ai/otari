@@ -3,7 +3,6 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { FiCheck, FiCopy, FiEye, FiEyeOff } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
 import { CopyButton } from "@/design-system/actions/CopyButton"
-import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import { copyToClipboard } from "@/design-system/helpers/clipboard"
 
 // An identifier the operator needs verbatim (a model id, an alias target, a
@@ -26,7 +25,6 @@ export function CopyableValue({
   label,
   className,
   isTruncated = false,
-  truncate = "end",
   children,
 }: {
   /** The exact text a copy yields, which is not always what is rendered. */
@@ -35,17 +33,9 @@ export function CopyableValue({
   className?: string
   /** Ellipsizes the value, keeping the copy control, when space runs out. */
   isTruncated?: boolean
-  /**
-   * Where a truncated value gives way: `middle` keeps the end of an identifier
-   * whose end tells it apart. Only the default display, not `children`, is cut
-   * in the middle.
-   */
-  truncate?: "end" | "middle"
   /** Defaults to `value`; pass children when the display form differs. */
   children?: ReactNode
 }) {
-  const isMiddle =
-    isTruncated && truncate === "middle" && children === undefined
   const keepPressFromRow = (event: { stopPropagation: () => void }) =>
     event.stopPropagation()
   return (
@@ -60,11 +50,11 @@ export function CopyableValue({
         // this, the first drag in a freshly loaded table selected nothing and only
         // subsequent ones worked.
         tabIndex={-1}
-        className={`select-text outline-none ${isTruncated ? (isMiddle ? "min-w-0" : "min-w-0 truncate") : ""} ${className ?? ""}`}
+        className={`select-text outline-none ${isTruncated ? "min-w-0 truncate" : ""} ${className ?? ""}`}
         onPointerDown={keepPressFromRow}
         onMouseDown={keepPressFromRow}
       >
-        {isMiddle ? <MiddleTruncate text={value} /> : (children ?? value)}
+        {children ?? value}
       </span>
       <CopyButton value={value} label={label} />
     </span>
