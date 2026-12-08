@@ -25,11 +25,15 @@ When it finishes it has:
 - stored the key in the macOS Keychain;
 - written a settings file for each of Claude Code, Codex and OpenCode that is
   installed;
+- installed the pi-otari extension in pi, if pi is installed and lacks it, and
+  updated one older than 0.9.0;
 - sent one request to the model the tools start on, and printed the reply and
   its cost.
 
 Your own settings for those tools are not changed, so a plain `claude` or `codex`
-behaves as before. No settings file holds the key.
+behaves as before. pi is the exception: it takes Otari as a provider only through
+an extension, so pi-otari is added to pi's own extensions. No settings file holds
+the key.
 
 Running `otari setup` again says "Already connected" and changes nothing.
 
@@ -44,6 +48,10 @@ otari pi
 
 Each starts the tool through Otari. Anything after the command name goes to the
 tool unchanged, so `otari codex exec "fix the tests"` works.
+
+`otari pi` offers every model your workspace serves, plus the subagent routing
+models when routing is on. Set `OTARI_MODELS` to a comma-separated list to offer
+only those.
 
 ## Check the connection
 
@@ -135,6 +143,7 @@ page revokes it.
 | --- | --- |
 | `--url` | The gateway's API address. Defaults to otari.ai in the US; pass `https://eu.api.otari.ai` for an EU account, or your own gateway's address. Also read from `OTARI_URL`. |
 | `--limit` | Set a spending limit in USD on the new key. |
+| `--tool` | Configure only this tool: `claude-code`, `codex`, `opencode` or `pi`. Repeat for several. |
 | `--key` | Adopt an existing key from standard input. |
 
 Run `otari setup --help` for the full list.
@@ -145,4 +154,4 @@ Run `otari setup --help` for the full list.
 otari logout
 ```
 
-revokes the key, removes it from this machine, turns subagent routing off and deletes the settings files the command wrote, listing each one.
+revokes the key, removes it from this machine, turns subagent routing off and deletes the settings files the command wrote, listing each one. It removes pi-otari from pi only when `otari setup` installed it.
