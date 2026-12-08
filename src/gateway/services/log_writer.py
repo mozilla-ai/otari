@@ -164,6 +164,11 @@ class BatchLogWriter:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
+            # A stop deadline that lands while the loop is flushing is swallowed
+            # by the loop, so it is raised again here rather than draining on.
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise asyncio.CancelledError
         await self._flush_all()
 
     async def _run(self) -> None:
@@ -244,18 +249,29 @@ class BatchLogWriter:
                 ROWS.labels(writer="batch", result="dropped").inc()
 
     async def _flush_all(self) -> None:
-        batch: list[UsageLog] = []
-        while not self._queue.empty():
-            try:
-                batch.append(self._queue.get_nowait())
-                self._queue.task_done()
-            except asyncio.QueueEmpty:
-                break
-        self._taken += len(batch)
-        for offset in range(0, len(batch), self._max_batch):
-            chunk = batch[offset : offset + self._max_batch]
-            await self._flush(chunk)
-            self._taken -= len(chunk)
+        """Write the queue until it stays empty.
+
+        Draining once is not enough: a request that finishes while a chunk is
+        being written still hands the writer its row, and taking that row means
+        writing it. ``stop_timeout`` bounds the whole drain, so a queue that
+        keeps filling ends up in ``stop``'s count instead.
+        """
+        while True:
+            batch: list[UsageLog] = []
+            while not self._queue.empty():
+                try:
+                    batch.append(self._queue.get_nowait())
+                    self._queue.task_done()
+                except asyncio.QueueEmpty:  # pragma: no cover - only the loop task takes rows
+                    break
+            if not batch:
+                return
+            self._taken += len(batch)
+            for offset in range(0, len(batch), self._max_batch):
+                chunk = batch[offset : offset + self._max_batch]
+                await self._flush(chunk)
+                self._taken -= len(chunk)
+            QUEUE_DEPTH.set(self._queue.qsize())
 
 
 def create_log_writer(strategy: str, signal: UsageSignalPort) -> LogWriter:
