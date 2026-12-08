@@ -507,8 +507,9 @@ class ReservationHandle:
     def holds_nothing(self) -> bool:
         """Whether no leg holds anything, which admission writes no ledger row for.
 
-        An empty handle standing for spend already incurred (``record_external_spend``) is not a request that
-        holds nothing, so the two are told apart here rather than by a caller's guess.
+        "Holds nothing" is about what is on the counters, not about who the handle stands for: an
+        empty handle ``record_external_spend`` builds for spend already incurred answers ``True``
+        too, and its settlement claims under the fresh id it was given.
         """
         return not self.reserved and not self.scoped_budgets
 
@@ -1382,7 +1383,13 @@ async def _stage_settlement(
     row = handle.reservation_id
     if row is None and handle.holds_nothing:
         row = handle.claim_id
-        if not await ledger.claim_request(db, row, user_id=handle.user_id, ttl_seconds=handle.reservation_ttl_sec):
+        if not await ledger.claim_request(
+            db,
+            row,
+            user_id=handle.user_id,
+            ttl_seconds=handle.reservation_ttl_sec,
+            counts_toward_budget=handle.counts_toward_budget,
+        ):
             return
     reclaimed_early = False
     if not await ledger.try_terminate(db, row, RESERVATION_SETTLED):

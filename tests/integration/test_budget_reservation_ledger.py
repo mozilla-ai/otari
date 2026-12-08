@@ -406,7 +406,8 @@ async def test_a_request_that_holds_nothing_writes_no_row(async_db: AsyncSession
     The ledger is on the hot path of every billable request; a row for a hold
     that does not exist would be pure write amplification. The request's
     settlement writes its own claim instead, which is what makes a retried settle
-    a no-op (``test_passthrough_settle.py``).
+    a no-op (``test_passthrough_settle.py``): a savepoint, an insert and a kept
+    row per settle are the price of that.
     """
     handle = await reserve_budget(async_db, tenancy.user_id, 1.0)
 
@@ -416,12 +417,24 @@ async def test_a_request_that_holds_nothing_writes_no_row(async_db: AsyncSession
 
 @pytest.mark.asyncio
 async def test_a_budget_exempt_request_writes_no_row(async_db: AsyncSession, tenancy: Fixture) -> None:
-    """An exempt key reserves nothing on either mechanism, so it ledgers nothing."""
+    """An exempt key reserves nothing on either mechanism, so it ledgers nothing.
+
+    Its settlement writes no claim either: it moves no counter, so there is no
+    spend a retried settle could record twice.
+    """
     await _with_budget(async_db, tenancy)
     handle = await reserve_budget(async_db, tenancy.user_id, 1.0, counts_toward_budget=False)
 
     assert handle.reservation_id is None
     assert await _rows(async_db, tenancy.user_id) == []
+
+    await reconcile_reservation(async_db, handle, Decimal("0.5"))
+    await reconcile_reservation(async_db, handle, Decimal("0.5"))
+
+    assert await _rows(async_db, tenancy.user_id) == []
+    async_db.expire_all()
+    user = await async_db.get_one(User, tenancy.user_id)
+    assert user.spend == Decimal(0)
 
 
 @pytest.mark.asyncio
