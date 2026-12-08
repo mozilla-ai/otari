@@ -421,6 +421,11 @@ async def _discover_for_provider(
                 len(declared),
             )
             return declared, None
+        # The operator chose the key, so it has no shape for redaction to match.
+        # Tag the failure with it, and the reporting caller cuts it out the way
+        # the ad-hoc credentials test does.
+        if isinstance(api_key, str):
+            exc._otari_sent_api_key = api_key  # type: ignore[attr-defined]
         raise
     models = await _serverless_only(
         provider_enum,
@@ -433,6 +438,11 @@ async def _discover_for_provider(
     )
     _warn_about_undiscovered_declared_models(config, provider_name, models)
     return list(models), await read_engine_settings(models, api_base=api_base, api_key=api_key)
+
+
+def _sent_credential(exc: BaseException) -> str | None:
+    """The credential ``_discover_for_provider`` raised ``exc`` with, where it tagged one."""
+    return getattr(exc, "_otari_sent_api_key", None)
 
 
 def _warn_about_undiscovered_declared_models(config: GatewayConfig, instance: str, models: Sequence[Model]) -> None:
@@ -633,7 +643,7 @@ async def _discover_uncached(config: GatewayConfig, instance: str) -> ProviderDi
         return ProviderDiscovery(
             provider=instance,
             models=[],
-            error=_short_error(exc, provider=impl),
+            error=_short_error(exc, provider=impl, sent_values=(_sent_credential(exc),)),
             discovery_unsupported=_is_missing_models_endpoint(exc),
         )
 

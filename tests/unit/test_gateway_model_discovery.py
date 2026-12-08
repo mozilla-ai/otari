@@ -890,6 +890,63 @@ class TestKeylessProviderConnection:
         mock_alist.assert_not_awaited()
 
 
+class TestConfiguredDiscoveryErrorEcho:
+    """A configured instance's discovery error is shaped like the ad-hoc test's.
+
+    The operator chose the key, so shape redaction has nothing to match, and
+    discovery knows what it sent. The reported error reaches the master key's
+    caller and is what the negative cache keeps.
+    """
+
+    # Hyphenated, 21 characters: shorter than the 32- and 40-character
+    # catch-alls, and not an sk- or similar shape.
+    _API_KEY = "edge-gateway-token-9f"
+
+    async def _discover(self, exc: Exception) -> ProviderDiscovery:
+        config = GatewayConfig(
+            providers={"edge": {"provider_type": "openai", "api_key": self._API_KEY}},
+            model_discovery=True,
+            model_cache_ttl_seconds=300,
+        )
+        with (
+            patch("gateway.services.model_discovery_service.get_model_cache", return_value=ModelCache()),
+            patch("gateway.services.model_discovery_service._supports_list_models", return_value=True),
+            patch("gateway.services.model_discovery_service.alist_models", side_effect=exc),
+        ):
+            return await discover_provider_models(config, "edge")
+
+    @pytest.mark.asyncio
+    async def test_a_refused_request_is_not_echoed_back(self) -> None:
+        exc = RuntimeError(f"upstream refused credential {self._API_KEY}")
+        result = await self._discover(exc)
+
+        assert result.error is not None
+        assert self._API_KEY not in result.error
+        assert "upstream refused credential" in result.error
+
+    @pytest.mark.asyncio
+    async def test_the_cached_failure_carries_no_key_either(self) -> None:
+        cache = ModelCache()
+        config = GatewayConfig(
+            providers={"edge": {"provider_type": "openai", "api_key": self._API_KEY}},
+            model_discovery=True,
+            model_cache_ttl_seconds=300,
+        )
+        with (
+            patch("gateway.services.model_discovery_service.get_model_cache", return_value=cache),
+            patch("gateway.services.model_discovery_service._supports_list_models", return_value=True),
+            patch(
+                "gateway.services.model_discovery_service.alist_models",
+                side_effect=RuntimeError(f"upstream refused credential {self._API_KEY}"),
+            ),
+        ):
+            await discover_provider_models(config, "edge")
+
+        cached = cache._store["edge"].result
+        assert cached.error is not None
+        assert self._API_KEY not in cached.error
+
+
 class TestProviderApiBaseSsrfGate:
     """Opt-in SSRF gate for the operator-supplied provider api_base (otari#316).
 
