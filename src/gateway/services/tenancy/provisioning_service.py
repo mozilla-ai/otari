@@ -181,8 +181,8 @@ async def load_bootstrap_identity(db: AsyncSession) -> User | None:
     ``ensure_bootstrap_identity`` provision one and what makes the deployment
     read as unclaimed.
     """
-    # Past the session's identity map: a guard must see a handover committed after this session first
-    # read the marker, which ``db.get`` would answer from that earlier read.
+    # Past the session's identity map, for both rows: a guard must see a handover committed after
+    # this session last read them, and ``db.get`` would answer from that earlier read.
     marker = (
         await db.execute(
             select(RuntimeSetting)
@@ -200,7 +200,9 @@ async def load_bootstrap_identity(db: AsyncSession) -> User | None:
             BOOTSTRAP_IDENTITY_KEY,
         )
         return None
-    return await db.get(User, user_id)
+    return (
+        await db.execute(select(User).where(col(User.id) == user_id).execution_options(populate_existing=True))
+    ).scalar_one_or_none()
 
 
 async def password_claims_deployment(db: AsyncSession, identity: User) -> bool:
