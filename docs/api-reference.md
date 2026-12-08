@@ -498,6 +498,11 @@ has a key of its own.
 | `GET /api/v1/key/usage/summary` | The `/api/v1/usage/summary` response over the key's own requests, with the same filters, `dimensions` and `group_by_tag`. The key's own user is listed in `by_user` with `label: null`; a service key's end users keep the label the service gave them. |
 | `GET /api/v1/key/usage/series` | The `/api/v1/usage/series` response over the key's own requests. |
 
+`PUT /api/v1/key/budget/limit` with `{"limit_usd": 5}` lowers the key's own lifetime
+spending limit, or sets one where it has none, and answers what `GET /api/v1/key/budget`
+then reports. It needs `usage:write`. A higher limit, or `null` for none, is refused with
+`403` `key_limit_needs_approval`: raising a limit is the key holder's call, made in a browser.
+
 ```json
 {
   "budgets_enforced": true,
