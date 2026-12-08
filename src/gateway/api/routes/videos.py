@@ -58,6 +58,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.inference import VideoJobRecord
 from gateway.models.pricing import ModelPricing
 from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, BillingPort
+from gateway.repositories.tenancy import OrgProviderKeyRepository, WorkspaceRepository
 from gateway.schemas.inference import (
     VideoError,
     VideoGenerationRequest,
@@ -77,6 +78,7 @@ from gateway.services.inference import (
 from gateway.services.log_writer import LogWriter
 from gateway.services.pricing import PriceFacts, estimate_video_cost, video_rate
 from gateway.services.provider_kwargs import ResolvedProvider, serves_on_organization_key
+from gateway.services.providers import hosted_implementation
 from gateway.services.upstream_redaction import redact_upstream_message
 from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
 from gateway.types.key_scope import KeyScope
@@ -563,9 +565,11 @@ async def retrieve_video_content(
         )
     output = job.outputs[0]
     provider_name = record.provider  # read before a write that can expire the record
-    # A job records whether an organization's credential ran it, and that outlives a later key change. One started
-    # before that was recorded decides from the provider alone, as every job did then.
-    on_tenant_credential = on_organization_key if record.on_tenant_credential is None else record.on_tenant_credential
+    # A job records whether an organization's credential ran it, and that outlives a later key change.
+    if record.on_tenant_credential is None:
+        on_tenant_credential = await _unrecorded_on_tenant_credential(config, record, db)
+    else:
+        on_tenant_credential = record.on_tenant_credential
     private_hosts = config.provider_allow_private_hosts and not on_tenant_credential
     operator_instance = provider is LLMProvider.GEMINI and not on_tenant_credential
     try:
@@ -587,6 +591,28 @@ async def retrieve_video_content(
             logger.error("Video download failed for %s (%s)", provider_name, type(retry_exc).__name__)
             raise provider_call_failure(retry_exc) from retry_exc
     return Response(content=content, media_type=output.mime_type)
+
+
+async def _unrecorded_on_tenant_credential(config: GatewayConfig, record: VideoJobRecord, db: PortSessionDep) -> bool:
+    """Whether a job that recorded no credential ran on an organization's, judged from what can still tell.
+
+    A record written before the decision was kept holds an output URL its endpoint
+    reported, which is what has to stay public. Only a provider the deployment
+    names as a ``providers:`` instance, or a hosted provider's name that no key of
+    the organization ever answered to, is the deployment's alone, so a key
+    archived since still marks the job as the organization's.
+    """
+    if record.provider in config.providers:
+        return False
+    if hosted_implementation(record.provider) is None:
+        return True
+    if record.workspace_id is None:
+        return True
+    workspaces = await WorkspaceRepository(db).get_by_ids([record.workspace_id])
+    if not workspaces:
+        return True
+    named = OrgProviderKeyRepository(db).any_under_prefix(workspaces[0].organization_id, record.provider)
+    return bool(await named)
 
 
 async def _fresh_output(

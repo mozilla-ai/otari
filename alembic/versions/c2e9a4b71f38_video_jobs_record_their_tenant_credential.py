@@ -8,7 +8,7 @@ started before this revision records nothing, and is read under the same
 provider-level rule those jobs were read under.
 
 Revision ID: c2e9a4b71f38
-Revises: 3f0fa63fb6d7
+Revises: c7d2e9a4f1b8
 Create Date: 2026-12-07
 """
 
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c2e9a4b71f38"
-down_revision: str | Sequence[str] | None = "3f0fa63fb6d7"
+down_revision: str | Sequence[str] | None = "c7d2e9a4f1b8"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

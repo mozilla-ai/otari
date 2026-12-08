@@ -116,14 +116,21 @@ A video job's output URL is chosen by whatever endpoint the job ran on, so
   a key only the deployment holds, follows `provider_allow_private_hosts`, the
   same setting that governs its endpoint elsewhere: with it on (the default), a
   URL on a private address is fetched, since a self-hosted model server may
-  report one; with it off, a private address is refused. A job started before
-  Otari kept that decision is read by this rule too.
+  report one; with it off, a private address is refused.
+- A job whose record is older than that decision is read as an organization's
+  unless its provider is a `providers:` instance, or a hosted provider's name
+  that no key of its organization ever answered to, archived keys included. A
+  provider such as `openai` is read that way, because an organization is the
+  only one that keys it. A provider such as `openai-eu`, which a hosted provider
+  also goes by, is the deployment's unless a key of the organization answers to
+  the name.
 - Either way, Otari connects to the address it checked, and a cloud metadata
   address, link-local address, `0.0.0.0` or a multicast address is refused,
   while redirects are not followed, so a URL has to be the address of the bytes.
 
-A key's slug cannot be a provider's name, a configured instance's name, or a
-hosted provider's name, so no key is reachable as one of those.
+A new key's slug cannot be a provider's name, a configured instance's name, or a
+hosted provider's name. This applies when a key is created: a key that already
+has such a slug keeps working, and the job rules above keep its outputs public.
 
 A Gemini Files URL, on `generativelanguage.googleapis.com`, is the one exception
 to the fetch: it is downloaded by the provider's own client, because the request

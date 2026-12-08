@@ -70,15 +70,23 @@ class _NoVideo:
 
 
 class _NoConnection(httpx.AsyncBaseTransport):
-    """Refuse every connection, so a test can tell a destination was reached from one that was refused first."""
+    """Refuse every connection, so a test can tell a destination was reached from one that was refused first.
+
+    What it records is reset and counted only inside ``_dials``. A transport
+    closes on an executor, and one the real class built while a test's patch was
+    in force can hand its request to this recorder after that test, so a request
+    outside a ``_dials`` block is not counted as the running test's.
+    """
 
     opened: list[str] = []
+    counting = False
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         pass
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        _NoConnection.opened.append(str(request.url))
+        if _NoConnection.counting:
+            _NoConnection.opened.append(str(request.url))
         raise httpx.ConnectError("no connection is made in a test", request=request)
 
     async def aclose(self) -> None:
@@ -89,6 +97,26 @@ def _job(**overrides: Any) -> VideoJob:
     fields: dict[str, Any] = {"id": "video_abc", "model": "sora-2", "status": "queued", "created_at": 1_700_000_000}
     fields.update(overrides)
     return VideoJob(**fields)
+
+
+@contextmanager
+def _dialing_download(own: TestClient, headers: dict[str, str], url: str) -> Iterator[tuple[Any, list[str]]]:
+    """A content request for a completed job at ``url``, the addresses it dials, and its response.
+
+    Every connection is refused, so a dial is recorded and nothing is fetched.
+    """
+    done = _job(status="completed", seconds=3, outputs=[VideoOutput(url=url)])
+    _NoConnection.opened = []
+    _NoConnection.counting = True
+    try:
+        with (
+            patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)),
+            patch("httpx.AsyncHTTPTransport", _NoConnection),
+        ):
+            response = own.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+    finally:
+        _NoConnection.counting = False
+    yield response, _NoConnection.opened
 
 
 def _price(client: TestClient, headers: dict[str, str], rates: dict[str, Any]) -> None:
@@ -945,15 +973,9 @@ def test_the_content_of_a_job_is_not_fetched_from_an_address_the_gateway_cannot_
     _per_second(client, master_key_header)
     headers = _user_key(client, master_key_header)
     assert _start(client, headers).status_code == 200
-    done = _job(status="completed", seconds=3, outputs=[VideoOutput(url=url)])
-    _NoConnection.opened = []
-
     # The real fetch runs, and its transport is replaced, so a private destination is refused where it is checked.
-    with (
-        patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)),
-        patch("httpx.AsyncHTTPTransport", _NoConnection),
-    ):
-        response = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+    with _dialing_download(client, headers, url) as (response, _dialed):
+        pass
 
     assert response.status_code == 502, response.text
     assert url not in response.text
@@ -1034,7 +1056,9 @@ def _organization_with_a_workspace(postgres_url: str, provider: str, api_base: s
     return asyncio.run(seed())
 
 
-def _swap_org_key_for_one_with_no_endpoint(postgres_url: str, organization: _Organization) -> None:
+def _swap_org_key_for_one_with_no_endpoint(
+    postgres_url: str, organization: _Organization, *, provider: str = "openai"
+) -> None:
     """Move the organization's key to the provider's own endpoint, with no address of its own.
 
     The key is archived, which frees the provider, and a plain one is minted
@@ -1053,13 +1077,13 @@ def _swap_org_key_for_one_with_no_endpoint(postgres_url: str, organization: _Org
                 await service.archive_key_for_user(user=owner, key_id=organization.key_id)
                 replacement = await service.create_key_for_user(
                     user=owner,
-                    request=OrgProviderKeyCreateRequest(provider="openai", name="plain", api_key="sk-org-9012"),
+                    request=OrgProviderKeyCreateRequest(provider=provider, name="plain", api_key="sk-org-9012"),
                 )
                 await db.commit()
                 await refresh_org_provider_cache(db)
                 assert replacement.slug is None
                 # The job's workspace serves this provider on a key with no address now.
-                assert cached_org_provider_kwargs(organization.workspace_id, "openai") == {"api_key": "sk-org-9012"}
+                assert cached_org_provider_kwargs(organization.workspace_id, provider) == {"api_key": "sk-org-9012"}
         finally:
             await engine.dispose()
 
@@ -1086,13 +1110,8 @@ def _tenant_job(own: TestClient, model: str) -> Iterator[dict[str, str]]:
 
 def _content(own: TestClient, headers: dict[str, str], url: str) -> Any:
     """The completed job's content at ``url``, with every connection the fetch opens recorded."""
-    done = _job(status="completed", seconds=3, outputs=[VideoOutput(url=url)])
-    _NoConnection.opened = []
-    with (
-        patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)),
-        patch("httpx.AsyncHTTPTransport", _NoConnection),
-    ):
-        return own.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+    with _dialing_download(own, headers, url) as (response, _dialed):
+        return response
 
 
 @pytest.mark.usefixtures("_secret_key")
@@ -1150,14 +1169,17 @@ def _register_hosted_provider(own: TestClient, monkeypatch: pytest.MonkeyPatch, 
     assert created.status_code == 201, created.text
 
 
-def _slug_a_key_to_a_hosted_name(postgres_url: str, organization: _Organization) -> str:
+def _slug_a_key_to_a_hosted_name(postgres_url: str, organization: _Organization, *, archive: bool = False) -> str:
     """Give the organization's key the slug of a hosted provider, as a row written before the slug check would.
 
-    The key keeps no address and no credential, so the key itself decides nothing
-    about the job: only the record can say the job ran on the organization.
+    The key keeps the address and the credential it was made with, which is what a
+    key that spawned from a hosted provider's name has.
+
+    ``archive`` leaves no live key answering that name, which is a key deleted
+    or replaced since the job ran.
 
     Returns:
-        The ``owner_id`` a job on this key is billed to, since the key carries none.
+        The ``owner_id`` a job on this key is billed to.
     """
     account = f"slugged-owner-{uuid.uuid4().hex[:8]}"
 
@@ -1168,13 +1190,22 @@ def _slug_a_key_to_a_hosted_name(postgres_url: str, organization: _Organization)
                 key = await db.get(OrgProviderKey, organization.key_id)
                 assert key is not None
                 key.slug = HOSTED_NAME
-                key.api_base = None
-                key.encrypted_api_key = None
+                if archive:
+                    key.archived_at = datetime.now(UTC)
                 db.add(User(user_id=account))
                 await db.commit()
                 await refresh_org_provider_cache(db)
-                assert cached_org_slug_provider(organization.workspace_id, HOSTED_NAME) is not None
-                assert cached_org_provider_kwargs(organization.workspace_id, HOSTED_NAME) == {}
+                if not archive:
+                    assert cached_org_slug_provider(organization.workspace_id, HOSTED_NAME) is not None
+                assert (
+                    cached_org_provider_kwargs(organization.workspace_id, HOSTED_NAME)
+                    == {
+                        "api_base": "https://1.1.1.1/v1",
+                        "api_key": "sk-org-1234",
+                    }
+                    if not archive
+                    else cached_org_provider_kwargs(organization.workspace_id, HOSTED_NAME) is None
+                )
         finally:
             await engine.dispose()
 
@@ -1234,6 +1265,7 @@ async def _record_a_job(
         input_video=None,
         generate_audio=None,
         created_at=datetime.now(UTC),
+        deployment_paid=False,
         on_tenant_credential=on_tenant_credential,
     )
 
@@ -1251,7 +1283,7 @@ def test_a_job_recorded_on_a_key_named_after_a_hosted_provider_keeps_its_outputs
     """
     organization = _organization_with_a_workspace(postgres_url, "openai", "https://1.1.1.1/v1")
     user_id = _slug_a_key_to_a_hosted_name(postgres_url, organization)
-    asyncio.run(_record_a_job_on(postgres_url, organization, user_id, on_tenant_credential=True))
+    asyncio.run(_record_a_job_on(postgres_url, organization, user_id, on_tenant_credential=True, provider=HOSTED_NAME))
 
     with _own_gateway(test_config, providers={}, private_hosts=True) as own:
         _register_hosted_provider(own, monkeypatch, HOSTED_NAME)
@@ -1276,13 +1308,8 @@ def test_a_job_recorded_on_a_key_named_after_a_hosted_provider_keeps_its_outputs
         assert created.status_code == 200, created.text
         headers = {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
         private = "http://10.0.0.7/v.mp4"
-        done = _job(status="completed", seconds=3, outputs=[VideoOutput(url=private)])
-        _NoConnection.opened = []
-        with (
-            patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)),
-            patch("httpx.AsyncHTTPTransport", _NoConnection),
-        ):
-            response = own.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+        with _dialing_download(own, headers, private) as (response, _dialed):
+            pass
 
     assert response.status_code == 502, response.text
     assert private not in response.text
@@ -1309,13 +1336,121 @@ def test_a_job_recorded_on_an_organizations_key_stays_strict_after_that_key_is_g
         headers = _user_key(own, master)
         asyncio.run(_record_a_job_on(postgres_url, organization, _OWNER, on_tenant_credential=True, provider="openai"))
         private = "http://10.0.0.7/v.mp4"
-        done = _job(status="completed", seconds=3, outputs=[VideoOutput(url=private)])
-        _NoConnection.opened = []
-        with (
-            patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)),
-            patch("httpx.AsyncHTTPTransport", _NoConnection),
-        ):
-            response = own.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+        with _dialing_download(own, headers, private) as (response, _dialed):
+            pass
+
+    assert response.status_code == 502, response.text
+    assert private not in response.text
+    assert _NoConnection.opened == []
+
+
+@pytest.mark.usefixtures("_secret_key")
+@pytest.mark.usefixtures("hosted_name")
+def test_a_job_with_no_recorded_credential_on_a_slug_matching_a_hosted_name_keeps_its_outputs_public(
+    test_config: GatewayConfig, postgres_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record from before the decision was kept reads the key that still names a hosted provider's name.
+
+    Both resolvers try a slug before a hosted name, so this job ran on the
+    organization's endpoint. A record that does not say so is read the same way,
+    and nothing private is dialed.
+    """
+    organization = _organization_with_a_workspace(postgres_url, "openai", "https://1.1.1.1/v1")
+    user_id = _slug_a_key_to_a_hosted_name(postgres_url, organization)
+
+    with _own_gateway(test_config, providers={}, private_hosts=True) as own:
+        _register_hosted_provider(own, monkeypatch, HOSTED_NAME)
+        master = {"Authorization": "Bearer test-master-key"}
+        priced = own.post(
+            f"{API_ROOT}/pricing",
+            json={
+                "model_key": f"{HOSTED_NAME}:sora-2",
+                "rates": {"video": {"output": {"price": 0.1, "unit": "second"}}},
+            },
+            headers=master,
+        )
+        assert priced.status_code == 200, priced.text
+        asyncio.run(
+            _record_a_job_on(postgres_url, organization, user_id, on_tenant_credential=None, provider=HOSTED_NAME)
+        )
+        budget = own.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=master)
+        assert budget.status_code == 200, budget.text
+        created = own.post(
+            f"{API_ROOT}/keys",
+            json={"key_name": "tenant", "user_id": user_id, "budget_id": budget.json()["budget_id"]},
+            headers=master,
+        )
+        assert created.status_code == 200, created.text
+        headers = {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
+        private = "http://10.0.0.7/v.mp4"
+        with _dialing_download(own, headers, private) as (response, _dialed):
+            pass
+
+    assert response.status_code == 502, response.text
+    assert private not in response.text
+    assert _NoConnection.opened == []
+
+
+@pytest.mark.usefixtures("_secret_key")
+def test_a_tenants_key_replaced_by_one_with_no_endpoint_still_keeps_its_output_strict(
+    test_config: GatewayConfig, postgres_url: str
+) -> None:
+    """A job saved through a tenant endpoint stays strict once the organization keys that provider without one.
+
+    The record is one from before the decision was kept, so it holds no flag. Its
+    saved address is the endpoint's, and the archived key is what still says so.
+    """
+    # A provider the shared configuration does not declare, since one it does is the deployment's however it is keyed.
+    organization = _organization_with_a_workspace(postgres_url, "deepinfra", "https://1.1.1.1/v1")
+
+    with _own_gateway(test_config, providers={}, private_hosts=True) as own:
+        master = {"Authorization": "Bearer test-master-key"}
+        _per_second(own, master)
+        headers = _user_key(own, master)
+        asyncio.run(
+            _record_a_job_on(postgres_url, organization, _OWNER, on_tenant_credential=None, provider="deepinfra")
+        )
+        _swap_org_key_for_one_with_no_endpoint(postgres_url, organization, provider="deepinfra")
+        private = "http://10.0.0.7/v.mp4"
+        with _dialing_download(own, headers, private) as (response, _dialed):
+            pass
+
+    assert response.status_code == 502, response.text
+    assert private not in response.text
+    assert _NoConnection.opened == []
+
+
+@pytest.mark.usefixtures("_secret_key")
+@pytest.mark.usefixtures("hosted_name")
+def test_a_job_with_no_recorded_credential_reads_nothing_privately_after_its_slugged_key_is_archived(
+    test_config: GatewayConfig, postgres_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record from before the decision was kept, whose key an organization since deleted, is still its own.
+
+    The key is the only thing that says the job ran on an organization's endpoint,
+    since its name is also a hosted provider's, and it is archived. Nothing live
+    names that provider, so a read that only looked at live keys would call it the
+    deployment's.
+    """
+    organization = _organization_with_a_workspace(postgres_url, "openai", "https://1.1.1.1/v1")
+    user_id = _slug_a_key_to_a_hosted_name(postgres_url, organization, archive=True)
+    asyncio.run(_record_a_job_on(postgres_url, organization, user_id, on_tenant_credential=None, provider=HOSTED_NAME))
+
+    with _own_gateway(test_config, providers={}, private_hosts=True) as own:
+        _register_hosted_provider(own, monkeypatch, HOSTED_NAME)
+        master = {"Authorization": "Bearer test-master-key"}
+        budget = own.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=master)
+        assert budget.status_code == 200, budget.text
+        created = own.post(
+            f"{API_ROOT}/keys",
+            json={"key_name": "tenant", "user_id": user_id, "budget_id": budget.json()["budget_id"]},
+            headers=master,
+        )
+        assert created.status_code == 200, created.text
+        headers = {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
+        private = "http://10.0.0.7/v.mp4"
+        with _dialing_download(own, headers, private) as (response, _dialed):
+            pass
 
     assert response.status_code == 502, response.text
     assert private not in response.text
