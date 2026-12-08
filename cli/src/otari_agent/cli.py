@@ -131,7 +131,14 @@ _REPORTED_VERSION = os.environ.get("OTARI_VERSION") or __version__
 @click.group(cls=OtariGroup, lazy_commands=_LAZY_COMMANDS)
 @click.version_option(_REPORTED_VERSION, "--version", prog_name="otari")
 def cli() -> None:
-    """Otari CLI."""
+    """Connect your coding tools to Otari.
+
+    \b
+      Start here:  otari setup     connect this machine (approve once in the browser)
+      Check:       otari status    connection, key limit and spend
+      Use:         otari claude | codex | opencode | pi
+      Remove:      otari logout    revoke the key and undo setup
+    """
 
 
 def main() -> None:

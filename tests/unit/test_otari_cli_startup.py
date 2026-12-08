@@ -37,3 +37,17 @@ def test_help_still_lists_every_command() -> None:
     assert result.exit_code == 0, result.output
     for name in _LAZY_COMMANDS:
         assert f"  {name}" in result.output
+
+
+def test_help_says_where_to_start_check_use_and_remove() -> None:
+    result = CliRunner().invoke(cli, ["--help"])
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "  Connect your coding tools to Otari.\n"
+        "\n"
+        "    Start here:  otari setup     connect this machine (approve once in the browser)\n"
+        "    Check:       otari status    connection, key limit and spend\n"
+        "    Use:         otari claude | codex | opencode | pi\n"
+        "    Remove:      otari logout    revoke the key and undo setup\n"
+    ) in result.output
