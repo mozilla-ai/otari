@@ -27,12 +27,13 @@ from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 from any_llm import LLMProvider
-from fastapi import HTTPException
+from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from _unavailable_model_support import reporter_with_null_listener
@@ -44,6 +45,7 @@ from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import ERROR_CODE_HEADER, INSUFFICIENT_FUNDS, PROVIDER_NOT_CONFIGURED
 from gateway.core.settings.routing import AutomaticRouting
 from gateway.log_config import logger as gateway_logger
+from gateway.models.pricing import ModelPricing
 from gateway.ports.billing_port import NO_TOOLS, BilledModel, BillingPort, InsufficientFundsError, ToolUse
 from gateway.ports.model_provider_port import (
     NO_ORGANIZATION,
@@ -52,6 +54,7 @@ from gateway.ports.model_provider_port import (
     HostedModels,
     ModelProviderPort,
 )
+from gateway.services.budgets import EstimateInputs, ReservationHandle
 from gateway.services.inference import DeploymentCharge
 from gateway.services.provider_kwargs import (
     ResolvedProvider,
@@ -63,6 +66,8 @@ from gateway.services.routing import AutomaticRouter, CompiledPlan
 from gateway.types.attempt import Attempt
 
 ORGANIZATION_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
+# A rate for each candidate the top-up prices; the amount it holds is what refuses, not the price.
+_PRICING = ModelPricing(model_key="openai:gpt-4o", input_price_per_million=1.0, output_price_per_million=1.0)
 WORKSPACE_ID = uuid.UUID("22222222-2222-2222-2222-222222222222")
 
 # Every provider these tests name; cleared so a developer's own shell key cannot
@@ -698,7 +703,7 @@ async def test_a_refused_catalog_offering_ranks_last_for_that_caller() -> None:
     assert plan.head.instance == "openai"
     port = RecordingPort(error=HostedAccessDeniedError("AcmeHostedAdapter: not entitled", workspace_id=WORKSPACE_ID))
     serve = pipeline._hosted_candidate(
-        _ctx(resolved_provider=None, plan=plan), port=port, billing=_plain_build_billing()
+        _ctx(resolved_provider=None, plan=plan), adapter=chat._ADAPTER, port=port, billing=_plain_build_billing()
     )
 
     with pytest.raises(CandidateCannotServe):
@@ -706,6 +711,162 @@ async def test_a_refused_catalog_offering_ranks_last_for_that_caller() -> None:
 
     again = router.rank(CompiledPlan(policy_name="acme/gpt-4o", attempts=[refused, other]), **ranking)
     assert again.head.instance == "together"
+
+
+def _plan_with_two_candidates() -> CompiledPlan:
+    return CompiledPlan(
+        "acme/gpt-4o",
+        [
+            Attempt(1, "openai", LLMProvider.OPENAI, "gpt-4o", {}),
+            Attempt(2, "together", LLMProvider.TOGETHER, "gpt-4o", {}),
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_candidate_the_top_up_refuses_gives_the_hold_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The walker answers a skipped candidate with its refusal and refunds nothing itself.
+
+    A hosted candidate priced above the room its budgets have left is refused on the top-up, before the funding
+    gate and before dispatch: nothing was sent, so the hold the request took at admission is released here or it
+    sits in ``users.reserved`` until the sweeper reclaims it.
+    """
+    released, rejections = _capture_settlement(monkeypatch)
+
+    async def _refuse(*_args: object, **_kwargs: object) -> None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, pipeline.budget_exhausted_mid_failover_detail())
+
+    async def _never(**_kwargs: object) -> None:
+        raise AssertionError("a refused top-up must not reach the funding gate")
+
+    monkeypatch.setattr(pipeline, "_grow_reservation", _refuse)
+    monkeypatch.setattr(pipeline, "admit_deployment_paid", _never)
+    port = RecordingPort(credential=HostedCredential(api_key="hosted", api_base=None, response_provider="openai"))
+    plan = _plan_with_two_candidates()
+    serve = pipeline._hosted_candidate(
+        _ctx(resolved_provider=None, plan=plan), adapter=chat._ADAPTER, port=port, billing=_plain_build_billing()
+    )
+
+    with pytest.raises(CandidateCannotServe) as refused:
+        await serve(plan.head)
+
+    assert refused.value.refusal.status_code == status.HTTP_403_FORBIDDEN
+    assert str(refused.value.refusal.detail) == pipeline.budget_exhausted_mid_failover_detail()
+    assert len(released) == 1
+    assert [(row["status_code"], row["provider"], row["model"]) for row in rejections] == [
+        (status.HTTP_403_FORBIDDEN, "openai", "gpt-4o")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_candidate_in_a_budget_with_no_room_is_skipped_and_its_hold_released(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real top-up against a budget with no room left, rather than a stand-in for its refusal."""
+    released, _ = _capture_settlement(monkeypatch)
+    held = ReservationHandle(
+        user_id="user-1",
+        estimate=Decimal("0.01"),
+        reserved=True,
+        strategy="for_update",
+        scope_ceilings=(),
+        reservation_id="reservation-1",
+    )
+
+    async def _price(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(pricing=_PRICING)
+
+    async def _no_room(*_args: object, **_kwargs: object) -> None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Budget exceeded")
+
+    monkeypatch.setattr(pipeline, "get_request_prices", lambda *_args, **_kwargs: SimpleNamespace(resolve=_price))
+    monkeypatch.setattr(pipeline, "increase_reservation", _no_room)
+    port = RecordingPort(credential=HostedCredential(api_key="hosted", api_base=None, response_provider="openai"))
+    plan = _plan_with_two_candidates()
+    ctx = _ctx(resolved_provider=None, plan=plan)
+    ctx.reservation = held
+    ctx.estimate_inputs = EstimateInputs(prompt_chars=400, max_output_tokens=100, default_output_tokens=100)
+    serve = pipeline._hosted_candidate(ctx, adapter=chat._ADAPTER, port=port, billing=_plain_build_billing())
+
+    with pytest.raises(CandidateCannotServe) as refused:
+        await serve(plan.head)
+
+    assert refused.value.refusal.status_code == status.HTTP_403_FORBIDDEN
+    assert str(refused.value.refusal.detail) == pipeline.budget_exhausted_mid_failover_detail()
+    assert len(released) == 1
+
+
+class _NoSlotGrant:
+    """A grant whose organization slot is taken, which no wait frees."""
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[str, int]] = []
+
+    async def hold_slot(self, key: str, limit: int, **_kwargs: object) -> None:
+        self.asked.append((key, limit))
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Concurrency limit exceeded: 1 request in flight")
+
+
+@pytest.mark.asyncio
+async def test_a_candidate_with_no_organization_slot_gives_the_hold_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slot that never frees is a 429 after the deployment's funding check committed, and before dispatch.
+
+    The admission succeeded, so the hold is live; the caller is refused without being served, so nothing it holds
+    may be settled by a request that never happened.
+    """
+    released, rejections = _capture_settlement(monkeypatch)
+
+    async def _charge(*_args: object, **_kwargs: object) -> DeploymentCharge:
+        return _charge_for_a_slot_limit()
+
+    monkeypatch.setattr(pipeline, "admit_deployment_paid", _charge)
+    grant = _NoSlotGrant()
+    ctx = _ctx(resolved_provider=_uncredentialed())
+    ctx.rate_limit_grant = cast(Any, grant)
+    port = RecordingPort(credential=HostedCredential(api_key="hosted", api_base=None, response_provider="openai"))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _dispatch(ctx, port)
+
+    assert exc_info.value.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+    assert [(key, limit) for key, limit in grant.asked] == [(f"organization:{ORGANIZATION_ID}:concurrent", 1)]
+    assert len(released) == 1
+    assert [row["status_code"] for row in rejections] == [status.HTTP_429_TOO_MANY_REQUESTS]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_wait_for_an_organization_slot_gives_the_hold_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A client that disconnects while waiting for a slot was never served either."""
+    released, _ = _capture_settlement(monkeypatch)
+
+    async def _charge(*_args: object, **_kwargs: object) -> DeploymentCharge:
+        return _charge_for_a_slot_limit()
+
+    class _Cancelled:
+        async def hold_slot(self, *_args: object, **_kwargs: object) -> None:
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(pipeline, "admit_deployment_paid", _charge)
+    ctx = _ctx(resolved_provider=_uncredentialed())
+    ctx.rate_limit_grant = cast(Any, _Cancelled())
+    port = RecordingPort(credential=HostedCredential(api_key="hosted", api_base=None, response_provider="openai"))
+
+    with pytest.raises(asyncio.CancelledError):
+        await _dispatch(ctx, port)
+
+    assert len(released) == 1
+
+
+def _charge_for_a_slot_limit() -> DeploymentCharge:
+    return DeploymentCharge(
+        billing=_plain_build_billing(),
+        organization_id=ORGANIZATION_ID,
+        api_key_id=None,
+        actor_user_id=None,
+        request_id=None,
+        billed=None,
+        concurrency_limit=1,
+    )
 
 
 @pytest.mark.asyncio
