@@ -272,7 +272,9 @@ async def set_password(
     # Taken before the branch that claims an address, so a refused call records nothing.
     if identity.hashed_password is None and not await users.lock_for_a_first_password(identity.id):
         await db.refresh(identity)
-        assert identity.oauth_provider is not None  # the only condition that statement refuses on
+        # The statement also matches on the id, and the refresh above would have raised for a row that
+        # is gone, so the provider is what refused.
+        assert identity.oauth_provider is not None
         raise AccountSignsInWithAProviderError(provider_label(identity.oauth_provider))
     if email is not None:
         identity.email = await _claimable_email(db, identity, email)

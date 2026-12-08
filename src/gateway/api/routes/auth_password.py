@@ -31,8 +31,9 @@ row has a reason:
 A cookie-authenticated caller with no password has nothing to prove, because the
 session in hand is already a completed sign-in. **An identity a provider signs in
 is refused a first password instead**, so the rows above serve the identity that
-names no provider: the deployment's own operator claiming it, and an identity an
-owner or admin added that nobody has claimed. The dashboard asks the same
+names no provider: somebody who signs in with a passkey, the deployment's own
+operator claiming it, and an identity an owner or admin added that nobody has
+claimed. The dashboard asks the same
 questions ahead of the request, from the caller published on the membership
 context.
 

@@ -168,7 +168,11 @@ def test_an_account_naming_no_provider_still_gets_its_first_password(tmp_path: P
         response = client.put(f"{API_ROOT}/auth/password", json={"new_password": NEW_PASSWORD})
 
     assert response.status_code == 200, response.text
-    assert _account(tmp_path, account_id).hashed_password is not None
+    account = _account(tmp_path, account_id)
+    assert account.hashed_password is not None
+    # The address was proved before this call. A first password establishes nothing about an
+    # address, so it must leave an established proof alone.
+    assert account.email_proven_at is not None
 
 
 def test_an_account_holding_both_can_still_change_the_password_it_holds(tmp_path: Path) -> None:

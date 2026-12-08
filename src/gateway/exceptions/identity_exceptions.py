@@ -838,6 +838,7 @@ __all__ = [
     "AccountDeletionPasswordRequiredError",
     "AccountDeletionUnconfirmedError",
     "AccountErasureFailedError",
+    "AccountSignsInWithAProviderError",
     "BlockedEmailEntryExistsError",
     "BlockedEmailEntryNotFoundError",
     "BlockedEmailError",
