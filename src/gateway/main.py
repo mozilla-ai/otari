@@ -992,6 +992,8 @@ def _validate_metrics_support(config: GatewayConfig) -> None:
     exporter rather than a missing install, so say which it is here instead.
     """
     if not config.enable_metrics:
+        if config.metrics_require_api_key:
+            logger.warning("metrics_require_api_key is set but enable_metrics is not, so /metrics is not served")
         return
 
     from gateway.metrics import PROMETHEUS_AVAILABLE
@@ -1856,10 +1858,5 @@ def create_app(config: GatewayConfig) -> FastAPI:
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
     app.add_exception_handler(TenancyError, _tenancy_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
-
-    if config.enable_metrics:
-        from gateway.metrics import metrics_endpoint
-
-        app.add_route("/metrics", metrics_endpoint, methods=["GET"])
 
     return app
