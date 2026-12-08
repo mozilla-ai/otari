@@ -1442,7 +1442,12 @@ of text, with no text token price at all, and a token-billed image or
 transcription model is priced on the tokens it reports. Where a token rate's
 block prices `image` output in tokens, as it does for Gemini's image models,
 the image tokens a provider reports bill at that price, on chat, Responses and
-image generation alike, and the rest of the output at the text price.
+image generation alike, and the rest of the output at the text price. A chat or
+Responses request to such a model holds its output at the image price, since
+the model may draw whether or not the request asks for an image, so a text-only
+request is held above what it settles at. Batches, OTLP ingest and external
+usage reports carry no image count yet, so their image tokens bill at the text
+price.
 
 Image generation reserves the images asked for, at the `size` asked for,
 before dispatch, and settles on the images returned. Speech reserves the
