@@ -51,6 +51,7 @@ from gateway.core.config import PROVIDER_TYPE_ALIASES, RESERVED_PROVIDER_INSTANC
 from gateway.core.database import create_session
 from gateway.core.provider_params import (
     TENANT_ENDPOINT_PROVIDERS,
+    TENANT_UNSERVABLE_PROVIDERS,
     tenant_client_args,
     tenant_client_args_allowed,
     unshaped_client_args,
@@ -176,7 +177,8 @@ def _row_to_entry(key: OrgProviderKey) -> dict[str, Any]:
     A key stored before the write checks below existed is held to them here:
     ``client_args`` outside the provider's allow-list are dropped, and an
     ``api_base`` on a provider that cannot be pinned, or an endpoint credential
-    a key may not carry, refuses the key. The credential's expiry is not read:
+    a key may not carry, refuses the key, as does a provider in
+    ``TENANT_UNSERVABLE_PROVIDERS``. The credential's expiry is not read:
     it is a rotation date, and the endpoint answers for the credential itself.
 
     Raises ``SecretBoxUnavailableError`` / ``SecretDecryptionError`` when the
@@ -184,6 +186,8 @@ def _row_to_entry(key: OrgProviderKey) -> dict[str, Any]:
     key may not carry, and ``UnreadableEndpointAuthError`` for one this build
     cannot assemble; the caller decides whether to skip it.
     """
+    if key.provider in TENANT_UNSERVABLE_PROVIDERS:
+        raise UnservableEndpointError(f"a {key.provider} key cannot carry a credential of its own")
     entry: dict[str, Any] = {}
     if key.api_base:
         if key.provider not in TENANT_ENDPOINT_PROVIDERS:

@@ -74,8 +74,51 @@ def test_a_stored_key_is_not_served_a_place_outside_its_provider(
         _stored(provider, {name: place}, monkeypatch)
 
 
-def test_a_stored_vertex_key_is_served_its_place(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _stored("vertexai", {"location": "us-central1"}, monkeypatch) == {"client_args": {"location": "us-central1"}}
+def test_a_stored_bedrock_key_is_served_its_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _stored("bedrock", {"region_name": "us-east-1"}, monkeypatch) == {
+        "client_args": {"region_name": "us-east-1"}
+    }
+
+
+@pytest.mark.parametrize(
+    ("provider", "client_args"),
+    [
+        ("vertexai", {"project": "tenant-project", "location": "us-central1"}),
+        ("vertexaianthropic", {"project_id": "tenant-project", "region": "us-east5"}),
+    ],
+)
+def test_a_stored_vertex_key_is_never_served_on_the_deployments_google_identity(
+    provider: str, client_args: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both Vertex SDKs ignore an API key and authenticate with Application
+    Default Credentials, which are the deployment's. Nothing an organization's
+    key stores reaches them, so serving the key would bill whatever project it
+    names to the deployment's service account."""
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+    row = OrgProviderKey(organization_id=uuid.uuid4(), provider=provider, name="k")
+    row.encrypted_api_key = encrypt_secret("not-a-google-credential")
+    row.encrypted_client_args = encrypt_mapping(client_args)
+
+    with pytest.raises(store.UnservableEndpointError):
+        store._row_to_entry(row)
+    assert store.key_is_usable(row) is False
+
+
+def test_a_deployment_vertex_entry_still_resolves_on_its_own_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``providers:`` entry is the operator's, so it keeps dialing on the
+    deployment's Application Default Credentials."""
+    from any_llm import LLMProvider
+
+    from gateway.core.config import GatewayConfig
+    from gateway.services.provider_kwargs import get_provider_kwargs, missing_declared_credential
+
+    config = GatewayConfig(providers={"vertexai": {"project": "operator-project", "location": "us-central1"}})
+
+    kwargs = get_provider_kwargs(config, LLMProvider.VERTEXAI, workspace_id=uuid.uuid4())
+
+    assert kwargs["client_args"]["project"] == "operator-project"
+    assert "credentials" not in kwargs["client_args"]
+    assert missing_declared_credential(config, "vertexai", LLMProvider.VERTEXAI, kwargs) is None
 
 
 # A provider's own project id is not the other's: an OpenAI key names
@@ -122,11 +165,9 @@ def test_a_project_that_is_not_this_providers_project_is_refused(provider: str, 
     ("provider", "value"),
     [
         ("openai", "proj_CtAAZWY9TEr3VbFvQ9CSTmMO"),
-        ("vertexai", "example.com:my-project"),
-        ("vertexai", "123456789012"),
     ],
 )
-def test_a_stored_openai_or_gcp_project_is_served(provider: str, value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_stored_openai_project_is_served(provider: str, value: str, monkeypatch: pytest.MonkeyPatch) -> None:
     assert _stored(provider, {"project": value}, monkeypatch) == {"client_args": {"project": value}}
 
 

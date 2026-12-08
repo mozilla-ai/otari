@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from any_llm import LLMProvider
 from any_llm.types.model import Model
 from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
@@ -61,12 +62,14 @@ from gateway.services.organization_pricing_service import (
     PricingOverrideInput,
 )
 from gateway.services.pricing_service import is_estimated_rate, resolve_model_pricing
+from gateway.services.provider_kwargs import get_provider_kwargs, missing_declared_credential
 from gateway.services.providers import OrgProviderModelService
 from gateway.services.secret_box import encrypt_mapping, generate_secret_key
 from gateway.services.tenancy import OrgProviderKeyService
 from gateway.services.tenancy.org_provider_key_service import (
     cached_org_key_offer,
     cached_org_model_restriction,
+    cached_org_provider_kwargs,
     refresh_org_provider_cache,
     reset_org_provider_cache,
 )
@@ -847,6 +850,85 @@ async def test_a_stored_breakout_place_is_never_dialed_on_refresh(
     assert available.models == []
     assert available.error is not None
     assert "evil.example" not in available.error
+
+
+async def test_a_vertex_key_is_never_dialed_on_the_deployments_google_identity(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Vertex authenticates with the deployment's Application Default Credentials
+    and ignores the key's own, so listing its models would call the project the
+    key names as the deployment."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    key_id = await _key(async_db, owner, provider="vertexai")
+
+    dialed: list[object] = []
+
+    async def _dial(*_args: object, **kwargs: object) -> ProviderDiscovery:
+        dialed.append(kwargs.get("client_args"))
+        return ProviderDiscovery(provider="vertexai", models=[])
+
+    monkeypatch.setattr("gateway.services.providers._org_provider_model_service.test_provider_credentials", _dial)
+    await async_db.execute(
+        update(OrgProviderKey)
+        .where(col(OrgProviderKey.id) == key_id)
+        .values(encrypted_client_args=encrypt_mapping({"project": "tenant-project", "location": "us-central1"}))
+    )
+    await async_db.commit()
+
+    refreshed = await _service(async_db).refresh_models(user=owner, key_id=key_id)
+    available = await _service(async_db).available_models(user=owner, key_id=key_id)
+
+    assert dialed == []
+    assert refreshed.error is not None
+    assert available.error is not None
+
+
+async def test_an_undecryptable_vertex_key_says_no_key_can_serve_it(async_db: AsyncSession) -> None:
+    """Re-entering the credential cannot make a Vertex key usable, so the answer must not ask for it."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    key_id = await _key(async_db, owner, provider="vertexai")
+    await async_db.execute(
+        update(OrgProviderKey).where(col(OrgProviderKey.id) == key_id).values(encrypted_client_args="not-a-sealed-box")
+    )
+    await async_db.commit()
+
+    refreshed = await _service(async_db).refresh_models(user=owner, key_id=key_id)
+    available = await _service(async_db).available_models(user=owner, key_id=key_id)
+
+    for error in (refreshed.error, available.error):
+        assert error is not None
+        assert "hosted provider" in error
+        assert "Re-enter" not in error
+
+
+async def test_a_vertex_anthropic_key_is_never_dispatched_on_the_deployments_google_identity(
+    async_db: AsyncSession,
+) -> None:
+    """A stored API key counted as a credential, so the call went out, and the
+    SDK ignored the key and signed it with the deployment's Application Default
+    Credentials for the project the tenant named."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    workspace = await _workspace(async_db, organization, owner=owner)
+    created = await OrgProviderKeyService(async_db).create_key_for_user(
+        user=owner,
+        request=OrgProviderKeyCreateRequest(
+            provider="vertexaianthropic",
+            name="vertex",
+            api_key="not-a-google-credential",
+            client_args={"project_id": "tenant-project", "region": "us-east5"},
+        ),
+    )
+    await OrgProviderKeyService(async_db).set_org_default_for_user(user=owner, key_id=created.id)
+
+    await refresh_org_provider_cache(async_db)
+
+    config = GatewayConfig()
+    kwargs = get_provider_kwargs(config, LLMProvider.VERTEXAIANTHROPIC, workspace_id=workspace.id)
+    assert cached_org_provider_kwargs(workspace.id, "vertexaianthropic") is None
+    assert missing_declared_credential(config, "vertexaianthropic", LLMProvider.VERTEXAIANTHROPIC, kwargs) is not None
 
 
 async def test_a_stored_breakout_region_is_refused_at_save(async_db: AsyncSession) -> None:
