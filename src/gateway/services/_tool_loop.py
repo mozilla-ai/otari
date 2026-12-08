@@ -368,6 +368,23 @@ def _spent_tools(
     return spent, bool(spent) and spent == pool_names and not user_tools
 
 
+def _allowed_tools(choice: dict[str, Any]) -> dict[str, Any]:
+    """The mode and list of an ``allowed_tools`` choice.
+
+    Chat Completions nests them under ``allowed_tools``; Responses has them at the top level.
+    """
+    nested = choice.get("allowed_tools")
+    return nested if isinstance(nested, dict) else choice
+
+
+def _with_allowed_tools(choice: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    """``choice``, an ``allowed_tools`` choice, with ``changes`` made where its wire shape keeps them."""
+    nested = choice.get("allowed_tools")
+    if isinstance(nested, dict):
+        return {**choice, "allowed_tools": {**nested, **changes}}
+    return {**choice, **changes}
+
+
 def _without_withheld(choice: Any, withheld: Callable[[str], bool]) -> Any:
     """``choice`` without the tools its round withholds; ``None`` drops it.
 
@@ -381,10 +398,7 @@ def _without_withheld(choice: Any, withheld: Callable[[str], bool]) -> Any:
         return _released_tool_choice(choice) if withheld(name) else choice
     if not isinstance(choice, dict) or choice.get("type") != "allowed_tools":
         return choice
-    # Chat Completions nests the list; Responses has it at the top level.
-    nested = choice.get("allowed_tools")
-    holder = nested if isinstance(nested, dict) else choice
-    entries = holder.get("tools")
+    entries = _allowed_tools(choice).get("tools")
     if not isinstance(entries, list):
         return choice
     kept = [entry for entry in entries if (entry_name := _tool_name(entry)) is None or not withheld(entry_name)]
@@ -392,9 +406,7 @@ def _without_withheld(choice: Any, withheld: Callable[[str], bool]) -> Any:
         return None
     if len(kept) == len(entries):
         return choice
-    if isinstance(nested, dict):
-        return {**choice, "allowed_tools": {**nested, "tools": kept}}
-    return {**choice, "tools": kept}
+    return _with_allowed_tools(choice, tools=kept)
 
 
 def _released_tool_choice(choice: Any) -> Any:
@@ -411,11 +423,7 @@ def _released_tool_choice(choice: Any) -> Any:
     if not isinstance(choice, dict) or choice.get("type") in {"auto", "none"}:
         return choice
     if choice.get("type") == "allowed_tools":
-        # Chat Completions nests the mode and the list; Responses has them at the top level.
-        nested = choice.get("allowed_tools")
-        if isinstance(nested, dict):
-            return {**choice, "allowed_tools": {**nested, "mode": "auto"}}
-        return {**choice, "mode": "auto"}
+        return _with_allowed_tools(choice, mode="auto")
     if "disable_parallel_tool_use" in choice:
         return {"type": "auto", "disable_parallel_tool_use": choice["disable_parallel_tool_use"]}
     return None
@@ -537,9 +545,7 @@ def _forces_caller_tool(choice: Any, user_tools: list[dict[str, Any]], pool: Too
     if choice == "required" or (isinstance(choice, dict) and choice.get("type") == "any"):
         return True
     if isinstance(choice, dict) and choice.get("type") == "allowed_tools":
-        # Chat Completions nests the mode and the list; Responses has them at the top level.
-        nested = choice.get("allowed_tools")
-        spec = nested if isinstance(nested, dict) else choice
+        spec = _allowed_tools(choice)
         return spec.get("mode") == "required" and any(_tool_name(tool) in own for tool in spec.get("tools") or [])
     return _tool_name(choice) in own
 
