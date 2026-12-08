@@ -35,6 +35,7 @@ from gateway.log_config import logger
 from gateway.services import mcp_loop as mcp_loop_module
 from gateway.services._tool_loop import (
     FINAL_ROUND_NOTE,
+    FORCED_FINAL_ROUND_NOTE,
     INVALID_ARGUMENTS_ERROR,
     _forces_caller_tool,
     _released_tool_choice,
@@ -2937,6 +2938,35 @@ async def test_a_forced_tool_choice_holds_until_the_model_calls_one_of_the_calle
 
     assert [call.model_dump()["function"]["name"] for call in out.choices[0].message.tool_calls or []] == ["user_tool"]
     assert [r.get("tool_choice") for r in rounds] == [tool_choice, tool_choice]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_force_on_the_last_round_asks_for_a_call_rather_than_an_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rounds: list[dict[str, Any]] = []
+
+    async def fake_acompletion(**kwargs: Any) -> ChatCompletion:
+        rounds.append(kwargs)
+        name = "fetch_url" if len(rounds) == 1 else "user_tool"
+        return _completion(finish="tool_calls", tool_calls=[(f"call_{len(rounds)}", name, "{}")])
+
+    monkeypatch.setattr(mcp_loop_module, "acompletion", fake_acompletion)
+
+    await mcp_tool_loop(
+        completion_kwargs={
+            "model": "fake",
+            "messages": [{"role": "user", "content": "go"}],
+            "tools": [_CALLER_TOOL],
+            "tool_choice": "required",
+        },
+        pool=_FakePool(tool_names=["fetch_url"]),
+        max_iterations=2,
+    )
+
+    last = rounds[-1]
+    assert last["tool_choice"] == "required"
+    assert last["messages"][-1] == {"role": "user", "content": FORCED_FINAL_ROUND_NOTE}
 
 
 _CALLER_TOOL = {"type": "function", "function": {"name": "user_tool", "parameters": {}}}

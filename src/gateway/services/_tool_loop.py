@@ -435,6 +435,10 @@ def _released_tool_choice(choice: Any) -> Any:
 # What the last round tells the model. Withholding the tools is not enough on its own:
 # Gemini 2.5, denied the call it wants mid-task, ends with no answer at all.
 FINAL_ROUND_NOTE = "No more tool calls are available for this request. Answer now from the results you already have."
+# What the last round tells the model when it must still call one of the caller's tools.
+FORCED_FINAL_ROUND_NOTE = (
+    "Only the tools offered now remain available. Call one of them, using the results you already have."
+)
 
 
 def spent_tools_note(spent: frozenset[str]) -> str:
@@ -523,7 +527,8 @@ def _round_request(
 ) -> dict[str, Any]:
     """What one round sends: its tool arguments and its transcript."""
     kwargs = _round_kwargs(base, merged_tools, user_tools, pool, first=first, final=final, spent=spent)
-    kwargs[transcript_key] = _round_transcript(transcript, final=final, spent=spent)
+    forced = final and _forces_caller_tool(kwargs.get("tool_choice"), user_tools, pool)
+    kwargs[transcript_key] = _round_transcript(transcript, final=final, spent=spent, forced=forced)
     return kwargs
 
 
@@ -606,16 +611,19 @@ def _round_kwargs(
     return kwargs
 
 
-def _round_transcript(transcript: list[Any], *, final: bool, spent: frozenset[str] = frozenset()) -> list[Any]:
+def _round_transcript(
+    transcript: list[Any], *, final: bool, spent: frozenset[str] = frozenset(), forced: bool = False
+) -> list[Any]:
     """The transcript one round sends, ending with a note on the tools the round withholds.
 
-    The last round's note is :data:`FINAL_ROUND_NOTE`; an earlier round that withholds
+    The last round's note is :data:`FINAL_ROUND_NOTE`, or :data:`FORCED_FINAL_ROUND_NOTE`
+    when its choice still forces a call of the caller's tools; an earlier round that withholds
     ``spent`` tools names them (:func:`spent_tools_note`). A plain user message reads
     the same in all three formats. The note goes to the provider only, never into the
     transcript the loop keeps.
     """
     if final:
-        return [*transcript, {"role": "user", "content": FINAL_ROUND_NOTE}]
+        return [*transcript, {"role": "user", "content": FORCED_FINAL_ROUND_NOTE if forced else FINAL_ROUND_NOTE}]
     if spent:
         return [*transcript, {"role": "user", "content": spent_tools_note(spent)}]
     return transcript
