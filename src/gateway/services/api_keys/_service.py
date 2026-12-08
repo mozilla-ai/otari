@@ -268,16 +268,20 @@ class ApiKeyService:
 
         Re-reads the key under its row lock first, so a switch-off or a narrowing an
         operator committed after the caller loaded it is decided on and kept rather
-        than written over. A changed access list must fit the owner's own.
+        than written over. A changed access list must fit the owner's own, and new
+        ``scopes`` may keep an operator-only scope only if the key still holds it.
 
         Raises:
             KeyEnableRefusedError: the changes enable a key disabled for a reason the owner cannot clear.
-            ValueError: a changed access list names something unknown, or grants more than the owner's.
+            ValueError: a changed access list names something unknown, or grants more than the owner's, or
+                ``scopes`` adds an operator-only scope.
         """
         async with self._uow:
             await self._keys.reload_locked(key)
             if changes.get("is_active") is True and key.disabled_reason is not None:
                 raise KeyEnableRefusedError(key.disabled_reason)
+            if "scopes" in changes:
+                changes["scopes"].member_grantable(key.scopes)
             stored = AccessLists(key.allowed_models, key.allowed_tools)
             access = await self.check_access_lists(
                 config,

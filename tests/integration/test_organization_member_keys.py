@@ -1268,6 +1268,41 @@ def test_an_operator_narrowing_landing_mid_update_survives_an_unrelated_edit(
     assert (row.key_name, row.allowed_models, row.allowed_tools) == ("x", ["openai:gpt-4o-mini"], [])
 
 
+def test_an_operator_revoking_the_metrics_scope_mid_update_is_not_undone(
+    client: TestClient,
+    world: _World,
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A member's edit sending back a scope an operator revoked after the load does not restore it."""
+    key_id = _issue_directly(db_session_factory, world, "alpha_member", self_service=False)
+    session = db_session_factory()
+    try:
+        row = session.get(APIKey, key_id)
+        assert row is not None
+        row.scopes = KeyScopeSet.read(["inference:run", "metrics:read"])
+        session.commit()
+    finally:
+        session.close()
+
+    def revoke(row: APIKey) -> None:
+        row.scopes = KeyScopeSet.read(["inference:run"])
+
+    calls = _operator_edit_after_the_load(monkeypatch, db_session_factory, key_id, revoke)
+    code, body = _request(
+        client,
+        world,
+        "alpha_member",
+        "PATCH",
+        f"{_PREFIX}/{key_id}",
+        json={"scopes": ["inference:run", "metrics:read"]},
+    )
+
+    assert calls == [1]
+    assert code == status.HTTP_400_BAD_REQUEST, body
+    assert list(_key_row(db_session_factory, key_id).scopes) == ["inference:run"]
+
+
 def test_a_member_minted_key_records_its_origin(
     client: TestClient, world: _World, db_session_factory: Callable[[], Session]
 ) -> None:

@@ -528,8 +528,8 @@ async def update_own_key(
         changes["is_active"] = request.is_active
     if request.scopes is not None:
         try:
-            scopes = KeyScopeSet.checked(request.scopes, is_service_key=key.is_service_key)
-            changes["scopes"] = scopes.member_grantable(key.scopes)
+            # Which operator-only scopes it may keep is decided against the key as ``update_owned`` locks it.
+            changes["scopes"] = KeyScopeSet.checked(request.scopes, is_service_key=key.is_service_key)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if request.metadata is not None:
