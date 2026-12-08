@@ -69,6 +69,7 @@ from gateway.models.tenancy import (
     OrganizationCreateRequest,
     OrganizationMember,
     OrganizationMemberRole,
+    OrganizationMemberUpdate,
     User,
     Workspace,
     WorkspaceActivationState,
@@ -76,6 +77,7 @@ from gateway.models.tenancy import (
     WorkspaceCreate,
     WorkspaceMember,
     WorkspaceMemberActivationState,
+    WorkspaceMemberUpdate,
     WorkspacePublic,
 )
 from gateway.models.usage import UsageLog
@@ -769,6 +771,142 @@ async def test_concurrent_deletes_cannot_remove_the_last_workspace(
     assert len(refused) == 1
     _, remaining = await WorkspaceRepository(async_db).get_by_organization(organization.id, limit=1)
     assert remaining == 1
+
+
+async def test_a_workspace_delete_is_refused_once_its_actor_stops_managing_before_the_lock(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A manager demoted while their delete waits must not act on the authority they held."""
+    organization, owner = await _seed_owner(async_db)
+    users = UserRepository(async_db)
+    actor = await users.create_local_identity(full_name="Actor", active_organization_id=organization.id)
+    actor_id = actor.id
+    actor_membership_id = (
+        await OrganizationMemberRepository(async_db).create_membership(
+            organization_id=organization.id, user_id=actor_id, role="admin"
+        )
+    ).id
+    await async_db.commit()
+    creator = WorkspaceService(async_db, **membership_writes(async_db))
+    kept = await creator.create_workspace(user=owner, workspace_create=WorkspaceCreate(name="Kept"))
+    target = await creator.create_workspace(user=owner, workspace_create=WorkspaceCreate(name="Target"))
+    actor_read, resume = asyncio.Event(), asyncio.Event()
+    original_lock = OrganizationRepository.lock
+
+    async def delete(db: AsyncSession) -> None:
+        user = await UserRepository(db).get(actor_id)
+        assert user is not None
+        await WorkspaceService(db, **membership_writes(db)).delete_workspace(user=user, workspace_id=target.id)
+
+    async with sessions() as delayed:
+
+        async def hold_before_lock(repository: OrganizationRepository, organization_id: uuid.UUID) -> None:
+            if repository.db is delayed:
+                actor_read.set()
+                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                    await resume.wait()
+            await original_lock(repository, organization_id)
+
+        monkeypatch.setattr(OrganizationRepository, "lock", hold_before_lock)
+        pending = asyncio.create_task(delete(delayed))
+        try:
+            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                await actor_read.wait()
+            async with sessions() as demoter:
+                demoted = await OrganizationMemberRepository(demoter).get_by_id_and_organization(
+                    actor_membership_id, organization.id, refresh=True
+                )
+                assert demoted is not None
+                await OrganizationMemberRepository(demoter).update(demoted, OrganizationMemberUpdate(role="member"))
+                await demoter.commit()
+            resume.set()
+            with pytest.raises(NotAuthorizedError):
+                await pending
+        finally:
+            # Reached unfinished only when the body raised, and that failure is the one to report.
+            resume.set()
+            if not pending.done():
+                pending.cancel()
+                with contextlib.suppress(BaseException):
+                    await pending
+
+    async_db.expire_all()
+    surviving = await WorkspaceRepository(async_db).get(target.id)
+    assert surviving is not None and surviving.id == target.id
+    untouched = await WorkspaceRepository(async_db).get(kept.id)
+    assert untouched is not None
+
+
+async def test_a_workspace_member_add_is_refused_once_its_actor_stops_managing_before_the_lock(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A manager demoted while their add waits must not grant the role they read their authority from."""
+    organization, owner = await _seed_owner(async_db)
+    users = UserRepository(async_db)
+    actor = await users.create_local_identity(full_name="Actor", active_organization_id=organization.id)
+    joiner = await users.create_local_identity(full_name="Joiner", active_organization_id=organization.id)
+    actor_id, joiner_id = actor.id, joiner.id
+    await OrganizationMemberRepository(async_db).create_membership(
+        organization_id=organization.id, user_id=actor_id, role="member"
+    )
+    await OrganizationMemberRepository(async_db).create_membership(
+        organization_id=organization.id, user_id=joiner_id, role="member"
+    )
+    await async_db.commit()
+    service = WorkspaceService(async_db, **membership_writes(async_db))
+    workspace = await service.create_workspace(user=owner, workspace_create=WorkspaceCreate(name="Research"))
+    await service.add_member(user=owner, workspace_id=workspace.id, user_id=actor_id, role="admin")
+    workspace_id = workspace.id
+    actor_read, resume = asyncio.Event(), asyncio.Event()
+    original_lock = WorkspaceRepository.lock
+
+    async def add(db: AsyncSession) -> None:
+        user = await UserRepository(db).get(actor_id)
+        assert user is not None
+        await WorkspaceService(db, **membership_writes(db)).add_member(
+            user=user, workspace_id=workspace_id, user_id=joiner_id, role="owner"
+        )
+
+    async with sessions() as delayed:
+
+        async def hold_before_lock(repository: WorkspaceRepository, workspace_id: uuid.UUID) -> None:
+            if repository.db is delayed:
+                actor_read.set()
+                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                    await resume.wait()
+            await original_lock(repository, workspace_id)
+
+        monkeypatch.setattr(WorkspaceRepository, "lock", hold_before_lock)
+        pending = asyncio.create_task(add(delayed))
+        try:
+            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                await actor_read.wait()
+            async with sessions() as demoter:
+                demoters = WorkspaceMemberRepository(demoter)
+                acting = await demoters.get_by_workspace_and_user(workspace_id, actor_id)
+                assert acting is not None
+                await demoters.update(acting, WorkspaceMemberUpdate(role="member"))
+                await demoter.commit()
+            resume.set()
+            with pytest.raises(NotAuthorizedError):
+                await pending
+        finally:
+            # Reached unfinished only when the body raised, and that failure is the one to report.
+            resume.set()
+            if not pending.done():
+                pending.cancel()
+                with contextlib.suppress(BaseException):
+                    await pending
+
+    async_db.expire_all()
+    granted = await WorkspaceMemberRepository(async_db).get_by_workspace_and_user(workspace_id, joiner_id)
+    assert granted is None
+    demoted = await WorkspaceMemberRepository(async_db).get_by_workspace_and_user(workspace_id, actor_id)
+    assert demoted is not None and demoted.role == "member"
 
 
 class _PausingListener:

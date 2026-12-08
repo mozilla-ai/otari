@@ -26,6 +26,7 @@ from gateway.exceptions.organizations_exceptions import (
     InvalidRoleError,
     LastWorkspaceError,
     NotAnOrganizationMemberError,
+    NotAuthorizedError,
     WorkspaceAlreadyExistsError,
     WorkspaceInUseError,
     WorkspaceMemberAlreadyExistsError,
@@ -154,6 +155,22 @@ class WorkspaceService:
             workspace=workspace,
             organizations=self.organizations,
         )
+
+    async def _require_still_managing(self, *, user: User, workspace: Workspace) -> None:
+        """Ask the management rule again after a wait on a lock, from the rows as they stand now.
+
+        A membership mutation holds the organization's or the workspace's lock while it commits, so
+        a demotion that held it has committed by the time a waiter is granted it. The caller's
+        memberships were read before that wait, and this session's copies of them predate it, so both
+        are read from the rows here: the role the caller acted on may be gone.
+        """
+        still_manages = await self.organizations.members.active_role(workspace.organization_id, user.id) in (
+            MANAGEMENT_ROLES
+        )
+        if not still_manages:
+            still_manages = await self.members.active_role(workspace.id, user.id) in MANAGEMENT_ROLES
+        if not still_manages:
+            raise NotAuthorizedError
 
     # ------------------------------------------------------------------
     # Workspace lifecycle
@@ -319,6 +336,8 @@ class WorkspaceService:
         # them: two concurrent deletes both read two remaining and both commit,
         # leaving the organization with none. See ``OrganizationRepository.lock``.
         await self.organizations.organizations.lock(organization.id)
+        # A demotion holds that lock until it commits, so it has landed by now: the role resolved above may be gone.
+        await self._require_still_managing(user=user, workspace=workspace)
         _, remaining = await self.workspaces.get_by_organization(organization.id, limit=1)
         if remaining <= 1:
             raise LastWorkspaceError
@@ -327,6 +346,8 @@ class WorkspaceService:
         # added concurrently lands after this snapshot, rides the cascade, and
         # leaves an orphaned ceiling behind.
         await self.workspaces.lock(workspace_id)
+        # Membership changes wait on this lock too, so the second read above covers a workspace-level demotion.
+        await self._require_still_managing(user=user, workspace=workspace)
 
         try:
             async with self._uow:
@@ -392,6 +413,7 @@ class WorkspaceService:
         # members can each run before the other's write commits, and the new
         # member gets neither.
         await self.workspaces.lock(workspace.id)
+        await self._require_still_managing(user=user, workspace=workspace)
 
         # As in create_workspace: the pre-check races the insert, and the database
         # is what actually decides. ``add`` reports a concurrent add as a duplicate
@@ -421,6 +443,7 @@ class WorkspaceService:
         async with self._uow:
             # As in remove_member: a key minted while a demotion runs cannot outlive it.
             await self.workspaces.lock(workspace.id)
+            await self._require_still_managing(user=user, workspace=workspace)
             updated = await self.members.update(member, WorkspaceMemberUpdate(role=role))
             await self._membership_listener.member_role_changed(updated)
         return WorkspaceMemberPublic.model_validate(updated)
@@ -438,6 +461,7 @@ class WorkspaceService:
             # The key write routes take the same lock before checking membership,
             # so a key minted or re-enabled while this runs cannot outlive it.
             await self.workspaces.lock(workspace.id)
+            await self._require_still_managing(user=user, workspace=workspace)
             await self._membership_listener.member_removed(member)
             await self.members.delete(member)
 
