@@ -2822,7 +2822,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/repositories/tenancy/workspace_repository.py",
             "gateway/services/dashboard_session_service.py",
-            "gateway/services/tenancy/provisioning_service.py",
             "gateway/services/tenancy/webauthn_service.py",
         ),
     },
