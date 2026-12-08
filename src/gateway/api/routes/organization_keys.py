@@ -357,7 +357,7 @@ async def create_own_key(
             config, request.allowed_models, organization_id=organization.id, key_slugs=key_slugs
         )
         allowed_tools = validate_allowed_tools(config, request.allowed_tools)
-        scopes = KeyScopeSet.checked(request.scopes, is_service_key=request.is_service_key)
+        scopes = KeyScopeSet.checked(request.scopes, is_service_key=request.is_service_key).member_grantable()
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -528,7 +528,8 @@ async def update_own_key(
         changes["is_active"] = request.is_active
     if request.scopes is not None:
         try:
-            changes["scopes"] = KeyScopeSet.checked(request.scopes, is_service_key=key.is_service_key)
+            scopes = KeyScopeSet.checked(request.scopes, is_service_key=key.is_service_key)
+            changes["scopes"] = scopes.member_grantable(key.scopes)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if request.metadata is not None:

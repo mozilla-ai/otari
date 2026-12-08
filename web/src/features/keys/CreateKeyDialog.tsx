@@ -456,6 +456,7 @@ export function CreateKeyDialog({
             value={keyScopes}
             onChange={setKeyScopes}
             isServiceKey={isServiceKey}
+            isOperator={isOperator}
           />
           {keyBudgets.canCap &&
           (budgetChoices.isLoading || budgetChoices.budgets.length > 0) ? (

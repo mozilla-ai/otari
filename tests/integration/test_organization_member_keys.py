@@ -39,6 +39,7 @@ from gateway.models.users import User as BillingUser
 from gateway.services.api_keys import DEFAULT_ORGANIZATION_MAX_END_USERS
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.tenancy import OrganizationService
+from gateway.types.key_scope import KeyScopeSet
 
 from .conftest import MODEL_NAME
 
@@ -841,6 +842,56 @@ def test_an_update_cannot_exempt_the_key_from_budget(client: TestClient, world: 
     code, listed = _request(client, world, "alpha_member", "GET", _PREFIX)
     assert code == status.HTTP_200_OK
     assert [key["exclude_from_budget"] for key in listed if key["id"] == created["id"]] == [False]
+
+
+def test_a_member_cannot_grant_the_deployment_metrics_scope(client: TestClient, world: _World) -> None:
+    """``/metrics`` counts every tenant's traffic, so only an operator may hand out a key that reads it."""
+    code, body = _create(client, world, "alpha_owner", {"key_name": "scraper", "scopes": ["metrics:read"]})
+    assert code == status.HTTP_400_BAD_REQUEST, body
+    assert "metrics:read" in body["detail"]
+
+    code, created = _create(client, world, "alpha_owner", {"key_name": "plain"})
+    assert code == status.HTTP_200_OK
+    code, body = _request(
+        client,
+        world,
+        "alpha_owner",
+        "PATCH",
+        f"{_PREFIX}/{created['id']}",
+        json={"scopes": ["inference:run", "metrics:read"]},
+    )
+    assert code == status.HTTP_400_BAD_REQUEST, body
+    code, listed = _request(client, world, "alpha_owner", "GET", _PREFIX)
+    assert code == status.HTTP_200_OK
+    held = [key["scopes"] for key in listed if key["id"] == created["id"]]
+    assert len(held) == 1
+    assert "metrics:read" not in held[0]
+
+
+def test_a_member_keeps_the_metrics_scope_an_operator_granted(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """The edit form sends every scope back, so keeping one an operator granted is not granting it."""
+    key_id = _issue_directly(db_session_factory, world, "alpha_member", self_service=False)
+    session = db_session_factory()
+    try:
+        row = session.get(APIKey, key_id)
+        assert row is not None
+        row.scopes = KeyScopeSet.read(["inference:run", "metrics:read"])
+        session.commit()
+    finally:
+        session.close()
+
+    code, body = _request(
+        client,
+        world,
+        "alpha_member",
+        "PATCH",
+        f"{_PREFIX}/{key_id}",
+        json={"key_name": "renamed", "scopes": ["inference:run", "metrics:read"]},
+    )
+    assert code == status.HTTP_200_OK, body
+    assert body["scopes"] == ["inference:run", "metrics:read"]
 
 
 @pytest.mark.parametrize("field", [{"user_id": "somebody-else"}, {"exclude_from_budget": True}])

@@ -91,7 +91,7 @@ class ApiKeyService:
         Raises:
             ValueError: ``scopes`` is empty or names one an app key may not hold.
         """
-        held = KeyScopeSet.checked(scopes, is_service_key=False)
+        held = KeyScopeSet.checked(scopes, is_service_key=False).member_grantable()
         if not await self._users.ensure_app_key_owner(str(user.id), user.full_name or user.email or "OAuth app user"):
             raise AppKeyOwnerInactiveError
         key = key_format.mint()

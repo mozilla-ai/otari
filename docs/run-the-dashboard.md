@@ -311,6 +311,31 @@ With `enable_metrics` on, Prometheus metrics are served at `/metrics`. This
 needs the `metrics` extra (`pip install gateway[metrics]`). The Docker image
 has it; a source install without it refuses to start.
 
+The metrics count every organization's requests, tokens and cost, so a
+deployment reachable from outside should set `metrics_require_api_key`. Then
+`/metrics` answers only the master key or an API key holding the `metrics:read`
+scope. A key holding that scope alone reaches no endpoint that spends, writes or
+reads an organization's data; like every key, it can still read the model,
+pricing and tool catalogs. Only an operator may grant the scope, and a key's
+owner keeps it once granted (including through any federation rule they attach
+to the key). Create one with `POST /api/v1/keys` and the master key, or from the
+dashboard's API keys page:
+
+```json
+{"key_name": "prometheus", "scopes": ["metrics:read"]}
+```
+
+and give it to the scraper as a bearer token:
+
+```yaml
+scrape_configs:
+  - job_name: otari
+    authorization:
+      credentials: <the key>
+    static_configs:
+      - targets: ["otari.example.com:8000"]
+```
+
 ## Custom documentation
 
 The dashboard's Docs link opens docs.otari.ai unless `docs_url` names

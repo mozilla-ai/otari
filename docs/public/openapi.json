@@ -14564,6 +14564,7 @@
           "agents:write",
           "usage:read",
           "usage:write",
+          "metrics:read",
           "end-users:read",
           "end-users:write",
           "end-users:delete"
