@@ -29,5 +29,4 @@ async def _admit_scraper(
 
 @router.get("/metrics", openapi_extra=key_scope(KeyScope.METRICS_READ), dependencies=[Depends(_admit_scraper)])
 async def metrics(request: Request) -> Response:
-    """Serve the process's Prometheus metrics."""
     return await metrics_endpoint(request)
