@@ -1210,7 +1210,7 @@ async def test_a_cancellation_during_a_job_start_still_runs_the_hook_that_record
     async def on_served(outcome: PassthroughOutcome[object]) -> None:
         hook_running.set()
         await hook_can_finish.wait()
-        recorded.append(outcome.result)
+        recorded.append(outcome)
 
     _patch_scaffold(monkeypatch, ledger.refund)
     monkeypatch.setattr(f"{_SCAFFOLD}.reconcile_reservation", settle)
@@ -1239,7 +1239,11 @@ async def test_a_cancellation_during_a_job_start_still_runs_the_hook_that_record
 
     # The hook ran once, with the settled outcome, so the job a cancelled start rendered is
     # recorded and its hold reaches the read or the sweep.
-    assert len(recorded) == 1
+    (outcome,) = recorded
+    # The record carries the hold the start placed, so the job's read or the sweep can end it.
+    assert isinstance(outcome, PassthroughOutcome)
+    assert outcome.held == _HELD
+    assert outcome.hold_id
     # A job billed on completion settles its reservation at zero, and keeps its hold for the job.
     assert ledger.settled == [ZERO]
     assert charge.released == []
