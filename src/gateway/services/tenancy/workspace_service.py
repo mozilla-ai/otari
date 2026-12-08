@@ -164,13 +164,23 @@ class WorkspaceService:
         memberships were read before that wait, and this session's copies of them predate it, so both
         are read from the rows here: the role the caller acted on may be gone.
         """
-        still_manages = await self.organizations.members.active_role(workspace.organization_id, user.id) in (
-            MANAGEMENT_ROLES
-        )
-        if not still_manages:
-            still_manages = await self.members.active_role(workspace.id, user.id) in MANAGEMENT_ROLES
-        if not still_manages:
-            raise NotAuthorizedError
+        if await self.organizations.members.active_role(workspace.organization_id, user.id) in MANAGEMENT_ROLES:
+            return
+        if await self.members.active_role(workspace.id, user.id) in MANAGEMENT_ROLES:
+            return
+        raise NotAuthorizedError
+
+    async def _require_still_managing_organization(self, *, user: User, organization: Organization) -> None:
+        """Ask the organization management rule again after a wait on a lock, from the rows as they stand now.
+
+        Only the organization's role counts. Deleting a workspace is an organization owner or admin
+        action, and a workspace role can never stand in for it: creation makes its creator the
+        workspace owner, so a demoted admin holding a workspace role of their own would otherwise
+        delete a workspace the organization no longer lets them manage.
+        """
+        if await self.organizations.members.active_role(organization.id, user.id) in MANAGEMENT_ROLES:
+            return
+        raise NotAuthorizedError
 
     # ------------------------------------------------------------------
     # Workspace lifecycle
@@ -336,8 +346,8 @@ class WorkspaceService:
         # them: two concurrent deletes both read two remaining and both commit,
         # leaving the organization with none. See ``OrganizationRepository.lock``.
         await self.organizations.organizations.lock(organization.id)
-        # A demotion holds that lock until it commits, so it has landed by now: the role resolved above may be gone.
-        await self._require_still_managing(user=user, workspace=workspace)
+        # A demotion holds that lock until it commits, so it has landed by now: the organization role above may be gone.
+        await self._require_still_managing_organization(user=user, organization=organization)
         _, remaining = await self.workspaces.get_by_organization(organization.id, limit=1)
         if remaining <= 1:
             raise LastWorkspaceError
@@ -346,8 +356,6 @@ class WorkspaceService:
         # added concurrently lands after this snapshot, rides the cascade, and
         # leaves an orphaned ceiling behind.
         await self.workspaces.lock(workspace_id)
-        # Membership changes wait on this lock too, so the second read above covers a workspace-level demotion.
-        await self._require_still_managing(user=user, workspace=workspace)
 
         try:
             async with self._uow:
