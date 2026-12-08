@@ -33,6 +33,7 @@ from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import (
     country_gate_for,
     country_not_supported,
+    hold_releaser,
     missing_credential_error,
 )
 from gateway.api.routes._passthrough import (
@@ -1111,9 +1112,7 @@ async def account_batch_results(
 
     """
 
-    async def release_hold(held: Decimal, hold_id: str) -> None:
-        if origin_organization_id is not None:
-            await billing.release_hold(organization_id=origin_organization_id, amount=held, hold_id=hold_id)
+    release_hold = hold_releaser(billing, origin_organization_id)
 
     # Extract model from the first successful result if available. Recorded
     # error-only batches still have the submitted model on their local record.

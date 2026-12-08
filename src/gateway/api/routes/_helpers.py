@@ -43,8 +43,11 @@ from gateway.services.workspace_scope import (
 )
 
 if TYPE_CHECKING:
+    from decimal import Decimal
+
     from gateway.core.config import GatewayConfig
     from gateway.models.api_keys import APIKey
+    from gateway.ports.billing_port import BillingPort
     from gateway.services.provider_kwargs import MissingCredential
     from gateway.services.providers import CountryGate
     from gateway.services.tools import DirectToolOutcome
@@ -75,6 +78,16 @@ DIRECT_TOOL_COST_HEADERS: dict[str, Any] = {
         "schema": {"type": "string"},
     },
 }
+
+
+def hold_releaser(billing: BillingPort, organization_id: uuid.UUID | None) -> Callable[[Decimal, str], Awaitable[None]]:
+    """Release a deferred job's hold on ``organization_id``'s funds; a no-op where no organization is charged."""
+
+    async def release_hold(held: Decimal, hold_id: str) -> None:
+        if organization_id is not None:
+            await billing.release_hold(organization_id=organization_id, amount=held, hold_id=hold_id)
+
+    return release_hold
 
 
 def bounded_body(request: Request, max_bytes: int, too_large: str) -> Request:
