@@ -1,6 +1,7 @@
 """Unit tests for the shared streaming_generator utility."""
 
 import asyncio
+import inspect
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Never
@@ -1071,7 +1072,7 @@ def _settles_after_one_await(log: list[str], name: str) -> Callable[..., Awaitab
 
 
 async def _read_until_the_client_leaves(
-    gen: AsyncIterator[str], leaves: Callable[[list[str]], bool]
+    gen: AsyncIterator[str], leaves: Callable[[list[str]], bool | Awaitable[bool]]
 ) -> list[type[BaseException]]:
     """Read ``gen`` as Starlette does, canceling its task group once ``leaves`` accepts the events read so far.
 
@@ -1086,7 +1087,8 @@ async def _read_until_the_client_leaves(
         try:
             async for event in gen:
                 received.append(event)
-                if leaves(received):
+                verdict = leaves(received)
+                if await verdict if inspect.isawaitable(verdict) else verdict:
                     scope.cancel()
             # Starlette's closing send, where a cancellation the generator did not raise surfaces.
             await anyio.lowlevel.checkpoint()
@@ -1123,6 +1125,121 @@ async def test_a_stream_canceled_by_a_client_disconnect_settles_once_and_closes_
     assert settlement == ["incomplete started", "incomplete finished"]
     assert source.closed
     assert observed == [asyncio.CancelledError]
+
+
+class _UsageAfterIdle:
+    """One usage chunk, delivered only once ``release`` is set, and never again."""
+
+    def __init__(self) -> None:
+        self.release = asyncio.Event()
+        self.delivered = False
+
+    def __aiter__(self) -> "_UsageAfterIdle":
+        return self
+
+    async def __anext__(self) -> str:
+        if self.delivered:
+            raise StopAsyncIteration
+        await self.release.wait()
+        self.delivered = True
+        return "usage"
+
+    async def aclose(self) -> None:
+        return None
+
+
+def _record_usage_for(reported: list[CompletionUsage]) -> Callable[[str], CompletionUsage | None]:
+    """``_extract_usage``, recording every chunk it reports usage for."""
+
+    def _record_usage(chunk: str) -> CompletionUsage | None:
+        chunk_usage = _extract_usage(chunk)
+        if chunk_usage is not None:
+            reported.append(chunk_usage)
+        return chunk_usage
+
+    return _record_usage
+
+
+@pytest.mark.asyncio
+async def test_usage_read_during_a_keepalive_is_reported_when_the_client_leaves_on_it() -> None:
+    """A keepalive leaves the next provider read running, and that read can finish with usage.
+
+    The client is gone, so the stream closes as incomplete, and what it reports to
+    usage accounting is what that disconnect bills. The provider billed this chunk
+    all the same, so its usage is read exactly once, rather than being canceled
+    with the read it no longer is, and it is read before the disconnect settles.
+    """
+    source = _UsageAfterIdle()
+    reported: list[CompletionUsage] = []
+    reported_at_disconnect: list[list[CompletionUsage]] = []
+
+    async def _on_incomplete() -> None:
+        reported_at_disconnect.append(list(reported))
+
+    gen = streaming_generator(
+        stream=source,
+        format_chunk=_format_chunk,
+        extract_usage=_record_usage_for(reported),
+        fmt=OPENAI_STREAM_FORMAT,
+        on_complete=_noop_complete,
+        on_error=_fail_on_error,
+        label="test:model",
+        on_incomplete=_on_incomplete,
+        keepalive_interval_seconds=_KEEPALIVE_INTERVAL,
+    )
+
+    async def leaves_after_the_prefetched_read_returns(received: list[str]) -> bool:
+        if received[-1] != OPENAI_STREAM_FORMAT.keepalive:
+            return False
+        source.release.set()
+        # The read the keepalive left running returns while the client is going.
+        await asyncio.sleep(0)
+        return True
+
+    observed = await _read_until_the_client_leaves(gen, leaves_after_the_prefetched_read_returns)
+
+    assert observed == [asyncio.CancelledError]
+    expected = [CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)]
+    assert reported == expected
+    # What the disconnect settles is read once on_incomplete runs, so the usage has to be there by then.
+    assert reported_at_disconnect == [expected]
+
+
+@pytest.mark.asyncio
+async def test_usage_behind_a_keepalive_is_reported_once_when_the_client_stays() -> None:
+    """The client stays connected while the read a keepalive interrupted returns with usage.
+
+    The read finishes as the keepalive is delivered, and the client then reads the
+    chunk. That chunk is the stream's to deliver, so the stream reports it once,
+    when it takes it. Reading it early too would double the streamed text an
+    estimate is built from, which overbills a client that leaves later.
+    """
+    release = asyncio.Event()
+
+    async def _usage_after_the_first_keepalive() -> AsyncIterator[str]:
+        await release.wait()
+        yield "usage"
+
+    reported: list[CompletionUsage] = []
+    gen = streaming_generator(
+        stream=_usage_after_the_first_keepalive(),
+        format_chunk=_format_chunk,
+        extract_usage=_record_usage_for(reported),
+        fmt=OPENAI_STREAM_FORMAT,
+        on_complete=_noop_complete,
+        on_error=_fail_on_error,
+        label="test:model",
+        keepalive_interval_seconds=_KEEPALIVE_INTERVAL,
+    )
+
+    assert await gen.__anext__() == ": keepalive\n\n"
+    release.set()
+    await asyncio.sleep(_KEEPALIVE_INTERVAL)
+    assert await gen.__anext__() == "data: usage\n\n"
+    async for _ in gen:
+        pass
+
+    assert reported == [CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)]
 
 
 @pytest.mark.asyncio
