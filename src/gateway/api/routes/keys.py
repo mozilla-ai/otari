@@ -25,7 +25,6 @@ from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.core.sql import utc_iso
 from gateway.core.surface import Surface
-from gateway.exceptions.api_keys_exceptions import ServiceKeyHasEndUsersError
 from gateway.models.api_keys import MAX_END_USER_BUDGETS, APIKey, DisabledReason
 from gateway.models.tenancy import Workspace
 from gateway.models.users import User
@@ -117,14 +116,11 @@ async def refuse_demotion_with_end_users(budgets: BudgetService, key: APIKey) ->
 
     End users belong to the key's user, so a plain key bills their requests to that owner and names none. Demoting the
     key would leave them reachable by a credential that no longer means them, and their spend charged elsewhere. The
-    owner's row is locked until this request commits, the same lock an end user is created under, so no end user is
-    admitted between this count and the key losing what makes it a service key.
+    service locks the key's row and its owner's until this request commits, the transaction that writes
+    ``is_service_key``, so no end user is admitted between its count and the key losing what makes it one. Called just
+    before that write: a step of its own would commit the session, and with it the locks.
     """
-    if key.user_id is None:
-        return
-    await budgets.lock_end_user_owner(str(key.user_id))
-    if await budgets.has_live_end_user(str(key.user_id)):
-        raise ServiceKeyHasEndUsersError
+    await budgets.refuse_demotion_with_live_end_users(key)
 
 
 # The ``scopes`` field's description on every surface that writes a key.
@@ -571,8 +567,6 @@ async def update_key(
     """
     key = await _load_key_in_organization(db, key_id, organization_id)
     refuse_service_key_flag_change(key, request.is_service_key)
-    if request.is_service_key is False and key.is_service_key:
-        await refuse_demotion_with_end_users(budgets, key)
     max_end_users = (
         operator_max_end_users(key, request.max_end_users) if "max_end_users" in request.model_fields_set else None
     )
@@ -633,6 +627,9 @@ async def update_key(
     key.allowed_models = access.models
     key.allowed_tools = access.tools
     key.scopes = scopes
+    if request.is_service_key is False and key.is_service_key:
+        # Its lock is taken here, over nothing but the write below, rather than over the checks above.
+        await refuse_demotion_with_end_users(budgets, key)
     if request.is_service_key is not None:
         key.is_service_key = request.is_service_key
     if "end_user_budget_id" in request.model_fields_set:

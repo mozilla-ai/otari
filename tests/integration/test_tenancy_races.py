@@ -31,11 +31,13 @@ from gateway.adapters.signup_address_adapter import NullSignupAddressAdapter
 from gateway.adapters.signup_invite_adapter import NullSignupInviteAdapter
 from gateway.api.deps import get_api_key_service, get_user_access
 from gateway.api.deps.usage_and_telemetry import get_usage_service
+from gateway.api.routes.keys import UpdateKeyRequest, update_key
 from gateway.api.routes.scoped_budgets import create_scoped_budget
 from gateway.auth.models import hash_key
 from gateway.core.config import GatewayConfig
 from gateway.core.tokens import generate_token, hash_token
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.api_keys_exceptions import ServiceKeyHasEndUsersError
 from gateway.exceptions.budget_exceptions import NotAServiceKeyError, OrganizationScopeNotFoundError
 from gateway.exceptions.identity_exceptions import (
     CurrentPasswordIncorrectError,
@@ -114,6 +116,7 @@ from gateway.services.password_service import (
 )
 from gateway.services.tenancy import OrganizationService, WorkspaceService, user_service
 from gateway.services.tenancy.authorization import WorkspaceAccess
+from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService
 from gateway.services.tenancy.organization_service import SignupRegistration
 from gateway.services.tenancy.provisioning_service import (
     BOOTSTRAP_IDENTITY_KEY,
@@ -127,6 +130,7 @@ from gateway.services.tenancy.workspace_activation_service import (
 )
 from gateway.services.traces import TraceService
 from gateway.services.workspace_scope import default_workspace_id
+from gateway.types.key_scope import KeyScopeSet
 
 from .tenancy_helpers import (
     NO_BLOCKED_ADDRESSES,
@@ -3353,56 +3357,81 @@ async def test_a_row_written_for_the_account_does_not_wait_for_its_deletion(
 
 
 async def test_a_demotion_and_an_end_user_create_cannot_both_take_effect(
-    async_db: AsyncSession, sessions: async_sessionmaker[AsyncSession]
+    async_db: AsyncSession, sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A key that starts as a service key ends either plain with no live end user or a service key with one.
 
-    Each side takes the owner's lock before it decides, so whichever waits sees what the other wrote. Run
-    concurrently, both orders are a pass and only "both took effect" is not: a plain key left holding a live end
-    user, billed to an owner no key of which names it.
+    A request that admits an end user holds its owner's row until it commits, and a demotion holds the key's row and
+    then that owner's until its own commit. Whichever waits reads what the other wrote, so the create is refused under
+    a demoted key or the demotion is refused over a created end user, never both taken. The create is let go once the
+    demotion's count has answered, the order that takes both if the demotion's locks end before its flag is written.
     """
     owner_id = f"mlpd-{uuid.uuid4().hex[:8]}"
     async_db.add(BillingUser(user_id=owner_id))
+    budget_id = await create_budget(async_db, name=f"eu-{owner_id}")
     key_id = str(uuid.uuid4())
+    workspace_id = await default_workspace_id(async_db)
     async_db.add(
         APIKey(
             id=key_id,
             key_hash=hash_key(f"sk-{key_id}"),
-            workspace_id=await default_workspace_id(async_db),
+            workspace_id=workspace_id,
             user_id=owner_id,
             is_service_key=True,
+            scopes=KeyScopeSet.unscoped(is_service_key=True),
+            end_user_budget_ids=[budget_id],
+            end_user_budget_id=budget_id,
         )
     )
     await async_db.commit()
+    organization_id = (
+        await async_db.execute(select(col(Workspace.organization_id)).where(col(Workspace.id) == workspace_id))
+    ).scalar_one()
+    committed = asyncio.Event()
+    counted = asyncio.Event()
+    real_has_live = EndUserRepository.has_live
 
-    both_ready = asyncio.Barrier(2)
+    async def count_before_the_flag(self: EndUserRepository, owner_user_id: str) -> bool:
+        counted.set()
+        assert not committed.is_set()
+        return await real_has_live(self, owner_user_id)
 
-    async def create() -> object:
+    monkeypatch.setattr(EndUserRepository, "has_live", count_before_the_flag)
+
+    # The create starts only after the demotion settled, a commit or a rollback of its locks alike.
+    async def create() -> BaseException | object:
         async with sessions() as session:
             key = await session.get(APIKey, key_id)
             assert key is not None
             async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await both_ready.wait()
-            return await budget_service(session).resolve_end_user(api_key=key, external_id="fxa1")
+                await committed.wait()
+            return await _budget_service(session).resolve_end_user(api_key=key, external_id="fxa1")
 
     async def demote() -> object:
         async with sessions() as session:
-            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await both_ready.wait()
-            service = budget_service(session)
-            await service.lock_end_user_owner(owner_id)
-            if await service.has_live_end_user(owner_id):
-                return "refused"
-            key = await session.get(APIKey, key_id)
-            assert key is not None
-            key.is_service_key = False
-            await session.commit()
-            return "demoted"
+            uow = UnitOfWork(session)
+            try:
+                return await update_key(
+                    key_id,
+                    UpdateKeyRequest(is_service_key=False),
+                    session,
+                    GatewayConfig(),
+                    organization_id,
+                    _budget_service(session),
+                    get_api_key_service(uow),
+                    OrgProviderKeyService(session, GatewayConfig()),
+                )
+            finally:
+                committed.set()
 
-    async with asyncio.timeout(_CHECKPOINT_TIMEOUT * 2):
-        outcomes = list(await asyncio.gather(create(), demote(), return_exceptions=True))
+    async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+        created, demotion, *_ = await asyncio.gather(create(), demote(), return_exceptions=True)
 
-    assert not [outcome for outcome in outcomes if isinstance(outcome, Exception)], outcomes
+    # Either side may be the one refused; only a plain key that still names a live end user fails.
+    if isinstance(created, BaseException):
+        assert isinstance(created, NotAServiceKeyError), created
+    if isinstance(demotion, BaseException):
+        assert isinstance(demotion, ServiceKeyHasEndUsersError), demotion
     async_db.expire_all()
     stored = await async_db.get(APIKey, key_id)
     live = (
@@ -3413,7 +3442,7 @@ async def test_a_demotion_and_an_end_user_create_cannot_both_take_effect(
         )
     ).scalar_one()
     assert stored is not None
-    assert (stored.is_service_key, live) in {(True, 1), (False, 0)}, outcomes
+    assert (stored.is_service_key, live) in {(True, 1), (False, 0)}, (created, demotion)
 
 
 @pytest.mark.parametrize("capped", [True, False])

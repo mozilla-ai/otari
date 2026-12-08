@@ -94,12 +94,18 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         """Return the key with this ID as the database has it now, or None.
 
         The session's own copy is replaced by the read, so a caller that waited on a lock sees what the request
-        holding it wrote rather than what it loaded before.
+        holding it wrote rather than what it loaded before. A row that is gone drops the session's copy, which a
+        later flush would otherwise write back.
         """
         result = await self.db.execute(
             select(APIKey).where(APIKey.id == key_id).execution_options(populate_existing=True)
         )
-        return result.scalar_one_or_none()
+        key = result.scalar_one_or_none()
+        if key is None:
+            held = await self.db.get(APIKey, key_id)
+            if held is not None:
+                self.db.expunge(held)
+        return key
 
     def _owned_in_workspaces(
         self, user_id: str, workspace_ids: Collection[uuid.UUID], *, self_service_only: bool

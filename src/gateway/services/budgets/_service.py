@@ -322,7 +322,7 @@ class BudgetService:
                     )
                     await self._end_users.require_assignable_budgets(to_check, None)
                     owner = await self._organizations.billing_user_id(key.user_id)
-                    await self._refuse_declared_demotion(name, key, owner)
+                    await self._refuse_declared_demotion(name, key, key.secret.get_secret_value())
                     key_id, written = await self._api_keys.apply_declared_key(
                         name,
                         key,
@@ -602,31 +602,49 @@ class BudgetService:
         async with self._uow:
             await self._end_users.require_owner(api_key)
 
-    async def has_live_end_user(self, user_id: str) -> bool:
-        """Whether the user has any live end user, so one of its service keys cannot become a plain key."""
+    async def refuse_demotion_with_live_end_users(self, key: APIKey) -> None:
+        """Refuse making ``key`` a plain key while its owner has a live end user, holding both rows until this commits.
+
+        Locking, counting and refusing are one block, so the locks last as long as the caller's session holds the
+        transaction, and none of them covers anything read before it. The key's row is locked first and then its
+        owner's, which admitting an end user holds, the same order account deletion takes them in. The stored row
+        replaces ``key``, so a caller that writes it after this starts from what the database holds under the lock.
+
+        Raises:
+            ServiceKeyHasEndUsersError: the key's owner has a live end user.
+        """
         async with self._uow:
-            return await self._repositories.end_users.has_live(user_id)
+            await self._api_keys.lock_key(key)
+            if key.user_id is not None:
+                await self._repositories.end_users.lock_owner(str(key.user_id))
+                if await self._repositories.end_users.has_live(str(key.user_id)):
+                    raise ServiceKeyHasEndUsersError
 
-    async def lock_end_user_owner(self, user_id: str) -> None:
-        """Hold the user's row until this request commits, as creating one of its end users does."""
-        async with self._uow:
-            await self._repositories.end_users.lock_owner(user_id)
+    async def _refuse_declared_demotion(self, config_name: str, spec: ApiKeyConfig, secret: str) -> None:
+        """Refuse a declared entry that would make a stored service key a plain one while its owner has a live end user.
 
-    async def _refuse_declared_demotion(self, config_name: str, spec: ApiKeyConfig, owner: str) -> None:
-        """Refuse a declared entry that would make a stored service key a plain one while ``owner`` has a live end user.
-
-        Locked and counted as the key's own update is, so a start and a request cannot each see a state the other is
-        about to undo. An entry that leaves the key a service key, or describes a key not stored yet, has nothing to
-        refuse.
+        The stored key is found as ``apply_declared_key`` finds it, under its config name or else by its secret, and
+        that row's own owner is the one counted, not the entry's: an entry that drops ``user_id`` bills the key to the
+        shared default, whose end users are the entry's to leave alone. The locks last until the caller's block
+        commits, so a start and a request cannot each see a state the other is about to undo. An entry that leaves
+        the key a service key, or describes a key not stored yet, has nothing to refuse.
         """
         if spec.is_service_key:
             return
-        stored = await self._api_keys.declared_key(config_name)
-        if stored is None or not stored[0]:
+        await self._lock_declared_demotion(
+            await self._api_keys.declared_key(config_name) or await self._api_keys.declared_key_by_secret(secret)
+        )
+
+    async def _lock_declared_demotion(self, stored: APIKey | None) -> None:
+        """Lock the stored row of a declared demotion and then its owner's, and refuse if that owner has a live user."""
+        if stored is None or not stored.is_service_key:
             return
-        await self._repositories.end_users.lock_owner(owner)
-        if await self._repositories.end_users.has_live(owner):
-            raise ServiceKeyHasEndUsersError
+        # Joined to the start's own block: the locks it takes hold until the flag is written and that block commits.
+        await self._api_keys.lock_key(stored)
+        if stored.user_id is not None:
+            await self._repositories.end_users.lock_owner(str(stored.user_id))
+            if await self._repositories.end_users.has_live(str(stored.user_id)):
+                raise ServiceKeyHasEndUsersError
 
     async def get_end_user(self, *, api_key: APIKey, external_id: str) -> EndUserPublic:
         """Return the end user of the key's owner that the service named ``external_id``."""

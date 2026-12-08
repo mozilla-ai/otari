@@ -315,6 +315,34 @@ def test_a_declared_key_demotes_a_service_key_whose_end_users_are_deleted(test_c
         assert demoted["is_service_key"] is False
 
 
+def test_a_declared_entry_that_drops_its_owner_cannot_demote_the_stored_key(test_config: GatewayConfig) -> None:
+    """An entry that names no user bills the key to the shared default, whose end users are not the key's.
+
+    The end user the stored key made belongs to the owner it was stored with, so the refusal counts that owner's
+    end users rather than the ones the entry would move the key to, which are none.
+    """
+    with _boot(_config(test_config, mlpa=_key())) as client:
+        (key,) = _declared_keys(client)
+        created = client.put(
+            f"{API_ROOT}/end-users/alice",
+            json={"budget_id": "end-user-budget-ai"},
+            headers={API_KEY_HEADER: SECRET},
+        )
+        assert created.status_code == 201, created.text
+
+    with (
+        pytest.raises(DeclaredAccessError, match="api_keys.mlpa"),
+        _boot(_config(test_config, mlpa=_key(is_service_key=False, user_id=None))),
+    ):
+        pass
+
+    with _boot(_config(test_config, mlpa=_key())) as client:
+        (still,) = _declared_keys(client)
+        assert still["id"] == key["id"]
+        assert still["user_id"] == "mlpa"
+        assert still["is_service_key"] is True
+
+
 def test_a_key_naming_a_missing_budget_stops_the_start_and_writes_nothing(test_config: GatewayConfig) -> None:
     config = _config(test_config, mlpa=_key(ceiling="no-such-budget"))
 

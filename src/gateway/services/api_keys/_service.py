@@ -155,15 +155,25 @@ class ApiKeyService:
             key = await self._keys.get_fresh(key_id)
             return None if key is None else key.is_service_key
 
-    async def declared_key(self, config_name: str) -> tuple[bool, str | None] | None:
-        """The key config.yml declares under ``config_name`` as stored now, as whether it is a service key and its
-        owner; None when no key holds that name.
+    async def lock_key(self, key: APIKey) -> None:
+        """Hold the key's row until the caller's open block commits, reading it fresh, for a write about to land.
+
+        Joined to that block rather than opened as one, so the lock outlives the read the caller makes under it.
+        """
+        await self._keys.reload_locked(key)
+
+    async def declared_key(self, config_name: str) -> APIKey | None:
+        """The key config.yml declares under ``config_name`` as stored now, or None when no key holds that name.
 
         Read fresh, so a start sees the row an earlier replica wrote.
         """
         async with self._uow:
-            key = await self._keys.get_by_config_name(config_name, fresh=True)
-            return None if key is None else (key.is_service_key, key.user_id)
+            return await self._keys.get_by_config_name(config_name, fresh=True)
+
+    async def declared_key_by_secret(self, secret: str) -> APIKey | None:
+        """The stored key whose secret is this one, as a declared entry is adopted by, or None."""
+        async with self._uow:
+            return await self._keys.get_by_hash(hash_key(secret))
 
     async def forget_end_user_budget(self, budget_id: str) -> None:
         """Take a budget off every key's list of end-user budgets."""
