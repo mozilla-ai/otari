@@ -4,6 +4,7 @@ import { mailDelivers } from "@/shared/helpers/bootstrap"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { PublicAuthLayout, PublicAuthLink } from "./PublicAuthLayout"
 import { readSignInAddress } from "./signInAddress"
+import { readReturnTo } from "./signupReturn"
 
 /**
  * `/check-email`: where signup and a verification resend both land.
@@ -28,6 +29,10 @@ export function CheckEmailPage({ route }: { route: string }) {
   const { mail } = useDeployment()
   const type = routeSearchParams(route).get("type")
   const [email] = useState(readSignInAddress)
+  // Where the sign-up this message belongs to was going, when it named a page:
+  // the way back is that page rather than the home the sign-in screen would
+  // otherwise open.
+  const [returnTo] = useState(readReturnTo)
   const address = email === "" ? "that address" : email
   const delivers = mailDelivers(mail)
   const link =
@@ -54,7 +59,7 @@ export function CheckEmailPage({ route }: { route: string }) {
               ? "Didn't get it? Send another link"
               : "Create another link"}
           </PublicAuthLink>
-          <PublicAuthLink to="/">Back to sign in</PublicAuthLink>
+          <PublicAuthLink to={returnTo || "/"}>Back to sign in</PublicAuthLink>
         </>
       }
     >

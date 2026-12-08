@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { FiMail } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -22,6 +22,7 @@ import {
   AuthOrRule,
   AuthProviderRows,
 } from "./AuthProviderButtons"
+import { approvalSignUpReason, useApprovalAppName } from "./appApproval"
 import {
   type OAuthProvider,
   oauthProviderLabel,
@@ -34,6 +35,11 @@ import {
   PublicAuthLink,
 } from "./PublicAuthLayout"
 import { rememberSignInAddress } from "./signInAddress"
+import {
+  forgetReturnTo,
+  rememberReturnTo,
+  returnToFromRoute,
+} from "./signupReturn"
 import { TermsNotice } from "./TermsNotice"
 
 /**
@@ -92,6 +98,15 @@ export function SignupPage({ route }: { route: string }) {
   // An invitation a build mailed to `invitedEmail`: it proves the mailbox, so a
   // sign-up carrying it is verified at once and signs straight in.
   const invite = inviteFromRoute(route)
+  // The page this sign-up finishes on, carried from an approval link the
+  // sign-in screen was showing. Remembered for the verification link's own tab,
+  // and cleared when this page names none, so an abandoned sign-up cannot steer
+  // a later one.
+  const returnTo = returnToFromRoute(route)
+  const approvalAppName = useApprovalAppName(returnTo ?? "")
+  useEffect(() => {
+    rememberReturnTo(route)
+  }, [route])
   const { login } = useAuth()
   const [isFormOpen, setIsFormOpen] = useState(
     () => providers.length === 0 || invitedEmail !== null,
@@ -156,7 +171,12 @@ export function SignupPage({ route }: { route: string }) {
               (session) => session.isOk,
               () => false,
             )
-            navigateTo("/")
+            // An approval this sign-up was finishing is the page to land on,
+            // and the copy remembered for the mailed link has done its work.
+            if (returnTo !== null) {
+              forgetReturnTo()
+            }
+            navigateTo(returnTo ?? "/")
             if (signedIn) login()
             return
           }
@@ -202,20 +222,28 @@ export function SignupPage({ route }: { route: string }) {
     try {
       const started = await leaveForOAuthProvider(provider, {
         termsAccepted: terms_url !== null,
+        // The callback lands here once the provider has proved the address, so
+        // a sign-up that finishes on an approval does not need the person to
+        // find the terminal again.
+        returnRoute: returnTo ?? "/",
       })
-      if (!started.isOk) {
-        recordEvent(TELEMETRY_EVENTS.SIGNUP_FAILED, {
-          authentication_method: provider,
-          status: started.status,
-        })
-        setProviderError(
-          new Error(
-            started.message ??
-              `${oauthProviderLabel(provider)} sign-up is not available on this gateway.`,
-          ),
-        )
-        setPendingProvider(undefined)
+      if (started.isOk) {
+        // Leaving for the provider is this flow's own hand-off to the page:
+        // the callback navigates from what it was handed, not from storage.
+        forgetReturnTo()
+        return
       }
+      recordEvent(TELEMETRY_EVENTS.SIGNUP_FAILED, {
+        authentication_method: provider,
+        status: started.status,
+      })
+      setProviderError(
+        new Error(
+          started.message ??
+            `${oauthProviderLabel(provider)} sign-up is not available on this gateway.`,
+        ),
+      )
+      setPendingProvider(undefined)
     } catch (caught) {
       recordEvent(TELEMETRY_EVENTS.SIGNUP_FAILED, {
         authentication_method: provider,
@@ -240,12 +268,14 @@ export function SignupPage({ route }: { route: string }) {
       title={open_signup ? "Create your account" : "Claim your account"}
       description={
         open_signup
-          ? "One account for every model."
+          ? returnTo
+            ? approvalSignUpReason(approvalAppName)
+            : "One account for every model."
           : "Set a password for the address your organization invited. You will confirm the address by email before your first sign-in."
       }
       footer={
         <div className="otari-auth-actions flex flex-wrap items-center justify-between gap-x-4">
-          <PublicAuthLink to="/">Sign in instead</PublicAuthLink>
+          <PublicAuthLink to={returnTo ?? "/"}>Sign in instead</PublicAuthLink>
           <AuthHelp offersRecovery />
         </div>
       }
