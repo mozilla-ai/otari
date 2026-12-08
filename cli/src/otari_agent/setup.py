@@ -31,7 +31,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import click
 import httpx
@@ -81,6 +81,36 @@ CODING_MODELS = (
 )
 GUIDES = "https://docs.otari.ai/guides/integrations"
 
+# The exit codes every otari command shares, so a script can tell one failure from another.
+EXIT_FAILED = 1
+EXIT_NOT_SET_UP = 1
+EXIT_DENIED = 3
+EXIT_TIMEOUT = 4
+EXIT_UNREACHABLE = 5
+EXIT_TEST_FAILED = 6
+EXIT_LIMIT_REACHED = 7
+EXIT_REFUSED = 8
+# What a failure says to run next: the command that resolves it.
+NEXT_SETUP = "otari setup"
+NEXT_STATUS = "otari status"
+_REASON_CODES = {
+    "denied": EXIT_DENIED,
+    "timeout": EXIT_TIMEOUT,
+    "unreachable": EXIT_UNREACHABLE,
+    "test_failed": EXIT_TEST_FAILED,
+    "limit_reached": EXIT_LIMIT_REACHED,
+    "refused": EXIT_REFUSED,
+}
+_REASON_NEXT = {"unreachable": NEXT_STATUS}
+# How `otari status` turns the problem it found into the shared failure object.
+_STATUS_PROBLEMS = {
+    "no_key": ("not_set_up", NEXT_SETUP),
+    "key_expired": ("not_set_up", NEXT_SETUP),
+    "key_rejected": ("not_set_up", NEXT_SETUP),
+    "unreachable": ("unreachable", NEXT_STATUS),
+    "unexpected_answer": ("failed", NEXT_STATUS),
+}
+
 
 class SetupError(click.ClickException):
     """A failure the person can act on, shown without a traceback.
@@ -94,6 +124,25 @@ class SetupError(click.ClickException):
 
     def show(self, file: Any = None) -> None:
         click.echo(ui.failed(self.format_message()), err=True, file=file)
+
+
+def _exit_code(reason: str) -> int:
+    return _REASON_CODES.get(reason, EXIT_FAILED)
+
+
+def _failure(reason: str, lead: str, next_command: str) -> dict[str, Any]:
+    """The one object a failure prints; its message ends with the command that resolves it."""
+    return {"ok": False, "reason": reason, "message": f"{lead} Run: {next_command}", "next": next_command}
+
+
+def _fail(as_json: bool, error: SetupError) -> NoReturn:
+    """Report a setup failure the way the shared table says, and exit with its code."""
+    failure = _failure(error.reason, error.format_message(), _REASON_NEXT.get(error.reason, NEXT_SETUP))
+    if as_json:
+        click.echo(json.dumps(failure))
+    else:
+        click.echo(ui.failed(failure["message"]), err=True)
+    raise click.exceptions.Exit(_exit_code(error.reason))
 
 
 # --------------------------------------------------------------------------- paths
@@ -959,18 +1008,21 @@ def setup(
         raise click.UsageError("--key and --new-key cannot be used together.")
     base = _resolve_url(url)
     if not adopt and _detaches(wait=wait, no_wait=no_wait):
-        _start_waiter(
-            base=base,
-            tools=tools,
-            limit=limit,
-            expiration=expiration,
-            expiration_given=_expiration_given(),
-            model=model,
-            new_key=new_key,
-            no_browser=no_browser,
-            no_test=no_test,
-            as_json=as_json,
-        )
+        try:
+            _start_waiter(
+                base=base,
+                tools=tools,
+                limit=limit,
+                expiration=expiration,
+                expiration_given=_expiration_given(),
+                model=model,
+                new_key=new_key,
+                no_browser=no_browser,
+                no_test=no_test,
+                as_json=as_json,
+            )
+        except SetupError as error:
+            _fail(as_json, error)
         return
     arguments: dict[str, Any] = {
         "url": url,
@@ -984,27 +1036,23 @@ def setup(
         "no_test": no_test,
         "as_json": as_json,
     }
-    if not (wait and not sys.stdout.isatty()):
-        _connect(**arguments)
-        return
     # This process is the detached waiter: it records how it ended for `otari status`.
-    outcome: dict[str, Any] = {}
+    waiter = wait and not sys.stdout.isatty()
     try:
-        _connect(**arguments, record_link=_record_pending, outcome=outcome)
+        message = _connect(
+            **arguments,
+            record_link=_record_pending if waiter else None,
+        )
     except SetupError as error:
-        _finish_waiter(ok=False, reason=error.reason, message=error.format_message())
-        raise
-    except click.exceptions.Exit as stop:
-        if stop.exit_code == 0:
-            _finish_waiter(ok=True, reason=None, message="Setup finished.")
-        else:
-            _finish_waiter(ok=False, reason="test_failed", message=str(outcome.get("error") or "Setup failed."))
-        raise
+        if waiter:
+            _finish_waiter(ok=False, reason=error.reason, message=error.format_message())
+        _fail(as_json, error)
     except Exception as error:
-        _finish_waiter(ok=False, reason="failed", message=str(error))
+        if waiter:
+            _finish_waiter(ok=False, reason="failed", message=str(error))
         raise
-    else:
-        _finish_waiter(ok=True, reason=None, message=str(outcome.get("message") or "Setup finished."))
+    if waiter:
+        _finish_waiter(ok=True, reason=None, message=message)
 
 
 def _expiration_given() -> bool:
@@ -1081,14 +1129,19 @@ def _say_for(as_json: bool) -> Any:
     return say
 
 
-def _show_pending(pending: dict[str, Any], *, say: Any, as_json: bool) -> None:
+def _show_pending(pending: dict[str, Any], *, say: Any, as_json: bool, note: str | None = None) -> None:
+    """Print the approval link and what to do next; `note` replaces the setup-specific paragraph."""
     link = str(pending["url"])
     say(ui.heading("Approve the key in your browser"))
     say(f"  {ui.link(link)}")
     say("")
     say(
-        "Approve this in the browser. Setup finishes in the background; run "
-        f"{ui.command('otari status')} to see when it is done (the link works for 5 minutes)."
+        note
+        if note is not None
+        else (
+            "Approve this in the browser. Setup finishes in the background; run "
+            f"{ui.command('otari status')} to see when it is done (the link works for 5 minutes)."
+        )
     )
     if as_json:
         click.echo(
@@ -1203,24 +1256,32 @@ def _start_waiter(
             break
         time.sleep(0.1)
     last = _last_setup()
-    if last is not None and last.get("ok"):
-        # Already connected: the background run finished without needing an approval.
-        say(str(last.get("message") or "Setup finished."))
-        _say_log_tail(say)
+    if last is not None:
+        reason = str(last.get("reason") or "failed")
+        message = str(last.get("message") or "Setup failed.")
+        say(message)
+        if last.get("ok"):
+            # Already connected: the background run finished without needing an approval.
+            _say_log_tail(say)
+            if as_json:
+                click.echo(json.dumps({"ok": True, "status": "ok", "next": NEXT_STATUS}))
+            raise click.exceptions.Exit(0)
+        next_command = str(last.get("next") or _REASON_NEXT.get(reason, NEXT_SETUP))
+        say("  Next: " + ui.command(next_command))
         if as_json:
-            click.echo(json.dumps({"ok": True, "status": "ok", "next": "otari status"}))
-        raise click.exceptions.Exit(0)
+            click.echo(json.dumps(_failure(reason, message, next_command)))
+        raise click.exceptions.Exit(_exit_code(reason))
     if child.poll() is None:
         _say_log_tail(say)
         say(f"Setup is still starting in the background; run {ui.command('otari status')} to see when it is done.")
         say(ui.dim(f"  Its log is {log}."))
         if as_json:
-            click.echo(json.dumps({"ok": True, "status": "starting", "next": "otari status"}))
+            click.echo(json.dumps({"ok": True, "status": "starting", "next": NEXT_STATUS}))
         raise click.exceptions.Exit(0)
     _say_log_tail(say)
     raise SetupError(
         f"Setup failed before it could ask for approval. Run otari setup to try again. Its log is {log}.",
-        reason=str((last or {}).get("reason") or "failed"),
+        reason="failed",
     )
 
 
@@ -1237,13 +1298,11 @@ def _connect(
     no_test: bool,
     as_json: bool,
     record_link: Any = None,
-    outcome: dict[str, Any] | None = None,
-) -> None:
+) -> str:
     """Do the setup: approve a key, store it, write each tool's files, and send one test request."""
     adopted = _read_adopted_key() if adopt else None
     base = _resolve_url(url)
     store = KeyStore(base)
-    done: dict[str, Any] = outcome if outcome is not None else {}
     say = _say_for(as_json)
 
     # The title goes out before the first round trip, so the command answers at once on a slow connection.
@@ -1309,7 +1368,6 @@ def _connect(
                     reused, replaced = False, True
             if reused:
                 expires_at = previous.get("expires_at")
-                done["message"] = f"Already connected to {base}."
                 say(ui.done(f"Already connected to {base}."))
                 say(ui.dim(f"  Key stored in {store.where}."))
                 if (line := _expiry_line(expires_at)) is not None:
@@ -1330,7 +1388,6 @@ def _connect(
                 store.save(key)
                 claude_router_key(key)
                 expires_at = _expiry_for(expiration, issued)
-                done["message"] = f"Connected to {base}."
                 say()
                 say(ui.done(f"Approved. The key ending in {ui.heading(key[-4:])} is stored in {store.where}."))
                 if (line := _expiry_line(expires_at)) is not None:
@@ -1407,17 +1464,18 @@ def _connect(
                 after = _limit_line(client, base, key)
                 if after:
                     say(ui.dim(f"  {after}"))
-            else:
-                say("  " + ui.failed(ui.bad(f"The test request failed: {result.error}")))
             say()
 
     if manage_url:
         say(ui.dim("See and revoke this key at ") + ui.link(manage_url))
+    if result is not None and not result.ok:
+        raise SetupError(f"The test request failed: {result.error}", reason="test_failed")
     if as_json:
         click.echo(
             json.dumps(
                 {
-                    "status": "ok" if result is None or result.ok else "test_failed",
+                    "ok": True,
+                    "status": "ok",
                     "url": base,
                     "key_stored_in": store.where,
                     "key_reused": reused,
@@ -1447,9 +1505,7 @@ def _connect(
                 }
             )
         )
-    if result is not None and not result.ok:
-        done["error"] = f"The test request failed: {result.error}"
-        raise click.exceptions.Exit(1)
+    return f"Already connected to {base}." if reused else f"Connected to {base}."
 
 
 def _invocation() -> str:
@@ -1649,12 +1705,23 @@ def status(url: str | None, as_json: bool) -> None:
         "routing": sorted(manifest.get("routing") or {}),
         "problem": None,
     }
-    notices: list[str] = []
     if pending is not None:
+        # One block, one next step: the not-connected lines below would contradict it.
         left = datetime.fromisoformat(str(pending["expires_at"])) - datetime.now(UTC)
-        notices.append(ui.heading("Approval pending") + ui.dim(f" ({_clock(left.total_seconds())} left)"))
-        notices.append(f"  {ui.link(str(pending['url']))}")
-        notices.append("  " + ui.dim("Approve it in the browser. Setup finishes on its own."))
+        click.echo(
+            json.dumps({**report, "next": NEXT_STATUS})
+            if as_json
+            else "\n".join(
+                [
+                    ui.heading("Approval pending") + ui.dim(f" ({_clock(left.total_seconds())} left)"),
+                    f"  {ui.link(str(pending['url']))}",
+                    "  " + ui.dim("Approve it in the browser."),
+                    "Not connected yet. After approving, run " + ui.command(NEXT_STATUS) + " again.",
+                ]
+            )
+        )
+        raise click.exceptions.Exit(EXIT_NOT_SET_UP)
+    notices: list[str] = []
     if last is not None:
         if last.get("ok"):
             notices.append(ui.done("The last setup finished in the background."))
@@ -1697,6 +1764,7 @@ def status(url: str | None, as_json: bool) -> None:
                 if _expired(report["expires_at"]):
                     # The server still accepts it: the approval page changed the lifetime.
                     report["expires_at"] = None
+    problem: tuple[str, str] | None = None
     if report["connected"]:
         spent = report["spent_usd"]
         if not report["limit_known"]:
@@ -1721,6 +1789,8 @@ def status(url: str | None, as_json: bool) -> None:
         )
         lines = [ui.done(ui.heading("Connected"))] + [f"  {ui.dim(f'{label:<8}')} {value}" for label, value in rows]
     else:
+        lead = lines[0] if lines else "Not connected."
+        problem = _STATUS_PROBLEMS.get(str(report["problem"]), ("failed", NEXT_STATUS))
         lines = [ui.failed(ui.bad(line)) for line in lines]
         lines.append(
             "Run "
@@ -1732,8 +1802,11 @@ def status(url: str | None, as_json: bool) -> None:
     if notices:
         lines = notices + lines
     if as_json:
-        click.echo(json.dumps(report))
+        if problem is None:
+            click.echo(json.dumps({**report, "ok": True}))
+        else:
+            click.echo(json.dumps(_failure(problem[0], lead, problem[1])))
     else:
         click.echo("\n".join(lines))
-    if not report["connected"]:
-        raise click.exceptions.Exit(1)
+    if problem is not None:
+        raise click.exceptions.Exit(_exit_code(problem[0]))

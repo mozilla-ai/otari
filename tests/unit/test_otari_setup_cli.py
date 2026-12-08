@@ -1153,7 +1153,7 @@ def test_the_waiter_records_a_failure_with_its_reason_and_next_command(
     assert last["next"] == "otari setup"
 
 
-def test_status_shows_a_pending_approval_and_the_last_background_result(
+def test_status_shows_only_the_pending_approval_while_one_is_pending(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     expires = _later()
@@ -1175,6 +1175,40 @@ def test_status_shows_a_pending_approval_and_the_last_background_result(
     report = json.loads(CliRunner().invoke(cli, ["status", "--json"]).stdout)
 
     assert report["pending_approval"] == {"url": LINK, "expires_at": expires}
+    assert report["next"] == "otari status"
+
+    shown = CliRunner().invoke(cli, ["status"])
+
+    assert shown.exit_code == 1
+    assert LINK in shown.output
+    assert "left)" in shown.output
+    assert "Not connected yet. After approving, run otari status again." in shown.output
+    # The pending block is the whole answer: the not-connected lines would contradict it.
+    assert "Run otari setup." not in shown.output
+    assert "The last setup" not in shown.output
+
+
+def test_status_reports_the_last_background_failure(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    otari_setup._write_private(  # noqa: SLF001
+        otari_setup._result_path(),  # noqa: SLF001
+        json.dumps(
+            {
+                "ok": False,
+                "reason": "timeout",
+                "message": "Approval timed out after 5m 00s.",
+                "next": "otari setup",
+                "finished_at": "2026-12-08T10:00:00+00:00",
+            }
+        )
+        + "\n",
+    )
+
+    report = json.loads(CliRunner().invoke(cli, ["status", "--json", "--url", URL]).stdout)
+
+    assert report["ok"] is True
+    assert report["pending_approval"] is None
     assert report["last_setup"] == {
         "ok": False,
         "reason": "timeout",
@@ -1182,19 +1216,21 @@ def test_status_shows_a_pending_approval_and_the_last_background_result(
         "finished_at": "2026-12-08T10:00:00+00:00",
     }
 
-    shown = CliRunner().invoke(cli, ["status"])
+    shown = CliRunner().invoke(cli, ["status", "--url", URL])
 
-    assert LINK in shown.output
-    assert "left)" in shown.output
-    assert "Approval timed out after 5m 00s." in shown.output
+    assert "The last setup in the background failed: Approval timed out after 5m 00s." in shown.output
     assert "Next: otari setup" in shown.output
 
 
-def test_status_reports_no_background_setup_when_there_is_none(home: Path) -> None:
+def test_status_reports_no_background_setup_on_a_connected_machine(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+
     report = json.loads(CliRunner().invoke(cli, ["status", "--json", "--url", URL]).stdout)
 
     assert report["pending_approval"] is None
     assert report["last_setup"] is None
+    assert report["ok"] is True
 
 
 def test_logout_removes_the_background_setup_state(home: Path) -> None:
@@ -1242,3 +1278,164 @@ def test_the_approval_hands_its_link_and_expiry_to_the_recorder(monkeypatch: pyt
     link, expires = recorded[0]
     assert link.startswith(f"{URL}/api/v1/oauth/apps/authorize?")
     assert datetime.fromisoformat(expires) > datetime.now(UTC)
+
+
+# --------------------------------------------------------------------------- exit codes and failure objects
+
+
+def test_setup_that_cannot_reach_otari_exits_5_with_the_shared_object(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Down(_Gateway):
+        def get(self, url: str, headers: dict[str, str] | None = None, **_: object) -> httpx.Response:
+            raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx, "Client", lambda **_: _Down())
+
+    result = CliRunner().invoke(cli, [*_fresh_setup_args(), "--json"])
+
+    assert result.exit_code == 5
+    assert json.loads(result.stdout) == {
+        "ok": False,
+        "reason": "unreachable",
+        "message": (f"Could not reach Otari at {URL}. Check the address and your connection. Run: otari status"),
+        "next": "otari status",
+    }
+
+
+@pytest.mark.parametrize(("reason", "code"), [("denied", 3), ("timeout", 4), ("refused", 8)])
+def test_an_approval_that_ends_without_a_key_exits_with_its_shared_code(
+    home: Path, monkeypatch: pytest.MonkeyPatch, reason: str, code: int
+) -> None:
+    _use_gateway(monkeypatch)
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+
+    def approve(*_: object, **__: object) -> tuple[str, list[str], str]:
+        raise otari_setup.SetupError("Approval ended without a key.", reason=reason)
+
+    monkeypatch.setattr(otari_setup, "_approve", approve)
+
+    result = CliRunner().invoke(cli, [*_fresh_setup_args(), "--json"])
+
+    assert result.exit_code == code
+    assert json.loads(result.stdout) == {
+        "ok": False,
+        "reason": reason,
+        "message": "Approval ended without a key. Run: otari setup",
+        "next": "otari setup",
+    }
+
+
+def test_a_failed_test_request_exits_6_with_the_shared_object(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_gateway(monkeypatch, key="otk_v1_us_new-key")
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: ("otk_v1_us_new-key", [], ""))
+    monkeypatch.setattr(
+        otari_setup,
+        "_test_request",
+        lambda *a, **k: otari_setup.TestResult(ok=False, model="z-ai/glm-5.3", error="402: limit reached"),
+    )
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait", "--json"])
+
+    assert result.exit_code == 6
+    assert json.loads(result.stdout) == {
+        "ok": False,
+        "reason": "test_failed",
+        "message": "The test request failed: 402: limit reached Run: otari setup",
+        "next": "otari setup",
+    }
+
+
+def test_a_successful_setup_marks_its_json_object_ok(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_gateway(monkeypatch, key="otk_v1_us_new-key")
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: ("otk_v1_us_new-key", [], ""))
+
+    result = CliRunner().invoke(cli, [*_fresh_setup_args(), "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["ok"] is True
+
+
+def test_a_waiter_that_failed_with_a_result_prints_it_and_exits_with_its_code(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def start() -> None:
+        otari_setup._finish_waiter(  # noqa: SLF001
+            ok=False, reason="test_failed", message="The test request failed: 402: limit reached"
+        )
+
+    _detach(monkeypatch, _Waiter(exit_code=1), start)
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL])
+
+    assert result.exit_code == 6
+    assert "The test request failed: 402: limit reached" in result.output
+    assert "Next: otari setup" in result.output
+    assert "failed before it could ask for approval" not in result.output
+
+    report = CliRunner().invoke(cli, ["setup", "--url", URL, "--json"])
+
+    assert report.exit_code == 6
+    assert json.loads(report.stdout)["reason"] == "test_failed"
+
+
+def test_a_waiter_that_died_without_a_result_keeps_the_generic_message(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _detach(monkeypatch, _Waiter(exit_code=9))
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL])
+
+    assert result.exit_code == 1
+    assert "failed before it could ask for approval" in result.output
+
+
+def test_status_that_cannot_reach_otari_exits_5_with_the_shared_object(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    KeyStore(URL).save(KEY)
+
+    class _Down:
+        def __init__(self, **_: object) -> None: ...
+        def __enter__(self) -> "_Down":
+            return self
+
+        def __exit__(self, *_: object) -> None: ...
+        def get(self, *_: object, **__: object) -> httpx.Response:
+            raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx, "Client", lambda **_: _Down())
+
+    result = CliRunner().invoke(cli, ["status", "--json", "--url", URL])
+
+    assert result.exit_code == 5
+    report = json.loads(result.stdout)
+    assert report["ok"] is False
+    assert report["reason"] == "unreachable"
+    assert report["next"] == "otari status"
+
+
+def test_status_without_a_key_prints_the_shared_failure_object(home: Path) -> None:
+    result = CliRunner().invoke(cli, ["status", "--json", "--url", URL])
+
+    assert result.exit_code == 1
+    assert json.loads(result.stdout) == {
+        "ok": False,
+        "reason": "not_set_up",
+        "message": f"Not connected: no key is stored for {URL}. Run: otari setup",
+        "next": "otari setup",
+    }
+
+
+def test_show_pending_prints_a_note_instead_of_the_setup_paragraph() -> None:
+    said: list[str] = []
+
+    otari_setup._show_pending(  # noqa: SLF001
+        {"url": LINK, "expires_at": _later()}, say=said.append, as_json=False, note="Raise it in the browser."
+    )
+
+    assert LINK in "\n".join(said)
+    assert "Raise it in the browser." in said
+    assert not any("Setup finishes in the background" in line for line in said)
