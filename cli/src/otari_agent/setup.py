@@ -435,8 +435,8 @@ def _usd(amount: float) -> str:
     return f"${amount:.6f}"
 
 
-# A key without the usage:read scope, or a gateway from before the route, still works: only its cap is unknown.
-_KEY_WORKS = (httpx.codes.OK, httpx.codes.FORBIDDEN, httpx.codes.NOT_FOUND, httpx.codes.METHOD_NOT_ALLOWED)
+# A key without the usage:read scope gets a 403 from the budget route: it works, only its cap is unknown.
+_KEY_WORKS = (httpx.codes.OK, httpx.codes.FORBIDDEN)
 
 
 def _budget(client: httpx.Client, url: str, key: str) -> tuple[int, dict[str, Any]]:

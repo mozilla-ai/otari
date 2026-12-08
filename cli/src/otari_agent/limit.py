@@ -34,7 +34,7 @@ from otari_agent.setup import (
 EXIT_NOT_SET_UP = 1
 EXIT_REFUSED = 2
 NEEDS_APPROVAL_CODE = "key_limit_needs_approval"
-# A key from before the limit route, or one without the usage:read scope, is told to ask in the browser instead.
+# A gateway from before the limit route, or a key without the usage:write scope, asks in the browser instead.
 _NO_ROUTE = (httpx.codes.FORBIDDEN, httpx.codes.NOT_FOUND, httpx.codes.METHOD_NOT_ALLOWED)
 _EPSILON = Decimal("0.0000005")
 
@@ -63,8 +63,7 @@ class KeyCheck:
 def _read_cap(client: httpx.Client, base: str, key: str) -> KeyCheck:
     """Ask the gateway about the key and its own cap.
 
-    Only a 401 means the key is dead: a key without the usage:read scope, or a gateway from before the route,
-    still works but cannot say what its cap is.
+    A 403 is a key without the usage:read scope: it works but cannot say what its cap is.
     """
     try:
         response = client.get(f"{base}{API_ROOT}/key/budget", headers=_auth(key))
@@ -72,7 +71,7 @@ def _read_cap(client: httpx.Client, base: str, key: str) -> KeyCheck:
         raise SetupError(f"Could not reach Otari at {base}. Check the address and your connection.") from None
     if response.status_code == httpx.codes.OK:
         return KeyCheck(works=True, readable=True, cap=_own_cap(response.json()))
-    return KeyCheck(works=response.status_code in _NO_ROUTE)
+    return KeyCheck(works=response.status_code == httpx.codes.FORBIDDEN)
 
 
 def _own_cap(body: Any) -> Cap | None:
