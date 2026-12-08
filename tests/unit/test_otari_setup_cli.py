@@ -1,5 +1,6 @@
 """`otari setup` and the commands that start a tool: what is written, what is run, and where the key is not."""
 
+import contextlib
 import hashlib
 import io
 import json
@@ -13,6 +14,7 @@ import sys
 import threading
 import time
 import tomllib
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -970,30 +972,53 @@ class _Waiter:
         return self._exit_code
 
 
+HELD_LOCKS: list[int] = []
+
+
+def _hold_waiter_lock() -> int:
+    """Hold the liveness lock a live waiter holds, for this test process."""
+    descriptor = otari_setup._waiter_lock()  # noqa: SLF001
+    HELD_LOCKS.append(descriptor)
+    return descriptor
+
+
+def _release_waiter_locks() -> None:
+    while HELD_LOCKS:
+        with contextlib.suppress(OSError):
+            os.close(HELD_LOCKS.pop())
+
+
+@pytest.fixture(autouse=True)
+def _forget_waiter_locks() -> Iterator[None]:
+    """Each test starts with no lock this process thinks it holds."""
+    otari_setup._WAITER_LOCKS.clear()  # noqa: SLF001
+    yield
+    _release_waiter_locks()
+    otari_setup._WAITER_LOCKS.clear()  # noqa: SLF001
+
+
 @pytest.fixture
-def waiters(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Treat the fakes and this process as the recorded waiter, and record every signal sent to one."""
-    dead: set[int] = set()
+def waiters(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
+    """Record every signal sent to a waiter, and free its lock when it is signalled."""
     signals: list[int] = []
-
-    def known(pid: Any) -> bool:
-        return pid in (WAITER_PID, os.getpid()) and pid not in dead
-
-    monkeypatch.setattr(otari_setup, "_is_waiter", known)
-    monkeypatch.setattr(otari_setup, "_alive", known)
 
     def kill(pid: int, number: int) -> None:
         signals.append(number)
-        dead.add(pid)
+        _release_waiter_locks()
 
     monkeypatch.setattr(os, "kill", kill)
-    return signals
+    yield signals
+    _release_waiter_locks()
 
 
-def _published(link: str, pid: int, op: str = "setup", base: str = URL, amount: str | None = None) -> None:
-    """Write the pending record a waiter publishes, as that waiter's own pid."""
+def _published(
+    link: str, pid: int, op: str = "setup", base: str = URL, amount: str | None = None, expires: str | None = None
+) -> None:
+    """Write the pending record a live waiter publishes, taking its lock as that waiter does."""
+    _hold_waiter_lock()
     record = otari_setup._waiter_record(op, base, amount, pid)  # noqa: SLF001
     record["url"] = link
+    record["expires_at"] = expires or _later()
     otari_setup._write_private(otari_setup._pending_path(), json.dumps(record))  # noqa: SLF001
 
 
@@ -1013,7 +1038,7 @@ def _detach(monkeypatch: pytest.MonkeyPatch, child: _Waiter, on_start: Any = Non
 def test_setup_without_a_terminal_prints_the_link_and_returns_at_once(
     home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
-    calls = _detach(monkeypatch, _Waiter(), lambda: otari_setup._record_pending("setup", URL)(LINK, _later()))  # noqa: SLF001
+    calls = _detach(monkeypatch, _Waiter(), lambda: _published(LINK, WAITER_PID))
     started = time.monotonic()
 
     result = CliRunner().invoke(cli, ["setup", "--url", URL])
@@ -1036,7 +1061,7 @@ def test_setup_without_a_terminal_prints_one_pending_object_for_json(
     home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
     expires = _later()
-    _detach(monkeypatch, _Waiter(), lambda: otari_setup._record_pending("setup", URL)(LINK, expires))  # noqa: SLF001
+    _detach(monkeypatch, _Waiter(), lambda: _published(LINK, WAITER_PID, expires=expires))
 
     result = CliRunner().invoke(cli, ["setup", "--url", URL, "--json"])
 
@@ -1053,7 +1078,7 @@ def test_setup_without_a_terminal_prints_one_pending_object_for_json(
 def test_a_pending_approval_is_printed_again_and_starts_no_second_waiter(
     home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
-    otari_setup._record_pending("setup", URL)(LINK, _later())  # noqa: SLF001
+    _published(LINK, os.getpid())
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("a second waiter was started"))
 
     result = CliRunner().invoke(cli, ["setup", "--url", URL])
@@ -1193,8 +1218,7 @@ def test_the_waiter_records_a_failure_with_its_reason_and_next_command(
 def test_status_shows_only_the_pending_approval_while_one_is_pending(
     home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
-    expires = _later()
-    otari_setup._record_pending("setup", URL)(LINK, expires)  # noqa: SLF001
+    _published(LINK, os.getpid())
     otari_setup._write_private(  # noqa: SLF001
         otari_setup._result_path(),  # noqa: SLF001
         json.dumps(
@@ -1275,7 +1299,7 @@ def test_status_reports_no_background_setup_on_a_connected_machine(home: Path, m
 
 
 def test_logout_removes_the_background_setup_state(home: Path, waiters: list[int]) -> None:
-    otari_setup._record_pending("setup", URL)(LINK, _later())  # noqa: SLF001
+    _published(LINK, os.getpid())
     otari_setup._write_private(otari_setup._result_path(), "{}\n")  # noqa: SLF001
     otari_setup._log_path().write_text("log\n")  # noqa: SLF001
 
@@ -1303,7 +1327,7 @@ def test_the_approval_hands_its_link_and_expiry_to_the_recorder(monkeypatch: pyt
             return httpx.Response(200, json={"access_token": KEY, "scope": "inference:run"})
 
     recorded: list[tuple[str, str]] = []
-    otari_setup._record_pending("setup", URL)(LINK, "2999-01-01T00:00:00+00:00")  # noqa: SLF001
+    _published(LINK, os.getpid())
     monkeypatch.setattr(otari_setup, "_serve_callback", approve)
     monkeypatch.setattr(secrets, "token_urlsafe", lambda *_: "")
 
@@ -1907,7 +1931,7 @@ def test_setup_again_says_what_it_verified(home: Path, monkeypatch: pytest.Monke
 def test_a_pending_for_another_command_is_not_reused(
     home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
-    otari_setup._record_pending("limit", URL, "25")(LINK, _later())  # noqa: SLF001
+    _published(LINK, os.getpid(), op="limit", amount="25")
     calls = _detach(monkeypatch, _Waiter(), lambda: _published(LINK + "&new", WAITER_PID))
 
     result = CliRunner().invoke(cli, ["setup", "--url", URL])
@@ -1921,7 +1945,7 @@ def test_a_pending_for_another_command_is_not_reused(
 def test_a_pending_for_another_address_is_not_reused(
     home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
-    otari_setup._record_pending("setup", "https://other.example")(LINK, _later())  # noqa: SLF001
+    _published(LINK, os.getpid(), base="https://other.example")
     _detach(monkeypatch, _Waiter(), lambda: _published(LINK + "&new", WAITER_PID))
 
     result = CliRunner().invoke(cli, ["setup", "--url", URL])
@@ -1931,32 +1955,68 @@ def test_a_pending_for_another_address_is_not_reused(
     assert waiters == [signal.SIGTERM]
 
 
-def test_a_pid_that_is_not_the_waiter_is_never_signalled(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    otari_setup._record_pending("setup", URL)(LINK, _later())  # noqa: SLF001
+def test_a_held_lock_is_a_live_waiter(home: Path) -> None:
+    _published(LINK, os.getpid())
+
+    assert otari_setup._pending() is not None  # noqa: SLF001
+    assert otari_setup._waiter_locked() is True  # noqa: SLF001
+
+
+def test_a_stale_record_with_a_free_lock_is_dead(home: Path) -> None:
+    record = otari_setup._waiter_record("setup", URL, None, 999999)  # noqa: SLF001
+    record["url"] = LINK
+    otari_setup._write_private(otari_setup._pending_path(), json.dumps(record))  # noqa: SLF001
+
+    assert otari_setup._pending() is None  # noqa: SLF001
+
+
+def test_a_stale_record_is_cleared_without_a_signal(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    record = otari_setup._waiter_record("setup", URL, None, 999999)  # noqa: SLF001
+    record["url"] = LINK
+    otari_setup._write_private(otari_setup._pending_path(), json.dumps(record))  # noqa: SLF001
     signals: list[int] = []
     monkeypatch.setattr(os, "kill", lambda pid, number: signals.append(number))
-    monkeypatch.setattr(otari_setup, "_is_waiter", lambda pid: False)  # noqa: SLF001
-    monkeypatch.setattr(otari_setup, "_alive", lambda pid: True)  # noqa: SLF001
 
     assert otari_setup._stop_waiter() is False  # noqa: SLF001
     assert signals == []
+    assert not otari_setup._pending_path().exists()  # noqa: SLF001
 
 
-def test_a_waiter_is_recognized_by_its_command_line(monkeypatch: pytest.MonkeyPatch) -> None:
-    def command(line: str) -> Any:
-        return lambda argv, **_: subprocess.CompletedProcess(argv, 0, line, "")
+def test_a_live_waiter_is_signalled_only_while_its_lock_is_held(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _published(LINK, os.getpid())
+    signals: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "kill", lambda pid, number: signals.append((pid, number)))
+    monkeypatch.setattr(otari_setup, "_release_waiter_locks_for_tests", lambda: None, raising=False)
 
-    monkeypatch.setattr(subprocess, "run", command("/usr/bin/python -m otari_agent.cli setup --wait --url x\n"))
-    assert otari_setup._is_waiter(4242)  # noqa: SLF001
+    assert otari_setup._stop_waiter() is True  # noqa: SLF001
+    assert signals and signals[0][0] == os.getpid()
+    assert signals[0][1] in (signal.SIGTERM, signal.SIGKILL)
 
-    monkeypatch.setattr(subprocess, "run", command("/usr/bin/python -m otari_agent.cli setup --url x\n"))
-    assert not otari_setup._is_waiter(4242)  # noqa: SLF001
+
+def test_the_waiter_lock_is_not_inherited(home: Path) -> None:
+    assert os.get_inheritable(_hold_waiter_lock()) is False
+
+
+def test_no_command_reads_a_process_list(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **_: calls.append(list(argv)))
+    monkeypatch.setattr(subprocess, "check_output", lambda argv, **_: calls.append(list(argv)))
+    monkeypatch.setattr(os, "kill", lambda pid, number: None)
+    _published(LINK, os.getpid())
+
+    otari_setup._pending()  # noqa: SLF001
+    otari_setup._stop_waiter()  # noqa: SLF001
+
+    assert not any("ps" in argument for argv in calls for argument in argv)
+    source = Path(otari_setup.__file__).read_text(encoding="utf-8")
+    assert "_waiter_command" not in source
+    assert '"ps"' not in source
 
 
 def test_logout_stops_the_waiter_before_removing_state(
     home: Path, monkeypatch: pytest.MonkeyPatch, waiters: list[int]
 ) -> None:
-    otari_setup._record_pending("setup", URL)(LINK, _later())  # noqa: SLF001
+    _published(LINK, os.getpid())
 
     result = CliRunner().invoke(cli, ["logout"])
 
@@ -1983,12 +2043,15 @@ def test_a_waiter_that_was_replaced_never_exchanges_its_code(home: Path, monkeyp
 
     monkeypatch.setattr(otari_setup, "_serve_callback", approve)
     monkeypatch.setattr(secrets, "token_urlsafe", lambda *_: "")
+    _hold_waiter_lock()
     publish = otari_setup._record_pending("setup", URL)  # noqa: SLF001
 
     def record(link: str, expires_at: str) -> None:
         publish(link, expires_at)
         # A later command takes the pending over right after this waiter publishes its link.
-        _published(LINK, 999999)
+        foreign = otari_setup._waiter_record("setup", URL, None, 999999)  # noqa: SLF001
+        foreign["url"] = LINK
+        otari_setup._write_private(otari_setup._pending_path(), json.dumps(foreign))  # noqa: SLF001
 
     with pytest.raises(otari_setup.SetupError, match="replaced"):
         otari_setup._approve(  # noqa: SLF001
@@ -2024,6 +2087,7 @@ def test_a_starting_waiter_is_waited_for_rather_than_duplicated(
 ) -> None:
     monkeypatch.setattr(otari_setup, "WAITER_LINK_TIMEOUT_SEC", 0.2)
     # The marker a command leaves under the lock before its child has published a link.
+    _hold_waiter_lock()
     otari_setup._write_private(  # noqa: SLF001
         otari_setup._pending_path(),  # noqa: SLF001
         json.dumps(otari_setup._waiter_record("setup", URL, None, WAITER_PID)),  # noqa: SLF001

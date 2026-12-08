@@ -1,11 +1,12 @@
 """`otari limit`: show, lower and set apply at once, raising goes through the browser, and exit codes say which."""
 
+import contextlib
 import io
 import json
 import os
 import signal
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -396,6 +397,8 @@ class Waiter:
 
     def __call__(self, argv: list[str], **options: Any) -> Any:
         self.argvs.append(list(argv))
+        # A real child takes the liveness lock before it records anything.
+        _hold_waiter_lock()
         otari_setup._record_pending("limit", URL, argv[4])(f"{URL}/approve/abc", "2999-01-01T00:00:00+00:00")
         return self
 
@@ -420,24 +423,43 @@ def _spawn_with(monkeypatch: pytest.MonkeyPatch, waiter: Waiter) -> None:
     monkeypatch.setattr(otari_setup, "_spawn", lambda argv, log: waiter(argv))
 
 
+HELD_LOCKS: list[int] = []
+
+
+def _hold_waiter_lock() -> int:
+    """Hold the liveness lock a live waiter holds, for this test process."""
+    descriptor = otari_setup._waiter_lock()  # noqa: SLF001
+    HELD_LOCKS.append(descriptor)
+    return descriptor
+
+
+def _release_waiter_locks() -> None:
+    while HELD_LOCKS:
+        with contextlib.suppress(OSError):
+            os.close(HELD_LOCKS.pop())
+
+
+@pytest.fixture(autouse=True)
+def _forget_waiter_locks() -> Iterator[None]:
+    """Each test starts with no lock this process thinks it holds."""
+    otari_setup._WAITER_LOCKS.clear()  # noqa: SLF001
+    yield
+    _release_waiter_locks()
+    otari_setup._WAITER_LOCKS.clear()  # noqa: SLF001
+
+
 @pytest.fixture
-def waiters(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Treat the fakes and this process as the recorded waiter, and record every signal sent to one."""
-    dead: set[int] = set()
+def waiters(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
+    """Record every signal sent to a waiter, and free its lock when it is signalled."""
     signals: list[int] = []
-
-    def known(pid: Any) -> bool:
-        return pid in (WAITER_PID, os.getpid()) and pid not in dead
-
-    monkeypatch.setattr(otari_setup, "_is_waiter", known)
-    monkeypatch.setattr(otari_setup, "_alive", known)
 
     def kill(pid: int, number: int) -> None:
         signals.append(number)
-        dead.add(pid)
+        _release_waiter_locks()
 
     monkeypatch.setattr(os, "kill", kill)
-    return signals
+    yield signals
+    _release_waiter_locks()
 
 
 def _no_approval(*_: Any, **__: Any) -> None:
@@ -501,6 +523,7 @@ def test_a_second_raise_while_an_approval_is_pending_prints_the_same_link(
 ) -> None:
     _stored()
     serve(Gateway(cap=10))
+    _hold_waiter_lock()
     otari_setup._record_pending("limit", URL, "25")(f"{URL}/approve/pending", "2999-01-01T00:00:00+00:00")
     started: list[list[str]] = []
     monkeypatch.setattr(otari_setup, "_spawn", lambda argv, log: started.append(list(argv)))
@@ -710,6 +733,7 @@ def test_a_pending_raise_for_another_amount_is_replaced(
 ) -> None:
     _stored()
     serve(Gateway(cap=10))
+    _hold_waiter_lock()
     old = otari_setup._waiter_record("limit", URL, "25", WAITER_PID)
     old["url"] = f"{URL}/approve/pending"
     otari_setup._write_private(otari_setup._pending_path(), json.dumps(old))

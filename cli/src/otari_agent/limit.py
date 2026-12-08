@@ -181,8 +181,17 @@ def limit(
         click.echo(text, err=as_json)
         (sys.stderr if as_json else sys.stdout).flush()
 
+    if wait and not sys.stdout.isatty():
+        # The background child holds the liveness lock before it records any link, and drops it here.
+        from otari_agent.setup import _waiter_lock  # noqa: PLC0415 - only the background child holds it
+
+        _waiter_lock()
+
     def finish(code: int, result: dict[str, Any], message: str | None = None) -> None:
         if wait:
+            from otari_agent.setup import _release_waiter_lock  # noqa: PLC0415 - only the background child holds it
+
+            _release_waiter_lock()
             from otari_agent.setup import _finish_waiter  # noqa: PLC0415 - only the background child records
 
             _finish_waiter(

@@ -1242,24 +1242,31 @@ def setup(
     }
     # This process is the detached waiter: it records how it ended for `otari status`.
     waiter = wait and not sys.stdout.isatty()
-    try:
-        message = _connect(
-            **arguments,
-            record_link=_record_pending("setup", base) if waiter else None,
-        )
-    except SetupError as error:
-        _record_result(ok=False, reason=error.reason, message=error.format_message(), next=error.next)
-        if waiter:
-            _clear_own_pending()
-        _fail(as_json, error)
-    except Exception as error:
-        _record_result(ok=False, reason="failed", message=str(error))
-        if waiter:
-            _clear_own_pending()
-        raise
-    _record_result(ok=True, reason=None, message=message)
     if waiter:
-        _clear_own_pending()
+        # Held for as long as this command runs, which is what tells every other command it is alive.
+        _waiter_lock()
+    try:
+        try:
+            message = _connect(
+                **arguments,
+                record_link=_record_pending("setup", base) if waiter else None,
+            )
+        except SetupError as error:
+            _record_result(ok=False, reason=error.reason, message=error.format_message(), next=error.next)
+            if waiter:
+                _clear_own_pending()
+            _fail(as_json, error)
+        except Exception as error:
+            _record_result(ok=False, reason="failed", message=str(error))
+            if waiter:
+                _clear_own_pending()
+            raise
+        _record_result(ok=True, reason=None, message=message)
+        if waiter:
+            _clear_own_pending()
+    finally:
+        if waiter:
+            _release_waiter_lock()
 
 
 def _expiration_given() -> bool:
@@ -1273,57 +1280,96 @@ def _detaches(*, wait: bool, no_wait: bool) -> bool:
     return not wait and (no_wait or not sys.stdout.isatty())
 
 
-def _alive(pid: Any) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
+def _waiter_lock_path() -> Path:
+    return _state_dir() / "waiter.lock"
+
+
+# The waiter's lock fds, so a command that ends in this process can let go of one.
+_WAITER_LOCKS: list[int] = []
+
+
+def _release_waiter_lock() -> None:
+    """Release the waiter's liveness lock, for a command that has finished."""
+    while _WAITER_LOCKS:
+        with contextlib.suppress(OSError):
+            os.close(_WAITER_LOCKS.pop())
+
+
+def _waiter_lock() -> int:
+    """Take the liveness lock a waiter holds until it exits; the returned fd must stay open.
+
+    Liveness is the lock, not the pid: a sandbox can refuse to read another process's command line,
+    and a pid alone cannot tell a live waiter from a number a new process reused.
+    """
+    import fcntl  # noqa: PLC0415 - only a waiter and the commands that stop one take this lock
+
+    _state_dir().mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(_waiter_lock_path(), os.O_WRONLY | os.O_CREAT, 0o600)
+    assert os.get_inheritable(descriptor) is False  # noqa: S101
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            # A parent checking for a waiter holds the lock for a moment.
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.02)
+            continue
+        _WAITER_LOCKS.append(descriptor)
+        return descriptor
+
+
+def _waiter_locked() -> bool:
+    """Whether a waiter holds the lock right now: it is alive exactly while its lock is held."""
+    import fcntl  # noqa: PLC0415 - the probe is a non-blocking attempt at the same lock
+
+    try:
+        descriptor = os.open(_waiter_lock_path(), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
         return False
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
         return True
-    return True
+    finally:
+        os.close(descriptor)
+    return False
 
 
-def _waiter_command(pid: Any) -> str:
-    """The command line of a pid, or an empty string when it is gone or cannot be read."""
-    if not isinstance(pid, int) or pid <= 0:
-        return ""
-    try:
-        done = subprocess.run(  # noqa: S603
-            ["ps", "-o", "command=", "-p", str(pid)], text=True, capture_output=True, check=False, timeout=5
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return done.stdout.strip()
-
-
-def _is_waiter(pid: Any) -> bool:
-    """Whether a pid is still the approval waiter, not a process that reused its number."""
-    command = _waiter_command(pid)
-    return "otari_agent.cli" in command and "--wait" in command
+def _lock_held_within(seconds: float) -> bool:
+    """Whether a freshly spawned waiter has taken its lock yet."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if _waiter_locked():
+            return True
+        time.sleep(0.02)
+    return _waiter_locked()
 
 
 def _stop_waiter() -> bool:
-    """Stop the approval a recorded waiter is waiting on; True when a confirmed waiter was signalled.
+    """Stop the approval a recorded waiter is waiting on; True when a live waiter was signalled.
 
-    A pid whose command line is not the waiter has been reused, so it is left alone and the record is dead.
+    The lock is what says the waiter is alive: while it is held the recorded pid cannot have been reused.
+    A free lock means the record is stale, so nothing is signalled and the state is cleared.
     """
     record = _read_state(_pending_path())
     pid = (record or {}).get("pid")
-    if not isinstance(pid, int) or pid <= 0:
+    if not _waiter_locked():
+        with contextlib.suppress(FileNotFoundError):
+            _pending_path().unlink()
         return False
-    # A child that has just forked still shows its parent's command line for a moment.
-    deadline = time.monotonic() + 1.0
-    while not _is_waiter(pid):
-        if not _alive(pid) or time.monotonic() > deadline:
-            return False
-        time.sleep(0.05)
-    with contextlib.suppress(OSError):
-        os.kill(pid, signal.SIGTERM)
-    deadline = time.monotonic() + 2.0
-    while _alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.05)
+    if isinstance(pid, int) and pid > 0:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+        deadline = time.monotonic() + 2.0
+        while _waiter_locked() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if _waiter_locked():
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(FileNotFoundError):
+        _pending_path().unlink()
     return True
 
 
@@ -1345,7 +1391,7 @@ def _pending(
         expires = datetime.fromisoformat(str(pending.get("expires_at")))
     except ValueError:
         return None
-    if expires <= datetime.now(UTC) or not _is_waiter(pending.get("pid")):
+    if expires <= datetime.now(UTC) or not _waiter_locked():
         return None
     if op is not None and pending.get("op") != op:
         return None
@@ -1567,7 +1613,8 @@ def _claim_waiter(
                 with contextlib.suppress(FileNotFoundError):
                     path.unlink()
             child = _spawn(argv, _log_path())
-            if child.poll() is None and _pending(op=op, base=base, amount=amount, published=False) is None:
+            taken = child.poll() is None and _lock_held_within(2.0)
+            if taken and _pending(op=op, base=base, amount=amount, published=False) is None:
                 # Claim the slot before the lock goes, so a command starting now sees a waiter, not an empty file.
                 record = _waiter_record(op, base, amount, child.pid)
                 _write_private(_pending_path(), json.dumps(record, indent=2) + "\n")
