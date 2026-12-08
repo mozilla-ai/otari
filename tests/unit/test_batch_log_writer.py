@@ -26,6 +26,10 @@ class _FlakySession:
 
     async def commit(self) -> None:
         self._store.commits += 1
+        if self._store.hold_first_commit:
+            self._store.hold_first_commit = False
+            self._store.entered.set()
+            await self._store.release.wait()
         if self._store.failures > 0:
             self._store.failures -= 1
             raise OperationalError("INSERT", None, Exception("connection reset"))
@@ -40,6 +44,10 @@ class _Store:
         self.poison = poison
         self.commits = 0
         self.written: list[Any] = []
+        # Holds the first commit open, so a row can be handed over while it runs.
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        self.hold_first_commit = False
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
@@ -112,6 +120,25 @@ async def test_a_full_queue_drops_the_row_rather_than_blocking_the_request() -> 
     await asyncio.wait_for(writer.put(dropped), timeout=1)
 
     assert writer._queue.qsize() == 1
+
+
+@pytest.mark.asyncio
+async def test_a_row_accepted_while_stop_flushes_is_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request still finishing hands the writer its row mid-drain; accepted means written."""
+    store = _Store()
+    store.hold_first_commit = True
+    _install(monkeypatch, store)
+    writer = BatchLogWriter(flush_interval=60, stop_timeout=5)
+    first, second = _rows(2)
+    await writer.put(first)
+
+    stopping = asyncio.create_task(writer.stop())
+    await asyncio.wait_for(store.entered.wait(), timeout=5)
+    assert await writer.put(second)
+    store.release.set()
+    await asyncio.wait_for(stopping, timeout=5)
+
+    assert store.written == [first, second]
 
 
 async def _until(condition: Callable[[], bool]) -> None:
