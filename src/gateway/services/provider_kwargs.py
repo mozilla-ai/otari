@@ -537,18 +537,21 @@ def serves_on_organization_key(
 ) -> bool:
     """Whether ``instance`` is served on an organization's own key for ``workspace_id``.
 
-    Only a selector that reaches an organization key at all is asked about one,
-    in the order :func:`resolve_provider_selector` tries them: a ``providers:``
-    instance and a hosted provider's own name never do, and a slug names its one
-    key. ``provider`` is what the instance resolved to, its implementation's name
-    for any other selector.
+    Asked in the order :func:`resolve_provider_selector` and
+    ``resolve_provider_by_name`` resolve one, so this answers what actually served:
+    a ``providers:`` instance first, then a slug, then a hosted provider's own
+    name. A slug a hosted provider's name matches is the organization's, because
+    both resolvers try the slug before the hosted name. ``provider`` is what the
+    instance resolved to, or its implementation's name for a keyless selector.
     """
-    if not reaches_organization_key(config, instance):
+    if instance in config.providers:
+        return False
+    if workspace_id is not None and org_key_slug_provider(instance, workspace_id) is not None:
+        return True
+    if _hosted_names(instance) is not None:
         return False
     if workspace_id is None:
         return False
-    if org_key_slug_provider(instance, workspace_id) is not None:
-        return True
     return cached_org_provider_kwargs(workspace_id, provider.value) is not None
 
 
