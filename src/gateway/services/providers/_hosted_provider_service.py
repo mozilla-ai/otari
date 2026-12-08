@@ -1341,18 +1341,27 @@ class HostedProviderService:
     @staticmethod
     async def _validate_api_base(api_base: str | None) -> None:
         """Refuse an ``api_base`` the SSRF gate rejects, or one whose port will not parse; a no-op in the
-        default allow-all state."""
+        default allow-all state. An address urlsplit cannot read at all is left to the API, which shows it as
+        None rather than whole."""
         if not api_base:
             return
         try:
             await validate_provider_api_base(api_base)
+        except UnsafeURLError as exc:
+            raise HostedProviderUnsafeApiBaseError(str(exc)) from None
+
+        # An address urlsplit cannot read at all stays accepted, and the API shows it as None rather than whole.
+        try:
             parts = urlsplit(api_base)
-            # The port is parsed lazily, so reading it is what refuses one out of range or not a number. An
-            # empty one after the colon reads as the default unless it is named here.
+        except ValueError:
+            return
+        try:
+            # The port is parsed lazily, so reading it is what refuses one out of range or not a number.
             _ = parts.port
-        except (UnsafeURLError, ValueError) as exc:
+        except ValueError as exc:
             raise HostedProviderUnsafeApiBaseError(str(exc)) from None
         if parts.netloc.rpartition("@")[2].endswith(":"):
+            # An empty port reads as the default unless it is named here.
             raise HostedProviderUnsafeApiBaseError(
                 "provider api_base port is empty; leave the colon out or give a number"
             )
