@@ -532,6 +532,29 @@ def warn_about_ignored_provider_variables(config: GatewayConfig) -> None:
     )
 
 
+def serves_on_organization_key(
+    config: GatewayConfig, instance: str, provider: LLMProvider, *, workspace_id: uuid.UUID | None
+) -> bool:
+    """Whether ``instance`` is served on an organization's own key for ``workspace_id``.
+
+    Asked in the order :func:`resolve_provider_selector` and
+    ``resolve_provider_by_name`` resolve one, so this answers what actually served:
+    a ``providers:`` instance first, then a slug, then a hosted provider's own
+    name. A slug a hosted provider's name matches is the organization's, because
+    both resolvers try the slug before the hosted name. ``provider`` is what the
+    instance resolved to, or its implementation's name for a keyless selector.
+    """
+    if instance in config.providers:
+        return False
+    if workspace_id is not None and org_key_slug_provider(instance, workspace_id) is not None:
+        return True
+    if _hosted_names(instance) is not None:
+        return False
+    if workspace_id is None:
+        return False
+    return cached_org_provider_kwargs(workspace_id, provider.value) is not None
+
+
 def reaches_organization_key(config: GatewayConfig, instance: str) -> bool:
     """Whether a selector naming ``instance`` can be served on an organization's own key.
 
@@ -792,6 +815,13 @@ class ResolvedProvider:
     and charged to its organization's funds through ``BillingPort``. Only the
     hosted rung of the credential ladder sets it.
     """
+    on_organization_key: bool = False
+    """Whether the credential served is an organization's own.
+
+    An organization's key was chosen by its tenant, so the endpoint it names is
+    the tenant's to choose, whatever name it answers to. Only a selector that
+    reaches an organization key, and finds one, sets this.
+    """
 
     @property
     def dispatch_model(self) -> str:
@@ -1048,6 +1078,7 @@ def _resolve_selector(
             model=model,
             kwargs=get_provider_kwargs(config, slug_provider, instance=instance, workspace_id=workspace_id),
             alias=model_selector if alias is not None else None,
+            on_organization_key=True,
         )
 
     if split is not None and (implementation := _hosted_names(split[0])) is not None:
@@ -1076,6 +1107,7 @@ def _resolve_selector(
         model=model,
         kwargs=get_provider_kwargs(config, provider, instance=provider.value, workspace_id=workspace_id),
         alias=model_selector if alias is not None else None,
+        on_organization_key=serves_on_organization_key(config, provider.value, provider, workspace_id=workspace_id),
     )
 
 

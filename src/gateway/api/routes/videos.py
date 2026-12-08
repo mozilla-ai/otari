@@ -31,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any
 
-from any_llm import AnyLLM, LLMProvider, adownload_video, aretrieve_video, avideo_generation
+from any_llm import AnyLLM, LLMProvider, aretrieve_video, avideo_generation
 from any_llm.exceptions import InvalidRequestError
 from any_llm.types.video import VideoJob, VideoOutput
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -237,6 +237,8 @@ async def create_video(
             deployment_paid=outcome.resolved.deployment_paid,
             held=outcome.held,
             hold_id=outcome.hold_id,
+            # Whether an organization's own credential ran this job, so its output keeps that rule for good.
+            on_tenant_credential=outcome.resolved.on_organization_key,
         )
     except DATABASE_ERRORS as exc:
         raise database_error("Recording the video job", exc) from exc
@@ -559,8 +561,19 @@ async def retrieve_video_content(
         )
     output = job.outputs[0]
     provider_name = record.provider  # read before a write that can expire the record
+    # A job records whether an organization's credential ran it, and that outlives a later key change.
+    if record.on_tenant_credential is None:
+        # A record older than the column states only what its provider tells: an instance the deployment holds is
+        # the deployment's, and every other provider is one an organization may key.
+        on_tenant_credential = record.provider not in config.providers
+    else:
+        on_tenant_credential = record.on_tenant_credential
+    private_hosts = config.provider_allow_private_hosts and not on_tenant_credential
+    operator_instance = provider is LLMProvider.GEMINI and not on_tenant_credential
     try:
-        content = await adownload_video(provider, output, **kwargs)
+        content = await jobs.download_output(
+            output, provider, kwargs, allow_private_hosts=private_hosts, operator_instance=operator_instance
+        )
     except Exception as exc:
         # A record answered from memory may hold an address that has since expired.
         fresh = await _fresh_output(record, provider, kwargs, jobs) if record.completed_at is not None else None
@@ -569,7 +582,9 @@ async def retrieve_video_content(
             raise provider_call_failure(exc) from exc
         output = fresh
         try:
-            content = await adownload_video(provider, output, **kwargs)
+            content = await jobs.download_output(
+                output, provider, kwargs, allow_private_hosts=private_hosts, operator_instance=operator_instance
+            )
         except Exception as retry_exc:
             logger.error("Video download failed for %s (%s)", provider_name, type(retry_exc).__name__)
             raise provider_call_failure(retry_exc) from retry_exc

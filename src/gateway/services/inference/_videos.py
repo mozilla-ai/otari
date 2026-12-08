@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from any_llm.types.video import VideoJob, VideoOutput
 
@@ -16,10 +16,13 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.inference_exceptions import VideoJobNotFoundError
 from gateway.log_config import logger
 from gateway.repositories.inference import VideoJobRepository
+from gateway.services.inference._video_download import download_output as _download_output
 from gateway.services.pricing import PriceFacts, charged_as_reported, price_video, reported_video_cost
 
 if TYPE_CHECKING:
     import uuid
+
+    from any_llm import LLMProvider
 
     from gateway.models.inference import VideoJobRecord
     from gateway.services.pricing import UsageCharge
@@ -164,6 +167,7 @@ class VideoJobService:
         deployment_paid: bool,
         held: Decimal | None = None,
         hold_id: str | None = None,
+        on_tenant_credential: bool = False,
     ) -> None:
         """Keep the record of a job the provider accepted, with what its price's rules may ask.
 
@@ -171,7 +175,9 @@ class VideoJobService:
         ``deployment_paid`` says the deployment paid for the credential that
         started it, which its settlement charges by. ``held`` is the hold its
         start claimed on its organization's funds under ``hold_id``, which its
-        settlement ends.
+        settlement ends. ``on_tenant_credential`` says the job ran on an
+        organization's key, or on an endpoint it named, which its output is read
+        under from then on.
 
         A write that fails is tried once more. One that fails again is logged
         with the job's id, workspace and hold, so an operator can reconcile the
@@ -199,6 +205,7 @@ class VideoJobService:
                         deployment_paid=deployment_paid,
                         held=held if held else None,
                         hold_id=hold_id if held else None,
+                        on_tenant_credential=on_tenant_credential,
                     )
             except DATABASE_ERRORS as exc:
                 if attempt == 2:
@@ -316,6 +323,28 @@ class VideoJobService:
             completed_at=int(record.completed_at.timestamp()),
             seconds=record.completed_seconds,
             cost=None if record.completed_cost is None else float(record.completed_cost),
+        )
+
+    @staticmethod
+    async def download_output(
+        output: VideoOutput,
+        provider: LLMProvider,
+        kwargs: dict[str, Any],
+        *,
+        allow_private_hosts: bool = False,
+        operator_instance: bool = False,
+    ) -> bytes:
+        """The bytes of one output, fetched only from an address the gateway may reach.
+
+        ``operator_instance`` says the provider is a Gemini instance the
+        deployment configured, which downloads through its own endpoint.
+        """
+        return await _download_output(
+            output,
+            provider,
+            kwargs,
+            allow_private_hosts=allow_private_hosts,
+            operator_instance=operator_instance,
         )
 
     async def settle_completed(
