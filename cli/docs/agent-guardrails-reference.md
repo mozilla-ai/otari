@@ -382,7 +382,7 @@ A gate whose verdict comes from a script's exit status. Runs on `Stop` only. Unl
 
 | Limit | Value |
 | --- | --- |
-| Per-script timeout | 30 seconds |
+| Per-script timeout | 60 seconds |
 | Verifier gates per `Stop` event | 20 |
 | Total time for every verifier in one event | 60 seconds |
 | Gates running at once | 8, shared with judge gates |
