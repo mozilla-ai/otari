@@ -63,7 +63,7 @@ from gateway.core.usage import (
 )
 from gateway.log_config import logger
 from gateway.types.models_dev import ModelsDevPricing, ModelsDevUnitPrice, parse_pricing
-from gateway.types.price_unit import PRICE_PER, PriceUnit, current_unit_name, models_dev_unit
+from gateway.types.price_unit import PRICE_PER, PRICE_UNITS, PriceUnit, current_unit_name, models_dev_unit
 
 RATE_FIELDS: tuple[str, ...] = (
     "input_price_per_million",
@@ -411,7 +411,7 @@ def _image_output_rate(pricing: typing.Any) -> Decimal | None:
     document = getattr(pricing, "rates", None)
     if not isinstance(document, typing.Mapping) or "image" not in document:
         return None
-    price = slot_price(parse_pricing(document, path="rates")[0], "image", "output")
+    price = slot_price(parse_pricing(document, units=PRICE_UNITS, path="rates")[0], "image", "output")
     rate = None if price is None else unit_rate(price)
     return rate.price if rate is not None and rate.unit == "token" else None
 
