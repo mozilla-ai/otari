@@ -502,7 +502,7 @@ class _Pi:
         self.pi_dir = pi_dir
         self.argvs: list[list[str]] = []
         self.inputs: list[object] = []
-        self.failing = False
+        self.failing: set[str] = set()
 
     def have(self, source: str, version: str) -> None:
         self._settings_add(source)
@@ -526,7 +526,7 @@ class _Pi:
     def __call__(self, argv: list[str], **options: object) -> subprocess.CompletedProcess[str]:
         self.argvs.append(list(argv))
         self.inputs.append(options.get("input"))
-        if self.failing:
+        if argv[1] in self.failing:
             return subprocess.CompletedProcess(argv, 1, "", "npm error network unreachable")
         if argv[:2] == ["pi", "install"]:
             self.have(argv[2], "0.9.1")
@@ -600,8 +600,43 @@ def test_setup_updates_an_old_pi_otari_but_logout_does_not_remove_it(home: Path,
     assert ["pi", "remove", otari_setup.PI_OTARI] not in pi.argvs
 
 
+def test_a_failed_update_still_leaves_pi_ready_and_logout_still_removes_what_setup_installed(
+    home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # pi can install a stale copy from npm's cache, so a fresh install may need the update too.
+    real = pi.have
+    monkeypatch.setattr(pi, "have", lambda source, _: real(source, "0.7.3"))
+    pi.failing = {"update"}
+
+    result = CliRunner().invoke(cli, _setup("pi"))
+
+    assert result.exit_code == 0, result.output
+    assert "pi update" in result.output
+    assert "otari pi" in result.output
+    assert CliRunner().invoke(cli, ["logout"]).exit_code == 0
+    assert pi.argvs[-1] == ["pi", "remove", otari_setup.PI_OTARI]
+
+
+def test_logout_says_so_when_pi_would_not_remove_pi_otari(home: Path, pi: _Pi) -> None:
+    assert CliRunner().invoke(cli, _setup("pi")).exit_code == 0
+    pi.failing = {"remove"}
+
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    assert f"pi remove {otari_setup.PI_OTARI}" in result.output
+    assert "Removed pi-otari" not in result.output
+
+
+def test_setup_without_tool_options_sets_up_pi_when_it_is_installed(home: Path, pi: _Pi) -> None:
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--no-test", "--no-browser"])
+
+    assert result.exit_code == 0, result.output
+    assert ["pi", "install", otari_setup.PI_OTARI] in pi.argvs
+
+
 def test_a_failed_pi_install_is_reported_and_the_other_tools_still_set_up(home: Path, pi: _Pi) -> None:
-    pi.failing = True
+    pi.failing = {"install"}
 
     result = CliRunner().invoke(cli, _setup("claude-code", "pi"))
 
@@ -630,8 +665,18 @@ def test_otari_pi_names_every_model_the_workspace_serves(
     binary, argv, env = pi_launched[0]
     assert (binary, argv) == ("pi", ["pi", "-p", "hi"])
     assert env["OTARI_MODELS"] == "alibaba/qwen3.6,google/gemma4"
-    assert env["OTARI_API_KEY"] == KEY
     assert env["OTARI_BASE_URL"] == f"{URL}/api/v1"
+    assert env["OTARI_API_KEY"] == KEY
+
+
+def test_otari_pi_also_names_a_routing_candidate_the_list_left_out(
+    pi: _Pi, pi_launched: list[tuple[str, list[str], dict[str, str]]]
+) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.9.1")
+    otari_setup.update_manifest(routing={"pi": {"candidates": {"vendor/extra": "hard", "google/gemma4": "simple"}}})
+
+    assert CliRunner().invoke(cli, ["pi"]).exit_code == 0
+    assert pi_launched[0][2]["OTARI_MODELS"] == "alibaba/qwen3.6,google/gemma4,vendor/extra"
 
 
 def test_otari_pi_keeps_the_models_the_user_named(

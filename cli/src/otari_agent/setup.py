@@ -674,11 +674,13 @@ def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured
             raise _fail("Installing pi-otari in pi", done)
         if PI_OTARI not in installed:
             installed.append(PI_OTARI)
+    # An older pi-otari still serves `otari pi`; only routing's catalog-id candidates need the newer one.
     if (found := _pi_otari_version()) is not None and found < PI_OTARI_MIN_VERSION:
-        say(ui.dim("  Updating pi-otari to a version that lists Otari's models..."))
+        say(ui.dim("  Updating pi-otari for otari routing..."))
         done = _tool(["pi", "update", PI_OTARI])
-        if done.returncode != 0:
-            raise _fail("Updating pi-otari", done)
+        if done.returncode != 0 or (_pi_otari_version() or found) < PI_OTARI_MIN_VERSION:
+            minimum = ".".join(map(str, PI_OTARI_MIN_VERSION))
+            say(ui.warn(f"  pi-otari is older than {minimum}, which otari routing needs. Run: pi update {PI_OTARI}"))
     return Configured("pi", "Pi", "pi", []), {"installed": installed}
 
 
@@ -1178,8 +1180,10 @@ def logout(url: str | None) -> None:
         from otari_agent.routing import _tool  # noqa: PLC0415
 
         for source in pi_installed:
-            _tool(["pi", "remove", source])
-        click.echo(ui.done("Removed pi-otari, which otari setup had installed in pi."))
+            if _tool(["pi", "remove", source]).returncode == 0:
+                click.echo(ui.done("Removed pi-otari, which otari setup had installed in pi."))
+            else:
+                click.echo(ui.warn(f"Could not remove pi-otari from pi. Run: pi remove {source}"))
     if key is not None:
         with contextlib.suppress(httpx.HTTPError), httpx.Client(timeout=30) as client:
             client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key})
