@@ -493,13 +493,21 @@ class TestResult:
 
 
 def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestResult:
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": TEST_MESSAGE}],
+        # A one-line reply needs no thinking: a reasoning model otherwise spends seconds and tokens on it.
+        "reasoning_effort": "none",
+    }
     try:
         response = client.post(
-            f"{url}{API_ROOT}/chat/completions",
-            headers=_auth(key),
-            json={"model": model, "messages": [{"role": "user", "content": TEST_MESSAGE}]},
-            timeout=TEST_TIMEOUT_SEC,
+            f"{url}{API_ROOT}/chat/completions", headers=_auth(key), json=body, timeout=TEST_TIMEOUT_SEC
         )
+        if response.is_client_error and "reasoning" in response.text.lower():
+            del body["reasoning_effort"]
+            response = client.post(
+                f"{url}{API_ROOT}/chat/completions", headers=_auth(key), json=body, timeout=TEST_TIMEOUT_SEC
+            )
     except httpx.HTTPError as failure:
         return TestResult(ok=False, model=model, error=f"could not reach Otari ({type(failure).__name__})")
     request_id = response.headers.get("otari-request-id")

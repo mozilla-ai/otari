@@ -698,3 +698,50 @@ def test_otari_pi_without_pi_otari_says_how_to_fix_it_instead_of_starting_an_emp
     assert "pi-otari" in result.output
     assert "otari setup" in result.output
     assert pi_launched == []
+
+
+class _ChatClient:
+    """Answers the test request: refuses `reasoning_effort` with `refusal` when set, then replies."""
+
+    def __init__(self, refusal: tuple[int, str] | None = None) -> None:
+        self.refusal = refusal
+        self.bodies: list[dict[str, object]] = []
+
+    def post(self, url: str, *, json: dict[str, object], **_: object) -> httpx.Response:
+        self.bodies.append(dict(json))
+        if self.refusal is not None and "reasoning_effort" in json:
+            return httpx.Response(self.refusal[0], json={"detail": self.refusal[1]})
+        reply = {"choices": [{"message": {"content": "The setup worked."}}]}
+        return httpx.Response(200, json=reply, headers={"otari-request-id": "r1"})
+
+    def get(self, url: str, **_: object) -> httpx.Response:
+        return httpx.Response(200, json={"cost_usd": 0.0001})
+
+
+def test_the_test_request_asks_the_model_not_to_think() -> None:
+    client = _ChatClient()
+
+    result = otari_setup._test_request(client, URL, KEY, "alibaba/qwen3.6")  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert result.ok
+    assert [body.get("reasoning_effort") for body in client.bodies] == ["none"]
+
+
+def test_a_model_that_refuses_the_reasoning_setting_is_asked_again_without_it() -> None:
+    client = _ChatClient(refusal=(400, "reasoning_effort 'none' is not supported by this model"))
+
+    result = otari_setup._test_request(client, URL, KEY, "some/model")  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert result.ok
+    assert result.reply == "The setup worked."
+    assert ["reasoning_effort" in body for body in client.bodies] == [True, False]
+
+
+def test_another_refusal_is_reported_without_a_second_request() -> None:
+    client = _ChatClient(refusal=(402, "Insufficient funds"))
+
+    result = otari_setup._test_request(client, URL, KEY, "some/model")  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert not result.ok
+    assert result.error == "Insufficient funds"
+    assert len(client.bodies) == 1
