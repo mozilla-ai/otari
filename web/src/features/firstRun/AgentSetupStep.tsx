@@ -297,7 +297,10 @@ export function AgentSetupStep({
         onCopied={() => onCopied(tab)}
         onSwitchSource={onSwitchSource}
         onLater={onLater}
-        onUseKey={() => setUsesKey(true)}
+        onUseKey={() => {
+          setUsesKey(true)
+          if (commandKey.kind === "pending") onMint()
+        }}
       />
     )
   }

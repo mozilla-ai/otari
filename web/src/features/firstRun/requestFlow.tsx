@@ -21,6 +21,7 @@ import {
   useWatchedActivation,
 } from "@/shared/api/activation"
 import { useModels } from "@/shared/api/models"
+import { useCliSetupAvailable } from "@/shared/api/oauthApps"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import { resolveSnippetBaseUrl } from "@/shared/helpers/requestSnippets"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
@@ -111,6 +112,7 @@ export function useRequestFlow({
   const data = activation.data
   const models = useModels(true, workspaceId)
   const mint = useMintSetupKey()
+  const hasCli = useCliSetupAvailable()
   const acceptAnyUser = useAcceptAnyUser()
   const dismiss = useDismissActivation()
 
@@ -256,6 +258,7 @@ export function useRequestFlow({
     checkModels: () => void models.refetch(),
     picked,
     mint,
+    hasCli,
     acceptAnyUser,
     dismiss,
     source,
@@ -302,6 +305,7 @@ export function useRequestFlowEffects(
     workspaceId,
     isActivated,
     mint,
+    hasCli,
     acceptAnyUser,
     workingSuffix,
     source,
@@ -351,7 +355,9 @@ export function useRequestFlowEffects(
     !mint.data &&
     workingSuffix === undefined &&
     // An issued key being switched over is not missing.
-    !(source === "agent" && issuedKey !== undefined)
+    !(source === "agent" && issuedKey !== undefined) &&
+    // `otari setup` asks for its own key; the key page mints one when chosen.
+    !(source === "agent" && hasCli !== false)
   useEffect(() => {
     if (!needsKey || mintedOnArrival.current) return
     mintedOnArrival.current = true

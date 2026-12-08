@@ -532,6 +532,26 @@ describe("the fork and the send step", () => {
     ).toBeInTheDocument()
   })
 
+  it("makes no API key on the otari CLI path until the key setup is chosen", async () => {
+    const user = userEvent.setup()
+    const gateway = await renderPage(
+      { hosted: ["openai"], cliSetup: true },
+      { hasProvider: true },
+    )
+    await user.click(await screen.findByText("Use Otari in my coding agent"))
+    await screen.findByRole("heading", {
+      name: "Connect your coding tool to Otari",
+    })
+    const mints = () =>
+      gateway.calls.filter((call) => call.endsWith("/activation/key"))
+    expect(mints()).toEqual([])
+
+    await user.click(
+      screen.getByRole("button", { name: "Set up with an API key instead" }),
+    )
+    await waitFor(() => expect(mints()).toHaveLength(1))
+  })
+
   it("shows neither setup while it is unknown whether the otari CLI is registered", async () => {
     const user = userEvent.setup()
     await renderPage(
