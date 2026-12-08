@@ -176,11 +176,14 @@ def _usage_rows(client: TestClient) -> list[dict[str, Any]]:
 # -- the split itself -------------------------------------------------------
 
 
-def test_traffic_is_split_across_providers(client: TestClient) -> None:
+def test_traffic_is_split_across_providers(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Every request draws from the fixture's seeded stream rather than its
+    # conversation's, whose seed includes the per-database workspace id, so the
+    # split is exact. Conversation stickiness has its own test.
+    monkeypatch.setattr(WeightedRouterBackend, "_rng_for", lambda self, ctx: self._rng)
     served: Counter[str] = Counter()
-    for i in range(40):
-        # A distinct opening per request makes each its own conversation.
-        resp, calls = _chat(client, "balanced", messages=[{"role": "user", "content": f"question {i}"}])
+    for _ in range(40):
+        resp, calls = _chat(client, "balanced")
         assert resp.status_code == 200, resp.text
         # The caller never learns which provider served: that is the point of a
         # policy, and it is what makes rebalancing a config change rather than a
