@@ -25,6 +25,7 @@ from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.core.sql import utc_iso
 from gateway.core.surface import Surface
+from gateway.exceptions.api_keys_exceptions import ServiceKeyHasEndUsersError
 from gateway.models.api_keys import MAX_END_USER_BUDGETS, APIKey, DisabledReason
 from gateway.models.tenancy import Workspace
 from gateway.models.users import User
@@ -109,6 +110,19 @@ async def _load_key_in_organization(
 def _organization_service_key() -> ColumnElement[bool]:
     """The SQL form of :meth:`APIKey.is_organization_service_key`."""
     return and_(col(APIKey.is_service_key).is_(True), col(APIKey.self_service).is_(True))
+
+
+async def refuse_demotion_with_end_users(db: AsyncSession, key: APIKey) -> None:
+    """Refuse making a service key a plain one while its user owns any end user.
+
+    End users belong to the key's user, so a plain key bills their requests to that owner and names none. Demoting the
+    key would leave them reachable by a credential that no longer means them, and their spend charged elsewhere.
+    """
+    if key.user_id is None:
+        return
+    owned = await db.execute(select(User.user_id).where(User.parent_user_id == key.user_id).limit(1))
+    if owned.scalar_one_or_none() is not None:
+        raise ServiceKeyHasEndUsersError
 
 
 # The ``scopes`` field's description on every surface that writes a key.
@@ -555,6 +569,8 @@ async def update_key(
     """
     key = await _load_key_in_organization(db, key_id, organization_id)
     refuse_service_key_flag_change(key, request.is_service_key)
+    if request.is_service_key is False and key.is_service_key:
+        await refuse_demotion_with_end_users(db, key)
     max_end_users = (
         operator_max_end_users(key, request.max_end_users) if "max_end_users" in request.model_fields_set else None
     )

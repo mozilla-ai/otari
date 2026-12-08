@@ -106,6 +106,13 @@ class ServiceKeyFlagFixedError(TenancyValidationError):
         super().__init__("Whether a key is a service key is fixed when it is created.")
 
 
+class ServiceKeyHasEndUsersError(TenancyValidationError):
+    """A service key with end users of its user's was asked to stop being one."""
+
+    def __init__(self) -> None:
+        super().__init__("This key's user owns end users, so it cannot stop being a service key.")
+
+
 class OrganizationServiceKeyUncappedError(TenancyValidationError):
     """An organization's service key was asked to drop its ``max_end_users``."""
 

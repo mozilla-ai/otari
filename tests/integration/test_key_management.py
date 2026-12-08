@@ -1,11 +1,14 @@
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from gateway.auth.models import API_KEY_PREFIX
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
+from gateway.models.users import User
 
 from .conftest import MODEL_NAME
 
@@ -92,6 +95,44 @@ def test_create_api_key_without_master_key_fails(client: TestClient) -> None:
     )
 
     assert response.status_code in [401, 422]
+
+
+def test_a_service_key_with_end_users_cannot_become_a_plain_one(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """A plain key names no end user, so demoting one whose owner has end users would bill their requests to that
+    owner while still reaching them.
+
+    A service key that made no end user yet is still demotable, which is what keeps the refusal from being a rule
+    about keys in general.
+    """
+    created = client.post(
+        f"{API_ROOT}/keys", json={"key_name": "service", "is_service_key": True}, headers=master_key_header
+    )
+    assert created.status_code == 200, created.text
+    key = created.json()
+
+    demoted = client.patch(f"{API_ROOT}/keys/{key['id']}", json={"is_service_key": False}, headers=master_key_header)
+    assert demoted.status_code == 200, demoted.text
+    assert demoted.json()["is_service_key"] is False
+
+    with_owner = client.post(
+        f"{API_ROOT}/keys", json={"user_id": "eu_owner", "is_service_key": True}, headers=master_key_header
+    )
+    assert with_owner.status_code == 200, with_owner.text
+    owned = with_owner.json()
+    session = db_session_factory()
+    try:
+        session.add(User(user_id="eu_customer", parent_user_id="eu_owner", external_id="customer"))
+        session.commit()
+    finally:
+        session.close()
+
+    refused = client.patch(f"{API_ROOT}/keys/{owned['id']}", json={"is_service_key": False}, headers=master_key_header)
+
+    assert refused.status_code == 400, refused.text
+    assert "end users" in refused.json()["detail"]
+    assert client.get(f"{API_ROOT}/keys/{owned['id']}", headers=master_key_header).json()["is_service_key"] is True
 
 
 def test_list_api_keys(client: TestClient, master_key_header: dict[str, str], api_key_obj: dict[str, Any]) -> None:
