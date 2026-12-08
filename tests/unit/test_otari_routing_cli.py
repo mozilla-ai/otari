@@ -13,6 +13,7 @@ from click.testing import CliRunner
 
 from otari_agent import routing as otari_routing
 from otari_agent import setup as otari_setup
+from otari_agent.claude_code_paths import claude_user_settings_path
 from otari_agent.routing import TIERS, pick_candidates, routing
 from otari_agent.setup import KeyStore, logout, status
 
@@ -82,10 +83,12 @@ class Tools:
             return subprocess.CompletedProcess(argv, 0, json.dumps(listed), "")
         if argv[:4] == ["claude", "plugin", "marketplace", "add"]:
             self.marketplaces.add(otari_routing.MARKETPLACE_NAME)
+            self._write_marketplaces()
         if argv[:4] == ["claude", "plugin", "marketplace", "remove"]:
             if argv[4] not in self.marketplaces:
                 return subprocess.CompletedProcess(argv, 1, json.dumps({"failureCode": "not_configured"}), "")
             self.marketplaces.discard(argv[4])
+            self._write_marketplaces()
         if argv[:2] == ["pi", "--version"]:
             return subprocess.CompletedProcess(argv, 0, "1.7.0\n", "")
         if argv[:2] in (["pi", "install"], ["pi", "remove"]):
@@ -99,6 +102,18 @@ class Tools:
             path.write_text(json.dumps(settings))
         return subprocess.CompletedProcess(argv, 0, "{}", "")
 
+    def _write_marketplaces(self) -> None:
+        """What Claude Code does to settings.json when a marketplace is added or removed."""
+        path = claude_user_settings_path()
+        settings = json.loads(path.read_text()) if path.exists() else {}
+        known = settings.setdefault("extraKnownMarketplaces", {})
+        if otari_routing.MARKETPLACE_NAME in self.marketplaces:
+            known[otari_routing.MARKETPLACE_NAME] = {"source": {"source": "directory", "path": "/tmp/otari"}}
+        else:
+            known.pop(otari_routing.MARKETPLACE_NAME, None)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings, indent=2) + "\n")
+
     def argvs(self) -> list[list[str]]:
         return [argv for argv, _ in self.calls]
 
@@ -108,6 +123,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("OTARI_SETUP_HOME", str(tmp_path))
     monkeypatch.setenv("OTARI_SETUP_NO_KEYCHAIN", "1")
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     monkeypatch.delenv("OTARI_URL", raising=False)
     monkeypatch.delenv("OTARI_ROUTER_MARKETPLACE", raising=False)
     (tmp_path / "pi").mkdir()
@@ -397,12 +413,15 @@ def test_off_removes_the_marketplace_routing_added(
 ) -> None:
     serve(Gateway())
     CliRunner().invoke(routing, ["on", "--tool", "claude-code"])
+    settings = claude_user_settings_path()
+    assert json.loads(settings.read_text())["extraKnownMarketplaces"]
 
     result = CliRunner().invoke(routing, ["off"])
 
     assert result.exit_code == 0, result.output
     assert ["claude", "plugin", "marketplace", "remove", "otari", "--json"] in tools.argvs()
     assert tools.marketplaces == set()
+    assert "extraKnownMarketplaces" not in json.loads(settings.read_text())
 
 
 def test_off_keeps_a_marketplace_the_user_already_had(
@@ -439,3 +458,18 @@ def test_logout_removes_the_marketplace_routing_added(
 
     assert result.exit_code == 0, result.output
     assert tools.marketplaces == set()
+
+
+def test_off_keeps_marketplaces_the_user_added_themselves(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    settings = claude_user_settings_path()
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"extraKnownMarketplaces": {"other": {"source": {}}}}))
+    serve(Gateway())
+    CliRunner().invoke(routing, ["on", "--tool", "claude-code"])
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(settings.read_text())["extraKnownMarketplaces"] == {"other": {"source": {}}}

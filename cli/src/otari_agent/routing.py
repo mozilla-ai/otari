@@ -25,6 +25,7 @@ import click
 import httpx
 
 from otari_agent import ui
+from otari_agent.claude_code_paths import claude_user_settings_path
 from otari_agent.setup import (
     API_ROOT,
     KeyStore,
@@ -242,6 +243,18 @@ def _claude_marketplace_known() -> bool:
     return any(isinstance(entry, dict) and entry.get("name") == MARKETPLACE_NAME for entry in listed)
 
 
+def _drop_empty_marketplace_list() -> None:
+    """Drop the `extraKnownMarketplaces` key Claude Code leaves behind empty after removing the only one."""
+    path = claude_user_settings_path()
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return
+    if isinstance(settings, dict) and settings.get("extraKnownMarketplaces") == {}:
+        del settings["extraKnownMarketplaces"]
+        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+
+
 def _claude_on(base: str, key: str, previous: dict[str, Any] | None) -> dict[str, Any]:
     # A plugin or marketplace the user had before routing was on stays when it goes off; a second `on` keeps the
     # first answer.
@@ -268,7 +281,9 @@ def _claude_on(base: str, key: str, previous: dict[str, Any] | None) -> dict[str
         if not preinstalled:
             _tool(["claude", "plugin", "uninstall", PLUGIN, "--json"])
         if not known:
-            _tool(["claude", "plugin", "marketplace", "remove", MARKETPLACE_NAME, "--json"])
+            removed = _tool(["claude", "plugin", "marketplace", "remove", MARKETPLACE_NAME, "--json"])
+            if removed.returncode == 0:
+                _drop_empty_marketplace_list()
         raise _fail("Giving the otari-router plugin its key", done)
     return {"plugin": PLUGIN, "preinstalled": preinstalled, "marketplace_preinstalled": known}
 
@@ -281,7 +296,9 @@ def _claude_off(recorded: dict[str, Any]) -> None:
     # A record from before this flag existed was written by a version that always added the marketplace.
     if not recorded.get("marketplace_preinstalled"):
         done = _tool(["claude", "plugin", "marketplace", "remove", MARKETPLACE_NAME, "--json"])
-        if done.returncode != 0 and "not_configured" not in done.stdout:
+        if done.returncode == 0:
+            _drop_empty_marketplace_list()
+        elif "not_configured" not in done.stdout:
             raise _fail("Removing the Otari plugin marketplace from Claude Code", done)
 
 
