@@ -607,7 +607,9 @@ class FileService:
         """
         max_bytes = self._config.files_workspace_max_bytes
         max_files = self._config.files_workspace_max_files
-        max_file_bytes = self._config.files_max_bytes
+        max_file_bytes = min(
+            self._config.files_max_bytes, self._config.files_workspace_max_file_bytes or self._config.files_max_bytes
+        )
         full: type[WorkspaceStorageFullError] = WorkspaceStorageFullError
         owner = upload.user_id
         if max_bytes is None and max_files is None and self._owner_allowances is None:
@@ -624,7 +626,8 @@ class FileService:
                 # they must not lock anyone out of uploading.
                 if plan is not None:
                     max_bytes, max_files, full = plan.max_bytes, plan.max_files, OwnerStorageFullError
-                    max_file_bytes = min(max_file_bytes, plan.max_file_bytes)
+                    # A plan's own per-file limit replaces the workspace's, under the deployment's.
+                    max_file_bytes = min(self._config.files_max_bytes, plan.max_file_bytes)
                     count, used = await self._files.owner_usage(
                         owner, plan.workspace_ids, excluding_purpose=CODE_EXECUTION_OUTPUT_PURPOSE
                     )

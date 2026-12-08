@@ -1285,6 +1285,14 @@ class GatewayConfig(
             "Null in the config file sets no limit."
         ),
     )
+    files_workspace_max_file_bytes: Annotated[int | None, Shown(SettingsGroup.FILES)] = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Most bytes one upload may have when it is held to its workspace's limits rather than to an owner's "
+            "plan allowance, under files_max_bytes. Unset, files_max_bytes alone applies."
+        ),
+    )
     files_gemini_inline_max_bytes: Annotated[int, Shown(SettingsGroup.FILES)] = Field(
         default=16 * 1024 * 1024,
         ge=1,

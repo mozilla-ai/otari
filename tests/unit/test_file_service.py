@@ -425,6 +425,41 @@ async def test_a_plan_holds_one_file_to_its_own_size() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_plan_file_may_be_larger_than_the_workspace_per_file_limit() -> None:
+    service = _service(
+        _MemoryStore(),
+        _StubFiles(),
+        owner_allowances=_allowances(FileAllowance(max_bytes=100, max_file_bytes=8)),
+        files_workspace_max_file_bytes=2,
+    )
+
+    record = await service.store(_member_upload(b"a,b\n"))
+
+    assert record.bytes == 4
+
+
+@pytest.mark.asyncio
+async def test_an_upload_without_a_plan_is_held_to_the_workspace_per_file_limit() -> None:
+    service = _service(_MemoryStore(), _StubFiles(), files_workspace_max_file_bytes=3)
+
+    with pytest.raises(UploadTooLargeError):
+        await service.store(_upload(b"a,b\n"))
+
+
+@pytest.mark.asyncio
+async def test_a_plan_file_stays_under_the_deployment_per_file_limit() -> None:
+    service = _service(
+        _MemoryStore(),
+        _StubFiles(),
+        owner_allowances=_allowances(FileAllowance(max_bytes=100, max_file_bytes=100)),
+        files_max_bytes=3,
+    )
+
+    with pytest.raises(UploadTooLargeError):
+        await service.store(_member_upload(b"a,b\n"))
+
+
+@pytest.mark.asyncio
 async def test_a_member_without_a_plan_stays_on_the_workspace_limits() -> None:
     files = _StubFiles(usage=(2, 4))
     service = _service(
