@@ -532,6 +532,21 @@ describe("the fork and the send step", () => {
     ).toBeInTheDocument()
   })
 
+  it("shows neither setup while it is unknown whether the otari CLI is registered", async () => {
+    const user = userEvent.setup()
+    await renderPage(
+      { hosted: ["openai"], cliSetupPending: true },
+      { hasProvider: true },
+    )
+    await user.click(await screen.findByText("Use Otari in my coding agent"))
+
+    await waitFor(() =>
+      expect(screen.queryByText("What will you use Otari for?")).toBeNull(),
+    )
+    expect(screen.queryByText("Your API key")).toBeNull()
+    expect(screen.queryByText(/brew install/)).toBeNull()
+  })
+
   it("keeps the API key setup when the otari CLI is not registered", async () => {
     const user = userEvent.setup()
     await renderPage({ hosted: ["openai"] }, { hasProvider: true })

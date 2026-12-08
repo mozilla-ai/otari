@@ -283,6 +283,10 @@ export function AgentSetupStep({
     />
   )
 
+  // Until the gateway answers, either page could be the right one: showing the
+  // key page first swaps it out from under whoever starts reading or copying it.
+  if (hasCli === undefined) return null
+
   if (hasCli && !usesKey) {
     return (
       <CliSetup

@@ -29,12 +29,12 @@ export const OTARI_CLI_APP = {
 
 /**
  * Whether this gateway has registered the `otari` CLI as an app, which is what
- * lets `otari setup` ask for a key. False until the answer is in, and on a
- * gateway that registers no apps at all, where the endpoint does not exist.
+ * lets `otari setup` ask for a key. Undefined until the answer is in; false on
+ * a gateway that registers no apps at all, where the endpoint does not exist.
  */
-export function useCliSetupAvailable(): boolean {
-  return useOAuthApp(OTARI_CLI_APP.clientId, OTARI_CLI_APP.redirectUri)
-    .isSuccess
+export function useCliSetupAvailable(): boolean | undefined {
+  const app = useOAuthApp(OTARI_CLI_APP.clientId, OTARI_CLI_APP.redirectUri)
+  return app.isPending ? undefined : app.isSuccess
 }
 
 /** Search only workspaces where the signed-in user can approve app access. */
