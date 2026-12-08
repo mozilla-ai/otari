@@ -4686,6 +4686,197 @@ async def test_an_answer_without_usage_with_no_rate_settles_at_nothing(
     assert settlement.refunded == 0
 
 
+# What the stubbed metrics report. A model models.dev describes under the implementation it is dispatched to
+# has an output limit there; asked by any other name it has none, so the declared cap stands and a settlement
+# that took the name prices the millions rather than the thousands.
+_IMPLEMENTATION_LIMIT = 4_096
+_UNBOUNDED = 1_000_000
+
+
+def _limit_by_implementation(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_limits(
+        _config: Any, _catalog: Any, _model_key: str, _organization_id: Any = None, *, provider_type: Any = None
+    ) -> Any:
+        return ModelLimits(
+            context_window=None, max_output_tokens=_IMPLEMENTATION_LIMIT if provider_type == "openai" else None
+        )
+
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=fake_limits))
+
+
+async def _one_chunk(**kwargs: Any) -> AsyncIterator[ChatCompletionChunk]:
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+
+    return stream()
+
+
+def _fails_first_then_streams() -> Callable[..., Awaitable[Any]]:
+    """A provider whose first candidate is cut and whose next answers a complete stream without usage."""
+    calls: list[str] = []
+
+    async def provider(**kwargs: Any) -> Any:
+        calls.append(str(kwargs.get("model")))
+        if len(calls) == 1:
+            raise _FailedToString
+        return await _one_chunk()
+
+    return provider
+
+
+class _FailedToString(Exception):
+    """An upstream failure whose string form happens to be a different provider's name."""
+
+    def __str__(self) -> str:
+        return "together"
+
+
+async def _keep_reservation(_db: Any, _handle: Any, **_kwargs: Any) -> None:
+    """Grow the reservation by nothing, so a fallover prices its candidate without a database."""
+
+
+async def _move_nothing(_db: Any, _attempt: Any) -> None:
+    """Move the reservation onto no budget, so a candidate is admitted without a database."""
+
+
+def _plan_context(
+    plan: CompiledPlan,
+    *,
+    reservation: ReservationHandle | None = None,
+    estimate_inputs: EstimateInputs | None = _SIZE,
+) -> RequestContext:
+    ctx = _ctx(GatewayConfig(stream_missing_usage_policy="estimate"), db=object(), log_writer=object())
+    ctx.plan = plan
+    ctx.reservation = reservation if reservation is not None else _reservation()
+    ctx.estimate_inputs = estimate_inputs
+    return ctx
+
+
+@pytest.mark.asyncio
+async def test_a_plans_streamed_failover_settles_an_answer_without_usage_by_its_own_implementation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plan's walk names the implementation of the candidate it opens the stream on.
+
+    The head fails and a candidate whose instance is not its implementation serves without usage, so the
+    settlement is asked by the candidate's implementation, never the head's implementation nor a name.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    _limit_by_implementation(monkeypatch)
+
+    monkeypatch.setattr(chat, "acompletion", _fails_first_then_streams())
+    monkeypatch.setattr(pipeline, "increase_reservation", _keep_reservation)
+    # The head is answered with the implementation it is dispatched to, and no limit of its own, so only
+    # the candidate that serves can bound the millions the caller declared.
+    failed = Attempt(1, "together", LLMProvider.TOGETHER, "llama-3.3", {"api_key": "sk-together"})
+    served = Attempt(2, "hosted-openai@eu", LLMProvider.OPENAI, "gpt-4", {"api_key": "sk-openai"})
+    ctx = _plan_context(
+        CompiledPlan("model", [failed, served]),
+        estimate_inputs=dataclasses.replace(_SIZE, max_output_tokens=_UNBOUNDED),
+    )
+
+    response = await run_single_attempt_stream(
+        adapter=chat._ADAPTER,
+        ctx=ctx,
+        tool_ctx=_tool_ctx(),
+        call_kwargs={"model": "together:llama-3.3", "messages": [{"role": "user", "content": "hi"}]},
+        provider=LLMProvider.TOGETHER,
+        model="llama-3.3",
+        base_request_fields={"messages": [{"role": "user", "content": "hi"}]},
+    )
+    await _drain(response)
+
+    assert settlement.settlement_sizes[0].model_output_limit == _IMPLEMENTATION_LIMIT
+    assert settlement.reconciled == [_ESTIMATE]
+
+
+@pytest.mark.asyncio
+async def test_a_plans_streamed_answer_without_usage_names_the_candidate_it_opened_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stream's own dispatch is what the settlement prices, on the candidate the plan opened.
+
+    The walk stops the head over a failure whose string form is another provider's name, and the candidate
+    that serves reports no usage: the settlement is priced by the candidate's implementation, which is
+    neither the head's nor anything read off the failure.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    _limit_by_implementation(monkeypatch)
+
+    monkeypatch.setattr(chat, "acompletion", _fails_first_then_streams())
+    monkeypatch.setattr(pipeline, "increase_reservation", _keep_reservation)
+    failed = Attempt(1, "together", LLMProvider.TOGETHER, "m", {"api_key": "sk-together"})
+    served = Attempt(2, "team-openai", LLMProvider.OPENAI, "gpt-4", {"api_key": "sk-openai"})
+    ctx = _plan_context(
+        CompiledPlan("model", [failed, served]),
+        estimate_inputs=dataclasses.replace(_SIZE, max_output_tokens=_UNBOUNDED),
+    )
+
+    response = await run_single_attempt_stream(
+        adapter=chat._ADAPTER,
+        ctx=ctx,
+        tool_ctx=_tool_ctx(),
+        call_kwargs={"model": "together:m", "messages": [{"role": "user", "content": "hi"}]},
+        provider=LLMProvider.TOGETHER,
+        model="m",
+        base_request_fields={"messages": [{"role": "user", "content": "hi"}]},
+    )
+    await _drain(response)
+
+    assert settlement.settlement_sizes[0].model_output_limit == _IMPLEMENTATION_LIMIT
+    assert settlement.reconciled == [_ESTIMATE]
+
+
+@pytest.mark.asyncio
+async def test_a_plans_non_streamed_failover_settles_an_answer_without_usage_by_its_own_implementation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plan's non-streamed walk notes each candidate's implementation as it dispatches it.
+
+    Driven through ``run_non_stream`` itself, with nothing on the context standing in for what the walk
+    noted: the head falls over to an organization key's slug, which answers without usage, and the
+    settlement is priced by the implementation behind that slug.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    _limit_by_implementation(monkeypatch)
+    attempted: list[str] = []
+
+    async def provider(**_kwargs: Any) -> ChatCompletion:
+        attempted.append("call")
+        if len(attempted) == 1:
+            raise _FailedToString
+        return _completion(usage=None)
+
+    monkeypatch.setattr(chat, "acompletion", provider)
+    monkeypatch.setattr(pipeline, "increase_reservation", _keep_reservation)
+    monkeypatch.setattr(pipeline, "move_reservation_for_attempt", _move_nothing)
+    failed = Attempt(1, "together", LLMProvider.TOGETHER, "m", {"api_key": "sk-together"})
+    served = Attempt(2, "team-openai", LLMProvider.OPENAI, "gpt-4", {"api_key": "sk-openai"})
+    ctx = _plan_context(
+        CompiledPlan("model", [failed, served]),
+        estimate_inputs=dataclasses.replace(_SIZE, max_output_tokens=_UNBOUNDED),
+    )
+
+    await run_non_stream(
+        adapter=chat._ADAPTER,
+        ctx=ctx,
+        tool_ctx=_tool_ctx(),
+        call_kwargs={"model": "together:m", "messages": [{"role": "user", "content": "hi"}]},
+        response=Response(),
+        provider=LLMProvider.TOGETHER,
+        model="m",
+        base_request_fields={"messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    # Both candidates were sent the request, so the second is the one that answered.
+    assert len(attempted) == 2
+    assert settlement.settlement_sizes[0].model_output_limit == _IMPLEMENTATION_LIMIT
+    assert settlement.reconciled == [_ESTIMATE]
+
+
 @pytest.mark.parametrize("streamed", [True, False], ids=["stream", "completion"])
 @pytest.mark.parametrize("policy", ["estimate", "fail"])
 @pytest.mark.asyncio
