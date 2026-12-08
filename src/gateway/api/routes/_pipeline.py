@@ -1632,14 +1632,20 @@ def _hosted_candidate(
         )
         if ctx.plan is not None and ctx.plan.automatic is not None:
             ctx.plan.automatic.dispatched_as(attempt, hosted)
-        await _grow_reservation(
-            ctx,
-            hosted.instance,
-            hosted.model,
-            deployment_paid=True,
-            refused_detail=budget_exhausted_mid_failover_detail(),
-            provider_type=hosted.provider.value,
-        )
+        try:
+            await _grow_reservation(
+                ctx,
+                hosted.instance,
+                hosted.model,
+                deployment_paid=True,
+                refused_detail=budget_exhausted_mid_failover_detail(),
+                provider_type=hosted.provider.value,
+            )
+        except HTTPException as exc:
+            # Unpriced at the rate the deployment's credential settles at: skipped like any unpriced candidate.
+            if error_code_of(exc.headers) == PRICING_REQUIRED:
+                raise CandidateCannotServe(exc) from exc
+            raise
         try:
             charge = await admit_deployment_paid(
                 billing,
@@ -2037,6 +2043,93 @@ def _row_status(*, error: str | None, attribution: RoutingAttribution | None, in
     return "error"
 
 
+# What leaves the session unusable until it is rolled back: a failed statement, or one a cancellation interrupted.
+_UNUSABLE_SESSION_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, asyncio.CancelledError)
+
+
+async def _first_priced_later_candidate(
+    db: AsyncSession, prices: RequestPrices, plan: CompiledPlan | None, *, require_pricing: bool
+) -> tuple[Attempt, ModelPricing] | None:
+    """The first candidate after ``plan``'s first with a price ``require_pricing`` accepts, and that price.
+
+    Who pays for a candidate is known only once the walk resolves its credential,
+    and an organization's own override prices the request it pays for but not one
+    on the deployment's credential, so either rate admits the plan. The walk then
+    skips each candidate at the rate it settles at.
+    """
+    later = plan.attempts[1:] if plan is not None else []
+    await prices.prime([(attempt.instance, attempt.model) for attempt in later if not attempt.deployment_paid])
+    for attempt in later:
+        for deployment_paid in dict.fromkeys((attempt.deployment_paid, True)):
+            resolved = await prices.resolve(db, attempt.instance, attempt.model, deployment_paid=deployment_paid)
+            pricing = resolved.pricing if resolved is not None else None
+            if pricing is not None and not pricing_required_but_missing(pricing, require_pricing=require_pricing):
+                return attempt, pricing
+    return None
+
+
+async def _hold_at_admitting_candidate(
+    uow: UnitOfWork,
+    db: AsyncSession,
+    prices: RequestPrices,
+    reservation: ReservationHandle,
+    estimate_inputs: EstimateInputs,
+    config: GatewayConfig,
+    organization_id: uuid.UUID | None,
+    attempt: Attempt,
+    pricing: ModelPricing,
+) -> None:
+    """Hold an unpriced head's reservation as the walk will for ``attempt``, the first candidate it can serve.
+
+    A ceiling on ``attempt``'s provider alone with no room leaves the hold as it is, since the walk then skips
+    ``attempt`` for a later candidate and holds that one. Any other refusal is raised as an ``HTTPException``.
+    """
+    held = _with_candidate_output_limit(
+        estimate_inputs, config, attempt.instance, attempt.model, organization_id, attempt.provider.value
+    )
+    try:
+        await get_budget_service(uow, db).move_reservation(
+            reservation,
+            attempt,
+            estimate_inputs=held,
+            price_of=_request_price_of(db, prices),
+            ceiling_instance=HostedRegionIndex.parent_of(attempt.instance),
+        )
+    except ProviderSpendCeilingExceededError:
+        return
+    except SpendCeilingExceededError as exc:
+        raise spend_ceiling_refusal(exc) from exc
+    estimate = held.estimate(pricing)
+    await increase_reservation(
+        db,
+        reservation,
+        estimate=estimate,
+        tokens=held.estimated_tokens(),
+        model=f"{attempt.instance}:{attempt.model}",
+        model_is_free=is_free_pricing(pricing) and estimate == 0,
+        strategy=config.budget_strategy,
+    )
+
+
+async def _refuse_unpriced(ctx: RequestContext, attempt: Attempt) -> None:
+    """Skip ``attempt`` when ``require_pricing`` refuses its model, so a priced candidate after it serves."""
+    if not ctx.config.require_pricing or ctx.reservation is None or not ctx.reservation.counts_toward_budget:
+        return
+    prices = ctx.prices if ctx.prices is not None else get_request_prices(ctx.db, ctx.organization_id)
+    resolved = await prices.resolve(ctx.db, attempt.instance, attempt.model, deployment_paid=attempt.deployment_paid)
+    pricing = resolved.pricing if resolved is not None else None
+    if pricing_required_but_missing(pricing, require_pricing=True):
+        raise CandidateCannotServe(
+            HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail=no_pricing_error_detail(
+                    f"{attempt.instance}:{attempt.model}", unit=pricing.unit if pricing is not None else None
+                ),
+                headers=error_headers(PRICING_REQUIRED),
+            )
+        )
+
+
 async def move_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) -> None:
     """Hold the reservation on the budgets of ``attempt``'s provider before ``attempt`` is sent the request.
 
@@ -2221,17 +2314,13 @@ async def _grow_reservation(
     prices = ctx.prices if ctx.prices is not None else get_request_prices(ctx.db, ctx.organization_id)
     resolved = await prices.resolve(ctx.db, instance, model, deployment_paid=deployment_paid)
     pricing = resolved.pricing if resolved is not None else None
-    # `require_pricing` is a billing safety gate: it refuses a request the gateway
-    # cannot price, because it then cannot debit it. The gate at admission prices
-    # only the head candidate, so without this an unpriced model that 402s when
-    # named directly would serve, and log cost=null, simply by being reached as a
-    # fallback. A budget-exempt request is never debited, so the gate does not
-    # apply to it, matching the admission-time rule.
+    # `require_pricing` never serves a model the gateway cannot price, since it could not debit it.
+    # A budget-exempt request is never debited, so the gate does not apply to it, as at admission.
     if ctx.reservation.counts_toward_budget and pricing_required_but_missing(
         pricing, require_pricing=ctx.config.require_pricing
     ):
         logger.warning(
-            "Candidate %s:%s has no pricing and require_pricing is on; stopping the chain",
+            "Candidate %s:%s has no pricing and require_pricing is on",
             instance,
             model,
         )
@@ -3252,11 +3341,52 @@ async def resolve_request_context(
             ErrorKind.from_status(unresolved.status_code),
             headers=error_headers(unresolved.code),
         )
-    # require_pricing is a budget-enforcement safety gate: it refuses a request
-    # we cannot price because we then cannot debit it. A budget-exempt key is
-    # never debited, so the gate does not apply: the call proceeds and logs
-    # cost=null when unpriced.
+    # require_pricing refuses a request we cannot price, because we then cannot debit
+    # it, unless a later candidate is priced: the walk skips to it, so it is held at
+    # that candidate's rate. A budget-exempt key is never debited, so the gate does
+    # not apply: the call proceeds and logs cost=null when unpriced.
+    refuse_unpriced = False
     if not budget_exempt and pricing_required_but_missing(gate_pricing, require_pricing=config.require_pricing):
+        try:
+            admitting = await _first_priced_later_candidate(db, prices, plan, require_pricing=config.require_pricing)
+            refuse_unpriced = admitting is None
+            if admitting is not None:
+                await _hold_at_admitting_candidate(
+                    uow, db, prices, reservation, estimate_inputs, config, organization_id, *admitting
+                )
+        except HTTPException as exc:
+            await refund_reservation(db, reservation)
+            await log_gateway_rejection(
+                db=db,
+                log_writer=log_writer,
+                api_key_id=api_key_id,
+                user_id=user_id,
+                model=gate_model,
+                requested_model=model,
+                provider=gate_instance,
+                endpoint=adapter.endpoint,
+                detail=str(exc.detail),
+                status_code=exc.status_code,
+                started_at=started_at,
+                request_id=request_id,
+                tags=tags,
+                safety_identifier=upstream_user,
+            )
+            raise
+        except _UNUSABLE_SESSION_ERRORS:
+            # The hold is committed, and a failed or interrupted statement leaves the session unusable
+            # for its release, so the transaction is rolled back first.
+            try:
+                await uow.abandon()
+            finally:
+                with contextlib.suppress(*DATABASE_ERRORS):
+                    await refund_reservation(db, reservation)
+            raise
+        except BaseException:
+            # The hold is placed, and nothing after this would release it.
+            await refund_reservation(db, reservation)
+            raise
+    if refuse_unpriced:
         await refund_reservation(db, reservation)
         refusal = await unpriced_model_refusal(
             config,
@@ -7009,13 +7139,15 @@ def _finish_failed(observation: AutomaticObservation, exc: BaseException) -> Non
 def _candidate_admission(ctx: RequestContext) -> AdmitAttempt:
     """Admit each candidate of a walk under the budgets and rate limits that bind it.
 
-    Each candidate first moves the reservation onto its provider's budgets, and then passes the rate limits.
+    Each candidate is skipped when ``require_pricing`` refuses its model, then moves the reservation onto its
+    provider's budgets, and then passes the rate limits.
     """
     admit_model = _model_admission(ctx)
 
     async def _admit(attempt: Attempt) -> DropAdmission | None:
         """Apply candidate budgets and rate limits, forgetting affinity when admission refuses it."""
         try:
+            await _refuse_unpriced(ctx, attempt)
             await move_reservation_for_attempt(ctx, attempt)
             return await admit_model(attempt) if admit_model is not None else None
         except CandidateCannotServe:

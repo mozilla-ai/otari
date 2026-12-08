@@ -69,7 +69,14 @@ from gateway.api.routes._schema_derive import SESSION_LABEL_DESC, SESSION_LABEL_
 from gateway.api.routes._tools import _strip_gateway_fields
 from gateway.api.routes._unavailable_files import report_unavailable_files
 from gateway.core.config import GatewayConfig
-from gateway.core.error_codes import INVALID_REQUEST, ErrorKind, body_fields_of, error_headers
+from gateway.core.error_codes import (
+    INVALID_REQUEST,
+    PRICING_REQUIRED,
+    ErrorKind,
+    body_fields_of,
+    error_code_of,
+    error_headers,
+)
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.core.usage import GatewayUsage
 from gateway.exceptions import TenancyError
@@ -573,7 +580,13 @@ def _ensure_anthropic_error(exc: StarletteHTTPException) -> BodyHTTPException:
     """
     if isinstance(exc, BodyHTTPException):
         return exc
-    error_type = _ERROR_KIND_TO_ANTHROPIC_TYPE[ErrorKind.from_status(exc.status_code)]
+    # A walk that skipped every candidate as unpriced sends the pricing gate's 402, which declares its kind.
+    kind = (
+        ErrorKind.INVALID_REQUEST
+        if error_code_of(exc.headers) == PRICING_REQUIRED
+        else ErrorKind.from_status(exc.status_code)
+    )
+    error_type = _ERROR_KIND_TO_ANTHROPIC_TYPE[kind]
     detail = exc.detail
     if isinstance(detail, dict):
         details = {key: value for key, value in detail.items() if key != "message"}
