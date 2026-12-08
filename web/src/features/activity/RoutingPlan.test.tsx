@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { entry, mockApi, renderPage } from "@/tests/activity"
 import { flushRouter } from "@/tests/router"
+import { fullText } from "@/tests/text"
 import { RoutingPlan } from "./RoutingPlan"
 
 afterEach(() => {
@@ -113,7 +114,7 @@ describe("RoutingPlan", () => {
     ).toBeInTheDocument()
     // The row it was given, so the section is never blank.
     expect(
-      within(planTable()).getByText("openai:gpt-4o-mini"),
+      within(planTable()).getByText(fullText("openai:gpt-4o-mini")),
     ).toBeInTheDocument()
   })
 

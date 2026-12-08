@@ -77,9 +77,17 @@ describe("MiddleTruncate", () => {
   const NAME = "very-long-report-name-final-v3.pdf"
 
   it("puts the full text on the title and reads it once", () => {
-    render(<MiddleTruncate text={NAME} kind="file" />)
+    const { container } = render(<MiddleTruncate text={NAME} kind="file" />)
     expect(screen.getByTitle(NAME)).toBeInTheDocument()
-    expect(screen.getAllByText(NAME)).toHaveLength(1)
+    expect(container.textContent).toBe(NAME)
+  })
+
+  it("keeps a space at the split in the text content", () => {
+    const text = "claude opus the quick brown fox model"
+    const { head, tail } = splitForMiddleTruncate(text)
+    const { container } = render(<MiddleTruncate text={text} />)
+    expect(head + tail).toBe(text)
+    expect(container.textContent).toBe(text)
   })
 
   it("gives way at the head first and keeps the tail a last resort", () => {
@@ -88,7 +96,6 @@ describe("MiddleTruncate", () => {
     const tail = screen.getByText("final-v3.pdf")
     expect(head).toHaveClass("min-w-[3ch]", "text-ellipsis")
     expect(tail).toHaveClass("min-w-0", "shrink-[0.0001]")
-    expect(tail).toHaveAttribute("aria-hidden", "true")
   })
 
   it("omits the title when it is null", () => {
@@ -102,7 +109,7 @@ describe("MiddleTruncate", () => {
   })
 
   it("renders short text whole", () => {
-    render(<MiddleTruncate text="gpt-4o" />)
-    expect(screen.getAllByText("gpt-4o")).toHaveLength(1)
+    const { container } = render(<MiddleTruncate text="gpt-4o" />)
+    expect(container.textContent).toBe("gpt-4o")
   })
 })

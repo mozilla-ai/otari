@@ -59,8 +59,8 @@ export function splitForMiddleTruncate(
 /**
  * An identifier whose end tells it from its neighbors (a file name, a model id),
  * cut in the middle when the lane is too narrow. The full text is the wrapper's
- * `title` and is read once by assistive tech; the two visible halves are hidden
- * from it. Names and prose still truncate at the end.
+ * `title`, and the two halves read in order as that text exactly once. Names
+ * and prose still truncate at the end.
  */
 export function MiddleTruncate({
   text,
@@ -114,20 +114,12 @@ export function MiddleTruncate({
       onCopy={copyWithoutBreak}
       className={`relative flex max-w-full min-w-0 overflow-hidden ${className}`}
     >
-      <span
-        aria-hidden
-        className="min-w-[3ch] overflow-hidden text-ellipsis whitespace-pre"
-      >
+      <span className="min-w-[3ch] overflow-hidden text-ellipsis whitespace-pre">
         {head}
       </span>
-      <span
-        aria-hidden
-        className="min-w-0 shrink-[0.0001] overflow-hidden whitespace-pre"
-      >
+      <span className="min-w-0 shrink-[0.0001] overflow-hidden whitespace-pre">
         {tail}
       </span>
-      {/* Unselectable, so a drag across the halves does not copy the text twice. */}
-      <span className="sr-only select-none">{text}</span>
     </span>
   )
 }
