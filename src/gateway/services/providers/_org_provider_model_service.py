@@ -47,7 +47,12 @@ from fastapi import BackgroundTasks
 
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
-from gateway.core.provider_params import TENANT_ENDPOINT_PROVIDERS, tenant_client_args, unshaped_client_args
+from gateway.core.provider_params import (
+    TENANT_ENDPOINT_PROVIDERS,
+    TENANT_UNSERVABLE_PROVIDERS,
+    tenant_client_args,
+    unshaped_client_args,
+)
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.providers_exceptions import (
     OrgProviderKeyNotFoundError,
@@ -146,6 +151,14 @@ _ENDPOINT_CREDENTIAL_UNSERVABLE = (
 _CLIENT_ARGS_UNSERVABLE = (
     "A place name stored with this key is not shaped like a place, so this key serves nothing. "
     "Replace the key's client settings, then try again."
+)
+
+
+# What an admin needs when the provider's SDK authenticates only as the
+# deployment, so no key of the organization's can call it.
+_NO_CREDENTIAL_OF_ITS_OWN = (
+    "This provider authenticates with the gateway's own Google Cloud credentials, never with a key, "
+    "so an organization's key for it serves nothing. Ask the operator to add it as a hosted provider."
 )
 
 
@@ -927,6 +940,8 @@ class OrgProviderModelService:
         Kept under the key and its organization: another organization can list a
         different server under the same prefix.
         """
+        if key.provider in TENANT_UNSERVABLE_PROVIDERS:
+            return ProviderDiscovery(provider=key.provider, models=[], error=_NO_CREDENTIAL_OF_ITS_OWN)
         api_key = credential.api_key
         client_args: dict[str, object] = tenant_client_args(key.provider, credential.client_args)
         if unshaped_client_args(key.provider, client_args):

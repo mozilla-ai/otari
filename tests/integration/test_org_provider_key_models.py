@@ -849,6 +849,38 @@ async def test_a_stored_breakout_place_is_never_dialed_on_refresh(
     assert "evil.example" not in available.error
 
 
+async def test_a_vertex_key_is_never_dialed_on_the_deployments_google_identity(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Vertex authenticates with the deployment's Application Default Credentials
+    and ignores the key's own, so listing its models would call the project the
+    key names as the deployment."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    key_id = await _key(async_db, owner, provider="vertexai")
+
+    dialed: list[object] = []
+
+    async def _dial(*_args: object, **kwargs: object) -> ProviderDiscovery:
+        dialed.append(kwargs.get("client_args"))
+        return ProviderDiscovery(provider="vertexai", models=[])
+
+    monkeypatch.setattr("gateway.services.providers._org_provider_model_service.test_provider_credentials", _dial)
+    await async_db.execute(
+        update(OrgProviderKey)
+        .where(col(OrgProviderKey.id) == key_id)
+        .values(encrypted_client_args=encrypt_mapping({"project": "tenant-project", "location": "us-central1"}))
+    )
+    await async_db.commit()
+
+    refreshed = await _service(async_db).refresh_models(user=owner, key_id=key_id)
+    available = await _service(async_db).available_models(user=owner, key_id=key_id)
+
+    assert dialed == []
+    assert refreshed.error is not None
+    assert available.error is not None
+
+
 async def test_a_stored_breakout_region_is_refused_at_save(async_db: AsyncSession) -> None:
     """The refresh surface keeps a stored row out of a client. The save surface
     stops the value being stored in the first place."""

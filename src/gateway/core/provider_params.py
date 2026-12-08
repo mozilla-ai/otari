@@ -109,6 +109,12 @@ TENANT_ENDPOINT_PROVIDERS: frozenset[str] = TENANT_ENDPOINT_HTTPX2_PROVIDERS | {
     "zai",
 }
 
+# Providers whose SDK authenticates only with Google Application Default
+# Credentials, which are the deployment's, and never with a key. Nothing an
+# organization's key stores reaches them, so its key for one is not served:
+# it would call whatever project it names as the deployment.
+TENANT_UNSERVABLE_PROVIDERS: frozenset[str] = frozenset({"vertexai", "vertexaianthropic"})
+
 # The ``client_args`` an organization's provider key may carry. They reach the
 # provider SDK's client constructor, where other names choose the destination
 # (``base_url``, ``endpoint_url``, ``server_url``, ``host``, ``http_options``),
