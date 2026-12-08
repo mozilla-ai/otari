@@ -439,6 +439,8 @@ class OrgProviderModelService:
         async with self.uow:
             key = await self._key_for_user(user, key_id)
             provider = key.provider
+            if provider in TENANT_UNSERVABLE_PROVIDERS:
+                return OrgProviderAvailableModelsPublic(provider=provider, models=[], error=_NO_CREDENTIAL_OF_ITS_OWN)
             credential = self._credential(key)
         if credential is None:
             return OrgProviderAvailableModelsPublic(provider=provider, models=[], error=_UNDECRYPTABLE)
@@ -672,6 +674,10 @@ class OrgProviderModelService:
         async with self.uow:
             key = await self._key_for_user(user, key_id)
             offered = await self.models.names_for_key(key_id)
+            if key.provider in TENANT_UNSERVABLE_PROVIDERS:
+                return OrgProviderModelsRefreshPublic(
+                    added=[], repriced=[], count=len(offered), error=_NO_CREDENTIAL_OF_ITS_OWN
+                )
             credential = self._credential(key)
 
         if credential is None:
