@@ -1269,6 +1269,47 @@ def test_provider_without_responses_api_streams_responses_events(
     assert completed["response"]["usage"]["total_tokens"] == 13
 
 
+def test_a_cut_bridged_stream_bills_the_usage_its_provider_already_sent(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    """The provider reported a cached prompt and then stopped short of a finish_reason."""
+    reported = {
+        "prompt_tokens": 100_000,
+        "completion_tokens": 5,
+        "total_tokens": 100_005,
+        "prompt_tokens_details": {"cached_tokens": 99_000},
+    }
+
+    async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chat_chunk({"role": "assistant", "content": "partial"}, usage=reported)
+
+    async def fake_acompletion(**_kwargs: Any) -> AsyncIterator[ChatCompletionChunk]:
+        return chunks()
+
+    with patch(_ACOMPLETION, new=fake_acompletion):
+        resp = client.post(
+            f"{API_ROOT}/responses",
+            json={"model": _BRIDGED_MODEL, "input": "hello", "stream": True},
+            headers=api_key_header,
+        )
+
+    assert resp.status_code == 200, resp.text
+    assert "response.completed" not in resp.text
+    rows: list[UsageLog] = []
+    for _ in range(50):
+        rows, _spend, _reserved = _usage_rows_and_holds(db_session)
+        if rows:
+            break
+        time.sleep(0.1)
+    (row,) = rows
+    assert row.status == "error"
+    assert row.stream_cut_by == "provider"
+    assert (row.prompt_tokens, row.completion_tokens) == (100_000, 5)
+    assert row.cache_read_tokens == 99_000
+
+
 def test_provider_without_responses_api_refuses_server_state(
     client: TestClient,
     api_key_header: dict[str, str],

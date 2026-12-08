@@ -53,7 +53,7 @@ from gateway.services.inference._upstream_errors import (
     upstream_exception_shape,
 )
 from gateway.services.inference._upstream_user import END_USER_OVERRIDES_FIELD, chat_user_fields, end_user_fields
-from gateway.streaming import IncompleteStreamError
+from gateway.streaming import IncompleteStreamError, leave_cut_round
 
 # Same name and meaning on both APIs.
 _SHARED_FIELDS = frozenset(
@@ -795,6 +795,17 @@ class _StreamTranslator:
             usage=self.usage if status != "in_progress" else None,
         )
 
+    def reported(self) -> Response:
+        """The usage the provider reported so far, on a response that announces none of the output."""
+        return self.echo.response(
+            response_id=self.response_id,
+            created_at=self.created_at,
+            model=self.model,
+            status="failed",
+            output=[],
+            usage=self.usage,
+        )
+
     def start(self) -> list[ResponseStreamEvent]:
         snapshot = self._snapshot("in_progress")
         return [
@@ -1016,6 +1027,10 @@ async def _stream_events(
             raise IncompleteStreamError(received)
         for event in translator.finish():
             yield event
+    except Exception as exc:
+        if translator.usage is not None:
+            leave_cut_round(exc, translator.reported())
+        raise
     finally:
         close = getattr(chunks, "aclose", None)
         if close is not None:
