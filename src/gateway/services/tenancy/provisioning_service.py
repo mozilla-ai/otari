@@ -200,9 +200,7 @@ async def load_bootstrap_identity(db: AsyncSession) -> User | None:
             BOOTSTRAP_IDENTITY_KEY,
         )
         return None
-    return (
-        await db.execute(select(User).where(col(User.id) == user_id).execution_options(populate_existing=True))
-    ).scalar_one_or_none()
+    return await UserRepository(db).get_fresh(user_id)
 
 
 async def password_claims_deployment(db: AsyncSession, identity: User) -> bool:
