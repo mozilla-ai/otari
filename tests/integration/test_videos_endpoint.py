@@ -2,6 +2,7 @@
 
 import asyncio
 import concurrent.futures
+import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
@@ -32,6 +33,7 @@ from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.error_codes import ERROR_CODE_HEADER, PRICING_REQUIRED
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.providers_exceptions import OrgProviderKeyInvalidSlugError
+from gateway.log_config import logger as gateway_logger
 from gateway.models.budgets import BudgetReservation
 from gateway.models.inference import VideoJobRecord
 from gateway.models.provider_keys import OrgProviderKey
@@ -56,6 +58,7 @@ from gateway.services.tenancy.org_provider_key_service import (
     refresh_org_provider_cache,
 )
 from gateway.services.tenancy.provisioning_service import DEFAULT_ORGANIZATION_SLUG, DEFAULT_WORKSPACE_NAME
+from gateway.services.web_retrieval_network import PinnedTransportError
 
 from .conftest import _to_async_url, build_test_client, held_reservations
 
@@ -1028,6 +1031,104 @@ def test_a_remembered_address_the_provider_cannot_replace_keeps_the_download_fai
 
     assert response.status_code == 502, response.text
     download.assert_awaited_once()
+
+
+@contextmanager
+def _logged(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
+    gateway_logger.addHandler(caplog.handler)
+    caplog.set_level(logging.WARNING, logger=gateway_logger.name)
+    try:
+        yield
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+
+def _level_of(caplog: pytest.LogCaptureFixture, message: str) -> int:
+    [level] = [r.levelno for r in caplog.records if r.getMessage().startswith(message)]
+    return level
+
+
+def _unreachable() -> Exception:
+    return httpx.ConnectError("All connection attempts failed")
+
+
+_LOGGED_FAILURES = [
+    pytest.param(_unreachable, logging.WARNING, id="unreachable"),
+    pytest.param(lambda: PinnedTransportError("refused"), logging.WARNING, id="pinned-refusal"),
+    pytest.param(lambda: httpx.ProxyError("misconfigured"), logging.ERROR, id="proxy"),
+    pytest.param(lambda: TypeError("unexpected keyword argument"), logging.ERROR, id="type-error"),
+    pytest.param(lambda: RuntimeError("a bug of Otari's"), logging.ERROR, id="bug"),
+]
+
+
+@pytest.mark.parametrize(("failure", "level"), _LOGGED_FAILURES)
+def test_a_download_failure_is_logged_as_an_error_only_when_it_is_not_the_providers(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    caplog: pytest.LogCaptureFixture,
+    failure: Callable[[], Exception],
+    level: int,
+) -> None:
+    _per_second(client, master_key_header)
+    headers = _user_key(client, master_key_header)
+    done = _job(status="completed", seconds=3, outputs=[VideoOutput(url="https://cdn.example/v.mp4")])
+    assert _start(client, headers, done, seconds=3).status_code == 200
+
+    with (
+        _logged(caplog),
+        patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(side_effect=_unreachable())),
+        patch("gateway.services.inference._videos._download_output", new=AsyncMock(side_effect=failure())),
+    ):
+        response = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert response.status_code == 502, response.text
+    assert _level_of(caplog, "Video download failed") == level
+
+
+@pytest.mark.parametrize(("failure", "level"), _LOGGED_FAILURES)
+def test_a_download_failure_at_a_fresh_address_is_logged_as_an_error_only_when_it_is_not_the_providers(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    caplog: pytest.LogCaptureFixture,
+    failure: Callable[[], Exception],
+    level: int,
+) -> None:
+    _per_second(client, master_key_header)
+    headers = _user_key(client, master_key_header)
+    done = _job(status="completed", seconds=3, outputs=[VideoOutput(url="https://cdn.example/stale.mp4")])
+    assert _start(client, headers, done, seconds=3).status_code == 200
+    fresh = _job(status="completed", seconds=3, outputs=[VideoOutput(url="https://cdn.example/fresh.mp4")])
+    download = AsyncMock(side_effect=[_unreachable(), failure()])
+
+    with (
+        _logged(caplog),
+        patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=fresh)),
+        patch("gateway.services.inference._videos._download_output", new=download),
+    ):
+        response = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert response.status_code == 502, response.text
+    assert download.await_count == 2
+    assert _level_of(caplog, "Video download failed") == level
+
+
+@pytest.mark.parametrize(("failure", "level"), _LOGGED_FAILURES)
+def test_a_retrieve_failure_is_logged_as_an_error_only_when_it_is_not_the_providers(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    caplog: pytest.LogCaptureFixture,
+    failure: Callable[[], Exception],
+    level: int,
+) -> None:
+    _per_second(client, master_key_header)
+    headers = _user_key(client, master_key_header)
+    assert _start(client, headers).status_code == 200
+
+    with _logged(caplog), patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(side_effect=failure())):
+        response = client.get(f"{API_ROOT}/videos/video_abc", headers=headers)
+
+    assert response.status_code == 502, response.text
+    assert _level_of(caplog, "Video retrieve failed") == level
 
 
 @pytest.mark.parametrize(
