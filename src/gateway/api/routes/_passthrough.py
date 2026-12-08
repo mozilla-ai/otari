@@ -414,6 +414,7 @@ async def run_passthrough(
     relabel: bool = True,
     price_facts: PriceFacts = NO_FACTS,
     keep_hold: timedelta | None = None,
+    on_served: Callable[[PassthroughOutcome[ResultT]], Awaitable[None]] | None = None,
 ) -> PassthroughOutcome[ResultT]:
     """Run the shared pass-through scaffold around a single provider call.
 
@@ -483,6 +484,13 @@ async def run_passthrough(
             hold then outlives a successful call, in ``PassthroughOutcome.held``,
             for the caller to end when it charges the job. Otherwise the hold
             ends with the call.
+        on_served: Work that must land with the answer, run under its own shield
+            once the settle has committed, with the outcome it settled. A caller
+            whose record is what a later read needs to find the job (a video
+            start) passes one, so a task cancelled after the answer is recorded,
+            not lost with the request. It runs only once the request is settled,
+            and its failure is the caller's to report rather than a settlement's
+            to make good.
 
     Returns:
         The provider result plus the resolved selector and rate-limit headers.
@@ -1130,36 +1138,50 @@ async def run_passthrough(
     cost: Decimal | None = None
     # A call billed when its job completes keeps its hold on the job record instead.
     billed_on_completion = billing.bills_on_completion
+
+    async def release_and_refund() -> None:
+        """Give back the deployment's hold, then the reservation, in the refund's commit."""
+        await _end_hold()
+        await refund_reservation(db, reservation)
+
     try:
         require_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs)
         result = await call_provider(resolved)
         served = True
+
     except (HTTPException, TenancyError):
-        # Nothing was served, so nothing is owed: the hold ends on the way to the refund that
-        # lands with its release.
-        await _end_hold()
-        await refund_reservation(db, reservation)
+        # Nothing was served, so nothing is owed. Shielded like the cancellation below, so a task
+        # cancelled between the two writes does not keep the hold it was about to give back; the
+        # refusal is raised again once both have landed.
+        try:
+            await run_to_completion(release_and_refund())
+        except asyncio.CancelledError:
+            # A refusal raised from inside a cancelled scope carries that cancellation. It is the
+            # caller's to act on, and the refund it shielded has landed, so only the refusal goes.
+            pass
+        except Exception as refund_error:
+            logger.error(
+                "Could not refund reservation %s for a refused request (%s); its hold waits for the sweep",
+                reservation.reservation_id,
+                describe_port_error(refund_error),
+            )
         raise
     except asyncio.CancelledError:
-
-        async def release_and_refund() -> None:
-            """Give back the deployment's hold, then the reservation, in the refund's commit."""
-            await _end_hold()
-            await refund_reservation(db, reservation)
-
-        # A client that hung up during the provider call was never served, so its hold goes back
-        # here; ``CancelledError`` is a ``BaseException`` and never reaches the handler below.
+        # A task cancelled during the provider call (a shutdown or a cancelled scope; the ASGI
+        # server does not cancel a request when its socket closes) was never served, so its hold
+        # goes back here. ``CancelledError`` is a ``BaseException`` and never reaches the handler
+        # below.
         try:
             await run_to_completion(release_and_refund())
         except asyncio.CancelledError:
             # Refunding is shielded from this cancellation, so one raised from it is the
-            # disconnect arriving again, not a failure of the refund.
+            # cancellation arriving again, not a failure of the refund.
             pass
         except Exception as refund_error:
             # Nothing was served, so nothing is owed: the hold stays for the sweep rather than
             # being recorded as spend.
             logger.error(
-                "Could not refund reservation %s after a disconnect before the provider answered (%s); "
+                "Could not refund reservation %s after a cancelled request before the provider answered (%s); "
                 "its hold waits for the sweep",
                 reservation.reservation_id,
                 describe_port_error(refund_error),
@@ -1195,7 +1217,7 @@ async def run_passthrough(
             await _end_hold()
             await refund_reservation(db, reservation)
 
-        # Shielded like the disconnect branch: a client leaving mid-refund must not strand the hold.
+        # Shielded like the cancellation branch: a task cancelled mid-refund must not strand the hold.
         await run_to_completion(record_failure_and_refund())
 
         missing = missing_credential(e)
@@ -1234,11 +1256,12 @@ async def run_passthrough(
 
     # The provider was paid for this one, so the request settles at what its answer priced and
     # never refunds a hold the provider's bill kept. Every step from the answer to the commit runs
-    # through the shield below, so a client that hangs up cannot cut one off, and a step that
-    # fails outright records what the request owed instead of leaving the spend for the sweep. The
-    # session closes when this returns, so whatever is still unwritten would go with it.
+    # through the shield below, so a task cancelled while it runs cannot cut one off, and a step
+    # that fails outright records what the request owed instead of leaving the spend for the
+    # sweep. The session closes when this returns, so whatever is still unwritten would go with
+    # it. A socket that closes is not a cancellation: under the ASGI server these routes run to
+    # the end of the settle either way, and this shield covers a shutdown or a cancelled scope.
     reported: ReportedUsage | None = None
-    usage_log: UsageLog | None = None
     charge: UsageCharge | None = None
     # Whether the request's own row is in the log, which the failure path must not double.
     row_written = False
@@ -1310,7 +1333,7 @@ async def run_passthrough(
 
     async def settle_answer() -> None:
         """Price the answer, record it, end its hold, charge the deployment and settle the reservation."""
-        nonlocal reported, usage_log, cost, charge, row_written
+        nonlocal reported, cost, charge, row_written
         reported = billing.report(result)
         row = _usage_row(
             "success",
@@ -1318,7 +1341,6 @@ async def run_passthrough(
             completion_tokens=reported.output_tokens,
             total_tokens=reported.total_tokens,
         )
-        usage_log = row
         charge = price_usage(
             pricing,
             tokens=_billable_tokens(reported),
@@ -1354,10 +1376,35 @@ async def run_passthrough(
             await _end_hold()
         await settle_served(cost)
 
+    async def run_on_served() -> None:
+        """Record what the caller needs once the answer has settled, inside the same shield.
+
+        Its failure is the caller's, not a settlement's, so it is raised past the fallback that
+        handles a failed settle: a job the gateway cannot find again must not be handed out as
+        started, and the fallback would otherwise answer it as served.
+        """
+        if on_served is None:
+            return
+        await on_served(
+            PassthroughOutcome(
+                result=result,
+                resolved=resolved,
+                headers={},
+                user_id=user_id,
+                workspace_id=workspace_id,
+                pricing=found_pricing,
+                cost=cost,
+                charge=charge,
+                deployment_charge=deployment_charge,
+                held=held,
+                hold_id=call_key,
+            )
+        )
+
     try:
         await run_to_completion(settle_answer())
     except asyncio.CancelledError as cancellation:
-        # The settlement still ran to its end; the disconnect is raised once the request is done.
+        # The settlement still ran to its end; the cancellation is raised once the request is done.
         dropped = cancellation
     except Exception as failure:
         # The answer was served, so it still settles at what it owed rather than being refunded.
@@ -1367,9 +1414,18 @@ async def run_passthrough(
             reservation.reservation_id,
             describe_port_error(failure),
         )
-        # A call billed when its job completes settles at zero: the job folds its actual cost into
-        # the owner's spend when it is charged, so counting an estimate here would count it twice.
-        owed_here = ZERO if keep_hold is not None else _owed(reservation, cost)
+        # What the deployment is charged, which is not always what the user owes. A budget-exempt
+        # key or a user with no budget holds nothing, so ``_owed`` is zero there while the
+        # organization still owes the call the deployment paid for. A call billed when its job
+        # completes owes nothing here either: its job folds the actual cost into the owner's spend
+        # when it is charged, so counting an estimate as well would take it twice.
+        charge_here = (
+            None if keep_hold is not None else _deployment_owed(reservation, cost, call_hold, estimate, pricing)
+        )
+        # The budget leg settles at what it would have settled at on the normal path. An exempt
+        # key adds no user spend, a job billed on completion settles here at zero, and a row the
+        # writer already took with no cost was unpriced, which the normal path settles at zero.
+        owed_here = ZERO if keep_hold is not None or (cost is None and row_written) else _owed(reservation, cost)
         try:
             settled = await _record_what_was_owed(
                 db,
@@ -1380,29 +1436,35 @@ async def run_passthrough(
                 # ends the hold when it charges or fails; every other served call is charged and
                 # released again beside its settle.
                 reapply_charge=(
-                    None if deployment_charge is None or keep_hold is not None else reapply_deployment_charge
+                    None if deployment_charge is None or charge_here is None else reapply_deployment_charge
                 ),
+                charge=charge_here,
                 release_hold=None if deployment_charge is None or keep_hold is not None else restore_and_end_hold,
             )
         except asyncio.CancelledError as cancellation:
-            # The recovery ran to its end; the disconnect is raised once the request is done.
+            # The recovery ran to its end; the cancellation is raised once the request is done.
             settled = True
             if dropped is None:
                 dropped = cancellation
         if not row_written:
-            # The settle failed before the answer's row went in, so the request lands a row here:
-            # the answer's own when the fallback settled it, an error naming what it owed when
-            # nothing could, so a served request is in the log either way. A job billed when it
-            # completes leaves its row unpriced, as the normal path does, because its completion
-            # records what it cost.
-            if settled and usage_log is not None:
-                if usage_log.cost is None and owed_here > 0:
-                    usage_log.cost = owed_here
-                row = usage_log
+            # The settle failed before the answer's row went in, so the request lands one here, and
+            # a served request is in the log either way. A settle that settled still lands a
+            # success row: the caller is answered the call it paid for, so the log must not show an
+            # error beside it. Its cost is what the organization was charged, and a job billed on
+            # completion leaves it unpriced, as the normal path does, because the job records what
+            # it cost when it is charged.
+            if settled:
+                row = _usage_row(
+                    "success",
+                    cost=charge_here if charge_here is not None and charge_here > 0 else None,
+                )
             else:
                 row = _usage_row(
                     "error",
-                    error_message=stored_error_message(str(failure)),
+                    # A fixed message: the failure is a settlement's own, and its text can carry
+                    # row data or a credential from the database error under it. The log line
+                    # above names the failure by kind for an operator.
+                    error_message=PASSTHROUGH_PROVIDER_ERROR_DETAIL,
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     cost=owed_here,
                 )
@@ -1412,6 +1474,18 @@ async def run_passthrough(
             # an error for a call it has already paid for. A video start is recorded from this
             # outcome, so its hold outlives the request and its read or the sweep charges it.
             settlement_failure = None
+            # The answer was never priced, so the outcome reports what the fallback settled at.
+            cost = charge_here if charge_here is not None else cost
+    if on_served is not None and settlement_failure is None:
+        # The caller's own record of the answer runs under its own shield, once the settle that
+        # may have fallen back has run. A cancellation that cut the settle short still lands the
+        # record, and a failure of it is the caller's to report rather than a settlement's to
+        # settle around.
+        try:
+            await run_to_completion(run_on_served())
+        except asyncio.CancelledError as cancellation:
+            if dropped is None:
+                dropped = cancellation
     if dropped is not None:
         raise dropped
     if settlement_failure is not None:
@@ -1426,8 +1500,6 @@ async def run_passthrough(
     # A cancellation that arrived while the settlement was shielded is redelivered here, so a
     # dropped request still reports the drop rather than answering into it.
     await anyio.lowlevel.checkpoint()
-
-    assert usage_log is not None
 
     headers = rate_limit_headers(rate_limit_info) if rate_limit_info else {}
     if end_user_budget_id is not None:
@@ -1477,6 +1549,25 @@ def _billable_tokens(reported: ReportedUsage) -> BillableUsage | None:
     )
 
 
+def _deployment_owed(
+    reservation: ReservationHandle,
+    cost: Decimal | None,
+    call_hold: Decimal,
+    estimate: Callable[[ModelPricing | None], Decimal] | None,
+    pricing: ModelPricing | None,
+) -> Decimal:
+    """What a served request owes the organization whose credential served it.
+
+    Its price when it was priced. Otherwise the most the request can be shown to have been worth:
+    the hold the call placed, what the budget legs held, and the estimate the call was admitted
+    on. A budget-exempt key holds nothing, so the hold alone would leave the organization paying
+    nothing for a call the deployment already paid the provider for.
+    """
+    if cost is not None:
+        return cost
+    return max(_owed(reservation, None), call_hold, estimate(pricing) if estimate is not None else ZERO)
+
+
 def _owed(reservation: ReservationHandle, cost: Decimal | None) -> Decimal:
     """What a served request owes: what it priced at, else the larger of the holds its legs placed.
 
@@ -1509,6 +1600,7 @@ async def _record_what_was_owed(
     cost: Decimal | None,
     tokens: int,
     reapply_charge: Callable[[Decimal], Awaitable[None]] | None = None,
+    charge: Decimal | None = None,
     release_hold: Callable[[], Awaitable[None]] | None = None,
 ) -> bool:
     """Settle a served request whose own settlement failed, at what it is known to owe.
@@ -1519,16 +1611,26 @@ async def _record_what_was_owed(
     actual cost into the owner's spend when it is charged, and counting it here would take it
     twice. ``tokens`` is the measured total, so a token ceiling counts the request.
 
+    ``charge`` is what the organization is charged, which is ``None`` when nothing is owed there.
+    It is not ``cost``: the two legs hold different amounts, and a budget-exempt key holds nothing
+    while the call the deployment paid for still owes its price.
+
     The whole recovery is one cancellation-shielded unit. The session is rolled back first,
     because a failed statement leaves it unusable until it is, and that rollback also undoes the
     hold release and the deployment charge the failed settle wrote. Releasing the hold, charging
-    it again and settling the reservation after it are as one: a disconnect between them would
+    it again and settling the reservation after it are as one: a cancellation between them would
     lose a write a request the deployment already paid for owes.
 
-    Returns whether the settlement landed; a disconnect caught while it ran still lets it land.
+    Returns whether the settlement landed; a cancellation caught while it ran still lets it land.
     ``False`` means the caller must not answer as though it had: neither the spend nor the charge
     the request owes is recorded, so the hold is left for the sweep and the request is reported as
     failed.
+
+    Known limitation: a request that holds nothing on either mechanism (a budget-exempt key, a
+    user with no budget) has no ledger row, so its settle is not idempotent. If that settle's
+    commit lands and then raises, the retry here adds ``users.spend`` a second time. Every other
+    request claims its reservation row first, which makes the retry land nothing. Closing this
+    needs a claim for a request with no hold, which is a change to the ledger rather than here.
     """
     owed = _owed(reservation, cost)
 
@@ -1543,19 +1645,19 @@ async def _record_what_was_owed(
             )
         if release_hold is not None:
             await release_hold()
-        if reapply_charge is not None:
-            await reapply_charge(owed)
+        if reapply_charge is not None and charge is not None:
+            await reapply_charge(charge)
         await reconcile_reservation(db, reservation, owed, actual_tokens=tokens)
 
     try:
         await run_to_completion(recover())
     except asyncio.CancelledError:
-        # The recovery ran to its end, so this is the disconnect arriving once it had landed, and
-        # it is raised again where the caller reports the drop rather than as a failure here.
+        # The recovery ran to its end, so this is the cancellation arriving once it had landed, and
+        # it is raised again where the caller reports it rather than as a failure here.
         raise
     except Exception as retry:
         logger.error(
-            "Could not record what reservation %s owed either (%s); its hold waits for the sweep",
+            "Could not record what reservation %s owed either (%r); its hold waits for the sweep",
             reservation.reservation_id,
             describe_port_error(retry),
         )

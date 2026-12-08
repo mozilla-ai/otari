@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
+from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -20,7 +21,7 @@ from typing import Any
 import anyio
 import pytest
 from any_llm.constants import LLMProvider
-from fastapi import HTTPException, Response
+from fastapi import HTTPException, Response, status
 from starlette.applications import Starlette
 from starlette.requests import Request
 
@@ -31,6 +32,7 @@ from gateway.models.usage import UsageLog
 from gateway.services.budgets import ZERO, ReservationHandle
 from gateway.services.inference import PassthroughBilling, ReportedUsage
 from gateway.services.provider_kwargs import ResolvedProvider
+from gateway.services.upstream_redaction import PASSTHROUGH_PROVIDER_ERROR_DETAIL
 
 _HELD = Decimal("1.25")
 _SETTLED = Decimal("0.40")
@@ -929,3 +931,262 @@ async def test_a_writer_that_refuses_the_row_is_not_read_as_having_taken_it(
 
     # The refused row is not the request's only record, so the fallback writes one that lands.
     assert [(row.status, row.cost) for row in rows] == [("success", _SETTLED)]
+
+
+def _exempt_key(*, holds: bool = False) -> _Charge:
+    """A request on a budget-exempt key, deployed paid, whose legs hold nothing.
+
+    The adapters in these tests hold nothing unless asked, which is what an exempt key looks
+    like: no user spend, no scoped ceiling, and only the deployment's own hold to charge against.
+    """
+    return _Charge(holds=holds)
+
+
+@pytest.mark.asyncio
+async def test_an_exempt_key_with_no_price_still_charges_the_deployment_its_estimate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing holds, so the budget legs owe zero and only the deployment charge is left."""
+
+    async def reserve(*_args: object, **_kwargs: object) -> ReservationHandle:
+        return ReservationHandle(
+            user_id="user-1",
+            estimate=ZERO,
+            reserved=False,
+            strategy="for_update",
+            scope_ceilings=(),
+            counts_toward_budget=False,
+        )
+
+    def price(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("the rate's rules do not fit these facts")
+
+    ledger = _Ledger()
+    charge = _exempt_key()
+    charge.gate.set()
+    _patch_scaffold(monkeypatch, ledger.refund)
+    monkeypatch.setattr(f"{_SCAFFOLD}.reserve_budget", reserve)
+    monkeypatch.setattr(f"{_SCAFFOLD}.reconcile_reservation", ledger.settle)
+    monkeypatch.setattr(_passthrough_module, "price_usage", price)
+    _hosted(monkeypatch, charge)
+
+    outcome = await run_passthrough(**_request_args(_answer))
+
+    assert isinstance(outcome, PassthroughOutcome)
+    # The user leg owes nothing, so it settles at zero and adds no spend.
+    assert ledger.settled == [ZERO]
+    # The organization still owes what the deployment paid for the call.
+    assert charge.settled == [_HELD]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_whose_report_fails_still_returns_the_settled_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No row exists to build, so the request must not be answered 500 for an answer it paid for."""
+    ledger = _Ledger()
+    rows: list[UsageLog] = []
+
+    async def put(row: object) -> bool:
+        assert isinstance(row, UsageLog)
+        rows.append(row)
+        return True
+
+    def report(_result: object) -> ReportedUsage:
+        raise RuntimeError("the provider's usage is unreadable")
+
+    async def reserve(*_args: object, **_kwargs: object) -> ReservationHandle:
+        # No ledger id, so the settle writes no reservation row and needs no session of its own.
+        return ReservationHandle(
+            user_id="user-1", estimate=_HELD, reserved=True, strategy="for_update", scope_ceilings=()
+        )
+
+    _patch_scaffold(monkeypatch, ledger.refund)
+    monkeypatch.setattr(f"{_SCAFFOLD}.reserve_budget", reserve)
+    monkeypatch.setattr(f"{_SCAFFOLD}.reconcile_reservation", ledger.settle)
+    args = _request_args(_answer, log_writer=SimpleNamespace(put=put))
+    args["billing"] = PassthroughBilling(report=report, meter=None, reports_tokens=True)
+
+    outcome = await run_passthrough(**args)
+
+    assert isinstance(outcome, PassthroughOutcome)
+    assert ledger.settled == [_HELD]
+    assert ledger.refunded == []
+    # A success row for the answer that was returned, priced at what it settled at, with no
+    # token counts, because the provider reported none the gateway could read.
+    assert [(row.status, row.cost, row.prompt_tokens, row.completion_tokens) for row in rows] == [
+        ("success", _HELD, None, None)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_row_taken_unpriced_settles_at_zero_when_its_settle_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An accepted row with no cost was unpriced, so the normal path settles it at zero."""
+    ledger = _Ledger()
+    rows: list[UsageLog] = []
+    attempts = 0
+
+    async def put(row: object) -> bool:
+        assert isinstance(row, UsageLog)
+        rows.append(row)
+        return True
+
+    async def settle(_db: object, _handle: ReservationHandle, cost: object, **_kwargs: object) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("settlement row is gone")
+        ledger.settled.append(Decimal(str(cost)))
+
+    _patch_scaffold(monkeypatch, ledger.refund)
+    monkeypatch.setattr(f"{_SCAFFOLD}.reconcile_reservation", settle)
+    # A rate with nothing to say about the answer leaves the row it accepted unpriced.
+    monkeypatch.setattr(_passthrough_module, "price_usage", lambda *_args, **_kwargs: None)
+
+    outcome = await run_passthrough(**_request_args(_answer, log_writer=SimpleNamespace(put=put)))
+
+    assert isinstance(outcome, PassthroughOutcome)
+    # The row stays unpriced, and the budget leg matches it at zero rather than booking an
+    # estimate the charge never saw.
+    assert [(row.status, row.cost) for row in rows] == [("success", None)]
+    assert ledger.settled == [ZERO]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_request_refunds_through_a_cancelled_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scope cancelled while the refusal refunds must not strand the holds it gives back."""
+    ledger = _Ledger()
+    charge = _exempt_key(holds=True)
+    scopes: list[anyio.CancelScope] = []
+    refunding = asyncio.Event()
+
+    async def refund(_db: object, handle: ReservationHandle) -> None:
+        refunding.set()
+        # The refusal is raised from inside a scope that is cancelled as the refund runs.
+        scopes[0].cancel()
+        await asyncio.sleep(0)
+        ledger.refunded.append(handle.estimate)
+
+    async def call_provider(_resolved: ResolvedProvider) -> object:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="refused")
+
+    _patch_scaffold(monkeypatch, refund)
+    _hosted(monkeypatch, charge)
+
+    async def request() -> None:
+        with anyio.CancelScope() as scope:
+            scopes.append(scope)
+            await run_passthrough(**_request_args(call_provider))
+
+    with pytest.raises(HTTPException) as refused:
+        await request()
+
+    assert refunding.is_set()
+    assert refused.value.status_code == status.HTTP_403_FORBIDDEN
+    # Both holds went back, and the scope counted a cancellation rather than anything left behind.
+    assert charge.released == [_HELD]
+    assert ledger.refunded == [_HELD]
+    assert scopes[0].cancel_called is True
+
+
+@pytest.mark.asyncio
+async def test_a_cancellation_during_a_job_start_still_runs_the_hook_that_records_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A job's record is written with the answer, so a cancelled start still records its render."""
+    ledger = _Ledger()
+    charge = _Charge(holds=True)
+    charge.gate.set()
+    settling, release = asyncio.Event(), asyncio.Event()
+    recorded: list[object] = []
+
+    async def settle(
+        db: object,
+        handle: ReservationHandle,
+        cost: object,
+        *,
+        on_claim: Callable[[], Awaitable[None]] | None = None,
+        **kwargs: object,
+    ) -> None:
+        settling.set()
+        await release.wait()
+        await _Ledger.settle(ledger, db, handle, cost, on_claim=on_claim, **kwargs)
+
+    hook_running, hook_can_finish = asyncio.Event(), asyncio.Event()
+
+    async def on_served(outcome: PassthroughOutcome[object]) -> None:
+        hook_running.set()
+        await hook_can_finish.wait()
+        recorded.append(outcome.result)
+
+    _patch_scaffold(monkeypatch, ledger.refund)
+    monkeypatch.setattr(f"{_SCAFFOLD}.reconcile_reservation", settle)
+    _hosted(monkeypatch, charge)
+    args = _request_args(_answer)
+    args["billing"] = PassthroughBilling(
+        report=lambda _result: ReportedUsage(), meter=None, reports_tokens=False, bills_on_completion=True
+    )
+    args["keep_hold"] = timedelta(minutes=15)
+    args["on_served"] = on_served
+
+    request = asyncio.ensure_future(run_passthrough(**args))
+    await settling.wait()
+    request.cancel()
+    await asyncio.sleep(0)
+    # The cancellation waits for the settle, so the hook that records the job still runs.
+    release.set()
+    await hook_running.wait()
+    request.cancel()
+    await asyncio.sleep(0)
+    assert not request.done()
+    hook_can_finish.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+    # The hook ran once, with the settled outcome, so the job a cancelled start rendered is
+    # recorded and its hold reaches the read or the sweep.
+    assert len(recorded) == 1
+    # A job billed on completion settles its reservation at zero, and keeps its hold for the job.
+    assert ledger.settled == [ZERO]
+    assert charge.released == []
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_that_fails_writes_a_row_without_the_databases_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The failure a settle raises can carry a statement's bound parameters, so its row says none."""
+    ledger = _Ledger()
+    rows: list[UsageLog] = []
+    secret = "password=postgres://user:swordfish@db"
+
+    async def put(row: object) -> bool:
+        assert isinstance(row, UsageLog)
+        rows.append(row)
+        return True
+
+    async def settle(*_args: object, **_kwargs: object) -> None:
+        # Both the settle and the recovery fail, so the request lands an error row rather than a
+        # settled one.
+        raise RuntimeError(secret)
+
+    _patch_scaffold(monkeypatch, ledger.refund)
+    monkeypatch.setattr(f"{_SCAFFOLD}.reconcile_reservation", settle)
+
+    def price(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError(secret)
+
+    monkeypatch.setattr(_passthrough_module, "price_usage", price)
+
+    with pytest.raises(HTTPException) as refused:
+        await run_passthrough(**_request_args(_answer, log_writer=SimpleNamespace(put=put)))
+
+    assert refused.value.status_code == 502
+    expected = ("error", PASSTHROUGH_PROVIDER_ERROR_DETAIL)
+    assert [(row.status, row.error_message) for row in rows] == [expected]
+    assert secret not in (rows[0].error_message or "")
