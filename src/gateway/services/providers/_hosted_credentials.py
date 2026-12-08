@@ -134,6 +134,14 @@ def origin_of(api_base: str | None) -> tuple[str, str, int | None] | None:
     return scheme, parts.hostname.lower(), parts.port if parts.port is not None else _DEFAULT_PORTS.get(scheme)
 
 
+def safe_origin(api_base: str | None) -> object:
+    """``origin_of`` that reads an endpoint whose port it cannot parse as an origin of its own, rather than failing."""
+    try:
+        return origin_of(api_base)
+    except ValueError:
+        return ("unparsed", api_base)
+
+
 def lookup_name(provider: str) -> str:
     """The stored spelling of a provider name, with the accepted aliases folded."""
     candidate = provider.strip()

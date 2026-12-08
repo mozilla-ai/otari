@@ -39,9 +39,9 @@ from gateway.services.providers._hosted_credentials import (
     encrypt_key,
     last4,
     normalize_api_base,
-    origin_of,
     public_api_base,
     region_decryptable,
+    safe_origin,
     unmask_api_base,
 )
 from gateway.services.providers._hosted_name_index import refresh_hosted_name_index
@@ -88,17 +88,9 @@ def _primary_slug(row: HostedProvider) -> str:
     return PRIMARY_REGION_SLUG
 
 
-def _safe_origin(api_base: str | None) -> object:
-    """``origin_of`` that reads a stored endpoint it cannot parse as an origin of its own, rather than failing."""
-    try:
-        return origin_of(api_base)
-    except ValueError:
-        return ("unparsed", api_base)
-
-
 def _region_origin(row: HostedProvider, region: HostedProviderRegion) -> object:
     """The origin a region is served on: its own endpoint's, else the provider's."""
-    return _safe_origin(region.api_base if region.api_base is not None else row.api_base)
+    return safe_origin(region.api_base if region.api_base is not None else row.api_base)
 
 
 def _borrows_key_elsewhere(row: HostedProvider, api_base: str | None) -> bool:
@@ -106,7 +98,7 @@ def _borrows_key_elsewhere(row: HostedProvider, api_base: str | None) -> bool:
     return (
         row.encrypted_api_key is not None
         and api_base is not None
-        and _safe_origin(api_base) != _safe_origin(row.api_base)
+        and safe_origin(api_base) != safe_origin(row.api_base)
     )
 
 
@@ -221,7 +213,8 @@ class HostedProviderRegions:
             HostedProviderInvalidRegionSlugError: a slug a selector could not pin.
             HostedProviderRegionAlreadyExistsError: the provider has a region of that slug, or a provider is
                 configured under the selector it would take.
-            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate, or carries a key over http.
+            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate, or carries a key over
+                http, or its port cannot be parsed
             HostedProviderKeyRequiredError: the region points the provider's key at another origin.
             HostedProviderApiKeyMissingError: the region is left with no key where one is needed.
             SecretBoxUnavailableTenancyError: no usable ``OTARI_SECRET_KEY``.
@@ -282,7 +275,8 @@ class HostedProviderRegions:
             HostedProviderNotFoundError: no such provider.
             HostedProviderReadOnlyError: the provider is defined in configuration.
             HostedProviderRegionNotFoundError: the provider has no region of that slug.
-            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate, or carries a key over http.
+            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate, or carries a key over
+                http, or its port cannot be parsed
             HostedProviderApiBaseMaskedError: ``api_base`` carries the mask but is not the stored one echoed back.
             HostedProviderKeyRequiredError: the region's endpoint moves to another origin and no key came
                 with it, or it points the provider's key at another origin.

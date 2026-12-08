@@ -34,6 +34,7 @@ from gateway.exceptions.providers_exceptions import (
     HostedProviderNotFoundError,
     HostedProviderUnknownOrganizationError,
     HostedProviderUnknownProviderError,
+    HostedProviderUnsafeApiBaseError,
 )
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.models.pricing import API_ORIGIN, SEED_ORIGIN, ModelPricing, OrganizationModelPricing
@@ -51,6 +52,7 @@ from gateway.schemas.providers import (
     HostedModelUpdateRequest,
     HostedProviderCreateRequest,
     HostedProviderRegionCreateRequest,
+    HostedProviderRegionUpdateRequest,
     HostedProviderUpdateRequest,
 )
 from gateway.services.model_discovery_service import ProviderDiscovery, get_model_cache
@@ -383,6 +385,55 @@ async def test_repointing_the_base_at_another_origin_needs_the_key_again(
         "openai", HostedProviderUpdateRequest(api_base="https://b/v1", api_key="sk-live-moved-4321")
     )
     assert (moved.api_base, moved.api_key_last4) == ("https://b/v1", "4321")
+
+
+@pytest.mark.parametrize(
+    "api_base",
+    ["https://a:99999/v1", "https://a:not-a-port/v1", "https://a:/v1", "https://[2001:db8::1]:/v1"],
+)
+async def test_a_base_whose_port_will_not_parse_is_refused(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, api_base: str
+) -> None:
+    """The port is parsed lazily, so reading it is what a typo trips, and every write taking one refuses it."""
+    _discovery(monkeypatch)
+    service = _service(async_db)
+    with pytest.raises(HostedProviderUnsafeApiBaseError):
+        await service.create_provider(HostedProviderCreateRequest(provider="openai", api_key=KEY, api_base=api_base))
+
+    await service.create_provider(HostedProviderCreateRequest(provider="openai", api_key=KEY, api_base="https://a/v1"))
+    assert (await service.update_provider("openai", HostedProviderUpdateRequest(api_base="https://a/v2"))).api_base
+    with pytest.raises(HostedProviderUnsafeApiBaseError):
+        await service.update_provider("openai", HostedProviderUpdateRequest(api_base=api_base))
+
+    # A region is held to the same gate, so the typo is refused before it is stored there too.
+    await service.add_region("openai", HostedProviderRegionCreateRequest(slug="eu", label="EU", primary_slug="de"))
+    with pytest.raises(HostedProviderUnsafeApiBaseError):
+        await service.add_region("openai", HostedProviderRegionCreateRequest(slug="us", label="US", api_base=api_base))
+    with pytest.raises(HostedProviderUnsafeApiBaseError):
+        await service.update_region("openai", "eu", HostedProviderRegionUpdateRequest(api_base=api_base))
+    assert await service.update_region(
+        "openai", "eu", HostedProviderRegionUpdateRequest(api_base="https://b/v1", api_key=KEY)
+    )
+
+
+async def test_a_stored_base_the_api_cannot_read_is_kept_when_a_write_does_not_touch_it(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An address urlsplit cannot read is stored and shown as None, so a toggle or a move off it must still land."""
+    _discovery(monkeypatch)
+    service = _service(async_db)
+    unreadable = "https://proxy-user:proxy-pass@[proxy.example.com/v1?token=t0ken"
+    created = await service.create_provider(
+        HostedProviderCreateRequest(provider="openai", api_key=KEY, api_base=unreadable)
+    )
+    assert created.api_base is None
+
+    toggled = await service.update_provider("openai", HostedProviderUpdateRequest(enabled=False))
+    assert (toggled.api_base, toggled.enabled) == (None, False)
+    moved = await service.update_provider(
+        "openai", HostedProviderUpdateRequest(api_base="https://a/v1", api_key="sk-live-moved-4321")
+    )
+    assert moved.api_base == "https://a/v1"
 
 
 async def test_echoing_the_mask_back_keeps_the_stored_secret_and_null_clears_it(
