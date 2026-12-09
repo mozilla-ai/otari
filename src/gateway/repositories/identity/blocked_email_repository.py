@@ -33,10 +33,14 @@ class BlockedEmailRepository(BaseRepository[BlockedEmail, Never, Never]):
     async def lock_shared(self) -> None:
         """Hold the blocklist lock shared until the transaction ends, so no block commits around this one.
 
-        Holders do not wait for each other. A no-op on SQLite, which admits one writer at a time anyway.
+        Shared holders do not wait for each other on PostgreSQL. SQLite has no shared mode, so this
+        takes the one write lock with a write that matches no row, as :meth:`lock_exclusive` does.
+        Holders serialize against each other there, which is what the guarantee costs on that engine.
         """
         if dialect_name(self.db) == "postgresql":
             await self.db.execute(select(func.pg_advisory_xact_lock_shared(_BLOCKLIST_LOCK_CLASS, 0)))
+        else:
+            await self.db.execute(delete(BlockedEmail).where(false()))
 
     async def lock_exclusive(self) -> None:
         """Hold the blocklist lock exclusive until the transaction ends, waiting out every shared holder.
