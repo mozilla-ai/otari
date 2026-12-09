@@ -242,6 +242,15 @@ if you think your address was blocked by mistake. Existing accounts and Google
 or GitHub sign-in are unaffected. Standalone Otari imposes no additional
 address restriction by default.
 
+A signup through the form records the address it came from and that address's
+country on the account, for a review of where accounts are made. The country is
+read as it is for [supported countries](configuration.md#supported-countries),
+so it is empty with no country source, and behind a proxy the address is the
+proxy's own unless `forwarded_allow_ips` trusts it. Nothing reads the two yet:
+they close no provider and appear on no page. Deleting the account deletes
+them. An account made by a provider sign-in or by an accepted invitation
+records neither.
+
 A deployment can also ask an email signup to pass a challenge, such as a
 CAPTCHA, before anything else is checked. The signup page sends the challenge's
 token as `challenge_token`, and a signup it does not admit is refused with HTTP
