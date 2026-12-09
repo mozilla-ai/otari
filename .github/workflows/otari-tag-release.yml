@@ -28,7 +28,7 @@ name: Otari Release (tag + publish)
 # the workflow from main with the merged release PR's number instead: the run
 # reads that PR and holds it to the same checks as a merge.
 on:
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] runs no PR code, see above
     types: [closed]
     branches: [main]
   workflow_dispatch:
