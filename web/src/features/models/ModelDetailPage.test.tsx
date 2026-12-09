@@ -181,7 +181,19 @@ function mockApi(
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input)
     if (url.includes(`${API_ROOT}/catalog/models/z-ai/glm-5.3`)) {
-      return jsonResponse(options.detail ?? GLM_DETAIL)
+      const detail = options.detail ?? GLM_DETAIL
+      // As the gateway answers: measured speed only when asked for.
+      return jsonResponse(
+        url.includes("include_speed=true")
+          ? detail
+          : {
+              ...detail,
+              offerings: detail.offerings.map((offering) => ({
+                ...offering,
+                speed_7d: null,
+              })),
+            },
+      )
     }
     if (url.includes(`${API_ROOT}/catalog/models/`)) {
       return jsonResponse({ detail: "Model 'nope' not found" }, 404)
@@ -956,39 +968,32 @@ describe("ModelDetailPage", () => {
     )
   })
 
-  it("shows what the organization was charged for an offering", async () => {
-    mockApi()
-    GLM_DETAIL.offerings[0] = offering({
-      usage_30d: {
-        requests: 42,
-        total_tokens: 1_000_000,
-        cache_read_tokens: 250_000,
-        spend_usd: 0.4,
-        cache_hit_rate: 0.25,
-        effective_price_per_million: 0.4,
-      },
-    })
-    try {
-      renderPage(<ModelDetailPage modelId="z-ai/glm-5.3" />)
+  it("reads no speed until the viewer asks for it", async () => {
+    const user = userEvent.setup()
+    const fetchSpy = mockApi()
+    renderPage(<ModelDetailPage modelId="z-ai/glm-5.3" />)
 
-      const grid = await screen.findByRole("grid", {
-        name: "Offerings of GLM-5.3",
-      })
-      expect(
-        within(grid).getByRole("columnheader", { name: "Yours, 30d" }),
-      ).toBeInTheDocument()
-      expect(
-        within(grid).getByText("42 requests · cache 25%"),
-      ).toBeInTheDocument()
-      // Spend over every token, so the rate names its unit and what it is.
-      expect(within(grid).getByText("$0.40 / 1M effective")).toBeInTheDocument()
-      // Said on the page too, since a tooltip never opens on a phone.
-      expect(
-        screen.getByText(/Yours, 30d is the blended input and output price/),
-      ).toBeInTheDocument()
-    } finally {
-      GLM_DETAIL.offerings[0] = offering({})
-    }
+    await screen.findByRole("grid", { name: "Offerings of GLM-5.3" })
+    const askedForSpeed = () =>
+      fetchSpy.mock.calls.some(([url]) =>
+        String(url).includes("include_speed=true"),
+      )
+    expect(askedForSpeed()).toBe(false)
+
+    await user.click(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
+
+    await waitFor(() => expect(askedForSpeed()).toBe(true))
+    // The fixture's offering has none, so the click says so rather than doing nothing.
+    expect(
+      await screen.findByText(
+        "Not enough of your requests in the last 7 days to measure.",
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Show measured speed" }),
+    ).toBeNull()
   })
 
   it("shows how fast each offering answered the organization, at either percentile", async () => {
@@ -1023,8 +1028,11 @@ describe("ModelDetailPage", () => {
     const grid = await screen.findByRole("grid", {
       name: "Offerings of GLM-5.3",
     })
+    await user.click(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
     expect(
-      within(grid).getByRole("columnheader", { name: "Latency" }),
+      await within(grid).findByRole("columnheader", { name: "Latency" }),
     ).toBeInTheDocument()
     expect(within(grid).getByText("420 ms")).toBeInTheDocument()
     expect(within(grid).getByText("87 tok/s")).toBeInTheDocument()
@@ -1071,7 +1079,10 @@ describe("ModelDetailPage", () => {
     const firstRow = () =>
       within(grid).getAllByRole("row").slice(1)[0] as HTMLElement
     await user.click(
-      within(grid).getByRole("columnheader", { name: "Throughput" }),
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
+    await user.click(
+      await within(grid).findByRole("columnheader", { name: "Throughput" }),
     )
     expect(firstRow()).toHaveTextContent(/^Together AI/)
 

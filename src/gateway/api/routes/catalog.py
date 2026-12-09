@@ -26,15 +26,14 @@ one needs them as much as an operator does.
 import uuid
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import col
 
 from gateway.api.deps import (
     HostedProviderServiceDep,
@@ -56,8 +55,6 @@ from gateway.core.private_inference import PrivateInference, is_private_provider
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import PriceSource, PricingSnapshot
 from gateway.models.tenancy import User as TenancyUser
-from gateway.models.tenancy import Workspace
-from gateway.models.usage import UsageLog
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.schemas.catalog import (
     CatalogCapabilities,
@@ -146,30 +143,6 @@ class CatalogCredential(StrEnum):
     DEPLOYMENT = "deployment"
     ORGANIZATION = "organization"
     HOSTED = "hosted"
-
-
-# The window the viewer's own usage is rolled up over on a detail read.
-_USAGE_WINDOW = timedelta(days=30)
-
-
-class OfferingUsage(BaseModel):
-    """What the viewer's organization actually paid for one offering, last 30 days.
-
-    The listed rate is what a token costs; this is what the tokens cost, which is
-    lower wherever prompt caching hit. Absent for a visitor and for an offering
-    the organization never called.
-    """
-
-    requests: int
-    total_tokens: int
-    cache_read_tokens: int
-    spend_usd: float
-    cache_hit_rate: float | None = Field(
-        description="Cache-read tokens over prompt tokens. Null when no prompt tokens."
-    )
-    effective_price_per_million: float | None = Field(
-        description="Spend over every token served, per million. Null when no tokens were served."
-    )
 
 
 class OfferingSpeedInfo(BaseModel):
@@ -307,7 +280,6 @@ class CatalogOffering(BaseModel):
             "Empty when not known: models.dev has no entry for the offering, or names no protocol Otari serves."
         ),
     )
-    usage_30d: OfferingUsage | None = None
     speed_7d: OfferingSpeedInfo | None = None
 
 
@@ -354,73 +326,6 @@ class _Offering:
     """The provider's own id, which a usage row carries beside the instance."""
     type: ModelType | None
     """The kind the provider's listing or models.dev gives this offering."""
-
-
-async def _usage_by_selector(
-    db: AsyncSession, organization_id: uuid.UUID, offerings: Iterable[tuple[str, str, str]]
-) -> dict[str, OfferingUsage]:
-    """The organization's last 30 days against each offering, keyed by selector.
-
-    One grouped query over the organization's workspaces. A usage row carries
-    the instance and the provider's model id separately, and older rows carry
-    the whole selector in ``model``, so both spellings are matched.
-    """
-    since = datetime.now(UTC) - _USAGE_WINDOW
-    by_pair = {(instance, model_id): selector for selector, instance, model_id in offerings}
-    if not by_pair:
-        return {}
-    matches = [
-        (UsageLog.provider == instance) & (UsageLog.model == model_id) | (UsageLog.model == selector)
-        for (instance, model_id), selector in by_pair.items()
-    ]
-    stmt = (
-        select(
-            UsageLog.provider,
-            UsageLog.model,
-            func.count().label("requests"),
-            func.coalesce(func.sum(UsageLog.total_tokens), 0).label("total_tokens"),
-            func.coalesce(func.sum(UsageLog.prompt_tokens), 0).label("prompt_tokens"),
-            func.coalesce(func.sum(UsageLog.cache_read_tokens), 0).label("cache_read_tokens"),
-            func.coalesce(func.sum(UsageLog.cost), 0).label("spend"),
-        )
-        .join(Workspace, col(Workspace.id) == UsageLog.workspace_id)
-        .where(
-            col(Workspace.organization_id) == organization_id,
-            UsageLog.timestamp >= since,
-            UsageLog.status == "success",
-            or_(*matches),
-        )
-        .group_by(UsageLog.provider, UsageLog.model)
-    )
-    # Both spellings of one offering come back as separate groups, so the rows
-    # are summed per selector rather than assigned: a row set that carries the
-    # legacy spelling as well would otherwise report whichever group the
-    # database happened to return last.
-    selectors = set(by_pair.values())
-    totals: dict[str, list[float]] = {}
-    for row in (await db.execute(stmt)).all():
-        selector = by_pair.get((row.provider or "", row.model))
-        if selector is None and row.model in selectors:
-            selector = row.model
-        if selector is None:
-            continue
-        running = totals.setdefault(selector, [0.0, 0.0, 0.0, 0.0, 0.0])
-        running[0] += int(row.requests)
-        running[1] += int(row.total_tokens)
-        running[2] += int(row.prompt_tokens)
-        running[3] += int(row.cache_read_tokens)
-        running[4] += float(row.spend)
-    usage: dict[str, OfferingUsage] = {}
-    for selector, (requests, total, prompt, cached, spend) in totals.items():
-        usage[selector] = OfferingUsage(
-            requests=int(requests),
-            total_tokens=int(total),
-            cache_read_tokens=int(cached),
-            spend_usd=spend,
-            cache_hit_rate=round(cached / prompt, 4) if prompt > 0 else None,
-            effective_price_per_million=round(spend / total * 1_000_000, 6) if total > 0 else None,
-        )
-    return usage
 
 
 async def _defaults_as_of(db: AsyncSession) -> datetime | None:
@@ -557,8 +462,7 @@ async def _group(
     )
 
 
-async def _with_usage(
-    db: AsyncSession,
+async def _with_speed(
     grouped: _Grouped,
     members: list[_Offering],
     caller: CatalogCaller,
@@ -566,7 +470,7 @@ async def _with_usage(
     usage_service: UsageService,
     organizations: OrganizationService,
 ) -> list[CatalogOffering]:
-    """One model's offerings with the viewer's 30-day usage of each, and how fast each answered it lately.
+    """One model's offerings with how fast each answered the viewer's organization lately.
 
     Queried for these selectors alone rather than the whole catalog's: a usage
     row is matched on two unindexed columns, and a detail read asks about one
@@ -576,17 +480,13 @@ async def _with_usage(
     if grouped.organization_id is None or not viewer_reads_usage(caller):
         return [member.wire for member in members]
     offerings = [(member.wire.selector, member.wire.provider, member.model_id) for member in members]
-    usage = await _usage_by_selector(db, grouped.organization_id, offerings)
     speed = await usage_service.offering_speed(
         workspace_ids=await organizations.get_workspace_ids_in_organization(grouped.organization_id),
         offerings=offerings,
     )
     return [
         member.wire.model_copy(
-            update={
-                "usage_30d": usage.get(member.wire.selector),
-                "speed_7d": OfferingSpeedInfo.of(found) if (found := speed.get(member.wire.selector)) else None,
-            }
+            update={"speed_7d": OfferingSpeedInfo.of(found) if (found := speed.get(member.wire.selector)) else None}
         )
         for member in members
     ]
@@ -805,6 +705,10 @@ async def get_catalog_model(
         uuid.UUID | None,
         Query(description="For a signed-in caller, only the offerings a request billed to this workspace may call."),
     ] = None,
+    include_speed: Annotated[
+        bool,
+        Query(description="Fill each offering's `speed_7d`, for a caller that reads usage."),
+    ] = False,
 ) -> CatalogModelDetail:
     """One model and every offering of it this caller may use.
 
@@ -816,9 +720,10 @@ async def get_catalog_model(
 
     A model the caller may not see answers 404, the same as one that does not
     exist, so the route cannot be used to probe the catalog behind an allow-list.
-    A signed-in caller's offerings also carry their organization's own usage of
-    each over the last 30 days, and how fast each answered it over the last 7, and
-    so do an API key's when it holds ``usage:read``.
+    With ``include_speed``, a signed-in caller's offerings also carry how fast
+    each answered their organization over the last 7 days, and so do an API
+    key's when it holds ``usage:read``. It is opt-in because it is read from the
+    organization's usage rows, which costs a busy organization seconds.
     """
     merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id)
     grouped = await _group(
@@ -841,7 +746,9 @@ async def get_catalog_model(
     # The cheapest offering first, unpriced ones last, so the comparison the
     # page exists for is the order the rows arrive in.
     offerings = sorted(
-        await _with_usage(db, grouped, members, caller, usage_service=usage_service, organizations=organizations),
+        await _with_speed(grouped, members, caller, usage_service=usage_service, organizations=organizations)
+        if include_speed
+        else [member.wire for member in members],
         key=lambda o: (o.pricing is None, o.pricing.input_price_per_million if o.pricing else 0.0, o.selector),
     )
     return CatalogModelDetail(
