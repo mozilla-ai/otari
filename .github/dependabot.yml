@@ -1,6 +1,13 @@
 version: 2
 # Version updates run monthly. Security updates are not scheduled and still open
 # as soon as an advisory lands.
+#
+# Every ecosystem has a 7-day cooldown: a version update never proposes a release
+# younger than that, so a hijacked release is usually yanked first. It matches
+# the windows uv (`exclude-newer`) and pnpm (`minimumReleaseAge`) enforce, which
+# would refuse anything younger anyway. Security updates ignore the cooldown, but
+# uv and pnpm do not, so a fresh fix needs the exemption CONTRIBUTING.md
+# describes before it resolves.
 updates:
   # Keep the SHA-pinned GitHub Actions current. Without this, pinned SHAs go
   # stale and miss upstream security patches; Dependabot bumps both the SHA and
@@ -9,6 +16,8 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
     groups:
       # One PR per month for routine minor/patch bumps to cut review noise;
       # major bumps still arrive as individual PRs so they get scrutiny.
@@ -23,6 +32,8 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
 
   # Python dependencies resolved through uv. The ecosystem must be "uv", not
   # "pip": the pip ecosystem does not understand uv.lock, so it would leave the
@@ -41,6 +52,8 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
     groups:
       python-minor-patch:
         update-types:
@@ -59,6 +72,8 @@ updates:
     directory: "/web"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
     groups:
       dashboard-minor-patch:
         update-types:

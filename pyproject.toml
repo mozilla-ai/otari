@@ -231,6 +231,18 @@ loadtest = [
 # `tests/unit/test_uv_version_pin.py` holds both of them to this range.
 required-version = ">=0.13.0,<0.14.0"
 
+# A release is not a candidate until it is 7 days old, so a hijacked upload is
+# usually yanked before a resolution can pick it up. The lock records the span,
+# not a date, so `uv lock --check` and `--frozen` installs do not change as time
+# passes; the window applies only when uv actually resolves.
+#
+# any-llm-sdk is exempt: it is Mozilla.ai's own SDK and Otari takes a release on
+# the day it ships. An urgent security fix gets the same treatment for one
+# bump: add `name = false` below, lock, and drop the entry once the window has
+# passed (CONTRIBUTING.md).
+exclude-newer = "7 days"
+exclude-newer-package = { any-llm-sdk = false }
+
 # Otari is deployed as a Linux server and developed on Linux / macOS; it is
 # never packaged for Windows, so the lock resolves for those two platforms only.
 #

@@ -1,4 +1,4 @@
-.PHONY: help dev dashboard test test-unit test-integration test-libs test-frameworks lint lint-python lint-web check-architecture check-baselines typecheck typecheck-python typecheck-web openapi-check changelog check-migrations
+.PHONY: help dev dashboard test test-unit test-integration test-libs test-frameworks lint lint-python lint-web lint-workflows check-architecture check-baselines typecheck typecheck-python typecheck-web openapi-check changelog check-migrations
 
 help:
 	@printf "Available targets:\n"
@@ -14,6 +14,7 @@ help:
 	@printf "  lint Run every linter, fixing what it can (lint-python + lint-web)\n"
 	@printf "  lint-python Run the pre-commit hooks: architecture, migrations, Ruff lint and format\n"
 	@printf "  lint-web Run Biome over the dashboard\n"
+	@printf "  lint-workflows Run zizmor over the GitHub workflows and actions\n"
 	@printf "  check-architecture Enforce gateway layer rules (also run by lint)\n"
 	@printf "  check-baselines Check no architecture baseline gains room since the branch point\n"
 	@printf "  typecheck Run every type checker (typecheck-python + typecheck-web)\n"
@@ -103,6 +104,12 @@ lint-python:
 
 lint-web: web/node_modules/.install-stamp
 	pnpm --dir web run lint:fix
+
+# Audit the GitHub workflows for unsafe patterns; otari-zizmor.yml runs it. It
+# is offline unless GH_TOKEN is set, which adds the audits that ask GitHub about
+# each pinned action.
+lint-workflows:
+	uvx zizmor@1.33.1 .github/workflows .github/actions
 
 # Enforce gateway layer rules with the standard library only.
 # `make lint-python` runs it, and otari-lint.yml runs it as its own step instead, so a failure is named on the PR.
