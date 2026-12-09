@@ -1570,6 +1570,18 @@ def test_the_pending_paragraph_counts_its_minutes_from_the_timeout(monkeypatch: 
 # --------------------------------------------------------------------------- the skill setup installs
 
 
+def test_the_packaged_skill_is_a_real_file_with_the_same_bytes_as_the_repository_skill() -> None:
+    packaged = otari_setup._SKILL_PATH  # noqa: SLF001
+    source = Path(__file__).resolve().parents[2] / "skills" / "otari-setup" / "SKILL.md"
+
+    # A symlink checks out as a text file holding its target on Windows, and dangles in an sdist built from cli/.
+    assert not packaged.is_symlink()
+    assert packaged.read_bytes() == source.read_bytes()
+    text = otari_setup._skill_text()  # noqa: SLF001
+    assert text is not None
+    assert text.startswith("---\n")
+
+
 def _claude_skill(home: Path) -> Path:
     return home / ".claude" / "skills" / "otari-setup" / "SKILL.md"
 
