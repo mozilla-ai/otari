@@ -128,14 +128,19 @@ class FundedForever:
     async def concurrency_limit(self, *, organization_id, billed, actor_user_id):
         return None
 
-    async def hold(self, *, organization_id, amount, hold_id):
+    async def require_funds_for_invocation(
+        self, *, organization_id, billed, invocation, actor_user_id, api_key_id=None
+    ):
+        return None
+
+    async def hold(self, *, organization_id, amount, hold_id, invocation):
         return None
 
     async def release_hold(self, *, organization_id, amount, hold_id):
         return None
 
     async def charge(self, *, organization_id, amount, billed, tools, description=None, actor_user_id=None,
-                     api_key_id=None, idempotency_key=None):
+                     api_key_id=None, idempotency_key=None, invocation):
         return None
 
 

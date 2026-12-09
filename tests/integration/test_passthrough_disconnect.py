@@ -80,10 +80,17 @@ class ProbeBilling:
     async def concurrency_limit(self, *, organization_id, billed, actor_user_id):
         return None
 
-    async def hold(self, *, organization_id, amount, hold_id):
+    async def require_funds_for_invocation(
+        self, *, organization_id, billed, invocation, actor_user_id, api_key_id=None
+    ):
+        return None
+
+    async def hold(self, *, organization_id, amount, hold_id, invocation):
         raise AssertionError("no holds on the pass-through path")
 
-    async def hold_for_call(self, *, organization_id, amount, billed, actor_user_id, api_key_id, lasts, hold_id):
+    async def hold_for_call(
+        self, *, organization_id, amount, billed, actor_user_id, api_key_id, lasts, hold_id, invocation
+    ):
         # This probe funds a call without holding anything, as a deployment whose billing
         # adapter places no hold does: the case this fix is about is the reservation and the charge.
         return Decimal("0")
@@ -102,6 +109,7 @@ class ProbeBilling:
         actor_user_id=None,
         api_key_id=None,
         idempotency_key=None,
+        invocation,
     ):
         await self.session.execute(
             text(
