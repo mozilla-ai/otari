@@ -32,6 +32,7 @@ from otari_agent.setup import (
     SetupError,
     _approve,
     _auth,
+    _expiry_for,
     _home,
     _read_manifest,
     _require_cli_app,
@@ -41,6 +42,8 @@ from otari_agent.setup import (
     update_manifest,
 )
 
+# How long the key this asks for when the stored one may not use the router lives.
+_ROUTING_KEY_LIFETIME = "30-days"
 PLUGIN = "otari-router@otari"
 MARKETPLACE = "mozilla-ai/otari"
 # What the marketplace is called once added: the name its own marketplace file declares.
@@ -203,19 +206,24 @@ def _key_that_may_ask(
         ),
         None,
     )
-    new_key, scopes, _ = _approve(
+    issued: dict[str, Any] = {}
+    new_key, scopes, manage_url = _approve(
         client,
         base,
         limit=None if cap is None else str(cap["limit_usd"]),
-        expiration="30-days",
+        expiration=_ROUTING_KEY_LIFETIME,
         open_browser=open_browser,
         say=say,
+        issued=issued,
     )
     if "agents:write" not in scopes:
         raise SetupError(
             "The approved key still has no access to the subagent router. This Otari does not offer it to the CLI."
         )
     store.save(new_key)
+    update_manifest(
+        expires_at=_expiry_for(_ROUTING_KEY_LIFETIME, issued), **({"manage_url": manage_url} if manage_url else {})
+    )
     revoked = _revoke(client, base, key)
     say(f"Approved. The new key ending in {new_key[-4:]} is stored in {store.where}.")
     say("  The old one was revoked." if revoked else "  The old one is still valid: revoke it in the dashboard.")

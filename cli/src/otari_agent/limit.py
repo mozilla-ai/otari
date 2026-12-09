@@ -25,11 +25,13 @@ from otari_agent.setup import (
     SetupError,
     _approve,
     _auth,
+    _expiry_for,
     _require_cli_app,
     _resolve_url,
     _revoke,
     _usd,
     claude_router_key,
+    update_manifest,
 )
 
 EXIT_FAILED = 1
@@ -60,9 +62,9 @@ def _pending_note() -> str:
 class _Unreachable(SetupError):
     """The gateway did not answer, so the address or the connection is what to check."""
 
-    def __init__(self, base: str) -> None:
+    def __init__(self, base: str, detail: str | None = None) -> None:
         super().__init__(
-            f"Could not reach Otari at {base}. Check the address and your connection.", reason="unreachable"
+            detail or f"Could not reach Otari at {base}. Check the address and your connection.", reason="unreachable"
         )
 
 
@@ -90,7 +92,8 @@ class KeyCheck:
 def _read_cap(client: httpx.Client, base: str, key: str) -> KeyCheck:
     """Ask the gateway about the key and its own cap.
 
-    A 403 is a key without the usage:read scope: it works but cannot say what its cap is.
+    A 403 is a key without the usage:read scope: it works but cannot say what its cap is. Only a 401 says the key
+    is bad; any other answer is the gateway's trouble, which a new key would not fix.
     """
     try:
         response = client.get(f"{base}{API_ROOT}/key/budget", headers=_auth(key))
@@ -98,7 +101,11 @@ def _read_cap(client: httpx.Client, base: str, key: str) -> KeyCheck:
         raise _Unreachable(base) from None
     if response.status_code == httpx.codes.OK:
         return KeyCheck(works=True, readable=True, cap=_own_cap(response.json()))
-    return KeyCheck(works=response.status_code == httpx.codes.FORBIDDEN)
+    if response.status_code == httpx.codes.FORBIDDEN:
+        return KeyCheck(works=True)
+    if response.status_code == httpx.codes.UNAUTHORIZED:
+        return KeyCheck(works=False)
+    raise _Unreachable(base, f"Otari at {base} answered HTTP {response.status_code}. Try again in a moment.")
 
 
 def _own_cap(body: Any) -> Cap | None:
@@ -255,10 +262,20 @@ def limit(
                 return
             raising = current is not None and wanted > current.limit
             if not raising:
-                applied = _lower(client, base, key, wanted)
-                if applied is not None:
+                allowed, applied = _lower(client, base, key, wanted)
+                if allowed:
                     action = "set" if current is None else "lowered"
                     verb = "set to" if current is None else "lowered to"
+                    if applied is None:
+                        # The change was saved, but this deployment lists no limit for the key: it does not enforce one.
+                        unenforced = {**_result(action, None, current), "limit_usd": float(wanted), "enforced": False}
+                        finish(
+                            0,
+                            unenforced,
+                            f"Limit {verb} {_usd(float(wanted))}, but this Otari does not enforce spending limits "
+                            "on this key.",
+                        )
+                        return
                     finish(0, _result(action, applied, current), f"Limit {verb} {_usd(float(wanted))}. {applied.line}.")
                     return
                 say("This key cannot change its own limit, so this needs your approval in the browser.")
@@ -289,6 +306,7 @@ def limit(
 
                 # Only the background child records a pending approval: a foreground raise leaves no link behind.
                 record_link = _record_pending("limit", base, _figure(wanted)) if waiter else None
+                issued: dict[str, Any] = {}
                 new_key, _scopes, manage_url = _approve(
                     client,
                     base,
@@ -296,6 +314,7 @@ def limit(
                     expiration=expiration,
                     open_browser=not no_browser,
                     say=say,
+                    issued=issued,
                     record_link=record_link,
                 )
             except SetupError as error:
@@ -303,6 +322,9 @@ def limit(
                 fail(code, reason, lead, _again(wanted))
                 return
             store.save(new_key)
+            update_manifest(
+                expires_at=_expiry_for(expiration, issued), **({"manage_url": manage_url} if manage_url else {})
+            )
             claude_router_key(new_key)
             revoked = _revoke(client, base, key)
             applied = _read_cap(client, base, new_key).cap
@@ -371,8 +393,11 @@ def _start_raise_waiter(*, base: str, amount: str, expiration: str, no_browser: 
     )
 
 
-def _lower(client: httpx.Client, base: str, key: str, wanted: Decimal) -> Cap | None:
-    """Ask the gateway to lower or set the key's own limit; the new cap, or None when the key may not."""
+def _lower(client: httpx.Client, base: str, key: str, wanted: Decimal) -> tuple[bool, Cap | None]:
+    """Ask the gateway to lower or set the key's own limit.
+
+    Returns whether the change was applied, and the cap the gateway then lists, which is None when it enforces none.
+    """
     try:
         response = client.put(
             f"{base}{API_ROOT}/key/budget/limit", json={"limit_usd": float(wanted)}, headers=_auth(key)
@@ -380,10 +405,10 @@ def _lower(client: httpx.Client, base: str, key: str, wanted: Decimal) -> Cap | 
     except httpx.HTTPError:
         raise _Unreachable(base) from None
     if response.status_code in _NO_ROUTE:
-        return None
+        return False, None
     if response.status_code != httpx.codes.OK:
         raise SetupError(f"Otari did not change the limit (HTTP {response.status_code}). Nothing was changed.")
-    return _own_cap(response.json())
+    return True, _own_cap(response.json())
 
 
 def _failure(reason: str, lead: str, next_command: str) -> dict[str, Any]:

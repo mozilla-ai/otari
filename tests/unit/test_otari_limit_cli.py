@@ -7,6 +7,7 @@ import os
 import signal
 import sys
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -36,8 +37,13 @@ class Gateway:
         refuses_the_route: bool = False,
         reads_cap: bool = True,
         broken_put: bool = False,
+        enforces: bool = True,
+        budget_status: int | None = None,
     ) -> None:
         self.cap = cap
+        # False is a deployment whose budget strategy is disabled: it accepts a limit and lists none.
+        self.enforces = enforces
+        self.budget_status = budget_status
         self.spent = spent
         self.refuses_the_route = refuses_the_route
         self.broken_put = broken_put
@@ -48,7 +54,7 @@ class Gateway:
         self.valid = {OLD_KEY}
 
     def _budget(self) -> dict[str, Any]:
-        if self.cap is None:
+        if self.cap is None or not self.enforces:
             return {"budgets_enforced": True, "remaining_usd": None, "limits": []}
         left = round(self.cap - self.spent, 6)
         limit = {"scope": "api_token", "limit_usd": self.cap, "used_usd": self.spent, "remaining_usd": left}
@@ -61,6 +67,8 @@ class Gateway:
         if path.endswith("/key/budget") and request.method == "GET":
             if token not in self.valid:
                 return httpx.Response(401, json={"detail": "Invalid API key"})
+            if self.budget_status is not None:
+                return httpx.Response(self.budget_status, json={"detail": "try later"})
             if not self.reads_cap:
                 return httpx.Response(403, json={"detail": "This key lacks the usage:read scope"})
             return httpx.Response(200, json=self._budget())
@@ -872,3 +880,65 @@ def test_a_raise_is_refused_while_a_setup_approval_is_pending(
     assert "otari setup" in body["message"]
     assert waiter.argvs == []
     assert waiters == []
+
+
+def test_a_limit_the_gateway_saved_but_does_not_enforce_is_reported_not_replaced(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _stored()
+    gateway = serve(Gateway(cap=None, enforces=False))
+    monkeypatch.setattr(otari_limit, "_approve", lambda *_, **__: pytest.fail("no approval should start"))
+
+    result = _run("5", "--json")
+
+    assert result.exit_code == 0, result.output
+    body = json.loads(result.output)
+    assert (body["action"], body["limit_usd"], body["enforced"]) == ("set", 5.0, False)
+    assert gateway.cap == 5
+    assert gateway.revoked == []
+    assert store.load() == OLD_KEY
+
+    text = _run("4")
+
+    assert "but this Otari does not enforce spending limits on this key." in text.output
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503])
+def test_a_gateway_outage_is_not_blamed_on_the_key(
+    home: Path, serve: Callable[[Gateway], Gateway], status: int
+) -> None:
+    _stored()
+    serve(Gateway(cap=10, budget_status=status))
+
+    result = _run("5", "--json")
+
+    assert result.exit_code == 5, result.output
+    body = json.loads(result.output)
+    assert (body["reason"], body["next"]) == ("unreachable", "otari status")
+    assert f"HTTP {status}" in body["message"]
+    assert "no longer works" not in body["message"]
+
+
+def test_a_replacement_key_brings_its_own_expiry_and_manage_link(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored()
+    gateway = serve(Gateway(cap=10, spent=1))
+    otari_setup.update_manifest(url=URL, expires_at="2099-01-01T00:00:00+00:00", manage_url=f"{URL}/keys/old")
+
+    def approve(client: httpx.Client, url: str, **options: Any) -> tuple[str, list[str], str]:
+        gateway.cap = float(options["limit"])
+        gateway.valid.add(NEW_KEY)
+        options["issued"]["expires_in"] = 7 * 24 * 3600
+        return NEW_KEY, ["inference:run", "usage:read"], f"{URL}/keys/new"
+
+    monkeypatch.setattr(otari_limit, "_approve", approve)
+    monkeypatch.setattr(otari_limit, "_require_cli_app", lambda *_: None)
+
+    result = _run("25", "--no-browser", "--wait")
+
+    assert result.exit_code == 0, result.output
+    manifest = otari_setup._read_manifest()  # noqa: SLF001
+    assert manifest["manage_url"] == f"{URL}/keys/new"
+    left = datetime.fromisoformat(manifest["expires_at"]) - datetime.now(UTC)
+    assert timedelta(days=6) < left <= timedelta(days=7)

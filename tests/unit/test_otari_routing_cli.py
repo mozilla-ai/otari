@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -552,3 +553,24 @@ def test_a_pi_otari_routing_installed_stays_once_setup_has_configured_pi(
     assert off.exit_code == 0, off.output
     assert ["pi", "remove", "npm:@mozilla-ai/pi-otari"] not in tools.argvs()
     assert _manifest(home)["pi"]["installed"] == ["npm:@mozilla-ai/pi-otari"]
+
+
+def test_a_key_minted_for_the_router_brings_its_own_expiry_and_manage_link(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve(Gateway(scoped=False))
+    otari_setup.update_manifest(expires_at="2099-01-01T00:00:00+00:00", manage_url=f"{URL}/keys/old")
+
+    def approve(*_: Any, **options: Any) -> tuple[str, list[str], str]:
+        options["issued"]["expires_in"] = 3600
+        return NEW_KEY, ["agents:write"], f"{URL}/keys/new"
+
+    monkeypatch.setattr(otari_routing, "_approve", approve)
+    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
+
+    assert result.exit_code == 0, result.output
+    manifest = _manifest(home)
+    assert manifest["manage_url"] == f"{URL}/keys/new"
+    assert datetime.fromisoformat(manifest["expires_at"]) < datetime.now(UTC) + timedelta(hours=2)
