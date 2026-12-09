@@ -20,7 +20,8 @@ from gateway.core.settings.tools import (
     warn_about_instances,
 )
 from gateway.log_config import logger
-from gateway.services.tools._web_search._cost_tier import refused_cost_tier
+from gateway.services.tools._web_search._cost_tier import refused_cost_tier, refused_count
+from gateway.services.tools._web_search._tenant_options import charged_per_result
 
 
 def direct_search_fallback(settings: ToolSettings) -> SynthesizedSearchInstance | None:
@@ -63,8 +64,8 @@ def in_loop_default(settings: ToolSettings) -> ToolInstance | SynthesizedSearchI
 
 
 def _runs(settings: ToolSettings, instance: ToolInstance) -> bool:
-    """Whether any-search serves the instance's provider, with an address if it needs one and a cost tier it takes."""
-    if not instance.library_backed or refused_cost_tier(instance) is not None:
+    """Whether any-search serves its provider, with an address if it needs one and no refused cost tier or count."""
+    if not instance.library_backed or refused_cost_tier(instance) is not None or refused_count(instance):
         return False
     needs_address = any_search.AnySearch.get_provider_metadata(instance.provider).requires_api_base
     return not needs_address or bool(instance.api_base or default_api_base(settings, instance.provider))
@@ -117,6 +118,20 @@ def warn_about_tool_instances(settings: ToolSettings) -> None:
                 instance.provider,
                 tier,
             )
+        if refused_count(instance):
+            logger.warning(
+                "search_tools.%s does not run: its option 'max_results', the most results a search on it returns, "
+                "is not a whole number of at least 1. Fix the value.",
+                instance.name,
+            )
+        if (charged := _charged_with_no_count(instance)) is not None:
+            logger.warning(
+                "search_tools.%s sets '%s', which can add a charge for each result, and no max_results, so a "
+                "request chooses how many results a search on it reads. Set max_results in its options to the "
+                "most its price covers.",
+                instance.name,
+                charged,
+            )
     for value, message in dangling_reference_warnings(settings).values():
         logger.warning(message, value)
     named = configured_search_default(settings)
@@ -131,3 +146,11 @@ def warn_about_tool_instances(settings: ToolSettings) -> None:
             else "None of them can run, as the warnings above say; set web_search_default_tool to 'none' to say "
             "in-loop search stays off.",
         )
+
+
+def _charged_with_no_count(instance: ToolInstance) -> str | None:
+    """An option a search instance sets that can add a charge for each result, when its options name no count."""
+    if instance.kind != "search" or instance.options.get("max_results") is not None:
+        return None
+    charged = sorted(charged_per_result(instance.provider) - instance.dropped_options)
+    return next((name for name in charged if instance.options.get(name) is not None), None)

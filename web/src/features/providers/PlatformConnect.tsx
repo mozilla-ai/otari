@@ -93,6 +93,8 @@ export function usePlatformConnectFlow(
   return {
     state,
     userCode: status.data?.user_code,
+    /** Seconds left to approve, as the gateway last read them. */
+    secondsLeft: status.data?.expires_in ?? undefined,
     link: approvalLink(status.data),
     ended: ENDED_COPY[state],
     connect,

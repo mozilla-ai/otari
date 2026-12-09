@@ -50,6 +50,7 @@ import gateway.streaming as streaming
 from _unavailable_model_support import RecordingListener, background_tasks_done, reporter_with_null_listener
 from gateway.api.deps import ToolPorts
 from gateway.api.routes import chat, messages, responses
+from gateway.api.routes._guardrails import RequestGuardrails
 from gateway.api.routes._pipeline import (
     DeclaredTools,
     LoggedUsage,
@@ -69,28 +70,46 @@ from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.core.usage import GatewayUsage, cache_read_tokens_of
 from gateway.exceptions import TenancyValidationError
+from gateway.exceptions.guardrails_exceptions import AnswerRefused
 from gateway.exceptions.tools_exceptions import (
     McpConnectionUnavailableError,
     WebAccessToolNotAuthorizedError,
     WebSearchNotEnabledError,
     WorkspaceMcpServerNotFoundError,
 )
+from gateway.models.guardrails import GuardrailConfig
 from gateway.models.mcp import McpServerConfig, ResolvedMcpServer
 from gateway.models.pricing import ModelPricing, PriceSource
 from gateway.models.tools import ResolvedCodeExecutionPolicy, ResolvedWebSearchConfig, WebTool
 from gateway.models.usage import PRICING_REFERENCE_MAX_LENGTH
 from gateway.rate_limit import RateLimitInfo
+from gateway.services._tool_loop import _carry_answered_stream
 from gateway.services.budgets import (
+    ApplicableBudget,
+    BudgetService,
     EstimateInputs,
+    MissingUsageSettlement,
+    RequestSize,
     ReservationHandle,
     estimate_output_tokens,
     settle_abandoned_stream,
     settle_cut_stream,
 )
-from gateway.services.inference import DeploymentCharge, UnavailableModel, UnavailableModelReporter
-from gateway.services.mcp_loop import AnsweredRounds
+from gateway.services.budgets._reservations import missing_usage_settlement as budgets_missing_usage_settlement
+from gateway.services.catalog import ModelLimits
+from gateway.services.guardrails import GuardrailResult, GuardrailVerdict
+from gateway.services.inference import (
+    DeploymentCharge,
+    UnavailableModel,
+    UnavailableModelReporter,
+    UpstreamFailure,
+    aresponses_via_chat_completions,
+)
+from gateway.services.mcp_loop import AnsweredRounds, LoopRounds
+from gateway.services.pricing import NO_FACTS
 from gateway.services.pricing_service import ResolvedPricing
 from gateway.services.routing import CompiledPlan
+from gateway.services.sandbox_backend import SandboxNotReachableError
 from gateway.services.tenancy.workspace_mcp_server_service import RequestMcpServers
 from gateway.services.tool_usage import ToolUsageTally
 from gateway.services.tools._mcp_admission import (
@@ -324,17 +343,41 @@ class _Settlement:
         per_request: bool = False,
         broken: bool = False,
         row_cost: Decimal = Decimal("0.25"),
+        missing_usage_estimate: Decimal = Decimal("0.5"),
+        tool_cost: Decimal = Decimal(0),
+        priced: bool = True,
     ) -> None:
         self.pricing_source = pricing_source
         self.per_request = per_request
         # What a row with usage costs; zero is a free model's row.
         self.row_cost = row_cost
+        # What the request's own rate and size price it at, which is what an answer without usage settles at.
+        self.missing_usage_estimate = missing_usage_estimate
+        # What the gateway tool calls on the row cost, recorded on the row beside the model's own charge.
+        self.tool_cost = tool_cost
+        # Whether the request's rate is one the settlement priced, or a lookup that found no rate at all.
+        self.priced = priced
         # Every usage write raises, as one whose rate lookup failed does.
         self.broken = broken
         self.reconciled: list[float] = []
         self.settled_tokens: list[int] = []
         self.refunded = 0
         self.logged: list[dict[str, Any]] = []
+        # The amounts the missing-usage settlement charged under each policy, in the order asked.
+        self.settlements: list[Decimal | None] = []
+        # The request size each settlement was priced from, so a candidate's own output limit is visible.
+        self.settlement_sizes: list[Any] = []
+
+    def prices(self) -> Any:
+        """A rate whose per-token reading prices each prompt token at a dollar."""
+        resolved = SimpleNamespace(source="deployment")
+        resolved.pricing = ModelPricing(
+            model_key="openai:gpt-4",
+            effective_at=datetime.now(UTC),
+            input_price_per_million=_RATE_PER_MILLION,
+            output_price_per_million=Decimal(0),
+        )
+        return resolved
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def fake_record_usage(**kwargs: Any) -> LoggedUsage:
@@ -342,13 +385,15 @@ class _Settlement:
             if self.broken:
                 raise RuntimeError("rate lookup failed")
             logged = settled(kwargs)
-            # No tool ran, so a deployment-paid row is charged its whole cost, as record_usage reports it.
+            # No tool ran separately, so a deployment-paid row is charged its whole cost, as record_usage reports it.
             return logged._replace(deployment_paid_cost=logged.cost if kwargs.get("deployment_paid") else None)
 
         def settled(kwargs: dict[str, Any]) -> LoggedUsage:
             usage = kwargs.get("usage_override")
-            if kwargs.get("cost_override") is not None:
-                return LoggedUsage(Decimal(kwargs["cost_override"]), None)
+            cost_override = kwargs.get("cost_override")
+            row_tools = self.tool_cost or None
+            if cost_override is not None:
+                return LoggedUsage(Decimal(str(cost_override)) + self.tool_cost, None, tool_cost=row_tools)
             if self.per_request and kwargs.get("error") is None:
                 return LoggedUsage(Decimal("0.005"), self.pricing_source)
             return LoggedUsage(self.row_cost, self.pricing_source) if usage else LoggedUsage(None, None)
@@ -365,6 +410,52 @@ class _Settlement:
 
         async def fake_bills_per_request(db: Any, **kwargs: Any) -> bool:
             return self.per_request
+
+        async def fake_missing_usage_settlement(
+            _service: Any,
+            policy: str,
+            *,
+            instance: Any,
+            model: str,
+            estimate_inputs: Any,
+            price_of: Any,
+        ) -> MissingUsageSettlement:
+            # The amount the request's own size and rate price it at, as the service decides it.
+            pricing = await price_of(instance, model) if estimate_inputs is not None else None
+            settlement = budgets_missing_usage_settlement(
+                policy,
+                pricing=pricing,
+                size=(
+                    RequestSize(
+                        prompt_chars=estimate_inputs.prompt_chars,
+                        max_output_tokens=estimate_inputs.max_output_tokens,
+                        default_output_tokens=estimate_inputs.default_output_tokens,
+                        model_output_limit=estimate_inputs.model_output_limit,
+                    )
+                    if estimate_inputs is not None
+                    else None
+                ),
+                cache_write_ttl=estimate_inputs.cache_write_ttl if estimate_inputs is not None else None,
+                facts=estimate_inputs.facts if estimate_inputs is not None else NO_FACTS,
+            )
+            self.settlements.append(settlement.cost_override)
+            self.settlement_sizes.append(estimate_inputs)
+            return settlement
+
+        monkeypatch.setattr(BudgetService, "missing_usage_settlement", fake_missing_usage_settlement)
+
+        settlement_fake = self
+
+        class _Prices:
+            """The request's rates, as ``RequestPrices`` answers them for the model these cases bill."""
+
+            async def resolve(self, db: Any, provider: Any, model: str, *, deployment_paid: bool = False) -> Any:
+                return settlement_fake.prices() if settlement_fake.priced else None
+
+        def fake_get_request_prices(db: Any, organization_id: Any) -> Any:
+            return _Prices()
+
+        monkeypatch.setattr(pipeline, "get_request_prices", fake_get_request_prices)
 
         monkeypatch.setattr(pipeline, "bills_per_request", fake_bills_per_request)
         monkeypatch.setattr(pipeline, "log_usage", fake_log_usage)
@@ -391,6 +482,14 @@ def _reservation(estimate: Decimal = Decimal("0.5")) -> ReservationHandle:
     )
 
 
+# $1,000,000 per million input tokens, so a prompt token costs a dollar.
+_RATE_PER_MILLION = Decimal(1_000_000)
+# The request's size as admission priced it: 10,000 prompt tokens, and no output limit, so the deployment's default
+# stands. At ``_RATE_PER_MILLION`` this is a ten-thousand-dollar request, far from any rounding noise.
+_SIZE = EstimateInputs(prompt_chars=40_000, max_output_tokens=None, default_output_tokens=10)
+_ESTIMATE = Decimal("10000.000000")
+
+
 def _build(
     stream: AsyncIterator[ChatCompletionChunk],
     config: GatewayConfig,
@@ -402,13 +501,22 @@ def _build(
     deployment_charge: DeploymentCharge | None = None,
     db: Any = None,
     source_label: str | None = None,
+    provider: Any = LLMProvider.OPENAI,
+    provider_type: str | None = None,
     prompt_chars: int | None = None,
+    loop_rounds: LoopRounds | None = None,
+    reservation: ReservationHandle | None = None,
+    estimate_inputs: EstimateInputs | None = _SIZE,
+    organization_id: uuid.UUID | None = _ORGANIZATION_ID,
+    prices: Any = None,
+    uow: Any = None,
+    adapter: Any = chat._ADAPTER,
 ) -> Any:
     return build_streaming_response(
         report_refusal=lambda _exc: None,
-        adapter=chat._ADAPTER,
+        adapter=adapter,
         stream=stream,
-        provider=LLMProvider.OPENAI,
+        provider=provider,
         model="gpt-4",
         config=config,
         db=cast(Any, db if db is not None else object()),
@@ -416,14 +524,20 @@ def _build(
         api_key_id="key-1",
         user_id="user-1",
         rate_limit_info=None,
-        reservation=_reservation(),
+        reservation=reservation if reservation is not None else _reservation(),
         workspace_id=workspace_id,
+        organization_id=organization_id,
+        provider_type=provider_type,
         started_at=started_at,
         tool_tally=tool_tally,
         request_id=request_id,
         deployment_charge=deployment_charge,
         source_label=source_label,
         prompt_chars=prompt_chars,
+        loop_rounds=loop_rounds,
+        estimate_inputs=estimate_inputs,
+        prices=prices,
+        uow=uow if uow is not None else cast(Any, AsyncMock()),
     )
 
 
@@ -514,7 +628,8 @@ async def test_stream_without_usage_estimate_policy_charges_estimate(monkeypatch
 
     await _drain(_build(stream(), GatewayConfig(stream_missing_usage_policy="estimate")))
 
-    assert settlement.reconciled == [0.5]
+    # The request's own estimate, priced from its size and rate, not the hold it happened to take.
+    assert settlement.reconciled == [_ESTIMATE]
     assert settlement.refunded == 0
 
 
@@ -721,6 +836,197 @@ async def test_a_failed_tool_loop_bills_the_rounds_the_provider_answered(
     (logged,) = settlement.logged
     billed = logged["usage_override"]
     assert (billed.prompt_tokens, billed.completion_tokens) == (120, 30)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ended_by",
+    [HTTPException(status_code=403, detail="Budget exceeded"), SandboxNotReachableError("sandbox down")],
+    ids=["refusal", "unreachable-sandbox"],
+)
+@pytest.mark.parametrize("failed", ["non-streaming", "before-the-stream"])
+async def test_a_tool_loop_ended_by_the_gateway_bills_the_rounds_the_provider_answered(
+    monkeypatch: pytest.MonkeyPatch, failed: str, ended_by: Exception
+) -> None:
+    """A refusal of the gateway's own, or a sandbox it cannot reach, can end a loop the provider already answered.
+
+    Those rounds were billed upstream, so they are recorded and settled as a provider failure's are.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    AnsweredRounds(result=_completion(usage=_ANSWERED)).attach(ended_by)
+
+    with pytest.raises(HTTPException):
+        if failed == "non-streaming":
+            await _run_non_stream(monkeypatch, error=ended_by, reservation=_reservation())
+        else:
+
+            async def failing_provider(**kwargs: Any) -> Any:
+                raise ended_by
+
+            monkeypatch.setattr(chat, "acompletion", failing_provider)
+            await run_single_attempt_stream(
+                adapter=chat._ADAPTER,
+                ctx=_ctx(GatewayConfig(), db=object(), log_writer=object(), reservation=_reservation()),
+                tool_ctx=_tool_ctx(),
+                call_kwargs={"model": "openai:gpt-4", "messages": [{"role": "user", "content": "hi"}]},
+                provider=LLMProvider.OPENAI,
+                model="gpt-4",
+            )
+
+    assert settlement.refunded == 0
+    assert settlement.reconciled == [Decimal("0.25")]
+    (logged,) = settlement.logged
+    billed = logged["usage_override"]
+    assert (billed.prompt_tokens, billed.completion_tokens) == (120, 30)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_before_any_round_is_answered_is_refunded_with_no_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    with pytest.raises(HTTPException):
+        await _run_non_stream(
+            monkeypatch, error=HTTPException(status_code=403, detail="Budget exceeded"), reservation=_reservation()
+        )
+
+    assert settlement.refunded == 1
+    assert settlement.logged == []
+
+
+class _AnsweredStrategy:
+    """Renders kept rounds as the terminal chunk a finished loop would forward."""
+
+    @staticmethod
+    def terminal_events(state: Any, acc: Any) -> list[ChatCompletionChunk]:
+        return [_chunk(_ANSWERED)]
+
+
+@pytest.mark.asyncio
+async def test_a_client_leaving_a_tool_loop_owes_the_rounds_it_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A round the loop continued past forwards no usage, and a client leaving raises nothing to carry it on."""
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    rounds = LoopRounds()
+    rounds.keep(cast(Any, _AnsweredStrategy()), (object(), object()))
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+        yield _chunk()
+
+    iterator = _build(stream(), GatewayConfig(), loop_rounds=rounds).body_iterator
+    await iterator.__anext__()
+    await iterator.aclose()
+
+    assert settlement.refunded == 0
+    assert settlement.reconciled == [Decimal("0.25")]
+    (logged,) = settlement.logged
+    billed = logged["usage_override"]
+    assert (billed.prompt_tokens, billed.completion_tokens) == (120, 30)
+
+
+def test_a_new_run_of_the_loop_forgets_the_rounds_of_the_last() -> None:
+    """A fallover candidate's rounds were settled with its own failure, so the candidate that served starts empty."""
+    rounds = LoopRounds()
+    rounds.keep(cast(Any, _AnsweredStrategy()), (object(), object()))
+
+    rounds.start()
+
+    assert rounds.answered() is None
+
+
+class _FoldingStrategy:
+    """Folds the earlier rounds' prompt into the round it renders, as the chat loop's usage carrier does."""
+
+    @staticmethod
+    def terminal_events(state: dict[str, int], acc: dict[str, int]) -> list[ChatCompletionChunk]:
+        state["prompt"] += acc["prompt"]
+        prompt = state["prompt"]
+        return [_chunk(CompletionUsage(prompt_tokens=prompt, completion_tokens=0, total_tokens=prompt))]
+
+
+def test_the_rounds_read_the_same_however_often_they_are_rendered() -> None:
+    """A failure renders the kept rounds onto its exception, and a client leaving after it reads them again."""
+    strategy = cast(Any, _FoldingStrategy())
+    answered = ({"prompt": 20}, {"prompt": 10})
+    rounds = LoopRounds()
+    rounds.keep(strategy, answered)
+    failure = RuntimeError("round three failed")
+
+    _carry_answered_stream(failure, strategy, answered)
+
+    carried = AnsweredRounds.of(failure)
+    assert carried is not None
+    first, second = rounds.answered(), rounds.answered()
+    assert first is not None and second is not None
+    assert [event.usage.prompt_tokens for event in (*carried.events, *first.events, *second.events)] == [30, 30, 30]
+
+
+class _RollbackDb:
+    def __init__(self) -> None:
+        self.rolled_back = 0
+
+    async def rollback(self) -> None:
+        self.rolled_back += 1
+
+
+@pytest.mark.asyncio
+async def test_an_answer_whose_settlement_fails_is_still_billed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The provider answered and was paid; a failure writing its row must not record it as free."""
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    writes = 0
+    record = pipeline.record_usage
+
+    async def first_write_fails(**kwargs: Any) -> Any:
+        nonlocal writes
+        writes += 1
+        if writes == 1:
+            raise RuntimeError("row write failed")
+        return await record(**kwargs)
+
+    monkeypatch.setattr(pipeline, "record_usage", first_write_fails)
+    db = _RollbackDb()
+
+    with pytest.raises(HTTPException):
+        await _run_non_stream(monkeypatch, result=_completion(usage=_ANSWERED), reservation=_reservation(), db=db)
+
+    assert db.rolled_back == 1
+    assert settlement.refunded == 0
+    assert settlement.reconciled == [Decimal("0.25")]
+    billed = settlement.logged[-1]["usage_override"]
+    assert (billed.prompt_tokens, billed.completion_tokens) == (120, 30)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_whose_settlement_fails_after_its_row_is_written_is_charged_on_that_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The writer already has the answer's priced row, which cannot be retracted, so no second one is written."""
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    attempts = 0
+
+    async def first_settlement_fails(db: Any, handle: Any, actual_cost: float, *, actual_tokens: int = 0) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("settlement commit failed")
+        settlement.reconciled.append(actual_cost)
+        settlement.settled_tokens.append(actual_tokens)
+
+    monkeypatch.setattr(pipeline, "reconcile_reservation", first_settlement_fails)
+    db = _RollbackDb()
+
+    with pytest.raises(HTTPException):
+        await _run_non_stream(monkeypatch, result=_completion(usage=_ANSWERED), reservation=_reservation(), db=db)
+
+    assert db.rolled_back == 1
+    assert len(settlement.logged) == 1
+    assert settlement.refunded == 0
+    assert settlement.reconciled == [Decimal("0.25")]
+    assert settlement.settled_tokens == [150]
 
 
 @pytest.mark.asyncio
@@ -1012,6 +1318,122 @@ def test_usage_is_final_on_the_event_that_ends_it_and_not_on_the_one_that_starts
     assert pipeline._is_final_usage(_message_start()) is False
     assert pipeline._is_final_usage(SimpleNamespace(type="response.completed")) is True
     assert pipeline._is_final_usage(SimpleNamespace(type="response.created")) is False
+
+
+# Running usage on a chunk that has not finished, as a provider that reports usage on every chunk sends it.
+_BRIDGED_CUT_USAGE = {
+    "prompt_tokens": 100_000,
+    "completion_tokens": 5,
+    "total_tokens": 100_005,
+    "prompt_tokens_details": {"cached_tokens": 99_000},
+}
+
+
+def _bridged_chunk(text: str, usage: Any = None) -> ChatCompletionChunk:
+    return ChatCompletionChunk.model_validate(
+        {
+            "id": "cmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1700000000,
+            "model": "mistral-small-latest",
+            "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}],
+            "usage": usage,
+        }
+    )
+
+
+async def _bridged_cut_stream(text: str, usage: dict[str, Any] = _BRIDGED_CUT_USAGE) -> AsyncIterator[Any]:
+    """A Responses stream bridged to chat completions, whose provider reports usage and then stops short."""
+
+    async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+        yield _bridged_chunk(text, usage=usage)
+        # Long enough for a keepalive to go out, so the read runs in the keepalive's own task.
+        await asyncio.sleep(0.05)
+
+    async def fake_acompletion(**_kwargs: Any) -> AsyncIterator[ChatCompletionChunk]:
+        return chunks()
+
+    with patch("gateway.services.inference._responses_bridge.acompletion", new=fake_acompletion):
+        stream = await aresponses_via_chat_completions(
+            provider=LLMProvider.MISTRAL, model="mistral-small-latest", api_key="sk", input_data="hi", stream=True
+        )
+    return cast(AsyncIterator[Any], stream)
+
+
+async def _settle_bridged_cut(
+    monkeypatch: pytest.MonkeyPatch, stream: AsyncIterator[Any], policy: str = "estimate"
+) -> tuple[_Settlement, list[str]]:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    config = GatewayConfig(stream_missing_usage_policy=policy, streaming_keepalive_interval_ms=10)
+    frames = await _drain(_build(stream, config, prompt_chars=40, adapter=responses._ADAPTER))
+    return settlement, frames
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["estimate", "fail", "allow_free"])
+async def test_a_cut_bridged_responses_stream_bills_the_usage_the_provider_already_sent(
+    monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    """A provider without a Responses API reported a 100,000-token cached prompt before its stream was cut.
+
+    No event the client saw carried that usage, so without it the row would bill an estimate of a
+    40-character prompt, or nothing at all.
+    """
+    settlement, frames = await _settle_bridged_cut(monkeypatch, await _bridged_cut_stream("partial"), policy)
+
+    assert any(frame.startswith(": keepalive") for frame in frames)
+    (logged,) = settlement.logged
+    usage = logged["usage_override"]
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (100_000, 5, 100_005)
+    assert cache_read_tokens_of(usage) == 99_000
+    assert logged["stream_cut_by"] == "provider"
+    assert logged["error"]
+    assert settlement.settled_tokens == [100_005]
+
+
+@pytest.mark.asyncio
+async def test_a_cut_bridged_responses_stream_tops_up_only_the_output_the_report_does_not_cover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The 200 characters streamed estimate 50 output tokens, more than the 5 reported: the output is raised to 50.
+
+    The reported prompt stands, and is not estimated again on top of what the provider counted.
+    """
+    settlement, _ = await _settle_bridged_cut(monkeypatch, await _bridged_cut_stream("abcd" * 50))
+
+    (logged,) = settlement.logged
+    usage = logged["usage_override"]
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (100_000, 50, 100_050)
+    assert cache_read_tokens_of(usage) == 99_000
+
+
+@pytest.mark.asyncio
+async def test_a_cut_bridged_tool_loop_round_adds_to_the_rounds_it_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loop answered 10 in and 5 out before a round that reported 20 in and 7 out was cut: it owes 30 and 12."""
+
+    async def answered_round(**_kwargs: Any) -> ChatCompletion:
+        return _completion(usage=CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15))
+
+    with patch("gateway.services.inference._responses_bridge.acompletion", new=answered_round):
+        answered = await aresponses_via_chat_completions(
+            provider=LLMProvider.MISTRAL, model="mistral-small-latest", api_key="sk", input_data="hi"
+        )
+    cut_round = await _bridged_cut_stream("partial", {"prompt_tokens": 20, "completion_tokens": 7, "total_tokens": 27})
+
+    async def loop() -> AsyncIterator[Any]:
+        try:
+            async for event in cut_round:
+                yield event
+        except Exception as exc:
+            AnsweredRounds(result=answered).attach(exc)
+            raise
+
+    settlement, _ = await _settle_bridged_cut(monkeypatch, loop(), "fail")
+
+    (logged,) = settlement.logged
+    usage = logged["usage_override"]
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (30, 12, 42)
 
 
 @pytest.mark.asyncio
@@ -1973,16 +2395,6 @@ async def test_carrier_overflow_resumes_streaming_and_settles_on_a_later_carrier
     reporter = _BlockedReporter()
     reporter.install(monkeypatch)
     reporter.release.set()
-    debug_messages: list[str] = []
-
-    class _LoggerRecorder:
-        def debug(self, msg: str, *args: Any) -> None:
-            debug_messages.append(msg % args if args else msg)
-
-        def __getattr__(self, name: str) -> Any:
-            return lambda *args, **kwargs: None
-
-    monkeypatch.setattr(streaming, "logger", _LoggerRecorder())
 
     async def stream() -> AsyncIterator[ChatCompletionChunk]:
         yield _usage_chunk("u1", 10)
@@ -2006,7 +2418,6 @@ async def test_carrier_overflow_resumes_streaming_and_settles_on_a_later_carrier
     assert '"cost_usd":"0.012345"' in terminal
     assert '"cost_usd"' not in next(part for part in emitted if _chunk_id(part) == "u1")
     assert emitted[-1] == "data: [DONE]\n\n"
-    assert sum("was not terminal" in message for message in debug_messages) == 1
 
 
 @pytest.mark.asyncio
@@ -2276,6 +2687,10 @@ async def test_invalid_managed_web_declarations_release_reservation(
     assert settlement.refunded == 1
 
 
+# The search tool a deployment that runs web search has.
+_SEARCH_TOOLS = {"searxng": {"provider": "searxng", "api_base": "https://search.example"}}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "tools",
@@ -2290,7 +2705,7 @@ async def test_intercepted_search_declarations_must_be_unique(
     ctx = _ctx(
         GatewayConfig(
             require_pricing=False,
-            web_search_url="https://search.example",
+            search_tools=_SEARCH_TOOLS,
             web_search_intercept=True,
         ),
         db=cast(Any, AsyncMock()),
@@ -2333,7 +2748,7 @@ async def test_combined_request_domains_narrow_fetch_without_workspace_row() -> 
         GatewayConfig(
             require_pricing=False,
             web_fetch_enabled=True,
-            web_search_url="https://search.example",
+            search_tools=_SEARCH_TOOLS,
         ),
         db=cast(Any, AsyncMock()),
         workspace_id=uuid.uuid4(),
@@ -2367,7 +2782,7 @@ async def test_a_disjoint_allow_list_gets_one_refusal_whether_or_not_fetch_is_de
         authorized_tools=None,
     )
     ctx = _ctx(
-        GatewayConfig(require_pricing=False, web_fetch_enabled=True, web_search_url="https://search.example"),
+        GatewayConfig(require_pricing=False, web_fetch_enabled=True, search_tools=_SEARCH_TOOLS),
         db=cast(Any, AsyncMock()),
         workspace_id=uuid.uuid4(),
     )
@@ -2398,7 +2813,7 @@ async def test_combined_policy_narrows_fetch_domains() -> None:
         GatewayConfig(
             require_pricing=False,
             web_fetch_enabled=True,
-            web_search_url="https://search.example",
+            search_tools=_SEARCH_TOOLS,
         ),
         db=cast(Any, AsyncMock()),
         workspace_id=uuid.uuid4(),
@@ -2432,7 +2847,7 @@ def _web_policy(*, enabled: bool = True, authorized_tools: frozenset[str] | None
 @pytest.mark.asyncio
 async def test_a_disabled_workspace_policy_refuses_search() -> None:
     ctx = _ctx(
-        GatewayConfig(require_pricing=False, web_search_url="https://search.example"),
+        GatewayConfig(require_pricing=False, search_tools=_SEARCH_TOOLS),
         db=cast(Any, AsyncMock()),
         workspace_id=uuid.uuid4(),
     )
@@ -2450,7 +2865,7 @@ async def test_a_disabled_workspace_policy_refuses_search() -> None:
 async def test_an_enabled_workspace_policy_keeps_search_and_narrows_its_domains() -> None:
     policy = _Policy(_web_policy())
     ctx = _ctx(
-        GatewayConfig(require_pricing=False, web_search_url="https://search.example"),
+        GatewayConfig(require_pricing=False, search_tools=_SEARCH_TOOLS),
         db=cast(Any, AsyncMock()),
         workspace_id=uuid.uuid4(),
     )
@@ -2469,7 +2884,7 @@ async def test_an_enabled_workspace_policy_keeps_search_and_narrows_its_domains(
 @pytest.mark.parametrize("authorized", [frozenset(), frozenset({"web_search"})])
 async def test_a_policy_naming_its_tools_must_name_fetch(combined: bool, authorized: frozenset[str]) -> None:
     ctx = _ctx(
-        GatewayConfig(require_pricing=False, web_fetch_enabled=True, web_search_url="https://search.example"),
+        GatewayConfig(require_pricing=False, web_fetch_enabled=True, search_tools=_SEARCH_TOOLS),
         db=cast(Any, AsyncMock()),
         workspace_id=uuid.uuid4(),
     )
@@ -2879,6 +3294,10 @@ async def _run_non_stream(
     display_model: str | None = None,
     workspace_id: uuid.UUID | None = None,
     deployment_charge: DeploymentCharge | None = None,
+    config: GatewayConfig | None = None,
+    estimate_inputs: EstimateInputs | None = _SIZE,
+    provider: Any = LLMProvider.OPENAI,
+    provider_type: str | None = None,
 ) -> tuple[Any, Response]:
     """Drive the standalone non-streaming path with a faked provider call."""
 
@@ -2890,7 +3309,7 @@ async def _run_non_stream(
     monkeypatch.setattr(chat, "acompletion", fake_acompletion)
 
     ctx = _ctx(
-        GatewayConfig(),
+        config if config is not None else GatewayConfig(),
         db=db if db is not None else object(),
         log_writer=object(),
         reservation=reservation,
@@ -2898,6 +3317,8 @@ async def _run_non_stream(
         workspace_id=workspace_id,
     )
     ctx.deployment_charge = deployment_charge
+    ctx.estimate_inputs = estimate_inputs
+    ctx.served_provider_type = provider_type
     response = Response()
     returned = await run_non_stream(
         adapter=chat._ADAPTER,
@@ -2905,7 +3326,7 @@ async def _run_non_stream(
         tool_ctx=_tool_ctx(),
         call_kwargs={"model": "openai:gpt-4", "messages": [{"role": "user", "content": "hi"}]},
         response=response,
-        provider=LLMProvider.OPENAI,
+        provider=provider,
         model="gpt-4",
         display_model=display_model,
     )
@@ -2952,7 +3373,7 @@ async def test_non_stream_omits_cost_when_the_model_is_unpriced(monkeypatch: pyt
 @pytest.mark.asyncio
 async def test_non_stream_logs_success_without_usage(monkeypatch: pytest.MonkeyPatch) -> None:
     """Chat sets ``log_success_without_usage``, so a usage-less result still
-    writes a row and still reconciles (at cost 0.0, since the fake returns None).
+    writes a row, which reconciles at the estimate the default policy charges.
     """
     settlement = _Settlement()
     settlement.install(monkeypatch)
@@ -2960,7 +3381,7 @@ async def test_non_stream_logs_success_without_usage(monkeypatch: pytest.MonkeyP
     await _run_non_stream(monkeypatch, result=_completion(usage=None), reservation=_reservation())
 
     assert len(settlement.logged) == 1
-    assert settlement.reconciled == [0.0]
+    assert settlement.reconciled == [_ESTIMATE]
     assert settlement.refunded == 0
 
 
@@ -3002,6 +3423,125 @@ async def test_non_stream_applies_rate_limit_headers(monkeypatch: pytest.MonkeyP
 
     assert response.headers["X-RateLimit-Limit"] == "60"
     assert response.headers["X-RateLimit-Remaining"] == "59"
+
+
+@pytest.mark.asyncio
+async def test_non_stream_without_usage_estimate_policy_charges_estimate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An answer the provider returned without usage settles per ``stream_missing_usage_policy``."""
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    await _run_non_stream(monkeypatch, result=_completion(usage=None), reservation=_reservation())
+
+    (logged,) = settlement.logged
+    assert logged["cost_override"] == _ESTIMATE
+    assert logged.get("error") is None
+    assert settlement.reconciled == [_ESTIMATE]
+    assert settlement.refunded == 0
+
+
+@pytest.mark.asyncio
+async def test_non_stream_without_usage_fail_policy_charges_estimate_and_records_the_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    await _run_non_stream(
+        monkeypatch,
+        result=_completion(usage=None),
+        reservation=_reservation(),
+        config=GatewayConfig(stream_missing_usage_policy="fail"),
+    )
+
+    (logged,) = settlement.logged
+    assert logged["cost_override"] == _ESTIMATE
+    assert logged["error"] == "completed without usage data"
+    # The provider answered in full, so no HTTP status classifies the row.
+    assert logged.get("status_code") is None
+    assert settlement.reconciled == [_ESTIMATE]
+    assert settlement.refunded == 0
+
+
+@pytest.mark.asyncio
+async def test_non_stream_without_usage_allow_free_policy_releases_the_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    await _run_non_stream(
+        monkeypatch,
+        result=_completion(usage=None),
+        reservation=_reservation(),
+        config=GatewayConfig(stream_missing_usage_policy="allow_free"),
+    )
+
+    (logged,) = settlement.logged
+    assert logged.get("cost_override") is None
+    assert logged.get("error") is None
+    assert settlement.reconciled == []
+    assert settlement.refunded == 1
+
+
+@pytest.mark.asyncio
+async def test_non_stream_without_usage_refunds_when_the_row_cannot_be_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The failover handler's own row failed too, so the hold must not wait for the sweeper."""
+    settlement = _Settlement(broken=True)
+    settlement.install(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="rate lookup failed"):
+        await _run_non_stream(monkeypatch, result=_completion(usage=None), reservation=_reservation())
+
+    assert settlement.refunded == 1
+    assert settlement.reconciled == []
+
+
+@pytest.mark.parametrize("policy", ["allow_free", "estimate", "fail"])
+@pytest.mark.asyncio
+async def test_non_stream_without_usage_of_a_per_request_model_charges_its_price(
+    monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    """The missing-usage policy is for token pricing; a model priced per request owes its flat rate."""
+    settlement = _Settlement(per_request=True)
+    settlement.install(monkeypatch)
+
+    await _run_non_stream(
+        monkeypatch,
+        result=_completion(usage=None),
+        reservation=_reservation(),
+        config=GatewayConfig(stream_missing_usage_policy=cast(Any, policy)),
+    )
+
+    (logged,) = settlement.logged
+    assert logged.get("error") is None
+    assert logged.get("cost_override") is None
+    assert settlement.reconciled == [Decimal("0.005")]
+    assert settlement.refunded == 0
+
+
+@pytest.mark.parametrize("policy", ["allow_free", "estimate", "fail"])
+@pytest.mark.asyncio
+async def test_non_stream_with_usage_settles_what_the_provider_reported(
+    monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    """A reported usage is what the request settles at, whatever the missing-usage policy says."""
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    await _run_non_stream(
+        monkeypatch,
+        result=_completion(usage=_usage()),
+        reservation=_reservation(),
+        config=GatewayConfig(stream_missing_usage_policy=cast(Any, policy)),
+    )
+
+    (logged,) = settlement.logged
+    assert logged.get("error") is None
+    assert logged.get("cost_override") is None
+    assert settlement.reconciled == [0.25]
+    assert settlement.settled_tokens == [15]
+    assert settlement.refunded == 0
 
 
 @pytest.mark.asyncio
@@ -3322,7 +3862,8 @@ async def test_a_deployment_paid_stream_without_usage_is_charged_its_estimate(
         )
     )
 
-    assert [amount for amount, _, _ in recorder.charges] == [Decimal("0.5")]
+    # The organization is charged what the row settled at, which is the request's own estimate.
+    assert [amount for amount, _, _ in recorder.charges] == [_ESTIMATE]
 
 
 @pytest.mark.asyncio
@@ -3790,7 +4331,7 @@ def _round_gate_ctx(monkeypatch: pytest.MonkeyPatch, rate: float, hold: Callable
     handle.reservation_id = "reservation-1"
     ctx = _ctx(GatewayConfig(), db=SimpleNamespace(rollback=AsyncMock()), reservation=handle)
     ctx.estimate_inputs = EstimateInputs(prompt_chars=40, max_output_tokens=8000, default_output_tokens=1024)
-    ctx.serving = ("openai", "gpt-4", False)
+    ctx.serving = ("openai", "gpt-4", False, "openai")
     pricing = ModelPricing(model_key="openai:gpt-4", input_price_per_million=rate, output_price_per_million=rate)
     ctx.prices = cast(Any, SimpleNamespace(resolve=AsyncMock(return_value=ResolvedPricing(pricing, "deployment"))))
     return ctx
@@ -3841,6 +4382,40 @@ async def test_a_tool_loop_round_holds_what_the_round_before_wrote(
     [(amount, tokens)] = holds
     assert float(amount) == pytest.approx((10_000 + output_tokens) * 10 / 1_000_000)
     assert tokens == 10_000 + output_tokens
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("written", [None, 500_000], ids=["unreported", "reported"])
+async def test_a_tool_loop_round_bounds_its_tokens_at_the_model_limit(
+    monkeypatch: pytest.MonkeyPatch, written: int | None
+) -> None:
+    """The round's dollars and its tokens are the same figure, capped at what the model serves.
+
+    A client can declare a million output tokens and a round can report writing more than the model could, so
+    an uncapped token hold bills the token ceiling for output nobody wrote.
+    """
+    holds: list[tuple[Decimal, int]] = []
+
+    async def fake_hold(
+        db: Any, handle: Any, amount: Decimal, *, strategy: str, tokens: int = 0, model_is_free: bool = False
+    ) -> Decimal:
+        holds.append((amount, tokens))
+        return amount
+
+    monkeypatch.setattr(
+        pipeline,
+        "ModelLimits",
+        SimpleNamespace(of=lambda *_args, **_kwargs: ModelLimits(context_window=None, max_output_tokens=8_000)),
+    )
+    ctx = _round_gate_ctx(monkeypatch, 10.0, fake_hold)
+    assert ctx.estimate_inputs is not None
+    ctx.estimate_inputs = dataclasses.replace(ctx.estimate_inputs, max_output_tokens=1_000_000)
+
+    assert await pipeline.ReservationRoundGate(ctx).admit(40_000, written) is True
+
+    [(amount, tokens)] = holds
+    assert float(amount) == pytest.approx((10_000 + 8_000) * 10 / 1_000_000)
+    assert tokens == 10_000 + 8_000
 
 
 @pytest.mark.asyncio
@@ -3915,3 +4490,597 @@ async def test_every_format_hands_the_round_gate_to_its_tool_loop(
         await adapter.run_tool_loop(kwargs, cast(Any, object()), 3, round_gate=gate)
 
     assert seen["round_gate"] is gate
+
+
+# ---------------------------------------------------------------------------
+# Missing usage is billed from the request, not from whatever budget it held
+# ---------------------------------------------------------------------------
+
+
+def _unbudgeted() -> ReservationHandle:
+    """A request a user with no budget, or only scoped budget, holds nothing on."""
+    return ReservationHandle(
+        user_id="user-1",
+        estimate=Decimal(0),
+        reserved=False,
+        strategy="for_update",
+        scope_ceilings=(),
+    )
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["completion", "stream"])
+@pytest.mark.parametrize("policy", ["estimate", "fail"])
+@pytest.mark.asyncio
+async def test_an_answer_without_usage_is_billed_from_the_request_when_it_held_nothing(
+    monkeypatch: pytest.MonkeyPatch, streamed: bool, policy: str
+) -> None:
+    """A user with no per-user budget holds zero, so the hold cannot be what the answer is billed at."""
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    config = GatewayConfig(stream_missing_usage_policy=cast(Any, policy))
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+
+    if streamed:
+        await _drain(_build(stream(), config, reservation=_unbudgeted()))
+    else:
+        await _run_non_stream(monkeypatch, result=_completion(usage=None), reservation=_unbudgeted(), config=config)
+
+    (logged,) = settlement.logged
+    assert logged["cost_override"] == _ESTIMATE
+    assert settlement.reconciled == [_ESTIMATE]
+    assert settlement.refunded == 0
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["completion", "stream"])
+@pytest.mark.parametrize("policy", ["estimate", "fail"])
+@pytest.mark.asyncio
+async def test_a_fallback_that_answers_without_usage_settles_the_tokens_of_the_model_that_answered(
+    monkeypatch: pytest.MonkeyPatch, streamed: bool, policy: str
+) -> None:
+    """A larger head grows the token hold, and a fallback to a smaller model must not settle that grown figure.
+
+    The hold only ever grows, on failover top-ups and round holds, so settling it records more tokens than the
+    model that answered could have written. The serving model's own size is what the token ceiling settles at.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    limits = {("openai", "gpt-4"): 8_000}
+
+    def fake_limits(_config: Any, _catalog: Any, model_key: str, _organization_id: Any = None, **_kwargs: Any) -> Any:
+        provider, _, model_id = model_key.partition(":")
+        return ModelLimits(context_window=None, max_output_tokens=limits.get((provider, model_id)))
+
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=fake_limits))
+    config = GatewayConfig(stream_missing_usage_policy=cast(Any, policy))
+    head = dataclasses.replace(_SIZE, max_output_tokens=1_000_000, model_output_limit=64_000)
+    # The hold a larger head grew to, which the smaller model that answers does not cost.
+    held = _reservation()
+    held.token_estimate = head.estimated_tokens()
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+
+    if streamed:
+        await _drain(_build(stream(), config, reservation=held, estimate_inputs=head))
+    else:
+        await _run_non_stream(
+            monkeypatch,
+            result=_completion(usage=None),
+            reservation=held,
+            config=config,
+            estimate_inputs=head,
+        )
+
+    # The prompt's ten thousand and the eight thousand the serving model writes, not the head's 74,000.
+    assert settlement.settlement_sizes[0].model_output_limit == 8_000
+    assert settlement.settled_tokens == [10_000 + 8_000]
+    assert held.token_estimate == 74_000
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["completion", "stream"])
+@pytest.mark.parametrize("policy", ["estimate", "fail"])
+@pytest.mark.asyncio
+async def test_an_answer_without_usage_is_priced_at_the_limit_of_the_model_that_served_it(
+    monkeypatch: pytest.MonkeyPatch, streamed: bool, policy: str
+) -> None:
+    """The request's size carries the head's output limit, but the settlement is for the model that served it.
+
+    A failover can land on a model that writes less, or one the catalog does not describe, so the limit is
+    looked up again for the serving candidate and none applied where the catalog knows none.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    limits = {("openai", "gpt-4"): 8_000}
+
+    def fake_limits(_config: Any, _catalog: Any, model_key: str, _organization_id: Any = None, **_kwargs: Any) -> Any:
+        provider, _, model_id = model_key.partition(":")
+        return ModelLimits(context_window=None, max_output_tokens=limits.get((provider, model_id)))
+
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=fake_limits))
+    config = GatewayConfig(stream_missing_usage_policy=cast(Any, policy))
+    head = dataclasses.replace(_SIZE, model_output_limit=16_000)
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+
+    if streamed:
+        await _drain(_build(stream(), config, estimate_inputs=head))
+    else:
+        await _run_non_stream(
+            monkeypatch, result=_completion(usage=None), reservation=_reservation(), config=config, estimate_inputs=head
+        )
+
+    assert settlement.settlement_sizes[0].model_output_limit == 8_000
+    # Priced from the serving candidate's limit, not the head's sixteen thousand. The fixture rate prices the
+    # prompt and an output rate of zero, so what shows here is that the size the amount was priced from changed.
+    assert settlement.reconciled == [_ESTIMATE]
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["completion", "stream"])
+@pytest.mark.asyncio
+async def test_an_answer_without_usage_on_a_model_the_catalog_does_not_describe_keeps_the_declared_cap(
+    monkeypatch: pytest.MonkeyPatch, streamed: bool
+) -> None:
+    """No limit to look up is not the head's limit: the request's own declared cap stands."""
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    def no_limits(*_args: Any, **_kwargs: Any) -> Any:
+        return ModelLimits(context_window=None, max_output_tokens=None)
+
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=no_limits))
+    config = GatewayConfig(stream_missing_usage_policy="estimate")
+    head = dataclasses.replace(_SIZE, max_output_tokens=1_000_000, model_output_limit=16_000)
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+
+    if streamed:
+        await _drain(_build(stream(), config, estimate_inputs=head))
+    else:
+        await _run_non_stream(
+            monkeypatch, result=_completion(usage=None), reservation=_reservation(), config=config, estimate_inputs=head
+        )
+
+    assert settlement.settlement_sizes[0].model_output_limit is None
+    assert settlement.settlement_sizes[0].max_output_tokens == 1_000_000
+    assert settlement.reconciled == [_ESTIMATE]
+
+
+@pytest.mark.parametrize("policy", ["estimate", "fail"])
+@pytest.mark.asyncio
+async def test_a_single_attempt_stream_settles_its_answer_by_the_implementation_it_resolved(
+    monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    """The single-attempt stream's settlement prices the implementation the dispatch resolved to.
+
+    The route hands ``run_single_attempt_stream`` the instance it billed on, which a hosted region's name or an
+    organization key's slug is not, so the implementation is the one ``_prepare_for_dispatch`` recorded.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    def fake_limits(
+        _config: Any, _catalog: Any, _model_key: str, _organization_id: Any = None, *, provider_type: Any = None
+    ) -> Any:
+        return ModelLimits(context_window=None, max_output_tokens=4_096 if provider_type == "openai" else None)
+
+    async def no_chunk(**kwargs: Any) -> AsyncIterator[ChatCompletionChunk]:
+        async def gen() -> AsyncIterator[ChatCompletionChunk]:
+            yield _chunk()
+
+        return gen()
+
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=fake_limits))
+    monkeypatch.setattr(chat, "acompletion", no_chunk)
+    config = GatewayConfig(stream_missing_usage_policy=cast(Any, policy))
+    ctx = _ctx(config, db=object(), log_writer=object(), reservation=_reservation())
+    ctx.served_provider_type = "openai"
+    ctx.estimate_inputs = dataclasses.replace(_SIZE, max_output_tokens=1_000_000)
+
+    response = await run_single_attempt_stream(
+        adapter=chat._ADAPTER,
+        ctx=ctx,
+        tool_ctx=_tool_ctx(config=config),
+        call_kwargs={"model": "openai:gpt-4", "messages": [{"role": "user", "content": "hi"}]},
+        provider="hosted-openai@eu",
+        model="gpt-4",
+    )
+    await _drain(response)
+
+    # Priced from the four thousand the implementation serves, not the declared million.
+    assert settlement.settlement_sizes[0].model_output_limit == 4_096
+
+
+@pytest.mark.parametrize(
+    "instance", ["team-openai", "hosted-openai@eu"], ids=["organization key slug", "hosted region"]
+)
+@pytest.mark.parametrize("streamed", [False, True], ids=["completion", "stream"])
+@pytest.mark.asyncio
+async def test_an_answer_without_usage_is_priced_by_the_implementation_that_served_it(
+    monkeypatch: pytest.MonkeyPatch, instance: str, streamed: bool
+) -> None:
+    """A slug and a hosted region are instance names, and models.dev lists the model under its implementation.
+
+    Both settlement paths take the implementation the dispatch resolved to: asked by the name, the catalog finds
+    no entry and a declared million-token cap is billed uncapped.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    def fake_limits(
+        _config: Any, _catalog: Any, _model_key: str, _organization_id: Any = None, *, provider_type: Any = None
+    ) -> Any:
+        return ModelLimits(context_window=None, max_output_tokens=4_096 if provider_type == "openai" else None)
+
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=fake_limits))
+    config = GatewayConfig(stream_missing_usage_policy="estimate")
+    head = dataclasses.replace(_SIZE, max_output_tokens=1_000_000)
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+
+    if streamed:
+        await _drain(_build(stream(), config, provider=instance, provider_type="openai", estimate_inputs=head))
+    else:
+        await _run_non_stream(
+            monkeypatch,
+            result=_completion(usage=None),
+            reservation=_reservation(),
+            config=config,
+            estimate_inputs=head,
+            provider=instance,
+            provider_type="openai",
+        )
+
+    # Priced from the four thousand the implementation serves, not the declared million.
+    assert settlement.settlement_sizes[0].model_output_limit == 4_096
+    assert settlement.reconciled == [_ESTIMATE]
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["completion", "stream"])
+@pytest.mark.parametrize("policy", ["estimate", "fail"])
+@pytest.mark.asyncio
+async def test_an_answer_without_usage_counts_its_tokens_on_a_scoped_ceiling(
+    monkeypatch: pytest.MonkeyPatch, streamed: bool, policy: str
+) -> None:
+    """A user whose only ceiling is scoped holds no tokens on their own row.
+
+    Settling the unreported tokens from the per-user hold records zero for a request that certainly used some,
+    so a token ceiling never sees it. The request's own size is what the token axis settles at.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    config = GatewayConfig(stream_missing_usage_policy=cast(Any, policy))
+    # Scoped only: nothing held on the user's row, everything held on the ceiling.
+    scoped = ReservationHandle(
+        user_id="user-1",
+        estimate=Decimal(0),
+        reserved=True,
+        strategy="for_update",
+        scope_ceilings=(),
+        scoped_budgets=(ApplicableBudget(budget_id="budget-1", scope_type="api_token", provider_key_id=None),),
+        token_estimate=0,
+        scoped_token_estimate=_SIZE.estimated_tokens(),
+    )
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+
+    if streamed:
+        await _drain(_build(stream(), config, reservation=scoped))
+    else:
+        await _run_non_stream(monkeypatch, result=_completion(usage=None), reservation=scoped, config=config)
+
+    assert settlement.settled_tokens == [_SIZE.estimated_tokens()]
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["completion", "stream"])
+@pytest.mark.asyncio
+async def test_an_answer_without_usage_with_no_rate_settles_at_nothing(
+    monkeypatch: pytest.MonkeyPatch, streamed: bool
+) -> None:
+    """An unpriced model has no estimate to charge, and charging a made-up one would invent a price."""
+    settlement = _Settlement(priced=False)
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+
+    if streamed:
+        await _drain(_build(stream(), GatewayConfig(stream_missing_usage_policy="estimate")))
+    else:
+        await _run_non_stream(
+            monkeypatch,
+            result=_completion(usage=None),
+            reservation=_reservation(),
+            config=GatewayConfig(stream_missing_usage_policy="estimate"),
+        )
+
+    # No rate priced the request, so it settles at the estimate's own zero rather than the hold.
+    assert settlement.reconciled == [Decimal(0)]
+    assert settlement.refunded == 0
+
+
+# What the stubbed metrics report. A model models.dev describes under the implementation it is dispatched to
+# has an output limit there; asked by any other name it has none, so the declared cap stands and a settlement
+# that took the name prices the millions rather than the thousands.
+_IMPLEMENTATION_LIMIT = 4_096
+_UNBOUNDED = 1_000_000
+
+
+def _limit_by_implementation(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_limits(
+        _config: Any, _catalog: Any, _model_key: str, _organization_id: Any = None, *, provider_type: Any = None
+    ) -> Any:
+        return ModelLimits(
+            context_window=None, max_output_tokens=_IMPLEMENTATION_LIMIT if provider_type == "openai" else None
+        )
+
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=fake_limits))
+
+
+async def _one_chunk(**kwargs: Any) -> AsyncIterator[ChatCompletionChunk]:
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+
+    return stream()
+
+
+def _fails_first_then_streams() -> Callable[..., Awaitable[Any]]:
+    """A provider whose first candidate is cut and whose next answers a complete stream without usage."""
+    calls: list[str] = []
+
+    async def provider(**kwargs: Any) -> Any:
+        calls.append(str(kwargs.get("model")))
+        if len(calls) == 1:
+            raise _FailedToString
+        return await _one_chunk()
+
+    return provider
+
+
+class _FailedToString(Exception):
+    """An upstream failure whose string form happens to be a different provider's name."""
+
+    def __str__(self) -> str:
+        return "together"
+
+
+async def _keep_reservation(_db: Any, _handle: Any, **_kwargs: Any) -> None:
+    """Grow the reservation by nothing, so a fallover prices its candidate without a database."""
+
+
+async def _move_nothing(_db: Any, _attempt: Any) -> None:
+    """Move the reservation onto no budget, so a candidate is admitted without a database."""
+
+
+def _plan_context(
+    plan: CompiledPlan,
+    *,
+    reservation: ReservationHandle | None = None,
+    estimate_inputs: EstimateInputs | None = _SIZE,
+) -> RequestContext:
+    ctx = _ctx(GatewayConfig(stream_missing_usage_policy="estimate"), db=object(), log_writer=object())
+    ctx.plan = plan
+    ctx.reservation = reservation if reservation is not None else _reservation()
+    ctx.estimate_inputs = estimate_inputs
+    return ctx
+
+
+@pytest.mark.asyncio
+async def test_a_plans_streamed_failover_settles_an_answer_without_usage_by_its_own_implementation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plan's walk names the implementation of the candidate it opens the stream on.
+
+    The head fails and a candidate whose instance is not its implementation serves without usage, so the
+    settlement is asked by the candidate's implementation, never the head's implementation nor a name.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    _limit_by_implementation(monkeypatch)
+
+    monkeypatch.setattr(chat, "acompletion", _fails_first_then_streams())
+    monkeypatch.setattr(pipeline, "increase_reservation", _keep_reservation)
+    # The head is answered with the implementation it is dispatched to, and no limit of its own, so only
+    # the candidate that serves can bound the millions the caller declared.
+    failed = Attempt(1, "together", LLMProvider.TOGETHER, "llama-3.3", {"api_key": "sk-together"})
+    served = Attempt(2, "hosted-openai@eu", LLMProvider.OPENAI, "gpt-4", {"api_key": "sk-openai"})
+    ctx = _plan_context(
+        CompiledPlan("model", [failed, served]),
+        estimate_inputs=dataclasses.replace(_SIZE, max_output_tokens=_UNBOUNDED),
+    )
+
+    response = await run_single_attempt_stream(
+        adapter=chat._ADAPTER,
+        ctx=ctx,
+        tool_ctx=_tool_ctx(),
+        call_kwargs={"model": "together:llama-3.3", "messages": [{"role": "user", "content": "hi"}]},
+        provider=LLMProvider.TOGETHER,
+        model="llama-3.3",
+        base_request_fields={"messages": [{"role": "user", "content": "hi"}]},
+    )
+    await _drain(response)
+
+    assert settlement.settlement_sizes[0].model_output_limit == _IMPLEMENTATION_LIMIT
+    assert settlement.reconciled == [_ESTIMATE]
+
+
+@pytest.mark.asyncio
+async def test_a_plans_streamed_answer_without_usage_names_the_candidate_it_opened_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stream's own dispatch is what the settlement prices, on the candidate the plan opened.
+
+    The walk stops the head over a failure whose string form is another provider's name, and the candidate
+    that serves reports no usage: the settlement is priced by the candidate's implementation, which is
+    neither the head's nor anything read off the failure.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    _limit_by_implementation(monkeypatch)
+
+    monkeypatch.setattr(chat, "acompletion", _fails_first_then_streams())
+    monkeypatch.setattr(pipeline, "increase_reservation", _keep_reservation)
+    failed = Attempt(1, "together", LLMProvider.TOGETHER, "m", {"api_key": "sk-together"})
+    served = Attempt(2, "team-openai", LLMProvider.OPENAI, "gpt-4", {"api_key": "sk-openai"})
+    ctx = _plan_context(
+        CompiledPlan("model", [failed, served]),
+        estimate_inputs=dataclasses.replace(_SIZE, max_output_tokens=_UNBOUNDED),
+    )
+
+    response = await run_single_attempt_stream(
+        adapter=chat._ADAPTER,
+        ctx=ctx,
+        tool_ctx=_tool_ctx(),
+        call_kwargs={"model": "together:m", "messages": [{"role": "user", "content": "hi"}]},
+        provider=LLMProvider.TOGETHER,
+        model="m",
+        base_request_fields={"messages": [{"role": "user", "content": "hi"}]},
+    )
+    await _drain(response)
+
+    assert settlement.settlement_sizes[0].model_output_limit == _IMPLEMENTATION_LIMIT
+    assert settlement.reconciled == [_ESTIMATE]
+
+
+@pytest.mark.asyncio
+async def test_a_plans_non_streamed_failover_settles_an_answer_without_usage_by_its_own_implementation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plan's non-streamed walk notes each candidate's implementation as it dispatches it.
+
+    Driven through ``run_non_stream`` itself, with nothing on the context standing in for what the walk
+    noted: the head falls over to an organization key's slug, which answers without usage, and the
+    settlement is priced by the implementation behind that slug.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    _limit_by_implementation(monkeypatch)
+    attempted: list[str] = []
+
+    async def provider(**_kwargs: Any) -> ChatCompletion:
+        attempted.append("call")
+        if len(attempted) == 1:
+            raise _FailedToString
+        return _completion(usage=None)
+
+    monkeypatch.setattr(chat, "acompletion", provider)
+    monkeypatch.setattr(pipeline, "increase_reservation", _keep_reservation)
+    monkeypatch.setattr(pipeline, "move_reservation_for_attempt", _move_nothing)
+    failed = Attempt(1, "together", LLMProvider.TOGETHER, "m", {"api_key": "sk-together"})
+    served = Attempt(2, "team-openai", LLMProvider.OPENAI, "gpt-4", {"api_key": "sk-openai"})
+    ctx = _plan_context(
+        CompiledPlan("model", [failed, served]),
+        estimate_inputs=dataclasses.replace(_SIZE, max_output_tokens=_UNBOUNDED),
+    )
+
+    await run_non_stream(
+        adapter=chat._ADAPTER,
+        ctx=ctx,
+        tool_ctx=_tool_ctx(),
+        call_kwargs={"model": "together:m", "messages": [{"role": "user", "content": "hi"}]},
+        response=Response(),
+        provider=LLMProvider.TOGETHER,
+        model="m",
+        base_request_fields={"messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    # Both candidates were sent the request, so the second is the one that answered.
+    assert len(attempted) == 2
+    assert settlement.settlement_sizes[0].model_output_limit == _IMPLEMENTATION_LIMIT
+    assert settlement.reconciled == [_ESTIMATE]
+
+
+@pytest.mark.parametrize("streamed", [True, False], ids=["stream", "completion"])
+@pytest.mark.parametrize("policy", ["estimate", "fail"])
+@pytest.mark.asyncio
+async def test_a_tool_call_on_an_answer_without_usage_is_billed_once(
+    monkeypatch: pytest.MonkeyPatch, streamed: bool, policy: str
+) -> None:
+    """Reconcile is the only writer of spend, so it has to settle the row's whole cost, tool work included."""
+    tool_cost = Decimal("0.01")
+    settlement = _Settlement(tool_cost=tool_cost)
+    settlement.install(monkeypatch)
+    tally = ToolUsageTally()
+    tally.record_success("web_search", cost=tool_cost)
+    config = GatewayConfig(stream_missing_usage_policy=cast(Any, policy))
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+
+    if streamed:
+        await _drain(_build(stream(), config, tool_tally=tally))
+    else:
+        await _run_non_stream(monkeypatch, result=_completion(usage=None), reservation=_reservation(), config=config)
+
+    (logged,) = settlement.logged
+    # The model's own estimate, and the search beside it.
+    assert logged["cost_override"] == _ESTIMATE
+    # The search ran as its own charge with its own reservation, and the row records
+    # it, so the request settles at the row's whole cost or its share never reaches spend.
+    assert settlement.reconciled == [_ESTIMATE + tool_cost]
+
+
+async def _refuse_forbidden(guardrails: list[GuardrailConfig], text: str, **_kwargs: Any) -> GuardrailVerdict:
+    return GuardrailVerdict(
+        results=[GuardrailResult(profile=g.profile, mode=g.mode, valid="forbidden" not in text) for g in guardrails]
+    )
+
+
+@pytest.mark.parametrize("policy", ["estimate", "fail"])
+@pytest.mark.asyncio
+async def test_a_refused_answer_without_usage_is_billed_its_estimate(
+    monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    """A guardrail refusing the answer does not make the provider's work free.
+
+    The provider answered in full, so a refusal that reports no usage settles per
+    ``stream_missing_usage_policy`` like any other answer without usage. The row keeps
+    the refusal's own error and status beside the charge.
+    """
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", _refuse_forbidden)
+    config = GatewayConfig(stream_missing_usage_policy=cast(Any, policy))
+
+    async def fake_acompletion(**_kwargs: Any) -> Any:
+        return _completion(usage=None).model_copy(
+            update={
+                "choices": [
+                    Choice(
+                        index=0,
+                        message=ChatCompletionMessage(role="assistant", content="a forbidden answer"),
+                        finish_reason="stop",
+                    )
+                ]
+            }
+        )
+
+    monkeypatch.setattr(chat, "acompletion", fake_acompletion)
+    ctx = _ctx(config, db=object(), log_writer=object(), reservation=_reservation())
+    ctx.estimate_inputs = _SIZE
+    guardrails = RequestGuardrails([GuardrailConfig(profile="mod", mode="block", on=["output"])], response=Response())
+
+    with pytest.raises(AnswerRefused) as refused:
+        await run_non_stream(
+            adapter=chat._ADAPTER,
+            ctx=ctx,
+            tool_ctx=_tool_ctx(guardrails=guardrails),
+            call_kwargs={"model": "openai:gpt-4", "messages": [{"role": "user", "content": "hi"}]},
+            response=Response(),
+            provider=LLMProvider.OPENAI,
+            model="gpt-4",
+        )
+
+    (logged,) = settlement.logged
+    assert logged["cost_override"] == _ESTIMATE
+    assert logged["answered"] is True
+    # The refusal is the row's failure, not the policy's own "no usage" text.
+    assert logged["error"] == UpstreamFailure(refused.value).logged_message
+    assert logged["status_code"] == refused.value.status_code
+    assert settlement.reconciled == [_ESTIMATE]
+    assert settlement.refunded == 0

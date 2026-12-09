@@ -18,7 +18,8 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.core.config import GatewayConfig
+from gateway.core.config import REGION_SEPARATOR, GatewayConfig
+from gateway.core.private_inference import PrivateInference, is_private_provider, private_route
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work_with_session
 from gateway.log_config import logger
 from gateway.ports.model_provider_port import ModelProviderPort
@@ -39,6 +40,7 @@ from gateway.services.merged_catalog_service import (
     ALIAS_OWNED_BY,
     MergedCatalog,
     ModelObject,
+    PrivateOffering,
     build_merged_catalog,
 )
 from gateway.services.model_catalog_service import ModelCatalogEntry
@@ -60,6 +62,7 @@ from gateway.services.pricing_service import (
     resolve_organization_override,
 )
 from gateway.services.provider_kwargs import normalize_pricing_key
+from gateway.services.providers import hosted_implementation
 from gateway.services.tenancy.organization_model_access import (
     resolve_all_organizations_offered_keys,
     resolve_all_organizations_slug_providers,
@@ -142,6 +145,7 @@ def models_by_identity(
     organization_id: uuid.UUID | None = None,
     alias_targets: Set[str] = frozenset(),
     slug_providers: Mapping[str, str] | None = None,
+    private_inference_allowed: bool = True,
 ) -> list[ModelObject]:
     """Fold a flat listing into one row per model, keyed by catalog id, sorted by id.
 
@@ -158,6 +162,14 @@ def models_by_identity(
     ``slug_providers`` maps the viewer's key slugs to their provider, as
     :func:`seed_for` takes it. Without it an offering on an organization's key
     is folded under an id the index never built, which no request can call.
+
+    A private offering (``core/private_inference.py``) is served only through its
+    relay, so it never describes a row a plain request could use: a row is
+    described by its other offerings, and lists its private ones in
+    ``private_inference``. A model only private offerings serve is described by
+    them and marked ``private_only``. Without ``private_inference_allowed`` they
+    are left out, as is an offering of a private provider its relay cannot reach
+    or that has no price.
     """
     names: dict[str, ModelObject] = {}
     offerings: dict[str, ModelObject] = {}
@@ -166,14 +178,29 @@ def models_by_identity(
             names[obj.id] = obj
         else:
             offerings[obj.id] = obj
-    seeds = [offering_seed(config, catalog, offerings[selector], slug_providers)[0] for selector in sorted(offerings)]
+    seeded = {selector: offering_seed(config, catalog, offerings[selector], slug_providers) for selector in offerings}
+    seeds = [seeded[selector][0] for selector in sorted(offerings)]
+    private: dict[str, PrivateInference] = {}
+    unreachable: set[str] = set()
+    for selector, (_seed, _metadata, instance, model_id, provider_type) in seeded.items():
+        implementation = offering_implementation(instance, provider_type)
+        route = private_route(implementation, instance)
+        if route is not None and private_inference_allowed and offerings[selector].pricing is not None:
+            private[selector] = PrivateInference.of(implementation, route, model_id)
+        elif is_private_provider(implementation):
+            # Not for this caller, on an instance its relay does not serve, or unpriced, which the relay
+            # refuses: no request of theirs reaches it.
+            unreachable.add(selector)
     rows = dict(names)
     for identity in group_offerings(seeds).values():
         if identity.id in rows:
             continue
-        members = set(identity.selectors)
-        if all(normalize_pricing_key(config, selector) in alias_targets for selector in members):
+        members = set(identity.selectors) - unreachable
+        if not members or all(normalize_pricing_key(config, selector) in alias_targets for selector in members):
             continue
+        private_members = members & private.keys()
+        if members - private_members:
+            members -= private_members
         ranked = [
             selector
             for selector in resolve_catalog_offerings(identity.id, organization_id=organization_id)
@@ -193,6 +220,18 @@ def models_by_identity(
         )
         if any(getattr(row, field) is None for field in _DESCRIBED_FIELDS):
             row = _described_as_identity(catalog, row, identity)
+        if private_members:
+            row = row.model_copy(
+                update={
+                    "private_inference": [
+                        PrivateOffering(
+                            **private[selector].model_dump(), selector=selector, pricing=offerings[selector].pricing
+                        )
+                        for selector in sorted(private_members, key=lambda key: _cheapest_first(offerings[key]))
+                    ],
+                    "private_only": True if members == private_members else None,
+                }
+            )
         rows[identity.id] = row
     return [rows[model_id] for model_id in sorted(rows)]
 
@@ -378,12 +417,28 @@ def _cheapest_first(obj: ModelObject) -> tuple[bool, float, str]:
     return (rate is None, 0.0 if rate is None else rate, obj.id)
 
 
+def offering_implementation(instance: str, provider_type: str) -> str:
+    """The implementation behind ``instance``, a hosted provider or a region of one included.
+
+    A hosted provider's seed names its instance rather than its implementation, and
+    a region (``tinfoil@us``) its provider's, so whether an offering is private is
+    decided on what this returns.
+    """
+    if (implementation := hosted_implementation(instance)) is not None:
+        return implementation
+    base, separator, _slug = instance.rpartition(REGION_SEPARATOR)
+    if separator and base:
+        return hosted_implementation(base) or base
+    return provider_type
+
+
 def _row(seed: OfferingSeed, instance: str, input_rate: float | None) -> OfferingRow:
     return OfferingRow(
         selector=seed.selector,
         instance=instance,
         provider_type=seed.provider_type,
         input_rate=input_rate,
+        private=is_private_provider(offering_implementation(instance, seed.provider_type)),
     )
 
 
@@ -471,6 +526,7 @@ async def _organization_views(
                 instance=row.instance,
                 provider_type=row.provider_type,
                 input_rate=rate(row.selector, row.instance, row.selector.partition(":")[2]),
+                private=row.private,
             )
             for row in rows
         ]

@@ -11,19 +11,22 @@ identities at whatever role a case needs).
 """
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import col
 
 from gateway.core.config import GatewayConfig
+from gateway.core.database import _to_async_url
 from gateway.exceptions.organizations_exceptions import NotAuthorizedError, WorkspaceNotFoundError
 from gateway.exceptions.providers_exceptions import (
+    OrgDefaultProviderKeyConflictError,
     OrgProviderKeyAlreadyExistsError,
     OrgProviderKeyArchivedError,
     OrgProviderKeyClientArgsRefusedError,
@@ -107,6 +110,19 @@ def _create_request(
     *, provider: str = "openai", name: str = "primary", api_key: str | None = "sk-live-1234"
 ) -> OrgProviderKeyCreateRequest:
     return OrgProviderKeyCreateRequest(provider=provider, name=name, api_key=api_key)
+
+
+@asynccontextmanager
+async def _committed_session(postgres_url: str) -> AsyncIterator[AsyncSession]:
+    """A session of its own, for rows a test needs committed before another session acts."""
+    url, connect_args = _to_async_url(postgres_url)
+    engine = create_async_engine(url, connect_args=connect_args, pool_pre_ping=True)
+    try:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            yield session
+            await session.close()
+    finally:
+        await engine.dispose()
 
 
 # --------------------------------------------------------------------------- #
@@ -528,6 +544,39 @@ async def test_create_duplicate_provider_name_conflicts(async_db: AsyncSession) 
         await service.create_key_for_user(user=owner, request=_create_request())
 
 
+async def test_a_rename_that_loses_the_name_race_is_a_conflict(
+    async_db: AsyncSession, postgres_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The unique constraint decides a name taken after the pre-check, and the
+    rollback that follows expires every instance the session holds. The conflict
+    still names the provider and the requested name.
+
+    The keys are created and committed in a session of their own, because the
+    losing rename's rollback takes its session down with it.
+    """
+    async with _committed_session(postgres_url) as setup:
+        organization = await _organization(setup)
+        owner = await _member(setup, organization, role="owner", full_name="Owner")
+        service = OrgProviderKeyService(setup)
+        await service.create_key_for_user(user=owner, request=_create_request(name="alpha"))
+        beta = await service.create_key_for_user(user=owner, request=_create_request(name="beta"))
+
+    service = OrgProviderKeyService(async_db)
+
+    async def _precheck_misses_the_taken_name(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(service.keys, "get_by_org_provider_name", _precheck_misses_the_taken_name)
+
+    with pytest.raises(OrgProviderKeyAlreadyExistsError, match="'alpha'"):
+        await service.update_key_for_user(user=owner, key_id=beta.id, request=OrgProviderKeyUpdateRequest(name="alpha"))
+
+    async with _committed_session(postgres_url) as check:
+        stored = await check.get(OrgProviderKey, beta.id)
+        assert stored is not None
+        assert stored.name == "beta"
+
+
 async def test_plain_member_cannot_create_a_key(async_db: AsyncSession) -> None:
     organization = await _organization(async_db)
     member = await _member(async_db, organization, role="member", full_name="Member")
@@ -695,6 +744,39 @@ async def test_the_partial_unique_index_admits_only_one_default_per_org_and_prov
     async_db.add(second_row)
     with pytest.raises(IntegrityError):
         await async_db.flush()
+
+
+async def test_a_default_election_that_loses_the_index_race_is_a_conflict(
+    async_db: AsyncSession, postgres_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The partial unique index is the arbiter: a default that committed after this
+    call cleared the siblings makes this election fail. The conflict names the
+    provider, read before the rollback expires the row.
+
+    The first key is created and committed in a session of its own, because the
+    losing election's rollback takes its session down with it.
+    """
+    async with _committed_session(postgres_url) as setup:
+        organization = await _organization(setup)
+        owner = await _member(setup, organization, role="owner", full_name="Owner")
+        service = OrgProviderKeyService(setup)
+        first = await service.create_key_for_user(user=owner, request=_create_request(name="first"))
+        await service.set_org_default_for_user(user=owner, key_id=first.id)
+        second = await service.create_key_for_user(user=owner, request=_create_request(name="second"))
+
+    service = OrgProviderKeyService(async_db)
+
+    async def _clears_nothing_meanwhile(key: OrgProviderKey) -> OrgProviderKey:
+        key.is_org_default = True
+        async_db.add(key)
+        await async_db.flush()
+        await async_db.refresh(key)
+        return key
+
+    monkeypatch.setattr(service.keys, "set_org_default", _clears_nothing_meanwhile)
+
+    with pytest.raises(OrgDefaultProviderKeyConflictError, match="'openai'"):
+        await service.set_org_default_for_user(user=owner, key_id=second.id)
 
 
 # --------------------------------------------------------------------------- #

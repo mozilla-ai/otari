@@ -21,6 +21,7 @@ from gateway.services.model_discovery_service import (
     ModelCache,
     ProviderDiscovery,
     _CacheEntry,
+    _copy_discovery,
     _is_missing_models_endpoint,
     _refresh_interval,
     _short_error,
@@ -889,6 +890,123 @@ class TestKeylessProviderConnection:
         mock_alist.assert_not_awaited()
 
 
+class TestConfiguredDiscoveryErrorEcho:
+    """A configured instance's discovery error is shaped like the ad-hoc test's.
+
+    The operator chose the key, so shape redaction has nothing to match, and
+    discovery knows what it sent. The reported error reaches the master key's
+    caller and is what the negative cache keeps.
+    """
+
+    # Hyphenated, 21 characters: shorter than the 32- and 40-character
+    # catch-alls, and not an sk- or similar shape.
+    _API_KEY = "edge-gateway-token-9f"
+
+    async def _discover(self, exc: Exception) -> ProviderDiscovery:
+        config = GatewayConfig(
+            providers={"edge": {"provider_type": "openai", "api_key": self._API_KEY}},
+            model_discovery=True,
+            model_cache_ttl_seconds=300,
+        )
+        with (
+            patch("gateway.services.model_discovery_service.get_model_cache", return_value=ModelCache()),
+            patch("gateway.services.model_discovery_service._supports_list_models", return_value=True),
+            patch("gateway.services.model_discovery_service.alist_models", side_effect=exc),
+        ):
+            return await discover_provider_models(config, "edge")
+
+    @pytest.mark.asyncio
+    async def test_a_refused_request_is_not_echoed_back(self) -> None:
+        exc = RuntimeError(f"upstream refused credential {self._API_KEY}")
+        result = await self._discover(exc)
+
+        assert result.error is not None
+        assert self._API_KEY not in result.error
+        assert "upstream refused credential" in result.error
+
+    @pytest.mark.asyncio
+    async def test_the_cached_failure_carries_no_key_either(self) -> None:
+        cache = ModelCache()
+        config = GatewayConfig(
+            providers={"edge": {"provider_type": "openai", "api_key": self._API_KEY}},
+            model_discovery=True,
+            model_cache_ttl_seconds=300,
+        )
+        with (
+            patch("gateway.services.model_discovery_service.get_model_cache", return_value=cache),
+            patch("gateway.services.model_discovery_service._supports_list_models", return_value=True),
+            patch(
+                "gateway.services.model_discovery_service.alist_models",
+                side_effect=RuntimeError(f"upstream refused credential {self._API_KEY}"),
+            ),
+        ):
+            await discover_provider_models(config, "edge")
+
+        cached = cache._store["edge"].result
+        assert cached.error is not None
+        assert self._API_KEY not in cached.error
+
+    @pytest.mark.asyncio
+    async def test_a_configured_header_value_is_not_echoed_back(self) -> None:
+        """A configured instance carries credentials in default_headers too, and discovery knows those as well."""
+        header = "edge-s3cret-header-value"
+        config = GatewayConfig(
+            providers={
+                "edge": {
+                    "provider_type": "openai",
+                    "api_key": self._API_KEY,
+                    "client_args": {"default_headers": {"Fastly-Key": header}},
+                }
+            },
+            model_discovery=True,
+            model_cache_ttl_seconds=300,
+        )
+        exc = RuntimeError(f"upstream refused Fastly-Key {header} for credential {self._API_KEY}")
+        with (
+            patch("gateway.services.model_discovery_service.get_model_cache", return_value=ModelCache()),
+            patch("gateway.services.model_discovery_service._supports_list_models", return_value=True),
+            patch("gateway.services.model_discovery_service.alist_models", side_effect=exc),
+        ):
+            result = await discover_provider_models(config, "edge")
+
+        assert result.error is not None
+        assert header not in result.error
+        assert self._API_KEY not in result.error
+        assert "upstream refused" in result.error
+
+    @pytest.mark.asyncio
+    async def test_the_declared_fallback_logs_neither_sent_credential(self, caplog: pytest.LogCaptureFixture) -> None:
+        """The fallback logs the error at debug, and the record is read by people the key was never sent to."""
+        header = "edge-s3cret-header-value"
+        config = GatewayConfig(
+            providers={
+                "edge": {
+                    "provider_type": "openai",
+                    "api_key": self._API_KEY,
+                    "client_args": {"default_headers": {"Fastly-Key": header}},
+                    "models": ["edge-large"],
+                }
+            },
+            model_discovery=True,
+            model_cache_ttl_seconds=300,
+        )
+        exc = RuntimeError(f"upstream refused Fastly-Key {header} for credential {self._API_KEY}")
+        caplog.set_level(logging.DEBUG, logger="gateway")
+        with (
+            patch("gateway.services.model_discovery_service.get_model_cache", return_value=ModelCache()),
+            patch("gateway.services.model_discovery_service._supports_list_models", return_value=True),
+            patch("gateway.services.model_discovery_service.alist_models", side_effect=exc),
+        ):
+            result = await discover_provider_models(config, "edge")
+
+        assert [model.id for model in result.models] == ["edge-large"]
+        records = [record.getMessage() for record in caplog.records if "list_models failed" in record.getMessage()]
+        assert records, "the fallback logs why the listing failed"
+        assert any("upstream refused" in message for message in records)
+        assert all(self._API_KEY not in message for message in records)
+        assert all(header not in message for message in records)
+
+
 class TestProviderApiBaseSsrfGate:
     """Opt-in SSRF gate for the operator-supplied provider api_base (otari#316).
 
@@ -1626,3 +1744,21 @@ class TestTogetherServingModes:
             result = await discover_all_models(config)
 
         assert [model.id for _, model in result] == ["served"]
+
+
+@pytest.mark.asyncio
+async def test_tinfoil_lists_its_models_as_any_provider_does() -> None:
+    listing = AsyncMock(return_value=[Model(id="gpt-oss-120b", created=1, object="model", owned_by="tinfoil")])
+
+    with patch("gateway.services.model_discovery_service.alist_models", listing):
+        result = await run_credentials_test("tinfoil", api_key="tk-key", declared=True)
+
+    assert result.error is None
+    assert result.discovery_unsupported is False
+    assert [model.id for model in result.models] == ["gpt-oss-120b"]
+
+
+def test_a_copy_of_a_discovery_keeps_that_its_models_are_declared_only() -> None:
+    declared = ProviderDiscovery(provider="vllm", models=[], declared_only=True)
+
+    assert _copy_discovery(declared).declared_only is True

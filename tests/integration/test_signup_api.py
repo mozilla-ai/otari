@@ -21,21 +21,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from _mail_support import RecordingTransport, configure_mail, token_in
+from _roster_support import SeedMember
 from gateway.core.addresses import same_address
 from gateway.core.config import API_ROOT, GatewayConfig
 
 PASSWORD = "a-real-password"  # pragma: allowlist secret
 
 _TOKEN_IN_LINK = re.compile(r"token=([\w-]+)")
-
-
-def _add_member(client: TestClient, master_key_header: dict[str, str], *, email: str) -> None:
-    response = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": email, "role": "member"},
-        headers=master_key_header,
-    )
-    assert response.status_code == 201, response.text
 
 
 def _signed_up_token(client: TestClient, mail: RecordingTransport, *, email: str) -> str:
@@ -46,15 +38,15 @@ def _signed_up_token(client: TestClient, mail: RecordingTransport, *, email: str
 
 def test_signup_then_verify_then_sign_in(
     client: TestClient,
-    master_key_header: dict[str, str],
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
     recorded_mail: RecordingTransport,
+    seed_member: SeedMember,
 ) -> None:
     configure_mail(monkeypatch, test_config)
     monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
 
-    _add_member(client, master_key_header, email="ada@example.com")
+    seed_member(email="ada@example.com")
     token = _signed_up_token(client, recorded_mail, email="ada@example.com")
 
     unverified = client.post(f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": PASSWORD})
@@ -154,14 +146,14 @@ def invites(client: TestClient) -> Iterator[None]:
 @pytest.mark.usefixtures("invites")
 def test_an_invited_address_signs_up_verified_and_signs_in_at_once(
     client: TestClient,
-    master_key_header: dict[str, str],
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
     recorded_mail: RecordingTransport,
+    seed_member: SeedMember,
 ) -> None:
     configure_mail(monkeypatch, test_config)
     monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
-    _add_member(client, master_key_header, email="ada@example.com")
+    seed_member(email="ada@example.com")
 
     response = client.post(
         f"{API_ROOT}/auth/signup", json={"email": "Ada@Example.com", "password": PASSWORD, "invite": "tok"}
@@ -178,14 +170,14 @@ def test_an_invited_address_signs_up_verified_and_signs_in_at_once(
 @pytest.mark.usefixtures("invites")
 def test_an_invite_for_another_address_proves_nothing(
     client: TestClient,
-    master_key_header: dict[str, str],
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
     recorded_mail: RecordingTransport,
+    seed_member: SeedMember,
 ) -> None:
     configure_mail(monkeypatch, test_config)
     monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
-    _add_member(client, master_key_header, email="grace@example.com")
+    seed_member(email="grace@example.com")
 
     response = client.post(
         f"{API_ROOT}/auth/signup", json={"email": "grace@example.com", "password": PASSWORD, "invite": "tok"}

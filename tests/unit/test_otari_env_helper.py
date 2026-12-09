@@ -4,15 +4,15 @@ from gateway.core.env import otari_env
 
 
 def test_otari_env_reads_otari_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OTARI_WEB_SEARCH_URL", "http://searx:8080")
-    assert otari_env("WEB_SEARCH_URL") == "http://searx:8080"
+    monkeypatch.setenv("OTARI_SANDBOX_URL", "http://sandbox:8000")
+    assert otari_env("SANDBOX_URL") == "http://sandbox:8000"
 
 
 def test_otari_env_ignores_legacy_gateway_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
     """The legacy GATEWAY_ fallback was removed: only OTARI_ is read."""
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
-    monkeypatch.setenv("GATEWAY_WEB_SEARCH_URL", "http://legacy:8080")
-    assert otari_env("WEB_SEARCH_URL") is None
+    monkeypatch.delenv("OTARI_SANDBOX_URL", raising=False)
+    monkeypatch.setenv("GATEWAY_SANDBOX_URL", "http://legacy:8080")
+    assert otari_env("SANDBOX_URL") is None
 
 
 def test_otari_env_returns_default_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -52,6 +52,7 @@ const PROVIDER_MARK_IDS: ReadonlySet<string> = new Set([
   "sambanova",
   "together",
   "typesafe",
+  "verda",
   "vertexai",
   "vertexaianthropic",
   "vllm",

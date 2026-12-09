@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -23,19 +25,29 @@ from gateway.core.config import (
 from gateway.core.database import DATA_ERRORS, DATABASE_ERRORS, describe_database_error
 from gateway.core.error_codes import COUNTRY_NOT_SUPPORTED, error_headers
 from gateway.log_config import logger
+from gateway.models.api_keys import APIKey
+from gateway.models.tenancy import User as TenancyUser
 from gateway.models.tenancy import Workspace
 from gateway.ports.account_country_port import AccountCountryUnavailableError
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
 from gateway.services.api_keys import USER_MISMATCH_DETAIL
 from gateway.services.inference import is_retry_futile, request_country_gate
 from gateway.services.routing import RoutingSignal
+from gateway.services.tenancy import OrganizationService
 from gateway.services.tools import DirectCaller
 from gateway.services.traces import TraceService, TraceWriter
-from gateway.services.workspace_scope import default_workspace_id
+from gateway.services.workspace_scope import (
+    organization_default_workspace_id,
+    organization_for_workspace_id,
+    resolve_workspace_id,
+)
 
 if TYPE_CHECKING:
+    from decimal import Decimal
+
     from gateway.core.config import GatewayConfig
     from gateway.models.api_keys import APIKey
+    from gateway.ports.billing_port import BillingPort
     from gateway.services.provider_kwargs import MissingCredential
     from gateway.services.providers import CountryGate
     from gateway.services.tools import DirectToolOutcome
@@ -66,6 +78,16 @@ DIRECT_TOOL_COST_HEADERS: dict[str, Any] = {
         "schema": {"type": "string"},
     },
 }
+
+
+def hold_releaser(billing: BillingPort, organization_id: uuid.UUID | None) -> Callable[[Decimal, str], Awaitable[None]]:
+    """Release a deferred job's hold on ``organization_id``'s funds; a no-op where no organization is charged."""
+
+    async def release_hold(held: Decimal, hold_id: str) -> None:
+        if organization_id is not None:
+            await billing.release_hold(organization_id=organization_id, amount=held, hold_id=hold_id)
+
+    return release_hold
 
 
 def bounded_body(request: Request, max_bytes: int, too_large: str) -> Request:
@@ -122,12 +144,48 @@ _ROUTER_HEADER_OFF = frozenset({"off", "false", "0", "no", "none", "disabled"})
 _ROUTER_HEADER_ON = frozenset({"on", "true", "1", "yes", "auto", "default"})
 
 
-def routing_signal(raw_request: Request) -> RoutingSignal:
-    """Build the router's view of a request from its routing headers."""
+def routing_signal(
+    raw_request: Request, *, prompt_cache_key: str | None = None, opening: str | None = None
+) -> RoutingSignal:
+    """Build the router's view of a request from its routing headers and what its body says about the conversation."""
     return RoutingSignal(
         conversation_id=_header_value(raw_request, CONVERSATION_HEADER),
         opted_out=routing_opted_out(raw_request),
+        prompt_cache_key=prompt_cache_key or None,
+        opening=opening,
     )
+
+
+_INSTRUCTION_ROLES = frozenset({"system", "developer"})
+
+
+def opening_digest(instructions: Any, items: Any) -> str | None:
+    """Digest a conversation's instructions and first other message, which every later turn repeats.
+
+    ``items`` is the request's message list, or a bare string prompt. Instructions come from
+    ``instructions`` or else the first system or developer message. Only text is read, so a cache
+    breakpoint that moves between turns does not change the digest. None when the first message has no text.
+    """
+    leading = text_from_content(instructions) if instructions is not None else None
+    if isinstance(items, str):
+        first = items
+    elif isinstance(items, list):
+        first = None
+        for item in items:
+            if not isinstance(item, dict):
+                return None
+            if item.get("role") in _INSTRUCTION_ROLES:
+                if leading is None:
+                    leading = text_from_content(item.get("content"))
+                continue
+            first = text_from_content(item.get("content"))
+            break
+    else:
+        return None
+    if not first or not first.strip():
+        return None
+    payload = json.dumps([leading or "", first], ensure_ascii=False)
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _header_value(raw_request: Request, header: str) -> str | None:
@@ -165,21 +223,41 @@ def routing_opted_out(raw_request: Request) -> bool:
     )
 
 
-async def resolve_managed_workspace_id(db: AsyncSession, workspace_id: uuid.UUID | None) -> uuid.UUID:
+async def resolve_managed_workspace_id(
+    db: AsyncSession, organization_id: uuid.UUID, workspace_id: uuid.UUID | None
+) -> uuid.UUID:
     """The workspace a master-key management write lands in, validated.
 
-    ``None`` means the deployment's default workspace, which is what an operator
-    acting deployment-wide gets everywhere else (``services/workspace_scope``),
-    and is where every row predating workspace scoping was backfilled.
+    ``None`` means the operator's own organization's default workspace, which is
+    the one ``POST /api/v1/keys`` mints into when no workspace is named
+    (``services/workspace_scope.organization_default_workspace_id``).
 
     A named workspace is checked rather than left to the foreign key, matching
-    ``POST /api/v1/keys``: an id naming no workspace is a bad request, and letting it
-    reach the constraint answers 500 "Database error" for a value the caller
+    ``POST /api/v1/keys``: it has to belong to ``organization_id``, so a write
+    cannot reach another tenant's rows through a bare id, and an id naming no
+    such workspace answers the same 404 as one naming nothing, so the refusal
+    reports no more than the scoped list does. Letting a foreign id reach the
+    constraint instead answered 500 "Database error" for a value the caller
     supplied and can fix.
     """
     if workspace_id is None:
-        return await default_workspace_id(db)
-    named = (await db.execute(select(col(Workspace.id)).where(col(Workspace.id) == workspace_id))).scalar_one_or_none()
+        resolved = await organization_default_workspace_id(db, organization_id)
+        if resolved is None:
+            # Refused rather than provisioned, as the key mint refuses it: no
+            # path that creates an organization here leaves it without one.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This organization has no workspace to write into; create one first.",
+            )
+        return resolved
+    named = (
+        await db.execute(
+            select(col(Workspace.id)).where(
+                col(Workspace.id) == workspace_id,
+                col(Workspace.organization_id) == organization_id,
+            )
+        )
+    ).scalar_one_or_none()
     if named is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -296,7 +374,7 @@ async def country_gate_for(
     api_key: APIKey | None,
     session: bool = False,
 ) -> CountryGate:
-    """The country gate for ``raw_request``: its country, and the country of the account it is served to.
+    """The country gate for ``raw_request``: its country, and the countries of the account it is served to.
 
     The account is ``organization_id``'s, an API key's organization or a
     dashboard session's, asked of ``AccountCountryPort`` only where a list can
@@ -320,14 +398,14 @@ async def country_gate_for(
         if read:
             return read[0]
         try:
-            account_country = await port.country(organization_id=organization_id)
+            account_countries = await port.countries(organization_id=organization_id)
         except AccountCountryUnavailableError as exc:
             logger.warning(
                 "Account country unavailable for organization %s: %s; a listed provider refuses", organization_id, exc
             )
             gate = request_country_gate(config, raw_request.headers, client_host, account_unresolved=True)
         else:
-            gate = request_country_gate(config, raw_request.headers, client_host, account_country=account_country)
+            gate = request_country_gate(config, raw_request.headers, client_host, account_countries=account_countries)
         read.append(gate)
         return gate
 
@@ -368,3 +446,34 @@ async def answer_direct_tool_call[T](
     for name, value in outcome.headers.items():
         response.headers[name] = value
     return outcome.response
+
+
+async def private_inference_allowed(
+    db: AsyncSession,
+    organizations: OrganizationService,
+    auth: tuple[APIKey | None, bool] | None,
+    session_identity: TenancyUser | None,
+    workspace_id: uuid.UUID | None,
+) -> bool:
+    """Whether the caller's workspace may use private inference; false where unknown, and for a visitor.
+
+    The workspace is the one the listing was scoped to: the key's own, whatever the query names, the default one
+    for the master key, or the one a session narrowed the listing to, which the scope has already checked it may
+    see. Its organization is the one the relay asks.
+    """
+    if auth is None and session_identity is None:
+        return False
+    api_key = auth[0] if auth else None
+    if api_key is not None:
+        workspace_id = api_key.workspace_id
+    elif session_identity is None:
+        workspace_id = await resolve_workspace_id(db, None)
+    if workspace_id is None:
+        return False
+    organization_id = await organization_for_workspace_id(db, workspace_id)
+    if organization_id is None:
+        return False
+    return (
+        await organizations.private_inference_refusal(organization_id=organization_id, workspace_id=workspace_id)
+        is None
+    )

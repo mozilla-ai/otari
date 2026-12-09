@@ -424,3 +424,27 @@ async def test_a_copy_the_provider_no_longer_holds_is_made_again_once(monkeypatc
     assert copies.events == ["cancel", "reserve", "confirm"]
     assert [row.provider_file_id for row in copies.rows] == ["file_new"]
     assert len(client.uploads) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hours,expected", [(1, 3600), (24 * 90, 2592000)])
+async def test_openai_copy_lifetime_bounds(monkeypatch: pytest.MonkeyPatch, hours: int, expected: int) -> None:
+    client = _Client()
+    service = _copies_service(
+        monkeypatch, copies=_Copies(), client=client, config=GatewayConfig(files_provider_upload_ttl_hours=hours)
+    )
+    await _file_ids(service, account=replace(_ACCOUNT, provider=LLMProvider.OPENAI))
+    assert client.uploads[0]["expires_in"] == expected
+
+
+@pytest.mark.asyncio
+async def test_openai_refuses_original_with_less_than_minimum_life(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _Client()
+    service = _copies_service(monkeypatch, copies=_Copies(), client=client)
+    with pytest.raises(AttachedFileExpiresTooSoonError):
+        await _file_ids(
+            service,
+            replace(_STAGED, expires_at=datetime.now(UTC) + timedelta(hours=1)),
+            account=replace(_ACCOUNT, provider=LLMProvider.OPENAI),
+        )
+    assert not client.uploads

@@ -28,6 +28,7 @@ from gateway.core.config import GatewayConfig
 from gateway.exceptions import TenancyError
 from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
 from gateway.exceptions.files_exceptions import (
+    AttachedFileUnavailableError,
     InlineAttachmentsTooLargeError,
     NoCandidateHoldsCopiesError,
     ProviderAttachmentError,
@@ -44,7 +45,7 @@ from gateway.services.content_normalizer import (
     name_container_copies,
     normalize_messages,
 )
-from gateway.services.files import FileService, StagedFile
+from gateway.services.files import FileScope, FileService, StagedFile
 from gateway.services.model_capabilities import resolve_capabilities
 from gateway.services.provider_kwargs import ProviderAccounts, effective_credential
 from gateway.services.tools import (
@@ -59,6 +60,8 @@ from gateway.services.tools import (
     resolve_code_executor_preference,
 )
 from gateway.types.country_gate import CountryGate
+from gateway.types.key_scope import KeyScope
+from gateway.types.normalization_target import NormalizationTarget, VisionSpend
 from gateway.types.provider_account import ResolvedCredential
 
 
@@ -202,8 +205,13 @@ async def normalize_request_messages(
     candidates: Sequence[LLMProvider | None] = (),
     credential_workspace_id: uuid.UUID | None = None,
     hosted_credential: Callable[[], Awaitable[ResolvedCredential | None]] | None = None,
+    vision_spend: VisionSpend | None = None,
 ) -> tuple[list[dict[str, Any]], NormalizationStats]:
     """Normalize ``messages`` for the resolved ``provider/model``.
+
+    ``vision_spend`` counts the describe side-calls' usage as they run, so a
+    normalization that fails afterwards, or is abandoned for the original
+    messages, still reports what they cost.
 
     ``sandbox_requested`` is whether the request declared the gateway's
     code-execution tool; the normalizer then records referenced uploads on the
@@ -234,8 +242,9 @@ async def normalize_request_messages(
         ProviderAttachmentError: otherwise only where ``provider_container`` is set.
         InlineAttachmentsTooLargeError: the attachments pass the provider's inline limit and could not be moved.
     """
+    spend = vision_spend if vision_spend is not None else VisionSpend()
     if provider is None:
-        return messages, NormalizationStats()
+        return messages, NormalizationStats(vision_spend=spend)
     try:
         caps = resolve_capabilities(config, provider, model, instance=instance)
         inline_limit = inline_limit_for(
@@ -262,6 +271,7 @@ async def normalize_request_messages(
             sandbox_requested=sandbox_requested,
             provider_container=provider_container,
             inline_limit=inline_limit,
+            vision_spend=spend,
         )
     except (KeyScopeMissingError, ProviderAttachmentError, InlineAttachmentsTooLargeError):
         raise
@@ -273,7 +283,7 @@ async def normalize_request_messages(
             logger.warning("content normalization failed for a provider container: %s", exc)
             raise ProviderUploadFailedError from exc
         logger.warning("content normalization failed; forwarding messages unchanged: %s", exc)
-        return messages, NormalizationStats()
+        return messages, NormalizationStats(vision_spend=spend)
     return normalized, stats
 
 
@@ -297,7 +307,7 @@ def container_copies_step(
         if not has_container_blocks(kwargs["messages"], "anthropic"):
             return kwargs
         provider, _ = AnyLLM.split_model_provider(kwargs["model"])
-        if not isinstance(provider, LLMProvider) or not files.provider_holds_copies(provider):
+        if provider is not LLMProvider.ANTHROPIC:
             raise CandidateCannotServe(render(NoCandidateHoldsCopiesError()))
         try:
             credential = effective_credential(provider, kwargs)
@@ -311,5 +321,80 @@ def container_copies_step(
         except ProviderAttachmentRefusedError as exc:
             raise render(exc) from exc
         return {**kwargs, "messages": name_container_copies(kwargs["messages"], copies)}
+
+    return _prepare
+
+
+def interpreter_file_ids(tools: list[dict[str, Any]] | None) -> list[str]:
+    """Collect original references from automatic containers, omitting explicit nulls."""
+    ids: list[str] = []
+    for tool in tools or []:
+        container = tool.get("container")
+        if tool.get("type") != "code_interpreter" or not isinstance(container, dict) or container.get("type") != "auto":
+            continue
+        file_ids = container.get("file_ids")
+        if file_ids is None:
+            container.pop("file_ids", None)
+            continue
+        if not isinstance(file_ids, list) or any(not isinstance(file_id, str) for file_id in file_ids):
+            raise ProviderAttachmentRefusedError("code_interpreter.container.file_ids must be an array of strings")
+        ids.extend(file_ids)
+    return ids
+
+
+async def resolve_interpreter_files(
+    ids: Sequence[str], *, files: FileService | None, target: NormalizationTarget, config: GatewayConfig
+) -> list[StagedFile]:
+    """Authorize all originals before dispatch can upload any provider copy."""
+    if not ids:
+        return []
+    if not target.may_read_files:
+        raise KeyScopeMissingError(KeyScope.FILES_READ, "attaching a stored file")
+    if files is None or target.file_user_id is None:
+        FileService.require_provider_uploads(config)
+        raise AttachedFileUnavailableError(ids[0])
+    return await files.prepare_provider_attachments(ids, FileScope(target.file_user_id, target.file_workspace_id))
+
+
+def interpreter_copies_step(
+    *,
+    files: FileService,
+    inputs: Sequence[StagedFile],
+    accounts: ProviderAccounts,
+    render: Callable[[TenancyError], HTTPException],
+) -> PrepareKwargs:
+    """Rewrite each attempt from original references using its resolved credential."""
+
+    async def _prepare(instance: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        tools = kwargs.get("tools")
+        if kwargs.get("provider") != LLMProvider.OPENAI or not interpreter_file_ids(tools):
+            raise render(
+                ProviderAttachmentRefusedError(
+                    "code_interpreter.container.file_ids requires OpenAI's native Code Interpreter. "
+                    "For Otari sandbox execution, remove container.file_ids, attach the file as input_file, "
+                    "and select the Otari executor."
+                )
+            )
+        try:
+            credential = effective_credential(LLMProvider.OPENAI, kwargs)
+        except LookupError as exc:
+            raise ProviderUploadFailedError from exc
+        account = accounts.name(LLMProvider.OPENAI, instance, credential)
+        try:
+            copies = await files.provider_file_ids(inputs, account, credential)
+        except ProviderAttachmentRefusedError as exc:
+            raise render(exc) from exc
+        rewritten = [
+            {
+                **tool,
+                "container": {**tool["container"], "file_ids": [copies[id_] for id_ in tool["container"]["file_ids"]]},
+            }
+            if tool.get("type") == "code_interpreter"
+            and isinstance(tool.get("container"), dict)
+            and tool["container"].get("file_ids")
+            else tool
+            for tool in tools or []
+        ]
+        return {**kwargs, "tools": rewritten}
 
     return _prepare

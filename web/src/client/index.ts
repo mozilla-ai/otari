@@ -113,6 +113,8 @@ export type CreatedAccessToken = Schemas["AccessTokenCreated"]
 // ---------------------------------------------------------------------------
 export type UsageEntry = Schemas["UsageEntry"]
 export type TraceSummary = Schemas["TraceSummaryPublic"]
+export type TraceListItem = Schemas["TraceListItemPublic"]
+export type SessionModel = Schemas["SessionModelPublic"]
 export type TraceList = Schemas["TraceListPublic"]
 export type TraceCount = Schemas["TraceCountPublic"]
 export type TraceSeries = Schemas["TraceSeriesPublic"]
@@ -197,10 +199,6 @@ type SummaryQuery = NonNullable<
 >
 export type UsageBucket = NonNullable<SummaryQuery["bucket"]>
 export type SummaryDimension = NonNullable<SummaryQuery["dimensions"]>[number]
-type SeriesQuery = NonNullable<
-  operations["usage-usage_series"]["parameters"]["query"]
->
-export type UsageGroupBy = NonNullable<SeriesQuery["group_by"]>
 type TraceListQuery = NonNullable<
   operations["traces-list_traces"]["parameters"]["query"]
 >
@@ -229,7 +227,6 @@ export type UsageFilterKeysArePinned = Assert<
 export type User = Schemas["UserResponse"]
 export type UpdateUserRequest = Schemas["UpdateUserRequest"]
 export type ApiKey = Schemas["KeyInfo"]
-export type ApiKeyDisabledReason = Schemas["DisabledReason"]
 export type KeyScope = Schemas["KeyScope"]
 export type CreateKeyRequest = Schemas["CreateKeyRequest"]
 export type CreateKeyResponse = Schemas["CreateKeyResponse"]
@@ -263,12 +260,6 @@ export type ModelObject = Schemas["ModelObject"]
 export type ModelListResponse = Schemas["ModelListResponse"]
 export type DiscoverableModel = Schemas["DiscoverableModel"]
 export type DiscoverableModelsResponse = Schemas["DiscoverableModelsResponse"]
-// The overview's strips, judged server-side: the page renders three integers
-// and one worst-case row, and used to download four collections to get them.
-export type OverviewSummary = Schemas["OverviewSummaryResponse"]
-export type AllocationHealth = Schemas["AllocationHealthResponse"]
-export type WorstAllocation = Schemas["WorstAllocationResponse"]
-
 export type PricingResponse = Schemas["PricingResponse"]
 
 // The catalog folded by model (`/v1/catalog`): one summary per model in the
@@ -329,6 +320,9 @@ export type CreateOrganizationSpendCeiling =
   Schemas["OrganizationScopedBudgetCreate"]
 export type UpdateOrganizationSpendCeiling =
   Schemas["OrganizationScopedBudgetUpdate"]
+// The ceilings on the caller themselves, which anyone in the organization reads.
+export type OwnSpendCeiling = Schemas["OwnSpendCeilingPublic"]
+export type OwnSpendCeilings = Schemas["OwnSpendCeilingsPublic"]
 export type ProviderInfo = Schemas["ProviderInfoSchema"]
 export type ProvidersResponse = Schemas["ProvidersResponse"]
 export type ProviderHealth = Schemas["ProviderHealthSchema"]
@@ -469,6 +463,7 @@ export type SwitchHostedVendorModelsRequest = Defaulted<
   "only_unpriced"
 >
 export type HostedVendorModelsSwitch = Schemas["HostedVendorModelsSwitchPublic"]
+export type HostedDelistedRemove = Schemas["HostedDelistedRemovePublic"]
 export type HostedPriceResetRequest = Defaulted<
   Schemas["HostedPriceResetRequest"],
   "dry_run"
@@ -627,8 +622,7 @@ export type WorkspaceAssignment = Schemas["WorkspaceAssignmentRequest"]
 // matter are that "invited" is a status a membership may hold and not one it may
 // be given, and that a workspace role travels as a query parameter, so its
 // vocabulary is pinned to the operation rather than to a body schema.
-export type MembershipRole =
-  Schemas["ActiveOrganizationMemberCreateRequest"]["role"]
+export type MembershipRole = Schemas["InviteOrganizationMemberRequest"]["role"]
 export type SettableMemberStatus = NonNullable<
   Schemas["ActiveOrganizationMemberUpdateRequest"]["status"]
 >
@@ -666,7 +660,7 @@ export type CreateWorkspaceRequest = Schemas["WorkspaceCreate"]
 export type UpdateWorkspaceRequest = Schemas["WorkspaceUpdate"]
 export type WorkspaceMember = Schemas["WorkspaceMemberPublic"]
 
-// Invitations: the emailed half of adding a member. `role` carries a schema
+// Invitations: how an organization admits a member. `role` carries a schema
 // default the form may leave to the server, so the requests are `Defaulted` on it.
 export type InviteOrganizationMemberRequest = Defaulted<
   Schemas["InviteOrganizationMemberRequest"],

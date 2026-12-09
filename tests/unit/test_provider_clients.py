@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from any_llm import AnyLLM
 
-from gateway.services.providers import acompletion, aresponses, provider_for
+from gateway.services.providers import acompletion, amessages, aresponses, provider_for
 
 
 @pytest.fixture
@@ -88,3 +88,20 @@ async def test_the_calls_forward_like_any_llms_own(created: Any) -> None:
 
     assert await aresponses("gpt-5", [], provider="openai", api_key="sk") is resp
     llm.aresponses.assert_awaited_once_with(model="gpt-5", input_data=[])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("support", "forwarded"), [("unsupported", False), ("supported", True), ("passthrough", True)])
+async def test_a_prompt_cache_key_reaches_only_a_provider_that_takes_it(
+    created: Any, support: str, forwarded: bool
+) -> None:
+    """A cache hint changes nothing about the answer, so a provider without one is served without it."""
+    llm = MagicMock(PROMPT_CACHE_KEY_SUPPORT=support, acompletion=AsyncMock(), amessages=AsyncMock())
+    created.side_effect = lambda *a, **k: llm
+
+    await acompletion(model="deepseek:deepseek-v4", messages=[], prompt_cache_key="k")
+    await amessages(model="deepseek:deepseek-v4", messages=[], max_tokens=1, prompt_cache_key="k")
+
+    cache_key = {"prompt_cache_key": "k"} if forwarded else {}
+    llm.acompletion.assert_awaited_once_with(model="deepseek-v4", messages=[], **cache_key)
+    llm.amessages.assert_awaited_once_with(model="deepseek-v4", messages=[], max_tokens=1, **cache_key)

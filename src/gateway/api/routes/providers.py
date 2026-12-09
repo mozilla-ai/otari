@@ -13,12 +13,13 @@ at all.
 import asyncio
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from gateway.api.deps import (
     HostedProviderServiceDep,
     get_config,
+    refuse_access_tokens,
     require_deployment_operator,
     verify_catalog_reader,
 )
@@ -26,6 +27,7 @@ from gateway.api.key_scopes import key_scope
 from gateway.core.config import GatewayConfig
 from gateway.services.model_discovery_service import (
     background_discovery_enabled,
+    discovery_would_dial,
 )
 from gateway.services.provider_health_service import ProviderHealth, check_all_provider_health
 from gateway.services.provider_metadata_service import (
@@ -263,6 +265,7 @@ def _to_health_schema(health: ProviderHealth) -> ProviderHealthSchema:
 
 @router.get("/providers/health")
 async def provider_health(
+    request: Request,
     config: Annotated[GatewayConfig, Depends(get_config)],
     hosted: HostedProviderServiceDep,
     refresh: bool = False,
@@ -279,18 +282,24 @@ async def provider_health(
     when its credentials can list models. Results are served from the discovery
     cache (cheap enough to poll), so ``checked_at`` reflects when each provider
     was actually dialed. Pass ``refresh=true`` to force a live re-dial of every
-    provider.
+    provider. An access token may not: it is refused on ``refresh=true``, on a
+    configuration that dials on every read (``model_cache_ttl_seconds`` 0 or
+    ``model_discovery`` off), and on a provider the cache holds nothing for yet,
+    since reading the cache never covers the cost of those.
 
     A provider whose backend serves no model-listing endpoint cannot be verified
     this way, but it is not unreachable either: it is reported with
     ``discovery_unsupported`` and counted under ``degraded`` rather than as a
     reachability failure.
     """
+    serve_stale = background_discovery_enabled(config) and not refresh
+    if await discovery_would_dial(config, hosted=hosted.discovery_dials, refresh=refresh):
+        refuse_access_tokens(request)
     results = await check_all_provider_health(
         config,
         hosted=hosted.discovery_dials,
         refresh=refresh,
-        serve_stale=background_discovery_enabled(config) and not refresh,
+        serve_stale=serve_stale,
     )
     checked_ats = [health.checked_at for health in results if health.checked_at is not None]
     return ProviderHealthResponse(

@@ -617,6 +617,8 @@ class SandboxProvider(StrEnum):
     """A backend at ``sandbox_url`` that speaks the published code-execution protocol."""
     E2B = "e2b"
     """E2B's hosted sandboxes, driven from this process."""
+    BOXD = "boxd"
+    """boxd's isolated cloud machines, driven from this process."""
 
     @classmethod
     def parse(cls, value: object) -> "SandboxProvider | None":
@@ -821,6 +823,8 @@ class OrgWebSearchKey(Base):
     serialized, and ``None`` for a provider that takes no key; ``last4`` is what an
     operator tells two keys apart by. ``api_base`` and ``options`` are the key's own
     endpoint and provider options, ``None`` for the provider's defaults.
+    ``fetch_tool`` is ``none`` on a search key whose searches read no page of their
+    hits, and ``None`` otherwise.
 
     CASCADE: an organization-owned credential means nothing once its organization is gone.
     """
@@ -856,6 +860,7 @@ class OrgWebSearchKey(Base):
     provider: Mapped[str] = mapped_column(String(255), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     api_base: Mapped[str | None] = mapped_column(String(1024), default=None)
+    fetch_tool: Mapped[str | None] = mapped_column(String(255), default=None)
     # Free-form provider options, which can carry a credential, so they are held
     # the way the API key below is.
     encrypted_options: Mapped[str | None] = mapped_column(Text, default=None)
@@ -942,7 +947,12 @@ class WebToolCredential:
 
 @dataclass(frozen=True)
 class WebSearchCredential(WebToolCredential):
-    """The search provider and key a workspace's searches use in place of the deployment's."""
+    """The search provider and key a workspace's searches use in place of the deployment's.
+
+    ``reads_pages`` is ``False`` for a key whose ``fetch_tool`` is ``none``, so no page of its hits is read.
+    """
+
+    reads_pages: bool = True
 
 
 @dataclass(frozen=True)

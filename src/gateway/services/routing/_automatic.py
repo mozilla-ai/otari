@@ -118,6 +118,8 @@ class _Health:
     active: int = 0
     latency: dict[str, tuple[float, float]] = field(default_factory=dict)
     cooldown: float = 0
+    # Until when a slow start ranks the offering behind others for new sessions; a bound session stays.
+    slowed: float = 0
     failures: int = 0
 
 
@@ -225,8 +227,8 @@ class AutomaticObservation:
         ``account`` marks a failure of the credential itself (exhausted quota or funds, a rejected key),
         which cools every model served on it rather than this one alone. It applies only with ``unhealthy``,
         so a gateway-side refusal that carries the same status never cools a shared credential.
-        A stream whose first output took longer than ``_SLOW_FIRST_OUTPUT`` succeeds for the caller but counts as a
-        failure of the offering, so the next request starts elsewhere instead of waiting as long.
+        A stream whose first output took longer than ``_SLOW_FIRST_OUTPUT`` succeeds for the caller and keeps its
+        session, which the provider now holds a prompt cache for, but sends new sessions elsewhere for a backoff.
         ``missing`` marks a model the credential does not serve, which ranks last for the workspace for a while
         (:meth:`AutomaticRouter.remember_missing`) instead of counting against the offering's health or credential.
         """
@@ -250,25 +252,32 @@ class AutomaticObservation:
         if self.health is not None:
             self.health.active = max(0, self.health.active - 1)
             if (unhealthy and not credential) or slow:
-                self.health.failures = _consecutive(self.health.failures, self.health.cooldown, now)
-                self.health.cooldown = now + _backoff(self.health.failures)
+                last = max(self.health.cooldown, self.health.slowed)
+                self.health.failures = _consecutive(self.health.failures, last, now)
+                if unhealthy:
+                    self.health.cooldown = now + _backoff(self.health.failures)
+                else:
+                    self.health.slowed = now + _backoff(self.health.failures)
             if success:
                 # Streaming measures first output; non-streaming measures completion.
                 elapsed = max(0.001, (self.first_at if self.first_at is not None else now) - self.started)
                 old = self.health.latency.get(self.selection.mode)
                 value = 0.8 * old[0] + 0.2 * elapsed if old and now - old[1] < _TTL else elapsed
                 self.health.latency[self.selection.mode] = (value, now)
-            if success and not slow:
+            if success:
+                # A slow success still recovers from an earlier failure; only its slow start keeps counting.
                 self.health.cooldown = 0
-                self.health.failures = 0
+                if not slow:
+                    self.health.slowed = 0
+                    self.health.failures = 0
         if credential:
             router.cool_account(self.account, now)
         elif success:
             router.accounts.pop(self.account, None)
             router.missing.pop(router._digest(("missing", self.selection.tenant, self.selection.mode, self.key)), None)
-        if unhealthy or slow:
+        if unhealthy:
             self.selection.forget_key(self.key)
-        if success and not slow and self.selection.affinity:
+        if success and self.selection.affinity:
             router.bind(self.selection.affinity, self.selection.organization, self.key, now, self.selection.ttl)
 
 
@@ -452,12 +461,16 @@ class AutomaticRouter:
         now = self.clock()
         keys = {f"{a.instance}:{a.model}": self.candidate_key(a) for a in plan.attempts}
         cooling: set[str] = set()
+        # Cooling after a failure, which a session leaves; one cooling only after a slow start keeps it.
+        failing: set[str] = set()
         refused: set[str] = set()
         for attempt in plan.attempts:
             selector = f"{attempt.instance}:{attempt.model}"
             health = self.health.get(keys[selector])
             account = self.accounts.get(self.account_key(attempt, tenant))
             if (health and health.cooldown > now) or (account and account[0] > now):
+                failing.add(selector)
+            if selector in failing or (health and health.slowed > now):
                 cooling.add(selector)
             missing = self.missing.get(self._digest(("missing", tenant, mode, keys[selector])))
             if self.refusals.get(self._digest((scope, selector)), 0) > now or (missing and missing[0] > now):
@@ -510,13 +523,13 @@ class AutomaticRouter:
         ranked = sorted(plan.attempts, key=score)
         bound = next((a for a in ranked if keys[f"{a.instance}:{a.model}"] == sticky), None)
         if bound is not None:
-            refusing, unpriced, unhealthy, foreign, locality = group(bound)
+            refusing, unpriced, _, foreign, locality = group(bound)
             if (
                 not refusing
-                and not unhealthy
+                and f"{bound.instance}:{bound.model}" not in failing
                 and locality == 0
                 and (not unpriced or all(group(a)[1] for a in ranked))
-                and (not foreign or group(ranked[0])[3])
+                and (not foreign or group(ranked[0])[3] or f"{ranked[0].instance}:{ranked[0].model}" in failing)
             ):
                 ranked.remove(bound)
                 ranked.insert(0, bound)
@@ -525,6 +538,14 @@ class AutomaticRouter:
         if affinity and previous and bound is None:
             self.unbind(affinity)
         ordered = ranked[:limit]
+
+        def left_out(attempt: Attempt) -> DroppedCandidate:
+            """Why ``attempt`` did not make the cap; a cooling one says so rather than reading as outranked."""
+            selector = f"{attempt.instance}:{attempt.model}"
+            if selector in cooling:
+                return DroppedCandidate(selector, "cooling", "cooling down after a slow or failed response")
+            return DroppedCandidate(selector, "over_cap", f"below the best {limit} offerings")
+
         attempts = [
             replace(a, position=i, selection_reason="catalog" if i == 1 else "on_failure")
             for i, a in enumerate(ordered, 1)
@@ -535,11 +556,5 @@ class AutomaticRouter:
             automatic=AutomaticSelection(
                 self, affinity, mode, scope, tenant, self._digest(organization), settings.session_ttl_seconds
             ),
-            dropped=[
-                *plan.dropped,
-                *(
-                    DroppedCandidate(f"{a.instance}:{a.model}", "over_cap", f"below the best {limit} offerings")
-                    for a in ranked[limit:]
-                ),
-            ],
+            dropped=[*plan.dropped, *(left_out(a) for a in ranked[limit:])],
         )

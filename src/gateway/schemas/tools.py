@@ -13,7 +13,7 @@ from typing import Any, Literal, Self
 import pydantic
 from sqlmodel import Field, SQLModel
 
-from gateway.core.settings.tools import ToolKind
+from gateway.core.settings.tools import ToolKind, normalized_fetch_tool
 from gateway.models.secret_fields import redact_secret_like_values
 from gateway.models.tools import OrgWebSearchKey, SearchToolCredential
 from gateway.schemas.mcp_catalog import McpCatalogServerPublic
@@ -49,10 +49,15 @@ class OrgWebSearchKeyCreateRequest(SQLModel):
     options: dict[str, Any] | None = Field(
         default=None, description="Provider options, under the names the provider catalog lists for the provider."
     )
+    fetch_tool: str | None = Field(
+        default=None,
+        max_length=255,
+        description="On a search key, none reads no page of its results. Refused on a fetch key.",
+    )
 
 
 class OrgWebSearchKeyUpdateRequest(SQLModel):
-    """A partial update: only what is set is applied, and ``null`` clears ``api_base`` or ``options``.
+    """A partial update: only what is set is applied, and ``null`` clears ``api_base``, ``options`` or ``fetch_tool``.
 
     ``kind`` is fixed once a key is created, so sending it is refused.
     """
@@ -61,6 +66,7 @@ class OrgWebSearchKeyUpdateRequest(SQLModel):
     api_key: str | None = Field(default=None, min_length=1)
     api_base: str | None = Field(default=None, max_length=1024)
     options: dict[str, Any] | None = None
+    fetch_tool: str | None = Field(default=None, max_length=255, description="none, on a search key; null clears it.")
 
     @pydantic.model_validator(mode="before")
     @classmethod
@@ -84,6 +90,7 @@ class OrgWebSearchKeyPublic(SQLModel):
     options: dict[str, Any] | None = Field(
         default=None, description="The key's provider options, with any value whose name looks like a secret masked."
     )
+    fetch_tool: str | None = Field(default=None, description="none on a search key that reads no page.")
     is_org_default: bool
     usable: bool = Field(
         description=(
@@ -111,6 +118,7 @@ class OrgWebSearchKeyPublic(SQLModel):
             last4=key.last4,
             api_base=key.api_base,
             options=redact_secret_like_values(options),
+            fetch_tool=key.fetch_tool,
             is_org_default=key.is_org_default,
             usable=usable,
             archived_at=key.archived_at,
@@ -247,10 +255,7 @@ class SearchProviderSchema(SQLModel):
     )
     options: list[SearchProviderOptionSchema] | None = Field(
         default=None,
-        description=(
-            "The native options a tool may set, under the provider's own names. "
-            "Null when there is no schema for the provider yet, so a tool's options are passed unchecked."
-        ),
+        description="The native options a tool may set, under the provider's own names.",
     )
     instances: list[str] = Field(
         default_factory=list,
@@ -291,7 +296,7 @@ class StoredSearchToolSchema(pydantic.BaseModel):
     provider: str
     fetch_tool: str | None = pydantic.Field(
         default=None,
-        description="A search instance's enrichment fetch instance. Null means the fetch default enriches it.",
+        description="A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.",
     )
     api_base: str | None = None
     last4: str | None = None
@@ -376,7 +381,7 @@ class ConfigSearchToolSchema(pydantic.BaseModel):
     provider: str
     fetch_tool: str | None = pydantic.Field(
         default=None,
-        description="A search instance's enrichment fetch instance. Null means the fetch default enriches it.",
+        description="A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.",
     )
     api_base: str | None = None
     has_api_key: bool = pydantic.Field(
@@ -453,7 +458,7 @@ class CreateSearchToolRequest(pydantic.BaseModel):
         default=None,
         description=(
             "For a search instance: the fetch instance that enriches its results, a configured or stored one "
-            "or builtin_fetch. Omit it for the fetch default."
+            "or builtin_fetch, or none to read no page. Omit it for the fetch default."
         ),
     )
     api_base: str | None = pydantic.Field(
@@ -471,7 +476,7 @@ class CreateSearchToolRequest(pydantic.BaseModel):
 
     def to_entry(self) -> dict[str, Any]:
         """The request as a configuration file entry, the shape the checks and the overlay read."""
-        fetch_tool = self.fetch_tool.strip() if self.fetch_tool is not None else None
+        fetch_tool = normalized_fetch_tool(self.fetch_tool) if self.fetch_tool is not None else None
         return {
             "provider": self.provider,
             "fetch_tool": fetch_tool,
@@ -491,7 +496,7 @@ class UpdateSearchToolRequest(pydantic.BaseModel):
     provider: str | None = None
     fetch_tool: str | None = pydantic.Field(
         default=None,
-        description="For a search instance: the fetch instance that enriches its results. Null clears it.",
+        description="For a search instance: the fetch instance that enriches its results, or none. Null clears it.",
     )
     api_base: str | None = None
     api_key: str | None = pydantic.Field(
@@ -581,8 +586,9 @@ class SearchRequest(pydantic.BaseModel):
         default=None,
         ge=1,
         description=(
-            "Maximum number of results to return; 10 when unset. Lowered to the workspace's ceiling "
-            "when it sets one, and to the provider's own maximum."
+            "Maximum number of results to return; when unset, the max_results of the tool or of the organization "
+            "key serving the call, else an Exa tool's numResults, else 10. Lowered to that max_results and to the "
+            "workspace's ceiling when either is set, and to the provider's own maximum."
         ),
     )
     search_domain_filter: list[str] | None = pydantic.Field(
@@ -888,7 +894,7 @@ class McpConnectionStart(pydantic.BaseModel):
     return_to: str | None = pydantic.Field(
         default=None,
         max_length=2048,
-        description="A dashboard path to land on once signed in, such as /tools/mcp-servers. "
+        description="A dashboard path to land on once signed in, such as /mcp-servers. "
         "Anything that is not a path inside the dashboard is refused",
     )
 

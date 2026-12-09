@@ -66,7 +66,7 @@ def test_metadata() -> None:
     assert (metadata.max_urls_per_call, metadata.renders_javascript, metadata.formats) == (1, True, ["markdown"])
     assert (metadata.reports_final_url, metadata.reports_cost) == (True, False)
     assert not any(option.cost_tier for option in metadata.options)
-    assert not any(option.operator_only for option in metadata.options)
+    assert [option.name for option in metadata.options if option.operator_only] == ["parsers"]
     assert next(option.default for option in metadata.options if option.name == "parsers") == DEFAULT_PARSERS
     names = {option.name for option in metadata.options}
     # The format is the envelope's, and the deprecated proxy and the options that add a charge per page are left out.

@@ -68,10 +68,13 @@ async def create_workspace_activation_key(
     """Issue the setup API key, rotating the one the guide already issued.
 
     The workspace's for its owners and admins, the caller's own for a member who
-    does not manage it; a viewer is refused. The plaintext is returned once and
-    never stored, so a reopened guide rotates the same key row rather than
-    collecting a second one, and answers 409 once the guide is finished or was
-    dismissed.
+    does not manage it; a viewer of the workspace or of its organization is
+    refused. The plaintext is returned once and never stored, so a second press
+    rotates the caller's own working key rather than collecting a second one;
+    another manager's key, or one switched off or expired, is left as it is and
+    a new one issued. Answers 409 once the guide is finished or was dismissed,
+    and to a caller whose user an operator deleted. The key is the caller's own,
+    so a demotion to viewer or a deactivation switches it off.
     """
     return await service.issue_api_key(
         user=current_identity, workspace_id=workspace_id, growth=growth, background_tasks=background_tasks

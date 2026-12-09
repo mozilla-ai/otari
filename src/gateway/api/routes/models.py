@@ -3,21 +3,24 @@
 import uuid
 from typing import TYPE_CHECKING, Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
     HostedProviderServiceDep,
+    OrganizationServiceDep,
     OrgProviderKeyServiceDep,
     RequestSessionModelProviderPortDep,
     get_config,
     get_db,
     get_session_identity,
+    refuse_access_tokens,
     require_deployment_operator,
     verify_catalog_reader,
 )
 from gateway.api.key_scopes import key_scope
+from gateway.api.routes._helpers import private_inference_allowed
 from gateway.core.config import GatewayConfig
 from gateway.core.surface import Surface
 from gateway.models.api_keys import APIKey
@@ -54,12 +57,13 @@ from gateway.services.model_catalog_service import (
 from gateway.services.model_discovery_service import (
     background_discovery_enabled,
     discover_models_with_status,
+    discovery_would_dial,
     get_model_cache,
 )
 from gateway.services.pricing_service import latest_price_version
 from gateway.services.provider_kwargs import normalize_pricing_key
 from gateway.services.selector_index_service import answered_by_listing, models_by_identity
-from gateway.services.tenancy import OrgProviderKeyService
+from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
 
 if TYPE_CHECKING:
     pass
@@ -199,6 +203,7 @@ async def list_models(
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
     model_provider: RequestSessionModelProviderPortDep,
     org_provider_keys: OrgProviderKeyServiceDep,
+    organizations: OrganizationServiceDep,
     provider: Annotated[
         str | None, Query(description="Only the models this provider instance serves, described as served there.")
     ] = None,
@@ -224,6 +229,12 @@ async def list_models(
     Aliases and routing policies are listed beside the models. An
     `instance:model` selector still pins a request to one provider, and
     GET /api/v1/catalog/models/{model_id} lists the offerings of a model.
+
+    A model a provider serves inside attested enclaves lists those offerings in
+    `private_inference`: a client calls one through its `relay`, with the request
+    encrypted for the enclave, and a plain request never reaches it. A model only
+    such offerings serve is marked `private_only`. They are listed where the
+    caller's organization allows private inference.
     """
     return ModelListResponse(
         data=await _listing(
@@ -233,6 +244,7 @@ async def list_models(
             session_identity,
             model_provider,
             org_provider_keys,
+            organizations=organizations,
             provider=provider,
             workspace_id=workspace_id,
         )
@@ -247,6 +259,7 @@ async def _listing(
     model_provider: ModelProviderPort,
     org_provider_keys: OrgProviderKeyService,
     *,
+    organizations: OrganizationService,
     provider: str | None = None,
     workspace_id: uuid.UUID | None = None,
 ) -> list[ModelObject]:
@@ -273,6 +286,9 @@ async def _listing(
         organization_id=organization_id,
         alias_targets=catalog.alias_targets,
         slug_providers=slug_providers,
+        private_inference_allowed=await private_inference_allowed(
+            db, organizations, auth, session_identity, workspace_id
+        ),
     )
 
 
@@ -284,6 +300,7 @@ async def _listing(
 # that is accepted, and such a model is still listed by GET /api/v1/models.
 @operator_router.get("/models/discoverable")
 async def list_discoverable_models(
+    request: Request,
     config: Annotated[GatewayConfig, Depends(get_config)],
     hosted: HostedProviderServiceDep,
     refresh: Annotated[
@@ -307,8 +324,14 @@ async def list_discoverable_models(
     the call does not wait on a slow or unreachable provider. Each provider
     carries the ``checked_at`` its result was produced at; a null one has not been
     dialed yet. Pass ``refresh=true`` to force a live re-dial of every provider.
+    An access token may not: it is refused on ``refresh=true``, on a configuration
+    that dials on every read (``model_cache_ttl_seconds`` 0 or ``model_discovery``
+    off), and on a provider the cache holds nothing for yet, since reading the
+    cache never covers the cost of those.
     """
     serve_stale = background_discovery_enabled(config) and not refresh
+    if await discovery_would_dial(config, hosted=hosted.discovery_dials, refresh=refresh):
+        refuse_access_tokens(request)
     discoveries = await discover_models_with_status(
         config, hosted=hosted.discovery_dials, serve_stale=serve_stale, force=refresh
     )
@@ -364,6 +387,7 @@ async def get_model(
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
     model_provider: RequestSessionModelProviderPortDep,
     org_provider_keys: OrgProviderKeyServiceDep,
+    organizations: OrganizationServiceDep,
 ) -> ModelObject:
     """Get details for a specific model, by catalog id, alias or `instance:model` selector.
 
@@ -371,7 +395,9 @@ async def get_model(
     """
     scope, aliases = await _caller_scope(db, config, auth, session_identity, model_provider)
     if answered_by_listing(model_id, aliases):
-        listed = await _listing(db, config, auth, session_identity, model_provider, org_provider_keys)
+        listed = await _listing(
+            db, config, auth, session_identity, model_provider, org_provider_keys, organizations=organizations
+        )
         found = next((obj for obj in listed if obj.id == model_id), None)
         if found is not None:
             return found

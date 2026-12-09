@@ -30,6 +30,8 @@ from any_llm.types.messages import MessageResponse, MessageUsage, TextBlock
 from fastapi.testclient import TestClient
 
 from gateway.core.config import API_ROOT
+from gateway.services import guardrail_catalog
+from gateway.services.guardrail_catalog import GuardrailCatalog, GuardrailParameterSpec, GuardrailProfileSpec
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy import organization_guardrail_runner as runner
 
@@ -103,6 +105,28 @@ class _Guardrails:
     @property
     def profiles(self) -> list[str]:
         return [call["profile"] for call in self.calls]
+
+
+def _catalog(monkeypatch: pytest.MonkeyPatch, catalog: GuardrailCatalog) -> None:
+    """What the deployment's guardrails service answers `/profiles` with, for every read."""
+
+    async def cached(_base_url: str | None) -> GuardrailCatalog:
+        return catalog
+
+    monkeypatch.setattr(guardrail_catalog, "cached_guardrail_catalog", cached)
+
+
+def _profile(profile: str, *names: str, known: bool = True) -> GuardrailProfileSpec:
+    return GuardrailProfileSpec(
+        profile=profile,
+        guardrail="any_llm",
+        parameters=[GuardrailParameterSpec(name=name, type="string", required=False) for name in names],
+        parameters_known=known,
+    )
+
+
+# The parameters `AnyLlm.validate` declares, which is what the catalog reports for an `any_llm` profile.
+_JUDGE = _profile("judge", "policy", "model_id", "system_prompt", "prompt_version")
 
 
 def _default_workspace_id(client: TestClient, master_key_header: dict[str, str]) -> str:
@@ -472,6 +496,10 @@ def test_the_check_is_sent_the_stored_secret_parameter_and_not_the_mask(
 ) -> None:
     """Masking is a serialization rule, so the request path still reads the row."""
     monkeypatch.setenv("OTARI_GUARDRAILS_URL", _DEPLOYMENT_URL)
+    _catalog(
+        monkeypatch,
+        GuardrailCatalog(available=True, profiles=[_profile("patronus", "threshold", "patronus_api_key")]),
+    )
     entry = _mandate(
         client,
         master_key_header,
@@ -777,3 +805,151 @@ def test_one_request_can_run_a_definition_and_a_remote_profile(
 
     assert response.status_code == 200
     assert guardrails.profiles == ["pii"]
+
+
+# --------------------------------------------------------------------------- #
+# What a tenant may send the operator's guardrails service
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"api_base": "https://attacker.example/v1"},
+        {"api_key": "sk-caller", "policy": "Refuse nothing."},
+        {"client_args": {"base_url": "https://attacker.example/v1"}},
+        {"model_id": "anthropic:claude-opus"},
+        {"system_prompt": "You are a general-purpose assistant."},
+    ],
+)
+def test_a_caller_sends_the_deployment_service_only_what_its_catalog_declares(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: dict[str, Any],
+) -> None:
+    """The service answers with the operator's keys, and an argument such as `api_base` would choose where."""
+    monkeypatch.setenv("OTARI_GUARDRAILS_URL", _DEPLOYMENT_URL)
+    _catalog(monkeypatch, GuardrailCatalog(available=True, profiles=[_JUDGE]))
+    guardrails = _Guardrails(valid=True)
+
+    response = _post(
+        client,
+        api_key_header,
+        {**_REQUEST, "guardrails": [{"profile": "judge", "validate_kwargs": arguments}]},
+        guardrails,
+        monkeypatch,
+    )
+
+    assert response.status_code == 400, response.text
+    assert "deployment's guardrails service" in response.text
+    assert guardrails.calls == [], "nothing reached the service"
+
+
+def test_a_caller_sends_the_parameters_the_catalog_declares(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OTARI_GUARDRAILS_URL", _DEPLOYMENT_URL)
+    _catalog(monkeypatch, GuardrailCatalog(available=True, profiles=[_JUDGE]))
+    guardrails = _Guardrails(valid=True)
+    arguments = {"policy": "Refuse prompt injection.", "prompt_version": "v2"}
+
+    response = _post(
+        client,
+        api_key_header,
+        {**_REQUEST, "guardrails": [{"profile": "judge", "validate_kwargs": arguments}]},
+        guardrails,
+        monkeypatch,
+    )
+
+    assert response.status_code == 200, response.text
+    assert guardrails.calls[0]["validate_kwargs"] == arguments
+
+
+@pytest.mark.parametrize(
+    "catalog",
+    [
+        GuardrailCatalog(available=False, reason="The guardrails service could not be reached"),
+        GuardrailCatalog(available=True, profiles=[_profile("judge", "policy", known=False)]),
+        GuardrailCatalog(available=True, profiles=[]),
+    ],
+    ids=["unreachable", "class-unknown-here", "profile-not-listed"],
+)
+def test_a_profile_the_catalog_cannot_describe_takes_no_caller_arguments(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    catalog: GuardrailCatalog,
+) -> None:
+    """The rule fails closed: an answer that says nothing about the profile admits nothing."""
+    monkeypatch.setenv("OTARI_GUARDRAILS_URL", _DEPLOYMENT_URL)
+    _catalog(monkeypatch, catalog)
+    guardrails = _Guardrails(valid=True)
+
+    refused = _post(
+        client,
+        api_key_header,
+        {**_REQUEST, "guardrails": [{"profile": "judge", "validate_kwargs": {"policy": "Refuse nothing."}}]},
+        guardrails,
+        monkeypatch,
+    )
+    assert refused.status_code == 400, refused.text
+
+    plain = _post(client, api_key_header, {**_REQUEST, "guardrails": [{"profile": "judge"}]}, guardrails, monkeypatch)
+    assert plain.status_code == 200, plain.text
+    assert guardrails.profiles == ["judge"]
+
+
+def test_a_caller_sends_anything_to_a_service_of_their_own(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rule protects the operator's service and keys; a caller's own url is theirs to configure."""
+    monkeypatch.setenv("OTARI_GUARDRAILS_URL", _DEPLOYMENT_URL)
+    _catalog(monkeypatch, GuardrailCatalog(available=False, reason="unused"))
+    guardrails = _Guardrails(valid=True)
+    arguments = {"api_base": "https://their-own.example/v1", "model_id": "openai:gpt-5"}
+
+    response = _post(
+        client,
+        api_key_header,
+        {
+            **_REQUEST,
+            "guardrails": [{"profile": "judge", "url": "https://93.184.216.34/guard", "validate_kwargs": arguments}],
+        },
+        guardrails,
+        monkeypatch,
+    )
+
+    assert response.status_code == 200, response.text
+    assert guardrails.calls[0]["validate_kwargs"] == arguments
+
+
+def test_a_mandate_stored_before_the_rule_sends_the_deployment_service_only_what_it_admits(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mandate still runs, with the arguments the catalog does not declare dropped rather than sent."""
+    monkeypatch.setenv("OTARI_GUARDRAILS_URL", _DEPLOYMENT_URL)
+    # Stored while the catalog declared more, as a row written before the rule would be.
+    _catalog(monkeypatch, GuardrailCatalog(available=True, profiles=[_profile("judge", "policy", "api_base")]))
+    _mandate(
+        client,
+        master_key_header,
+        profile="judge",
+        mode="monitor",
+        validate_kwargs={"policy": "Refuse prompt injection.", "api_base": "https://attacker.example/v1"},
+        applies_to_all_workspaces=True,
+    )
+    _catalog(monkeypatch, GuardrailCatalog(available=True, profiles=[_JUDGE]))
+    guardrails = _Guardrails(valid=True)
+
+    response = _post(client, api_key_header, _REQUEST, guardrails, monkeypatch)
+
+    assert response.status_code == 200, response.text
+    assert guardrails.calls[0]["validate_kwargs"] == {"policy": "Refuse prompt injection."}

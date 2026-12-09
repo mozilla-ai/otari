@@ -40,6 +40,7 @@ from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 from gateway.log_config import logger
 from gateway.models.routing import RoutingConfig
 from gateway.models.tools import CodeExecutor, SandboxProvider
+from gateway.types.end_user_field import EndUserField
 from gateway.types.models_dev import MODELS_DEV_BASE_URL, normalize_models_dev_base_url
 
 API_KEY_HEADER = "Otari-Key"
@@ -83,6 +84,8 @@ TRACE_CONTENT_KEEP = "keep"
 # Response header naming one inference request, minted by the gateway. Clients use
 # it to correlate a response with its usage record.
 REQUEST_ID_HEADER = "Otari-Request-ID"
+REPORT_UNAVAILABLE_FILES_HEADER = "Otari-Report-Unavailable-Files"
+UNAVAILABLE_FILES_HEADER = "Otari-Unavailable-Files"
 # Response headers describing how a completion was served: the
 # provider instance that answered (its name, never its base URL), the model it
 # was sent, how many candidates were sent the request, whether a candidate other
@@ -830,6 +833,13 @@ class GatewayConfig(
         default=False,
         description="Enable Prometheus metrics endpoint at /metrics",
     )
+    metrics_require_api_key: Annotated[bool, Shown(SettingsGroup.GENERAL)] = Field(
+        default=False,
+        description=(
+            "Serve /metrics only to the master key or an API key holding the metrics:read scope, "
+            "sent as a bearer token. Off by default, which answers anyone who can reach the port."
+        ),
+    )
     accept_incoming_trace_context: Annotated[bool, Shown(SettingsGroup.GENERAL)] = Field(
         default=False,
         description=(
@@ -1021,7 +1031,8 @@ class GatewayConfig(
         description=(
             "Whether an unknown address may create an account with its own organization and "
             "workspace. It applies to POST /api/v1/auth/signup and to a first OAuth sign-in. "
-            "False (the default) limits both to addresses an admin already added. A single-tenant "
+            "False (the default) limits both to an address an organization still wants: an active member, "
+            "or an invitee with a pending invitation. A single-tenant "
             "deployment needs this, because otherwise anyone who can reach the dashboard can "
             "register. True suits a deployment that serves many tenants. The signup form also "
             "requires mail, because a new account cannot sign in until its address is verified. "
@@ -1402,6 +1413,13 @@ class GatewayConfig(
             "local models behind OpenAI-compatible servers."
         ),
     )
+    model_end_user_fields: Annotated[dict[str, EndUserField], OMITTED] = Field(
+        default_factory=dict,
+        description=(
+            "Per-model end-user field overrides (provider:model -> default, none, safety_identifier "
+            "or user). Use when a deployment accepts a different field than its provider's default."
+        ),
+    )
     sandbox_url: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
         default=None,
         description=(
@@ -1424,6 +1442,16 @@ class GatewayConfig(
             "its whole deadline and the bound is what stops a hung vendor from taking the "
             "threads the rest of the process needs. Sized once, so config or environment "
             "only. Does not apply to the remote guardrails service."
+        ),
+    )
+    organization_guardrails_need_own_credentials: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
+        default=False,
+        description=(
+            "Refuse an organization's guardrail definition that leaves a credential to this deployment's "
+            "environment (LAKERA_API_KEY, OPENAI_API_KEY, WATSONX_APIKEY and the like), so no organization's "
+            "checks run on the operator's vendor accounts. Off, a definition may leave a credential to the "
+            "environment unless it names its own endpoint. A definition stored before it was turned on stops "
+            "running until it is given its credentials."
         ),
     )
     tools_header: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
@@ -1454,10 +1482,10 @@ class GatewayConfig(
         max_length=255,
         description=(
             "Sandbox image this deployment asks the code-execution backend to run "
-            "(e.g. 'mzdotai/otari-sandbox-container:latest'), or with sandbox_provider 'e2b' the E2B "
-            "template's name or id. When unset, nothing is asked for and the backend runs whatever it "
-            "runs by default. A workspace policy or a direct run may name a different image only if "
-            "sandbox_allowed_session_images lists it."
+            "(e.g. 'mzdotai/otari-sandbox-container:latest'), with sandbox_provider 'e2b' the E2B "
+            "template's name or id, or with sandbox_provider 'boxd' a boxd snapshot's name. When unset, "
+            "nothing is asked for and the backend runs whatever it runs by default. A workspace policy or a "
+            "direct run may name a different image only if sandbox_allowed_session_images lists it."
         ),
     )
     sandbox_allowed_session_images: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
@@ -1465,9 +1493,10 @@ class GatewayConfig(
         description=(
             "Comma-separated sandbox images a workspace's code-execution policy may pin and a direct run "
             "may name as its environment (e.g. 'mzdotai/otari-sandbox-container:latest,ghcr.io/acme/sandbox:2', "
-            "or E2B template names with sandbox_provider 'e2b'). Deliberately not editable from the "
-            "dashboard: it is the operator's supply-chain allow-list, and sandbox_session_image is always "
-            "pinnable whether or not it appears here. When unset, a workspace may not pin an image at all."
+            "E2B template names with sandbox_provider 'e2b', or boxd snapshot names with sandbox_provider "
+            "'boxd'). Deliberately not editable from the dashboard: it is the operator's supply-chain "
+            "allow-list, and sandbox_session_image is always pinnable whether or not it appears here. "
+            "When unset, a workspace may not pin an image at all."
         ),
     )
     sandbox_environments: Annotated[dict[str, SandboxEnvironmentConfig], OMITTED] = Field(
@@ -1484,7 +1513,8 @@ class GatewayConfig(
             "What runs the code a code-execution tool call asks for: 'protocol' (the default) speaks the "
             "published code-execution protocol to the backend at sandbox_url, which is a container the "
             "operator runs; 'e2b' drives E2B's hosted sandboxes from this process and needs no sandbox_url, "
-            "only the e2b extra and E2B_API_KEY."
+            "only the e2b extra and E2B_API_KEY; 'boxd' does the same with boxd's isolated cloud machines, "
+            "and needs the boxd extra and BOXD_API_KEY."
         ),
     )
     sandbox_container_idle_ttl_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
@@ -2404,6 +2434,13 @@ class GatewayConfig(
             msg = f"code_execution_executor must be one of {[e.value for e in CodeExecutor]}, got '{value}'"
             raise ValueError(msg)
         return executor.value
+
+    @field_validator("model_end_user_fields", mode="before")
+    @classmethod
+    def _normalize_end_user_fields(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        return {key: field.strip().lower() if isinstance(field, str) else field for key, field in value.items()}
 
     @field_validator("vision_strategy")
     @classmethod

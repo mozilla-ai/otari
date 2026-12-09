@@ -8,6 +8,7 @@ from typing import NamedTuple, Never
 from sqlalchemy import String, and_, cast, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import Select
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col
 
@@ -36,7 +37,7 @@ async def get_active_user(db: AsyncSession, user_id: str, *, for_update: bool = 
 
 
 async def _revive(user: User) -> User:
-    """Clear a soft delete so the shared default owner is usable again."""
+    """Clear a soft delete so the owner is usable again."""
     if user.deleted_at is not None:
         user.deleted_at = None
     return user
@@ -84,28 +85,19 @@ def add_service_key_owner(db: AsyncSession, *, alias: str, creator: User) -> Use
     return owner
 
 
-async def get_or_create_attribution_user(db: AsyncSession, *, user_id: str, alias: str | None) -> User:
-    """Return the request-plane owner a tenancy identity bills through.
+async def ensure_attribution_user(db: AsyncSession, *, user_id: str, alias: str | None) -> User:
+    """Create a missing request-plane owner without restoring a revoked one.
 
-    Keys, budgets, and usage rows hang off ``users.user_id`` (a string); tenancy
-    members are ``user.id`` (a UUID). Nothing joins the two, so a member with no
-    row here cannot own a key. This mints that row, keyed on the identity's UUID
-    rendered as a string, which is what makes it idempotent: re-adding a member
-    finds the existing row instead of minting a second one.
+    Tenancy identities bill through a ``users`` row keyed on their UUID rendered as a string.
+    Existing rows, including their deletion marker, spend and budget, are left untouched.
+    The returned row may be soft-deleted and must not be presented as a usable key owner.
 
-    A soft-deleted row is revived rather than skipped. Leaving it deleted would
-    leave a member the roster lists but ``POST /v1/keys`` refuses, and the
-    counters are deliberately untouched: ``spend`` and ``budget_id`` carry over,
-    so removing and re-adding someone cannot be used to clear their spend against
-    a budget.
-
-    The caller owns the commit. The insert goes through a SAVEPOINT for the same
-    reason :func:`get_or_create_default_user` does: a lost race rolls back this
-    row alone, not whatever the caller has already staged.
+    The caller owns the commit. A SAVEPOINT confines a concurrent insert conflict to this row;
+    the winner is adopted without reviving it.
     """
     existing = (await db.execute(select(User).where(User.user_id == user_id))).scalar_one_or_none()
     if existing is not None:
-        return await _revive(existing)
+        return existing
 
     user = User(user_id=user_id, alias=alias)
     try:
@@ -116,7 +108,16 @@ async def get_or_create_attribution_user(db: AsyncSession, *, user_id: str, alia
         winner = (await db.execute(select(User).where(User.user_id == user_id))).scalar_one_or_none()
         if winner is None:
             raise
-        return await _revive(winner)
+        return winner
+
+
+async def get_or_create_attribution_user(db: AsyncSession, *, user_id: str, alias: str | None) -> User:
+    """Create or restore a request-plane owner, preserving its spend and budget.
+
+    For provisioning that intentionally restores spending access. Membership provisioning uses
+    :func:`ensure_attribution_user` instead, so it cannot undo an operator's revocation.
+    """
+    return await _revive(await ensure_attribution_user(db, user_id=user_id, alias=alias))
 
 
 async def is_attribution_user_revoked(db: AsyncSession, user_id: str) -> bool:
@@ -213,15 +214,21 @@ def _keyed_in(organization_id: uuid.UUID | None) -> ColumnElement[bool]:
 
 
 def _end_user_in(organization_id: uuid.UUID) -> ColumnElement[bool]:
-    """Whether this user is an end user of an owner holding a key in ``organization_id``.
+    """Whether this user is an end user of a service key's owner holding a key in ``organization_id``.
 
     What puts an end user in scope before its first request settles, when it has
-    no usage of its own yet.
+    no usage of its own yet. Only a service key names end users, so only its
+    owner's key is membership: the shared ``default`` owner holds a plain key in
+    every organization that minted one, and those put no end user anywhere.
     """
     return (
         select(APIKey.user_id)
         .join(Workspace, col(Workspace.id) == APIKey.workspace_id)
-        .where(APIKey.user_id == User.parent_user_id, col(Workspace.organization_id) == organization_id)
+        .where(
+            APIKey.user_id == User.parent_user_id,
+            col(APIKey.is_service_key).is_(True),
+            col(Workspace.organization_id) == organization_id,
+        )
         .exists()
     )
 
@@ -274,7 +281,7 @@ def in_organization(organization_id: uuid.UUID) -> ColumnElement[bool]:
 
     So the scope is derived from the joins that do exist, any of which puts a
     user in reach: a key, usage, a roster row, or, for a service key's end user,
-    a key of its owner.
+    a service key of its owner.
 
     A user reached by none of them, in any organization at all, is shared rather
     than hidden. That is the shared ``default`` owner by construction, and a user
@@ -448,3 +455,17 @@ class UserAccessRepository(BaseRepository[User, Never, Never]):
             return {}
         rows = (await self.db.execute(select(User.user_id, User.alias).where(User.user_id.in_(sorted(user_ids))))).all()
         return {user_id: alias for user_id, alias in rows}
+
+
+def live_end_user_conditions(owner_user_id: str) -> list[ColumnElement[bool]]:
+    """The predicate that keeps ``owner_user_id``'s live end users: named by an external id and not deleted."""
+    return [
+        User.parent_user_id == owner_user_id,
+        User.external_id.is_not(None),
+        User.deleted_at.is_(None),
+    ]
+
+
+def live_end_user_ids_of(owner_user_id: str) -> Select[str]:
+    """A select of the ids of ``owner_user_id``'s live end users, for a statement that filters on them."""
+    return select(User.user_id).where(*live_end_user_conditions(owner_user_id))

@@ -278,11 +278,9 @@ def test_a_disabled_workspace_is_refused_before_the_provider_is_called(
 
 
 def test_a_search_with_nothing_to_search_with_is_refused_without_naming_a_setting(
-    client: TestClient, api_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    client: TestClient, api_key_header: dict[str, str]
 ) -> None:
     """No search of the deployment's own and no organization key: refused after the policy is read."""
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
-
     response, seen = _post_with_search_patched(client, api_key_header, _REQUEST)
 
     assert response.status_code == 400
@@ -298,10 +296,8 @@ def test_a_disabled_workspace_with_nothing_to_search_with_is_told_what_the_deplo
     client: TestClient,
     api_key_header: dict[str, str],
     master_key_header: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Turning the switch on would not let this search run, so the refusal names the missing search."""
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
     _set_config(client, master_key_header, _default_workspace_id(client, master_key_header), enabled=False)
 
     response, seen = _post_with_search_patched(client, api_key_header, _REQUEST)
@@ -646,6 +642,7 @@ def test_a_streaming_request_gets_the_same_narrowing(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        rounds: Any = None,
     ) -> AsyncIterator[MessageStreamEvent]:
         seen.ran = True
         yield MessageStopEvent(type="message_stop")
@@ -865,10 +862,8 @@ def test_the_direct_search_endpoint_honors_the_same_veto(
 def test_the_direct_search_endpoint_tells_a_disabled_workspace_there_is_nothing_to_search_with(
     client: TestClient,
     master_key_header: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Turning the switch on would not let this search run, so the refusal names the missing search tool."""
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
     _set_config(client, master_key_header, _default_workspace_id(client, master_key_header), enabled=False)
     client.post(f"{API_ROOT}/users", json={"user_id": "no-search-user"}, headers=master_key_header)
     key = client.post(

@@ -29,11 +29,12 @@ from typing import TYPE_CHECKING, Any
 
 from openai.types.responses.response_output_item_added_event import ResponseOutputItemAddedEvent
 from openai.types.responses.response_output_item_done_event import ResponseOutputItemDoneEvent
-from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
+from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails, ResponseUsage
 
 from gateway.log_config import logger
 from gateway.services._tool_loop import (
     INVALID_ARGUMENTS_ERROR,
+    LoopRounds,
     RoundGate,
     StreamAction,
     log_tool_failure,
@@ -187,6 +188,7 @@ _USAGE_COUNTS = (
     "cache_write_tokens",
     "output_tokens",
     "reasoning_tokens",
+    "image_tokens",
     "total_tokens",
 )
 
@@ -201,6 +203,7 @@ def _round_usage(usage: Any) -> dict[str, int]:
         "cache_write_tokens": getattr(input_details, "cache_write_tokens", 0) or 0,
         "output_tokens": getattr(usage, "output_tokens", 0) or 0,
         "reasoning_tokens": getattr(output_details, "reasoning_tokens", 0) or 0,
+        "image_tokens": getattr(output_details, "image_tokens", 0) or 0,
         "total_tokens": getattr(usage, "total_tokens", 0) or 0,
     }
 
@@ -209,6 +212,14 @@ def _add_round_usage(acc: dict[str, Any], usage: Any) -> None:
     """Add one round's counts to the loop's running totals."""
     for name, count in _round_usage(usage).items():
         acc[name] += count
+
+
+def _output_detail_counts(counts: dict[str, Any]) -> dict[str, int]:
+    """The output token details ``counts`` reports, ``image_tokens`` only where a round drew an image."""
+    details = {"reasoning_tokens": counts["reasoning_tokens"]}
+    if counts["image_tokens"]:
+        details["image_tokens"] = counts["image_tokens"]
+    return details
 
 
 def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
@@ -221,6 +232,9 @@ def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
     if counts["cache_write_tokens"] != (getattr(input_details, "cache_write_tokens", 0) or 0):
         writes_details = None
     output_details = usage.output_tokens_details or OutputTokensDetails(reasoning_tokens=0)
+    # The SDK declares no field for ``tool_usage``, so it is an extra; rebuilding without
+    # the rest of the extras is what dropped the provider's own search count.
+    extras = dict(getattr(usage, "model_extra", None) or {})
     return usage.model_copy(
         update={
             "input_tokens": counts["input_tokens"],
@@ -232,21 +246,37 @@ def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
                 }
             ),
             "output_tokens": counts["output_tokens"],
-            "output_tokens_details": output_details.model_copy(update={"reasoning_tokens": counts["reasoning_tokens"]}),
+            "output_tokens_details": output_details.model_copy(update=_output_detail_counts(counts)),
             "total_tokens": counts["total_tokens"],
+            **extras,
         }
+    )
+
+
+def _usage_from_counts(counts: dict[str, Any]) -> Any:
+    """A ``ResponseUsage`` reporting ``counts``, for a final round that reported no usage at all."""
+    return ResponseUsage(
+        input_tokens=counts["input_tokens"],
+        input_tokens_details=InputTokensDetails(
+            cached_tokens=counts["cached_tokens"], cache_write_tokens=counts["cache_write_tokens"]
+        ),
+        output_tokens=counts["output_tokens"],
+        output_tokens_details=OutputTokensDetails.model_validate(_output_detail_counts(counts)),
+        total_tokens=counts["total_tokens"],
     )
 
 
 def _with_earlier_rounds_usage(event: Any, acc: dict[str, Any], final_searches: int) -> Any:
     """Return a terminal event whose usage adds the rounds the loop hid to the final round's.
 
-    Pass-through when no round was hidden. ``streaming_generator`` reads the usage
-    row off ``event.response.usage``, so it is the only report that counts.
-    ``final_searches`` is the final round's own provider searches, counted before
-    its output was rewritten.
+    Pass-through when no round was hidden and the final round reported no search of
+    its own. ``streaming_generator`` reads the usage row off ``event.response.usage``,
+    so it is the only report that counts. A final round that reports none stays
+    none: the missing-usage policy decides how to bill it, and a synthesized report
+    would hide that from settlement. ``final_searches`` is the final round's own
+    provider searches, counted before its output was rewritten.
     """
-    if not any(acc[name] for name in _USAGE_COUNTS):
+    if not any(acc[name] for name in _USAGE_COUNTS) and not acc["provider_web_searches"]:
         return event
     response_obj = getattr(event, "response", None)
     usage = getattr(response_obj, "usage", None) if response_obj is not None else None
@@ -462,9 +492,13 @@ class _ResponsesToolLoopStrategy:
     def fold_usage(self, result: Response, acc: dict[str, Any]) -> None:
         if result.usage is not None:
             result.usage = _with_usage(result.usage, acc)
+        elif any(acc[name] for name in _USAGE_COUNTS) or acc["provider_web_searches"]:
+            # A non-streamed result is settled from its usage alone, with no missing-usage
+            # policy, so a final round that omits usage would bill the hidden rounds as nothing.
+            result.usage = _usage_from_counts(acc)
+        if result.usage is not None and acc["provider_web_searches"]:
             # Each round reports its own searches, so the final one alone undercounts.
-            if acc["provider_web_searches"]:
-                result.usage = with_provider_web_searches(result.usage, acc["provider_web_searches"])
+            result.usage = with_provider_web_searches(result.usage, acc["provider_web_searches"])
         # Prepend a native item per gateway-run search or execution. The loop
         # consumed the raw ``function_call`` items, so without this the caller has
         # no way to know the call happened; they come first because they did.
@@ -856,8 +890,9 @@ async def responses_tool_loop(
       the owned subset for its side effects and filter those out of the
       returned ``output`` so the caller only sees the foreign ones.
 
-    Accumulates ``input_tokens`` / ``output_tokens`` / ``total_tokens`` across
-    iterations into the returned ``Response``.
+    The returned ``Response`` reports the final round's usage, plus every hidden
+    round's tokens and every round's provider searches. When the final round
+    reports no usage, the hidden rounds' counts are reported instead.
 
     ``on_first_response`` follows the provider lock-in contract documented on
     :func:`gateway.services._tool_loop.run_tool_loop`. Lock-in matters even
@@ -884,6 +919,7 @@ async def responses_tool_loop_stream(
     native_tools: frozenset[str] = frozenset(),
     on_first_response: Callable[[], None] | None = None,
     round_gate: RoundGate | None = None,
+    rounds: LoopRounds | None = None,
 ) -> AsyncGenerator[ResponseStreamEvent, None]:
     """Streaming OpenAI Responses tool-use loop.
 
@@ -914,6 +950,7 @@ async def responses_tool_loop_stream(
             on_first_response=on_first_response,
             round_gate=round_gate,
             use_budget=use_budget,
+            rounds=rounds,
         )
     ) as inner:
         async for event in inner:

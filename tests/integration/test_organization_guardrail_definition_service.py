@@ -28,6 +28,7 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.guardrails_exceptions import (
     OrganizationGuardrailDefinitionAlreadyExistsError,
     OrganizationGuardrailDefinitionArgumentsError,
+    OrganizationGuardrailDefinitionCredentialRequiredError,
     OrganizationGuardrailDefinitionInUseError,
     OrganizationGuardrailDefinitionLimitReachedError,
     OrganizationGuardrailDefinitionNotFoundError,
@@ -461,7 +462,7 @@ async def test_editing_another_field_keeps_the_stored_credential(async_db: Async
 
 
 async def test_a_mask_keeps_the_credential_and_a_value_rotates_it(async_db: AsyncSession) -> None:
-    """How a form that only ever saw ``***`` saves a change to the endpoint beside it."""
+    """How a form that only ever saw ``***`` sends the arguments back whole, the endpoint unchanged."""
     organization = await _organization(async_db)
     owner = await _member(async_db, organization, role="owner", full_name="Owner")
     service = _service(async_db)
@@ -470,9 +471,9 @@ async def test_a_mask_keeps_the_credential_and_a_value_rotates_it(async_db: Asyn
     kept = await service.update_definition(
         user=owner,
         definition_id=created.id,
-        request=OrganizationGuardrailDefinitionUpdate(create_kwargs={"api_key": "***", "endpoint": OTHER_ENDPOINT}),
+        request=OrganizationGuardrailDefinitionUpdate(create_kwargs={"api_key": "***", "endpoint": VENDOR_ENDPOINT}),
     )
-    assert kept.create_kwargs == {"endpoint": OTHER_ENDPOINT}
+    assert kept.create_kwargs == {"endpoint": VENDOR_ENDPOINT}
     stored = await _row(async_db, created.id)
     assert stored.encrypted_create_secrets is not None
     assert json.loads(decrypt_secret(stored.encrypted_create_secrets)) == {"api_key": "lakera-key"}
@@ -488,12 +489,141 @@ async def test_a_mask_keeps_the_credential_and_a_value_rotates_it(async_db: Asyn
     assert json.loads(decrypt_secret(stored.encrypted_create_secrets)) == {"api_key": "rotated"}
 
 
+@pytest.mark.parametrize("moved_to", [OTHER_ENDPOINT, VENDOR_ENDPOINT + "/other"])
+async def test_a_mask_does_not_carry_the_credential_to_another_address(async_db: AsyncSession, moved_to: str) -> None:
+    """The key was entered for the address the definition had; another one, a new path included, takes its own."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = _service(async_db)
+    created = await service.create_definition(user=owner, request=_create())
+
+    with pytest.raises(OrganizationGuardrailDefinitionCredentialRequiredError):
+        await service.update_definition(
+            user=owner,
+            definition_id=created.id,
+            request=OrganizationGuardrailDefinitionUpdate(create_kwargs={"api_key": "***", "endpoint": moved_to}),
+        )
+    await _after_a_refusal(async_db, owner)
+    stored = await _row(async_db, created.id)
+    assert stored.create_kwargs == {"endpoint": VENDOR_ENDPOINT}
+    assert stored.encrypted_create_secrets is not None
+    assert json.loads(decrypt_secret(stored.encrypted_create_secrets)) == {"api_key": "lakera-key"}
+
+    moved = await service.update_definition(
+        user=owner,
+        definition_id=created.id,
+        request=OrganizationGuardrailDefinitionUpdate(create_kwargs={"api_key": "eu-key", "endpoint": moved_to}),
+    )
+    assert moved.create_kwargs == {"endpoint": moved_to}
+    stored = await _row(async_db, created.id)
+    assert stored.encrypted_create_secrets is not None
+    assert json.loads(decrypt_secret(stored.encrypted_create_secrets)) == {"api_key": "eu-key"}
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"create_kwargs": {"api_key": "***", "base_url": "https://93.184.216.35/v1"}},
+        {"create_kwargs": {"api_key": "***", "base_url": "https://93.184.216.35/v1"}, "enabled": False},
+    ],
+)
+async def test_an_admin_cannot_point_a_stored_key_at_an_address_they_choose(
+    async_db: AsyncSession, edit: dict[str, object]
+) -> None:
+    """A guardrail held to no vendor host takes any public address, so the key must not ride to a new one."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    admin = await _member(async_db, organization, role="admin", full_name="Admin")
+    service = _service(async_db)
+    created = await service.create_definition(
+        user=owner,
+        request=_create(name="moderation", guardrail_name="openai_moderation", create_kwargs={"api_key": "sk-owner"}),
+    )
+
+    with pytest.raises(OrganizationGuardrailDefinitionCredentialRequiredError):
+        await service.update_definition(
+            user=admin, definition_id=created.id, request=OrganizationGuardrailDefinitionUpdate.model_validate(edit)
+        )
+    await _after_a_refusal(async_db, admin)
+    stored = await _row(async_db, created.id)
+    assert stored.create_kwargs == {}
+    assert stored.encrypted_create_secrets is not None
+    assert json.loads(decrypt_secret(stored.encrypted_create_secrets)) == {"api_key": "sk-owner"}
+
+
+async def test_a_change_of_guardrail_with_nothing_sent_does_not_carry_the_key(async_db: AsyncSession) -> None:
+    """Merging the stored arguments into another class would hand it a key entered for the old one."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = _service(async_db)
+    created = await service.create_definition(user=owner, request=_create(create_kwargs={"api_key": "lakera-key"}))
+
+    with pytest.raises(OrganizationGuardrailDefinitionCredentialRequiredError):
+        await service.update_definition(
+            user=owner,
+            definition_id=created.id,
+            request=OrganizationGuardrailDefinitionUpdate(guardrail_name="openai_moderation"),
+        )
+
+
+async def test_a_mask_does_not_keep_the_credential_through_a_change_of_another_argument(
+    async_db: AsyncSession,
+) -> None:
+    """Any argument can decide where a vendor client sends the key, so a change of one takes it typed again."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = _service(async_db)
+    created = await service.create_definition(user=owner, request=_create())
+    changed = {"endpoint": VENDOR_ENDPOINT, "project_id": "project-1"}
+
+    with pytest.raises(OrganizationGuardrailDefinitionCredentialRequiredError):
+        await service.update_definition(
+            user=owner,
+            definition_id=created.id,
+            request=OrganizationGuardrailDefinitionUpdate(create_kwargs={"api_key": "***", **changed}),
+        )
+    await _after_a_refusal(async_db, owner)
+
+    updated = await service.update_definition(
+        user=owner,
+        definition_id=created.id,
+        request=OrganizationGuardrailDefinitionUpdate(create_kwargs={"api_key": "typed-again", **changed}),
+    )
+    assert updated.create_kwargs == changed
+
+
+async def test_a_mask_keeps_the_credential_through_a_change_of_a_number(async_db: AsyncSession) -> None:
+    """A threshold names no destination, so changing one beside a masked key keeps it."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = _service(async_db)
+    created = await service.create_definition(
+        user=owner,
+        request=_create(
+            name="moderation",
+            guardrail_name="openai_moderation",
+            create_kwargs={"api_key": "sk-owner", "threshold": 0.5},
+        ),
+    )
+
+    updated = await service.update_definition(
+        user=owner,
+        definition_id=created.id,
+        request=OrganizationGuardrailDefinitionUpdate(create_kwargs={"api_key": "***", "threshold": 0.9}),
+    )
+    assert updated.create_kwargs == {"threshold": 0.9}
+    stored = await _row(async_db, created.id)
+    assert stored.encrypted_create_secrets is not None
+    assert json.loads(decrypt_secret(stored.encrypted_create_secrets)) == {"api_key": "sk-owner"}
+
+
 async def test_changing_the_guardrail_re_splits_the_stored_arguments(async_db: AsyncSession) -> None:
     """The split is the old class's answer, so the row cannot keep it and stay honest.
 
     Both of Lakera's stored halves are merged and split again under OpenAI
     moderation, which takes ``api_key`` as a secret and ``base_url`` rather than
-    ``endpoint``, so the stale argument is refused rather than carried.
+    ``endpoint``, so the stale argument is refused rather than carried, and so is
+    Lakera's key, which was never entered for OpenAI or the address beside it.
     """
     organization = await _organization(async_db)
     owner = await _member(async_db, organization, role="owner", full_name="Owner")
@@ -509,19 +639,31 @@ async def test_changing_the_guardrail_re_splits_the_stored_arguments(async_db: A
     assert "endpoint" in str(refused.value)
     await _after_a_refusal(async_db, owner)
 
+    # Lakera's key does not follow the definition to another guardrail: it is entered again.
+    with pytest.raises(OrganizationGuardrailDefinitionCredentialRequiredError):
+        await service.update_definition(
+            user=owner,
+            definition_id=created.id,
+            request=OrganizationGuardrailDefinitionUpdate(
+                guardrail_name="openai_moderation",
+                create_kwargs={"api_key": "***", "base_url": OTHER_ENDPOINT},
+            ),
+        )
+    await _after_a_refusal(async_db, owner)
+
     switched = await service.update_definition(
         user=owner,
         definition_id=created.id,
         request=OrganizationGuardrailDefinitionUpdate(
             guardrail_name="openai_moderation",
-            create_kwargs={"api_key": "***", "base_url": OTHER_ENDPOINT},
+            create_kwargs={"api_key": "openai-key", "base_url": OTHER_ENDPOINT},
         ),
     )
     assert switched.guardrail_name == "openai_moderation"
     assert switched.create_kwargs == {"base_url": OTHER_ENDPOINT}
     stored = await _row(async_db, created.id)
     assert stored.encrypted_create_secrets is not None
-    assert json.loads(decrypt_secret(stored.encrypted_create_secrets)) == {"api_key": "lakera-key"}
+    assert json.loads(decrypt_secret(stored.encrypted_create_secrets)) == {"api_key": "openai-key"}
 
 
 async def test_a_row_whose_credentials_cannot_be_read_still_lists(

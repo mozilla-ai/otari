@@ -18,6 +18,7 @@ what it needs as interfaces (:class:`DirectToolAccounts`, :class:`DirectToolLedg
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -26,10 +27,14 @@ from decimal import Decimal
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Generic, NamedTuple, Protocol, TypeVar
 
+import anyio
+import anyio.lowlevel
+
 from gateway.core.config import COST_USD_HEADER, END_USER_BUDGET_HEADER, PRICING_SOURCE_HEADER
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.error_codes import INSUFFICIENT_FUNDS, PRICING_REQUIRED, WEB_ACCESS_DISABLED, error_headers
 from gateway.core.metered_pricing import quantize_cost
+from gateway.core.run_to_completion import run_to_completion
 from gateway.exceptions import TenancyError
 from gateway.exceptions.budget_exceptions import EndUserBudgetWithoutEndUserError
 from gateway.exceptions.tools_exceptions import (
@@ -306,6 +311,65 @@ def _elapsed_ms(started_at: float) -> int:
     return round((time.monotonic() - started_at) * 1000)
 
 
+async def _settle_after_the_answer(
+    gates: DirectToolGates,
+    ledger: DirectToolLedger,
+    row: DirectToolUsage,
+    *,
+    hold: object,
+    funding: object | None,
+    cost: Decimal,
+    call: DirectToolCall[Any],
+    tool: ToolInstance,
+) -> None:
+    """Record the served call and settle what it owes, even when the request was dropped mid-way.
+
+    The provider already charged for this call, so each step runs to the end however the request ends, as a
+    stream's settlement does in ``gateway.streaming``. The usage write failing still settles the
+    organization's funding and releases the hold: the provider was paid either way, and the error is raised
+    once both have.
+
+    Call this with the request's session still open, since every step writes on it. A cancellation caught on
+    the way is raised once every step is done, as the instance caught.
+    """
+    dropped: asyncio.CancelledError | None = None
+
+    async def settle(work: Callable[[], Awaitable[Any]]) -> None:
+        nonlocal dropped
+        try:
+            await run_to_completion(work())
+        except asyncio.CancelledError as exc:
+            if dropped is None:
+                dropped = exc
+
+    async def what_it_owes() -> None:
+        # Only a call nothing admitted has no funding to charge; every call's hold settles.
+        if funding is not None:
+            await settle(
+                lambda: ledger.settle_funding(
+                    funding,
+                    cost,
+                    tools={call.pricing_key: ToolUse(calls=1, amount=cost)},
+                    model=tool.name,
+                    description=f"{tool.provider}:{tool.name}",
+                )
+            )
+        await settle(lambda: ledger.settle(hold, cost))
+
+    try:
+        await settle(lambda: gates.record(row))
+    except Exception:
+        # The provider was paid either way, so a sick writer does not leave the funding and the hold open.
+        await what_it_owes()
+        raise
+    await what_it_owes()
+    if dropped is not None:
+        raise dropped
+    # A cancellation that arrived while the steps were shielded is redelivered here, so a dropped request
+    # reports the disconnect its client made instead of answering into it.
+    await anyio.lowlevel.checkpoint()
+
+
 class DirectToolService:
     """Runs direct tool calls: :meth:`search` on a configured search tool, :meth:`fetch` on a fetch tool."""
 
@@ -462,6 +526,7 @@ class DirectToolService:
             workspace_id: uuid.UUID | None = None,
             answer: str | None = None,
             answer_headers: dict[str, str] | None = None,
+            deployment_paid: bool = False,
         ) -> DirectToolCallError:
             """Record a call the gateway itself refused, and return the error that answers it.
 
@@ -481,6 +546,7 @@ class DirectToolService:
                         latency_ms=_elapsed_ms(started_at),
                         # A refusal has no cost for the flag to gate, and a row with it off reads as imported usage.
                         counts_toward_budget=True,
+                        deployment_paid=deployment_paid,
                         request_group_id=request_id,
                         error_message=redacted_upstream_detail(detail, PASSTHROUGH_PROVIDER_ERROR_DETAIL),
                         status_code=status_code,
@@ -600,9 +666,13 @@ class DirectToolService:
         )
 
         async def refused_after_hold(
-            detail: str, status_code: int, answer_headers: dict[str, str] | None = None
+            detail: str,
+            status_code: int,
+            answer_headers: dict[str, str] | None = None,
+            *,
+            deployment_paid: bool = False,
         ) -> DirectToolCallError:
-            """Refund the hold, then record and return the refusal."""
+            """Refund the hold, then record and return the refusal; ``deployment_paid`` once funds were admitted."""
             await self._ledger.refund(hold)
             return await refused(
                 detail,
@@ -611,6 +681,7 @@ class DirectToolService:
                 provider=tool.provider,
                 workspace_id=workspace_id,
                 answer_headers=answer_headers,
+                deployment_paid=deployment_paid,
             )
 
         # After the budget checks, so a missing or exhausted budget answers first. The
@@ -689,7 +760,9 @@ class DirectToolService:
             if isinstance(exc, TenancyError) and not isinstance(exc, DirectToolFailedError) and exc.status_code < 500:
                 # The call's own checks refused it after the hold, as a fetch refuses the
                 # URL a provider found the page at: a refusal, not a provider failure.
-                raise await refused_after_hold(exc.message, exc.status_code) from exc
+                raise await refused_after_hold(
+                    exc.message, exc.status_code, deployment_paid=funding is not None
+                ) from exc
             if isinstance(exc, DirectToolFailedError):
                 # The failure's safe fields ride as headers (decision 67); the detail stays generic.
                 failed, row_status, failure_headers = (
@@ -703,7 +776,9 @@ class DirectToolService:
                 failed, row_status, failure_headers = type(exc).__name__, HTTPStatus.BAD_GATEWAY, None
             await self._gates.record(usage(status="error", error_message=failed, status_code=row_status))
             await self._ledger.refund(hold)
-            logger.error("%s failed for tool '%s' (%s): %s", kind.capitalize(), tool.name, call.provider, failed)
+            # A provider's own failure is answered with a 502 and a usage row, so it is not the deployment's error.
+            log = logger.warning if isinstance(exc, DirectToolFailedError) and not exc.internal else logger.error
+            log("%s failed for tool '%s' (%s): %s", kind.capitalize(), tool.name, call.provider, failed)
             raise DirectToolCallError(
                 PASSTHROUGH_PROVIDER_ERROR_DETAIL, status_code=HTTPStatus.BAD_GATEWAY, headers=failure_headers
             ) from exc
@@ -718,18 +793,10 @@ class DirectToolService:
         cost = quantize_cost(result.cost if result.cost is not None else unit_rate)
         # The call bills per request; there are no tokens to report, and a zero is
         # truthful where a null would read as "unknown".
-        await self._gates.record(
-            usage(status="success", prompt_tokens=0, completion_tokens=0, total_tokens=0, cost=cost)
+        row = usage(status="success", prompt_tokens=0, completion_tokens=0, total_tokens=0, cost=cost)
+        await _settle_after_the_answer(
+            self._gates, self._ledger, row, hold=hold, funding=funding, cost=cost, call=call, tool=tool
         )
-        if funding is not None:
-            await self._ledger.settle_funding(
-                funding,
-                cost,
-                tools={call.pricing_key: ToolUse(calls=1, amount=cost)},
-                model=tool.name,
-                description=f"{tool.provider}:{tool.name}",
-            )
-        await self._ledger.settle(hold, cost)
         # The body has no ``usage`` to carry the inline cost, so it rides headers, as speech's does.
         source: SettledSource | None = (
             REPORTED_SOURCE if result.cost is not None else rate.source if rate is not None else None

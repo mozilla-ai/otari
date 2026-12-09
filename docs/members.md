@@ -4,7 +4,7 @@ Organization **Admins and Owners** can invite other members to collaborate and c
 
 ## Invite a member
 
-1. Go to **Organization** → **Members & roles**.
+1. Open the account menu and choose **Organization settings** → **Members & roles**.
 2. Click **Invite member**.
 3. Enter one or more **Email addresses** separated by commas or new lines.
 4. Select the **Role** you want to assign: Owner, Admin, Member, or Viewer.
@@ -72,7 +72,7 @@ limits under [Mail](configuration.md#invitations).
 
 - Invitations waiting for you are listed under **Invitations**, reached from the
   organization switcher. Someone signed in who belongs to no organization is
-  taken there when an invitation is waiting; otherwise Home says how to get
+  taken there when an invitation is waiting; otherwise Activity says how to get
   in. Creating an organization is offered only where signup is open.
 - Opening an invitation link while signed in as a different address says who the
   invitation is for and offers to sign out, because accepting always adds the
@@ -84,8 +84,8 @@ limits under [Mail](configuration.md#invitations).
   Where the deployment publishes terms, they accept them here too.
 - An address that can already sign in just accepts; the link cannot set or
   replace its password.
-- If another organization has already added or invited the address, the link
-  cannot set a password either, and the accept page says so. The person accepts,
+- If another organization has already invited the address, the link cannot set
+  a password either, and the accept page says so. The person accepts,
   then signs in with Google or GitHub, uses "Forgot your password?", or asks the
   gateway's administrator, whichever the deployment offers.
 - If the address signed up with a password and has not verified itself yet, the
@@ -104,32 +104,54 @@ verified for signing in, but Otari records that the organization supplied the
 address rather than that the person proved it. Until the person proves it, by a
 Google or GitHub sign-in or a password reset by email, such an address does not
 trigger [email-domain auto-join](#email-domain-auto-join), and other
-organizations cannot add or invite it.
+organizations cannot invite it.
 
 **When a link stops working.**
 
 - A link works once, and expires after seven days unless a self-hosted deployment
   [changes that](configuration.md#invitations).
-- A pending invitation closes when the person is added directly, removed, or
-  accepts or declines from their dashboard.
+- A pending invitation closes when the person is removed, or accepts or
+  declines from their dashboard.
 - Revoking an invitation removes access only while it is still pending; someone
   who became a member another way keeps their access.
-- An address whose account an operator deactivated cannot be invited or added,
-  and its pending invitations stop working until it is reactivated.
+- An address whose account an operator deactivated cannot be invited, and its
+  pending invitations stop working until it is reactivated.
 - Refusals never reveal another organization's details.
 
 Treat invitation links like passwords: whoever holds an unused link can join as
 that address, and may choose its first password. Send it only to that person.
 
-**Adding without an invitation.** The API can add a member directly
-(`POST /api/v1/organizations/me/members`), active at once, with no email. A new
-address added that way has no password and must sign up, reset its password, or
-use Google or GitHub. Invite instead when you can, since the link sets the first
-password. Where [signup is open](configuration.md#signup), anyone can create an
-organization, so only a deployment operator can add members this way, and
-everyone else invites. For the same reason, only an operator can set to active
-someone who never accepted an invitation, such as one whose invitation was
-revoked; anyone who once joined can be reactivated as usual.
+**Inviting is the only way an admin admits somebody.** An admin cannot put an
+address into their organization in one step. Every membership an admin creates
+starts as an invitation, which records who offered it and, once accepted, when.
+
+Memberships also arrive without an admin choosing the address:
+[email-domain auto-join](#email-domain-auto-join), a first sign-in through an
+organization's own connection, a first sign-in that founds an organization,
+creating an organization, and the deployment's own first boot. Those are the
+holder's own act or the operator's, not one organization reaching for somebody
+else's address.
+
+One thing an invitation does not promise. Where the deployment cannot email the
+link, the response hands it to the admin on the terms **Delivery** above sets,
+and they can open it as the invitee; what survives is the record that the
+invitation existed.
+
+**Accepting is what admits an invitee.** An owner or admin cannot set an invited
+membership to active, because accepting is also what grants the workspaces the
+invitation offered. A member whose invitation offered no workspace cannot own an
+API key until a manager gives them one from
+[Manage existing members](#manage-existing-members); an owner or admin reaches
+every workspace anyway, as
+[Who manages which keys](api-keys.md#who-manages-which-keys) describes.
+
+Reactivating a suspended member asks the same question: does anything on record
+show them agreeing to the membership? An invitation they accepted shows it, and
+so does joining without one, by auto-join or by founding the organization.
+Somebody whose only invitation was revoked or declined has nothing on record, so
+another invitation they accept is their way back, whatever the deployment's
+[signup setting](configuration.md#signup) and whoever asks. While a new
+invitation to them is pending, accepting it is what makes them active.
 
 **Which organization you act in.** After signing in, it is the one you last used,
 or the oldest you still belong to if you were removed from it. Being removed,
@@ -153,7 +175,7 @@ so it is deliberately limited.
 - **Existing memberships are left alone.** A suspended membership is not revived,
   an existing role is not overwritten, and no workspace is granted, so somebody
   taken off a workspace on purpose is not put back by signing in.
-- **The workspace named Default workspace is granted** to a new member, at the same role, so they have somewhere to work. An organization that has no workspace of that name grants none, and an owner or admin assigns one from **Members & roles**.
+- **The workspace named Default workspace is granted** to a new member, at the same role, so they have somewhere to work. If no workspace has that name and the organization has only one workspace, that one is granted. An organization with several workspaces, none of that name, grants none, and an owner or admin assigns one from **Members & roles**.
 - **Joining does not change** the person's active organization.
 - **Public email providers** cannot be claimed.
 - **Other organizations cannot add, invite or reissue an invitation to** an

@@ -35,7 +35,7 @@ if str(SRC) not in sys.path:
 if "gateway" in sys.modules:
     del sys.modules["gateway"]
 
-from _roster_support import SeededMember, operator_organization_id, write_member_rows
+from _roster_support import SeededMember, SeedMember, operator_organization_id, write_member_rows
 from gateway.api.deps import (
     build_hosted_provider_service,
     build_unavailable_model_reporter,
@@ -540,6 +540,18 @@ def client(test_config: GatewayConfig, clean_database: None) -> Generator[TestCl
     yield from build_test_client(test_config)
 
 
+def serve_search_tools(monkeypatch: pytest.MonkeyPatch, config: GatewayConfig, tools: dict[str, Any]) -> None:
+    """Make ``tools`` the deployment's search instances for one test, whether its app has booted or not.
+
+    They are set as the config's baseline too: the overlay rebuilds the map from
+    the baseline at each boot and each refresh, and a boot with no baseline
+    takes the map as one, so instances set in the map alone would be dropped by
+    a refresh, or kept for every later test on the worker's shared config.
+    """
+    monkeypatch.setattr(config, "search_tools", tools)
+    monkeypatch.setattr(config, "_search_tool_baseline", tools)
+
+
 @pytest.fixture
 def serve_search_on_fake(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     """Serve the in-loop search on the ``fake`` search instance ``FAKE_SEARCH``, named in ``web_search_default_tool``.
@@ -566,9 +578,7 @@ def serve_search_on_fake(client: TestClient, monkeypatch: pytest.MonkeyPatch) ->
             fetch_tools = {FAKE_FETCH: {"provider": "fake", "options": fetch}}
             monkeypatch.setattr(config, "fetch_tools", fetch_tools)
             monkeypatch.setattr(config, "_fetch_tool_baseline", fetch_tools)
-        monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
-        monkeypatch.setattr(config, "search_tools", {FAKE_SEARCH: search})
-        monkeypatch.setattr(config, "_search_tool_baseline", {FAKE_SEARCH: search})
+        serve_search_tools(monkeypatch, config, {FAKE_SEARCH: search})
         monkeypatch.setattr(config, "web_search_default_tool", FAKE_SEARCH)
         if not extract:
             monkeypatch.setattr(config, "web_search_extract", False)
@@ -728,9 +738,7 @@ def live_server(test_config: GatewayConfig, api_key_obj: dict[str, Any]) -> Gene
 
 
 @pytest.fixture
-def seed_member(
-    db_session: Session, client: TestClient, master_key_header: dict[str, str]
-) -> Callable[..., SeededMember]:
+def seed_member(db_session: Session, client: TestClient, master_key_header: dict[str, str]) -> SeedMember:
     """Put a member at an address into the operator's organization, writing the rows directly.
 
     Yields a function taking the address and the role, for a test that needs a
@@ -749,9 +757,7 @@ def seed_member(
 
 
 @pytest.fixture
-def signed_in_member(
-    db_session: Session, client: TestClient, seed_member: Callable[..., SeededMember]
-) -> Callable[..., TenancyUser]:
+def signed_in_member(db_session: Session, client: TestClient, seed_member: SeedMember) -> Callable[..., TenancyUser]:
     """Seed a member and sign the client in as them, returning the identity it signed in as.
 
     Yields a function taking the address and the role, for a test that acts as

@@ -21,6 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import GatewayConfig
+from gateway.core.private_inference import PrivateInference
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
 from gateway.models.money import as_float
@@ -200,6 +201,21 @@ class ModelObject(BaseModel):
     # True when the deployment pays the upstream bill for this model, so the organization may not set its own rate.
     # An alias or policy is a name, not a model, so it is always False.
     deployment_managed: bool = False
+    # The model's private offerings, which a client calls through their relay with the request encrypted for an
+    # attested enclave (see ``core/private_inference.py``). ``None`` where it has none.
+    private_inference: "list[PrivateOffering] | None" = None
+    # True where every offering is private, so a request the client does not encrypt cannot be served.
+    private_only: bool | None = None
+
+
+class PrivateOffering(PrivateInference):
+    """One private offering of a listed model."""
+
+    selector: str = Field(description="The offering's `instance:model` selector.")
+    pricing: ModelPricingInfo | None = None
+
+
+ModelObject.model_rebuild()
 
 
 def mark_deployment_managed(

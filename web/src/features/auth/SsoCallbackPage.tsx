@@ -23,7 +23,7 @@ import {
   takeSsoReturnRoute,
   takeSsoState,
 } from "./ssoRoundTrip"
-import { TermsAcceptanceField } from "./TermsAcceptanceField"
+import { TermsNotice } from "./TermsNotice"
 
 /** What this page records a sign-in attempt under, across every outcome. */
 const AUTHENTICATION_METHOD = "sso"
@@ -253,7 +253,6 @@ function SsoTermsStep({
   returnRoute: string
 }) {
   const { recordEvent } = useTelemetry()
-  const [isAccepted, setIsAccepted] = useState(false)
   const [isPending, setIsPending] = useState(false)
   const [error, setError] = useState<unknown>()
 
@@ -299,21 +298,17 @@ function SsoTermsStep({
       footer={<PublicAuthLink to={returnRoute}>Back to sign in</PublicAuthLink>}
     >
       <div className="flex flex-col gap-3">
-        <TermsAcceptanceField
-          termsUrl={termsUrl}
-          isAccepted={isAccepted}
-          onChange={setIsAccepted}
-        />
         <Button
           type="button"
           variant="primary"
           fullWidth
-          isDisabled={!isAccepted || isPending}
+          isDisabled={isPending}
           onPress={() => void retry()}
           className="h-11"
         >
           {isPending ? "Redirecting…" : "Continue signing in"}
         </Button>
+        <TermsNotice termsUrl={termsUrl} action="continuing" />
         {error ? <ErrorBanner error={error} /> : null}
       </div>
     </PublicAuthLayout>

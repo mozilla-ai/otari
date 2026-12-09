@@ -163,8 +163,8 @@ def test_a_fetch_key_is_a_fetch_credential_with_its_endpoint_and_options(monkeyp
     )
 
 
-def test_the_workspace_key_wins_over_the_deployments_provider() -> None:
-    config = GatewayConfig(web_search_provider="tavily", web_search_provider_api_key="deployment-key")
+def test_the_workspace_key_wins_over_the_deployments_tool() -> None:
+    config = GatewayConfig(search_tools={"tavily": {"api_key": "deployment-key"}})
     policy = replace(_NO_POLICY, credential=WebSearchCredential(provider="exa", source=_ORG, api_key="workspace-key"))
 
     resolved = resolve_search(config, policy, requested=None, request_options=None)
@@ -173,8 +173,8 @@ def test_the_workspace_key_wins_over_the_deployments_provider() -> None:
     assert (resolved.provider, resolved.api_key) == ("exa", "workspace-key")
 
 
-def test_without_a_workspace_key_the_deployments_provider_is_used() -> None:
-    config = GatewayConfig(web_search_provider="tavily", web_search_provider_api_key="deployment-key")
+def test_without_a_workspace_key_the_deployments_tool_is_used() -> None:
+    config = GatewayConfig(search_tools={"tavily": {"api_key": "deployment-key"}})
 
     resolved = resolve_search(config, None, requested=None, request_options=None)
 

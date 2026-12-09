@@ -1,12 +1,14 @@
-import { createFileRoute } from "@tanstack/react-router"
-
-import { RulePage } from "@/features/rules/RulePage"
-
-function SelectedRule() {
-  const { ruleId } = Route.useParams()
-  return <RulePage ruleId={ruleId} />
-}
+import { createFileRoute, redirect } from "@tanstack/react-router"
 
 export const Route = createFileRoute("/rules/$ruleId")({
-  component: SelectedRule,
+  // A guardrail's page is at /guardrails/$id under the same id, so only the
+  // address is rewritten.
+  beforeLoad: ({ params, search }) => {
+    throw redirect({
+      to: "/guardrails/$id",
+      params: { id: params.ruleId },
+      search,
+      replace: true,
+    })
+  },
 })

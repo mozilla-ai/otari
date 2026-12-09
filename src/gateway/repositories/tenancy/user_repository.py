@@ -235,18 +235,19 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         return result.scalars().first()
 
     async def lock(self, user_id: uuid.UUID) -> None:
-        """Take a row lock on the identity, serializing its token redemption.
+        """Take a row lock on the identity, held to the end of the transaction.
 
-        Same shape as ``OrganizationRepository.lock``: verification and reset
-        are read-then-write on a token-hash column with no unique index to
-        lose to, so two concurrent redemptions of the same token can each read
-        it live and each proceed. Locking the row before re-resolving by the
-        token hash is what makes the second caller through the lock see the
-        first caller's clear.
+        Same shape as ``OrganizationRepository.lock``. A read-then-write on this
+        row belongs to whichever caller holds the lock: without it two callers
+        can each read the row live and each write, and the later write lands on
+        a decision the earlier one has already changed. Taking the lock and then
+        reading the row again is what makes the second caller through it see the
+        first caller's write. A token-hash column has no unique index to lose
+        to, and a credential column has none either, so nothing else decides.
 
-        PostgreSQL only. ``FOR UPDATE`` is a no-op on SQLite, which has no row
-        locks, and its driver opens no transaction for a bare ``SELECT``, so
-        both racers read the live hash before either writes and both writes
+        PostgreSQL only. ``FOR NO KEY UPDATE`` is a no-op on SQLite, which has
+        no row locks, and its driver opens no transaction for a bare ``SELECT``,
+        so both callers read the live row before either writes and both writes
         land. A deployment that needs this guarantee runs PostgreSQL.
         """
         # Identity IDs never change. NO KEY UPDATE still serializes status and
@@ -269,6 +270,13 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         has since switched to. Set as the loaded value rather than a change, so no flush stores it.
         """
         set_committed_value(user, "active_organization_id", organization_id)
+
+    async def get_fresh(self, user_id: uuid.UUID) -> User | None:
+        """Return the identity read from its row, past this session's earlier copy, or None."""
+        result = await self.db.execute(
+            select(User).where(col(User.id) == user_id).execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
 
     async def get_locked(self, user_id: uuid.UUID) -> User | None:
         """Return the identity read fresh under a row lock, or None.
@@ -358,6 +366,11 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
             return []
         result = await self.db.execute(select(User).where(col(User.id).in_(list(user_ids))))
         return list(result.scalars().all())
+
+    async def email_of(self, user_id: uuid.UUID) -> str | None:
+        """Return the address of the identity with this ID, or None when it has none or does not exist."""
+        result = await self.db.execute(select(col(User.email)).where(col(User.id) == user_id))
+        return result.scalar_one_or_none()
 
     async def get_active_ids(self, user_ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
         """Return which of these identities exist and are active, in one query."""

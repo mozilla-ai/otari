@@ -534,7 +534,6 @@ ROUTE_DATABASE_IMPORT_BASELINE = (
     "gateway/api/routes/rerank.py",
     "gateway/api/routes/responses.py",
     "gateway/api/routes/routing.py",
-    "gateway/api/routes/scoped_budgets.py",
     "gateway/api/routes/settings.py",
     "gateway/api/routes/tool_settings.py",
     "gateway/api/routes/usage.py",
@@ -634,7 +633,6 @@ TRANSACTION_CONTROL_BASELINE = (
     "gateway/api/routes/organization_pricing.py",
     "gateway/api/routes/pricing.py",
     "gateway/api/routes/routing.py",
-    "gateway/api/routes/scoped_budgets.py",
     "gateway/api/routes/settings.py",
     "gateway/api/routes/tool_settings.py",
     "gateway/api/routes/users.py",
@@ -962,7 +960,6 @@ COMPOSITION_ROOT_SCOPE = "gateway/api/deps"
 # the list only shrinks. Four of them hold a raw session and cannot move until the
 # session-taking service functions take a Unit of Work instead.
 COMPOSITION_ROOT_BEHAVIOR_BASELINE: tuple[tuple[str, str], ...] = (
-    ("gateway/api/deps/__init__.py", "_BatchAccountingClaim"),
     ("gateway/api/deps/tools.py", "_CodeExecutionEnvironmentPrices"),
     ("gateway/api/deps/tools.py", "_DirectToolAccounts"),
     ("gateway/api/deps/tools.py", "_DirectToolGates"),
@@ -1426,7 +1423,7 @@ COMPOSITION_ROOT_MODULE = "gateway/api/deps/__init__.py"
 # back three hundred lines of what a split had moved out. A fall must be recorded
 # here, so the room made cannot be spent again. The count says nothing about where
 # a builder belongs, which is a judgment no check can make.
-COMPOSITION_ROOT_SIZE_BASELINE = 87
+COMPOSITION_ROOT_SIZE_BASELINE = 81
 
 
 def _module_scope_statements(body: Iterable[ast.stmt]) -> Iterator[ast.stmt]:
@@ -2469,7 +2466,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/api/routes/catalog.py",
             "gateway/api/routes/keys.py",
             "gateway/api/routes/organization_keys.py",
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/api/routes/users.py",
             "gateway/repositories/overview/overview_repository.py",
             "gateway/repositories/users_repository.py",
@@ -2494,7 +2490,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/budgets/budget_repository.py",
         "baseline": (
             "gateway/api/routes/budgets.py",
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/api/routes/users.py",
             "gateway/repositories/budgets/scoped_budget_repository.py",
             "gateway/repositories/overview/overview_repository.py",
@@ -2521,7 +2516,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.budgets.ScopedBudget": {
         "repository": "gateway/repositories/budgets/scoped_budget_repository.py",
         "baseline": (
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/overview/overview_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/services/budgets/_member_policies.py",
@@ -2588,7 +2582,7 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "baseline": (),
     },
     "gateway.models.inference.BatchRecord": {
-        "repository": None,
+        "repository": "gateway/repositories/inference/batch_repository.py",
         "baseline": ("gateway/services/batch_service.py",),
     },
     "gateway.models.inference.IdempotencyRecord": {
@@ -2804,7 +2798,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.tenancy.Organization": {
         "repository": "gateway/repositories/tenancy/organization_repository.py",
         "baseline": (
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/tenancy/invitation_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/services/tenancy/provisioning_service.py",
@@ -2818,7 +2811,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.tenancy.OrganizationMember": {
         "repository": "gateway/repositories/tenancy/organization_member_repository.py",
         "baseline": (
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/tenancy/invitation_repository.py",
             "gateway/repositories/users_repository.py",
             "gateway/services/budgets/_scoped_enforcement.py",
@@ -2830,7 +2822,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/repositories/tenancy/workspace_repository.py",
             "gateway/services/dashboard_session_service.py",
-            "gateway/services/tenancy/provisioning_service.py",
             "gateway/services/tenancy/webauthn_service.py",
         ),
     },
@@ -2846,11 +2837,9 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/tenancy/workspace_repository.py",
         "baseline": (
             "gateway/api/routes/_helpers.py",
-            "gateway/api/routes/catalog.py",
             "gateway/api/routes/keys.py",
             "gateway/api/routes/organization_keys.py",
             "gateway/api/routes/organization_routing.py",
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/budgets/workspace_budget_default_repository.py",
             "gateway/repositories/overview/overview_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
@@ -2872,7 +2861,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.tenancy.WorkspaceMember": {
         "repository": "gateway/repositories/tenancy/workspace_repository.py",
         "baseline": (
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/overview/overview_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/services/budgets/_scoped_enforcement.py",
@@ -2996,7 +2984,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/api/routes/_pipeline.py",
             "gateway/api/routes/agent_telemetry.py",
             "gateway/api/routes/batches.py",
-            "gateway/api/routes/catalog.py",
             "gateway/api/routes/code_execution.py",
             "gateway/api/routes/users.py",
             "gateway/repositories/users_repository.py",
@@ -3010,7 +2997,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "baseline": (
             "gateway/api/routes/budgets.py",
             "gateway/api/routes/keys.py",
-            "gateway/api/routes/organization_keys.py",
             "gateway/api/routes/users.py",
             "gateway/repositories/budgets/budget_repository.py",
             "gateway/repositories/budgets/end_user_repository.py",
@@ -3021,7 +3007,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/services/budgets/_reservations.py",
             "gateway/services/external_usage_service.py",
             "gateway/services/model_access.py",
-            "gateway/services/playground_service.py",
         ),
     },
 }

@@ -877,8 +877,7 @@ class _Writer:
 async def test_a_reported_zero_settles_at_zero_beside_an_unreported_call_at_the_rate(async_db: AsyncSession) -> None:
     """Both halves of a zero-hit search: a provider that reports 0 is billed 0, one that reports nothing the rate.
 
-    The old backend never reports a cost, so the tally is filled here as an
-    instance-backed search would fill it.
+    The tally is filled here directly, each call as a search records it.
     """
     for model_key in ("exa:exa-search", "otari:web_search"):
         async_db.add(
@@ -1453,6 +1452,30 @@ async def test_searches_the_provider_ran_are_billed_at_its_list_price(async_db: 
     assert row.cost >= Decimal("0.02")
     # The provider's searches are per-call charges too, so they are the row's tool cost.
     assert row.tool_cost == Decimal("0.02")
+
+
+@pytest.mark.asyncio
+async def test_an_answer_settled_again_bills_its_provider_searches_once(async_db: AsyncSession) -> None:
+    """A settlement retried after a failure hands over the request's tally again, which the first one left as it was."""
+    configure_default_pricing(True)
+    tally = ToolUsageTally()
+    writer = _Writer()
+
+    for _ in range(2):
+        await log_usage(
+            db=async_db,
+            log_writer=writer,
+            api_key_id=None,
+            model="claude-haiku-4-5",
+            provider="anthropic",
+            provider_type="anthropic",
+            endpoint="/v1/messages",
+            usage_override=_searched_usage(2),
+            tool_tally=tally,
+        )
+
+    assert [_search_line(row)["units"] for row in writer.logs] == [2, 2]
+    assert tally.is_empty()
 
 
 @pytest.mark.asyncio

@@ -26,6 +26,10 @@ class _FlakySession:
 
     async def commit(self) -> None:
         self._store.commits += 1
+        if self._store.hold_first_commit:
+            self._store.hold_first_commit = False
+            self._store.entered.set()
+            await self._store.release.wait()
         if self._store.failures > 0:
             self._store.failures -= 1
             raise OperationalError("INSERT", None, Exception("connection reset"))
@@ -40,6 +44,10 @@ class _Store:
         self.poison = poison
         self.commits = 0
         self.written: list[Any] = []
+        # Holds the first commit open, so a row can be handed over while it runs.
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        self.hold_first_commit = False
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
@@ -114,6 +122,25 @@ async def test_a_full_queue_drops_the_row_rather_than_blocking_the_request() -> 
     assert writer._queue.qsize() == 1
 
 
+@pytest.mark.asyncio
+async def test_a_row_accepted_while_stop_flushes_is_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request still finishing hands the writer its row mid-drain; accepted means written."""
+    store = _Store()
+    store.hold_first_commit = True
+    _install(monkeypatch, store)
+    writer = BatchLogWriter(flush_interval=60, stop_timeout=5)
+    first, second = _rows(2)
+    await writer.put(first)
+
+    stopping = asyncio.create_task(writer.stop())
+    await asyncio.wait_for(store.entered.wait(), timeout=5)
+    assert await writer.put(second)
+    store.release.set()
+    await asyncio.wait_for(stopping, timeout=5)
+
+    assert store.written == [first, second]
+
+
 async def _until(condition: Callable[[], bool]) -> None:
     while not condition():
         await asyncio.sleep(0.001)
@@ -147,6 +174,55 @@ async def test_stop_gives_up_after_its_timeout_and_counts_what_it_was_flushing(
 
 
 @pytest.mark.asyncio
+async def test_a_row_put_after_stop_is_refused_rather_than_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stopped writer has no drain left, so it must refuse the row instead of accepting it and losing it."""
+    store = _Store()
+    _install(monkeypatch, store)
+    writer = BatchLogWriter(flush_interval=60)
+    await writer.start()
+
+    await asyncio.wait_for(writer.stop(), timeout=5)
+    before = _dropped()
+    late = _rows(1)[0]
+
+    accepted = await writer.put(late)
+
+    assert accepted is False
+    assert store.written == []
+    assert _dropped() - before == 1
+
+
+@pytest.mark.asyncio
+async def test_a_writer_that_stopped_without_starting_refuses_a_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A writer with no drain left to run, which is every writer stop returns, refuses the row."""
+    store = _Store()
+    _install(monkeypatch, store)
+    writer = BatchLogWriter(flush_interval=60)
+    await asyncio.wait_for(writer.stop(), timeout=5)
+    before = _dropped()
+
+    assert await writer.put(_rows(1)[0]) is False
+    assert store.written == []
+    assert _dropped() - before == 1
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_writer_accepts_rows_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _Store()
+    _install(monkeypatch, store)
+    writer = BatchLogWriter(flush_interval=60)
+    await writer.start()
+    await writer.stop()
+
+    await writer.start()
+    row = _rows(1)[0]
+    assert await writer.put(row) is True
+    await writer.stop()
+
+    assert store.written == [row]
+
+
+@pytest.mark.asyncio
 async def test_stop_does_not_wait_out_an_idle_flush_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     store = _Store()
     _install(monkeypatch, store)
@@ -160,3 +236,22 @@ async def test_stop_does_not_wait_out_an_idle_flush_interval(monkeypatch: pytest
     await asyncio.wait_for(writer.stop(), timeout=5)
 
     assert store.written == [row]
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_that_lands_mid_flush_also_ends_the_drain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The loop swallows the deadline's cancellation, so the drain must not carry on writing the queue."""
+    store = _Store(failures=100)
+    _install(monkeypatch, store)
+    writer = BatchLogWriter(flush_interval=0.01, max_batch=1, retries=50, retry_backoff=1, stop_timeout=0.2)
+    first, second = _rows(2)
+    await writer.put(first)
+    await writer.start()
+    await asyncio.wait_for(_until(lambda: store.commits >= 1), timeout=5)
+    await writer.put(second)
+    before = _dropped()
+
+    await asyncio.wait_for(writer.stop(), timeout=5)
+
+    assert store.written == []
+    assert _dropped() - before == 2

@@ -15,15 +15,17 @@ from any_llm.types.completion import ChatCompletion, ChatCompletionChunk
 from any_llm.types.responses import Response
 
 from gateway.api.routes.responses import _ADAPTER
+from gateway.core.usage import cache_read_tokens_of
 from gateway.services.inference import (
     REASONING_ITEM_ID_PREFIX,
     aresponses_via_chat_completions,
     call_responses,
+    responses_user_fields,
     strip_gateway_minted_items,
     uses_chat_completions_bridge,
 )
 from gateway.services.mcp_loop_responses import responses_tool_loop, responses_tool_loop_stream
-from gateway.streaming import IncompleteStreamError
+from gateway.streaming import IncompleteStreamError, cut_round_of
 
 _ACOMPLETION = "gateway.services.inference._responses_bridge.acompletion"
 _USAGE = {
@@ -31,7 +33,7 @@ _USAGE = {
     "completion_tokens": 7,
     "total_tokens": 18,
     "prompt_tokens_details": {"cached_tokens": 3},
-    "completion_tokens_details": {"reasoning_tokens": 2},
+    "completion_tokens_details": {"reasoning_tokens": 2, "image_tokens": 4},
 }
 
 
@@ -305,6 +307,7 @@ async def test_completion_translates_to_a_response() -> None:
     assert result.usage.total_tokens == 18
     assert result.usage.input_tokens_details.cached_tokens == 3
     assert result.usage.output_tokens_details.reasoning_tokens == 2
+    assert getattr(result.usage.output_tokens_details, "image_tokens", None) == 4
 
 
 @pytest.mark.asyncio
@@ -493,6 +496,48 @@ async def test_failure_after_output_ends_the_stream_without_a_terminal_event() -
     assert "response.output_text.delta" in seen
     assert "response.completed" not in seen
     assert "response.incomplete" not in seen
+
+
+async def _cut_after_usage() -> AsyncIterator[ChatCompletionChunk]:
+    yield _chunk({"content": "partial"}, usage=_USAGE)
+
+
+async def _dropped_after_usage() -> AsyncIterator[ChatCompletionChunk]:
+    yield _chunk({"content": "partial"}, usage=_USAGE)
+    raise ConnectionError("upstream dropped")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chunks", "raised"),
+    [(_cut_after_usage, IncompleteStreamError), (_dropped_after_usage, ConnectionError)],
+    ids=["ended-without-finishing", "connection-dropped"],
+)
+async def test_a_cut_stream_leaves_the_usage_the_provider_already_sent_on_its_failure(
+    chunks: Any, raised: type[Exception]
+) -> None:
+    """No event carries usage before the response ends, so the usage a cut stream was sent rides on its failure."""
+    stream = await _call({}, chunks(), input_data="hi", stream=True)
+
+    with pytest.raises(raised) as failure:
+        async for event in stream:
+            assert _ADAPTER.extract_stream_usage(event) is None
+
+    usage = _ADAPTER.extract_usage(cut_round_of(failure.value))
+    assert usage is not None
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (11, 7, 18)
+    assert cache_read_tokens_of(usage) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_stream_cut_before_any_usage_leaves_none_on_its_failure() -> None:
+    stream = await _call({}, _aiter([_chunk({"content": "partial"})]), input_data="hi", stream=True)
+
+    with pytest.raises(IncompleteStreamError) as failure:
+        async for _ in stream:
+            pass
+
+    assert cut_round_of(failure.value) is None
 
 
 # ---------- gateway tool loop over the bridge ----------
@@ -1016,6 +1061,33 @@ async def test_a_safety_identifier_reaches_a_bridged_provider_in_its_own_field(
 ) -> None:
     captured: dict[str, Any] = {}
     await _call(captured, _completion({"content": "ok"}), provider=provider, input_data="hi", safety_identifier="id")
+
+    assert "safety_identifier" not in captured
+    assert {key: captured[key] for key in ("user", "metadata", "requestMetadata") if key in captured} == expected
+
+
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        ("none", {}),
+        ("user", {"user": "id"}),
+        ("default", {"metadata": {"user_id": "id"}}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_bridged_provider_honors_the_end_user_field_override(override: str, expected: dict[str, Any]) -> None:
+    """The bridge chooses the chat field, so the operator's choice has to reach that step too."""
+    model = "claude-sonnet-4-6"
+    fields = responses_user_fields(LLMProvider.ANTHROPIC, "id", model=model, overrides={f"anthropic:{model}": override})
+    captured: dict[str, Any] = {}
+    await _call(
+        captured,
+        _completion({"content": "ok"}),
+        provider=LLMProvider.ANTHROPIC,
+        model=model,
+        input_data="hi",
+        **fields,
+    )
 
     assert "safety_identifier" not in captured
     assert {key: captured[key] for key in ("user", "metadata", "requestMetadata") if key in captured} == expected

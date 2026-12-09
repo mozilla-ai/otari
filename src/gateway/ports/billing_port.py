@@ -26,6 +26,7 @@ cannot be confused at a call site.
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Protocol
@@ -103,6 +104,7 @@ class BillingPort(Protocol):
         billed: BilledModel | None,
         tools: frozenset[str],
         actor_user_id: uuid.UUID | None,
+        api_key_id: str | None = None,
     ) -> None:
         """Refuse unless the organization has funds paid in that can pay for ``billed``.
 
@@ -119,6 +121,8 @@ class BillingPort(Protocol):
         for a model's call. ``actor_user_id`` is the
         user :meth:`charge` will attribute the call to, so funds that pay for
         one member alone are judged for the member they would pay for.
+        ``api_key_id`` is the key the call is made with, as :meth:`charge` takes
+        it, so funds whose terms differ by key are judged for that key.
 
         Raises:
             InsufficientFundsError: If the organization has no funds paid in.
@@ -157,8 +161,44 @@ class BillingPort(Protocol):
         """
         ...
 
-    async def hold(self, *, organization_id: uuid.UUID, amount: Decimal) -> None:
-        """Claim ``amount`` against the organization's unheld funds.
+    async def hold_for_call(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        amount: Decimal,
+        billed: BilledModel,
+        actor_user_id: uuid.UUID | None,
+        api_key_id: str | None,
+        lasts: timedelta,
+        hold_id: str,
+    ) -> Decimal:
+        """Claim what a model's call admitted by :meth:`require_funds_on_deposit` is estimated to charge.
+
+        Returns the amount held under ``hold_id``, a name the caller chose and
+        no other hold shares, which the caller ends with :meth:`release_hold`
+        once the call is charged or fails, and zero when nothing was held: funds
+        that pay for the call without the organization's money (a plan, say)
+        need no hold. Without one, every concurrent call passes the deposit gate
+        on the same funds, so a call whose charge lands long after it is
+        admitted (a video, a batch) could run up any amount before the first is
+        charged. ``billed``, ``actor_user_id`` and ``api_key_id`` are as at
+        :meth:`require_funds_on_deposit`.
+
+        A hold its caller has not released within ``lasts`` is released by the
+        adapter, which then lands nothing for a :meth:`release_hold` of it that
+        arrives later. A caller that gives up on a call past ``lasts`` (the job
+        settlement sweeps do, after a week) leaves its hold to this rule.
+
+        An adapter that does not override it holds nothing.
+
+        Raises:
+            InsufficientFundsError: If the unheld funds cannot cover ``amount``.
+
+        """
+        return Decimal("0")
+
+    async def hold(self, *, organization_id: uuid.UUID, amount: Decimal, hold_id: str) -> None:
+        """Claim ``amount`` against the organization's unheld funds, under ``hold_id`` as at :meth:`hold_for_call`.
 
         Decided and claimed as one step, so overlapping requests cannot both be
         served on the same funds. Every hold is ended by :meth:`release_hold`,
@@ -170,14 +210,14 @@ class BillingPort(Protocol):
         """
         ...
 
-    async def release_hold(self, *, organization_id: uuid.UUID, amount: Decimal) -> None:
-        """Return a hold of ``amount`` to the organization's unheld funds.
+    async def release_hold(self, *, organization_id: uuid.UUID, amount: Decimal, hold_id: str) -> None:
+        """Return the hold named ``hold_id``, of ``amount``, to the organization's unheld funds.
 
-        Not idempotent: whoever placed a hold decides once that it is over, and
-        exactly one release lands for it. A release rolled back with the
-        caller's session never landed, and the caller releases that hold again,
-        so an adapter writes the release on the session and nowhere a rollback
-        cannot reach.
+        Idempotent: a release of a hold the adapter no longer holds (one already
+        released, one it let lapse, or one whose commit never landed) lands
+        nothing, so a caller that cannot tell whether its hold or an earlier
+        release committed releases it again. An adapter writes the release on
+        the caller's session, so a release rolled back with it never landed.
         """
         ...
 
@@ -191,6 +231,7 @@ class BillingPort(Protocol):
         description: str | None = None,
         actor_user_id: uuid.UUID | None = None,
         api_key_id: str | None = None,
+        idempotency_key: str | None = None,
     ) -> None:
         """Charge ``amount`` for a request already served on ``billed``.
 
@@ -209,5 +250,9 @@ class BillingPort(Protocol):
         ``description``, ``actor_user_id`` and ``api_key_id`` attribute the
         charge, so an adapter that keeps a ledger can trace it back to the
         request that incurred it.
+
+        A charge under an ``idempotency_key`` already charged lands nothing, so
+        a caller that cannot tell whether its settlement committed settles it
+        again under the same key. ``None`` charges every time.
         """
         ...

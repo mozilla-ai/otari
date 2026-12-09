@@ -89,6 +89,7 @@ from gateway.services.agent_telemetry_service import (
 )
 from gateway.services.agent_telemetry_service import ingest as ingest_telemetry
 from gateway.services.external_usage_service import (
+    _IDENT_PATTERN,
     CLAUDE_SCOPE_PREFIX,
     CLAUDE_SOURCE,
     MAX_EVENTS_PER_BATCH,
@@ -400,6 +401,11 @@ def _build_event(
         return None
     if not (input_tokens or output_tokens or cache_read or cache_write):
         return None  # not an LLM call worth recording
+    # A caller names its own session label, so one that is not identifier-shaped loses
+    # the label rather than the usage, as the Claude mapper already does.
+    label = str(session) if session else None
+    if label and (len(label) > 256 or not re.fullmatch(_IDENT_PATTERN, label)):
+        label = None
     try:
         event = ExternalUsageEvent(
             source_event_id=str(event_id),
@@ -414,12 +420,20 @@ def _build_event(
             cache_write_1h_tokens=cache_write_1h,
             reasoning_tokens=reasoning,
             cache_tokens_in_prompt=cache_tokens_in_prompt,
-            duration_ms=int(duration) if duration is not None else None,
-            session_label=str(session) if session else None,
+            # A log can report a negative duration as well; it books as none rather than being skipped.
+            duration_ms=max(0, int(duration)) if duration is not None else None,
+            session_label=label,
         )
     except Exception:  # noqa: BLE001 - a value that fails the event schema is skipped, not fatal
         return None
     return source, event
+
+
+def _span_duration_ms(span: Any) -> float | None:
+    """The elapsed time a span reports, floored at zero so clock skew books no negative duration."""
+    if not (span.start_time_unix_nano and span.end_time_unix_nano):
+        return None
+    return float(max(0, (span.end_time_unix_nano - span.start_time_unix_nano) / 1_000_000))
 
 
 def _otlp_span(span: Any, scope: str) -> OtlpSpan:
@@ -598,9 +612,7 @@ async def receive_traces(
             for span in scope_spans.spans:
                 received.append((scope, span))
                 span_key = (span.trace_id.hex(), span.span_id.hex())
-                duration = None
-                if span.start_time_unix_nano and span.end_time_unix_nano:
-                    duration = (span.end_time_unix_nano - span.start_time_unix_nano) / 1_000_000
+                duration = _span_duration_ms(span)
                 if claude:
                     attrs = _attributes(span.attributes)
                     events = claude_usage_events(

@@ -53,8 +53,18 @@ from gateway.services.tools._web_fetch import FetchFailure, fetch_page, refused_
 from gateway.services.tools._web_fetch._builtin import DOMAIN_POLICY_TAG, URL_INVALID_TAG
 from gateway.services.tools._web_search._direct import direct_unpriced_detail
 from gateway.services.tools._web_search._resolve import ResolvedFetch, resolve_fetch, served_fetch_instances
-from gateway.services.tools._web_tool_failure import failed_text
+from gateway.services.tools._web_tool_failure import (
+    INTERNAL_ERROR_TAG,
+    MISSING_CREDENTIAL_TAG,
+    UNSUPPORTED_OPTION_TAG,
+    failed_text,
+)
 from gateway.services.web_retrieval_policy import DomainPolicy
+
+# The built-in fetcher's tags that refuse the URL for the gateway rather than report a failed fetch.
+_REFUSAL_TAGS = frozenset({DOMAIN_POLICY_TAG, URL_INVALID_TAG})
+# The tags fetch_page gives an exception it caught rather than a provider's own failure.
+_GATEWAY_SIDE_TAGS = frozenset({INTERNAL_ERROR_TAG, MISSING_CREDENTIAL_TAG, UNSUPPORTED_OPTION_TAG})
 
 
 @dataclass(frozen=True)
@@ -166,11 +176,10 @@ async def run_direct_fetch(
 
     Never reaches a private host, as the fetch tool never does. Raises
     :class:`DirectFetchDomainRefusedError` for a page found outside the
-    workspace's lists, :class:`DirectFetchUrlRefusedError` for a provider's
-    final URL the gateway refuses, and :class:`DirectFetchFailedError` when the
-    fetch fails, the built-in fetcher's own failures included: a host it cannot
-    resolve, or that resolves to a private address, is one of them, tagged
-    ``url_invalid``. The message holds only the failure's safe fields, never the URL.
+    workspace's lists, :class:`DirectFetchUrlRefusedError` for a URL the gateway
+    refuses (a provider's final URL, or a host the built-in fetcher cannot
+    resolve or finds private), and :class:`DirectFetchFailedError` when the
+    fetch fails. The message holds only the failure's safe fields, never the URL.
     """
     resolved = fetch.resolved
     on: AbstractAsyncContextManager[httpx.AsyncClient] = (
@@ -210,18 +219,19 @@ def _failed(resolved: ResolvedFetch, fetched: FetchFailure) -> Exception:
     """The error a failed fetch raises: the gateway's own refusal of a URL, else the fetcher's failure.
 
     The gateway refuses a provider's final URL itself (no provider on the
-    failure), and the built-in fetcher refuses a hop outside the domain lists
-    on the gateway's behalf. Its ``url_invalid`` after the call is a
-    resolution outcome, since the URL's form and a literal address were
-    checked before the call, so it stays a failure of the fetch.
+    failure), and the built-in fetcher refuses on the gateway's behalf a hop
+    outside the domain lists and, as ``url_invalid``, a host that does not
+    resolve or resolves to a private address. Each is the caller's URL, not a
+    failure of the fetch, so it is a 4xx rather than a 502.
     """
     failure = fetched.failure
-    if failure.provider is None or (resolved.provider == BUILTIN_FETCH_PROVIDER and failure.tag == DOMAIN_POLICY_TAG):
+    if failure.provider is None or (resolved.provider == BUILTIN_FETCH_PROVIDER and failure.tag in _REFUSAL_TAGS):
         return _refusal(failure.tag)
     return DirectFetchFailedError(
         failed_text(failure.provider, "fetch", failure.tag, fetched.status),
         headers=failure.as_headers(),
         upstream_status=fetched.status,
+        internal=failure.tag in _GATEWAY_SIDE_TAGS,
     )
 
 

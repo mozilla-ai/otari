@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ssl
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from inspect import signature
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+import asyncpg  # type: ignore[import-untyped]
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import column, event, inspect, literal, select, table
@@ -43,6 +46,50 @@ _ASYNC_TO_SYNC_DRIVER = {
     "postgresql": "postgresql+psycopg2",
 }
 
+# The libpq ``sslmode`` values, in asyncpg's spelling. Every one is a string
+# asyncpg reads itself, so it keeps libpq's meaning unchanged; a CA file that a
+# verifying mode names is the only thing that needs an SSLContext.
+_SSLMODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
+
+# The modes that check the server's certificate, and so are the only ones a CA
+# file has anything to say to.
+_VERIFYING_SSLMODES = frozenset({"require", "verify-ca", "verify-full"})
+
+# What a URL may carry without mapping: the three translated here, the dialect's
+# own ``prepared_statement_cache_size``, and the parameters ``asyncpg.connect``
+# itself declares. Every other key is libpq's, and asyncpg would either raise on
+# it at the first checkout or read it as something else, so it is refused at
+# startup where the operator is still reading the log.
+_MAPPED_QUERY_PARAMS = frozenset({"sslmode", "sslrootcert", "application_name"})
+_ASYNC_CONNECT_PARAMS = frozenset(signature(asyncpg.connect).parameters)
+_DRIVER_QUERY_PARAMS = _ASYNC_CONNECT_PARAMS | frozenset({"prepared_statement_cache_size"})
+
+# PostgreSQL 17's direct TLS selects its protocol by ALPN, and asyncpg sets this
+# on the contexts it builds, so one built here does the same.
+_ALPN_PROTOCOLS = ["postgresql"]
+
+
+def _ssl_context(sslmode: str, sslrootcert: str) -> ssl.SSLContext:
+    """The asyncpg ``ssl`` argument for a libpq ``sslmode`` that verifies and the CA file it names.
+
+    asyncpg gets the same result from ``sslrootcert`` on the DSN, so the context
+    is built the way ``asyncpg.connect_utils`` builds it: the chain checked at
+    ``require`` and ``verify-ca``, and the host name as well at ``verify-full``.
+    """
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = sslmode == "verify-full"
+    context.verify_mode = ssl.CERT_REQUIRED
+    try:
+        context.load_verify_locations(cafile=sslrootcert)
+    except (OSError, ssl.SSLError) as exc:
+        # The reason names the file and the failure, never the URL around it.
+        msg = f"database_url sets sslrootcert={sslrootcert}, which could not be read as a CA file: {exc}"
+        raise ValueError(msg) from exc
+    if ssl.HAS_ALPN:
+        context.set_alpn_protocols(_ALPN_PROTOCOLS)
+    return context
+
 
 def _to_async_url(database_url: str) -> tuple[str, dict[str, Any]]:
     """Convert a sync SQLAlchemy URL into its async equivalent."""
@@ -58,10 +105,37 @@ def _to_async_url(database_url: str) -> tuple[str, dict[str, Any]]:
 
     if drivername in {"postgresql", "postgresql+psycopg2"}:
         query = dict(url.query)
+        unknown = sorted(set(query) - _DRIVER_QUERY_PARAMS - _MAPPED_QUERY_PARAMS)
+        if unknown:
+            msg = (
+                f"database_url carries PostgreSQL parameters this gateway does not translate for asyncpg: "
+                f"{', '.join(unknown)}. Supported: "
+                f"{', '.join(sorted(_MAPPED_QUERY_PARAMS | {'prepared_statement_cache_size'}))}, "
+                "and any parameter asyncpg.connect accepts."
+            )
+            raise ValueError(msg)
         sslmode = query.pop("sslmode", None)
+        if sslmode is not None and sslmode not in _SSLMODES:
+            msg = f"database_url sets sslmode={sslmode}, which is not one of: {', '.join(sorted(_SSLMODES))}."
+            raise ValueError(msg)
+        sslrootcert = query.pop("sslrootcert", None)
+        if isinstance(sslrootcert, tuple):
+            sslrootcert = sslrootcert[-1]
+        # A mode the URL names is carried as one, never the default, so it cannot
+        # be overridden by PGSSLMODE behind the operator's back.
+        if sslrootcert and sslmode in _VERIFYING_SSLMODES:
+            connect_args["ssl"] = _ssl_context(sslmode, sslrootcert)
+        elif sslmode is not None:
+            # A string asyncpg reads itself, kept on the URL so the engine and
+            # Alembic share one run of the same translation.
+            query["ssl"] = sslmode
+        application_name = query.pop("application_name", None)
+        if isinstance(application_name, tuple):
+            application_name = application_name[-1]
         async_url = url.set(drivername="postgresql+asyncpg", query=query)
-        if sslmode:
-            connect_args["ssl"] = sslmode
+        if application_name:
+            # Merged with the statement timeout the engine adds, not replacing it.
+            connect_args["server_settings"] = {"application_name": application_name}
         return async_url.render_as_string(hide_password=False), connect_args
 
     if drivername == "postgresql+asyncpg":

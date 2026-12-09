@@ -74,6 +74,10 @@ _SLUG_PATTERN = r"^[a-zA-Z0-9._:-]+$"
 # contract. Allows the punctuation real ids and model names use (`msg_...`,
 # `openai/gpt-4o`, `project:otari`, git branches) but rejects free text.
 _IDENT_PATTERN = r"^[A-Za-z0-9._:/\-]+$"
+# Model ids also carry the `@` Vertex and Bedrock publish (`claude-sonnet-4-5@20250929`,
+# `claude-haiku-5-5@default`). Only the model field takes it: a span naming one of
+# those is booked rather than dropped, and the other identifiers keep the grammar.
+_MODEL_PATTERN = r"^[A-Za-z0-9._:/\-@]+$"
 # Cap numeric fields at the usage_logs 32-bit integer column width so absurd
 # counts are a 422, not a database error that fails the whole batch.
 _MAX_TOKENS = 2_147_483_647
@@ -102,7 +106,7 @@ class ExternalUsageEvent(BaseModel):
     source_event_id: str = Field(min_length=1, max_length=256, pattern=_IDENT_PATTERN)
     timestamp: datetime
     provider: str = Field(min_length=1, max_length=128, pattern=_IDENT_PATTERN)
-    model: str = Field(min_length=1, max_length=256, pattern=_IDENT_PATTERN)
+    model: str = Field(min_length=1, max_length=256, pattern=_MODEL_PATTERN)
     status: str = Field(default="success", pattern=r"^(success|error)$")
     # Token counts are capped at the usage_logs column width (32-bit signed int);
     # anything larger would fail the INSERT with a 500 instead of a 422, and no
@@ -378,10 +382,10 @@ class PricedEvent:
 def _priced_at(pricing: ModelPricing, usage: BillableUsage, at: datetime) -> AppliedRate:
     """``pricing`` at the rules an imported event meets: its context and its own time.
 
-    An event does not say whether it carried a video or ran over a websocket,
-    so a rule on either is skipped.
+    An event does not say whether it carried a video, ran over a websocket or
+    ran in a batch, so a rule on any of them is skipped.
     """
-    facts = PriceFacts(context=usage.total_input_tokens, at=at, input_video=None, websocket=None)
+    facts = PriceFacts(context=usage.total_input_tokens, at=at, input_video=None, websocket=None, batch=None)
     return apply_rules(pricing, facts)
 
 

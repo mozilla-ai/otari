@@ -67,6 +67,7 @@ from gateway.exceptions.budget_exceptions import EndUserBudgetWithoutEndUserErro
 from gateway.inflight import track_request
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
+from gateway.models.tools import SandboxProvider
 from gateway.models.usage import UsageLog
 from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, InsufficientFundsError, ToolUse
 from gateway.ports.code_execution_port import (
@@ -103,8 +104,10 @@ from gateway.services.sandbox_backend import (
 )
 from gateway.services.tools import (
     CONTAINER_GONE_DETAIL_TEMPLATE,
+    SANDBOX_KEY_ENV,
     Tool,
     declare_code_execution,
+    sandbox_api_key,
     unfunded_tool_detail,
     unpriced_tool_detail,
 )
@@ -216,6 +219,15 @@ async def execute_code(
 
     if port is None:
         raise await refuse(SANDBOX_NOT_CONFIGURED_DETAIL, status.HTTP_400_BAD_REQUEST)
+    provider = config.effective_sandbox_provider()
+    if provider is not SandboxProvider.PROTOCOL and sandbox_api_key(provider) is None:
+        # A hosted provider with no key would otherwise reach the adapter and
+        # come back as a 502, whose message talks about a sandbox URL.
+        raise await refuse(
+            f"code execution is not available: sandbox_provider '{provider.value}' has no key. "
+            f"Set {SANDBOX_KEY_ENV[provider]} or store one on the Tools page.",
+            status.HTTP_400_BAD_REQUEST,
+        )
     if _LANGUAGE not in port.languages:
         raise await refuse(SANDBOX_RUNS_NO_PYTHON_DETAIL, status.HTTP_400_BAD_REQUEST)
 

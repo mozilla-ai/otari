@@ -3,7 +3,7 @@ import { Fragment } from "react"
 import type { ToolServiceName, ToolSettingField } from "@/client"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Skeleton } from "@/design-system/feedback/Skeleton"
-import { CONTROL_LANE, SettingRow } from "@/design-system/layout/SettingRow"
+import { SettingRow } from "@/design-system/layout/SettingRow"
 import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
 import { AdvancedRows } from "@/features/tools/AdvancedRows"
 import { SandboxCredentialRow } from "@/features/tools/SandboxCredentialRow"
@@ -14,6 +14,7 @@ import {
   ToolSettingRow,
 } from "@/features/tools/ToolSettingRows"
 import {
+  PendingToolStatusRow,
   ToolStatusGroup,
   ToolStatusRow,
 } from "@/features/tools/ToolStatusGroup"
@@ -73,8 +74,12 @@ const TENANT_UNAVAILABLE = "Not available on this deployment."
 const EXECUTOR_NEEDS_SANDBOX =
   "Takes effect once a sandbox is configured. Until then provider code tools are always forwarded."
 
-// Fields only the `protocol` provider reads; E2B ignores both.
-const PROTOCOL_ONLY_KEYS = new Set(["sandbox_url", "sandbox_session_image"])
+// Fields a hosted provider does not read, so the page hides them for it.
+const UNREAD_BY_HOSTED_SANDBOX: Record<string, Set<string>> = {
+  e2b: new Set(["sandbox_url", "sandbox_session_image"]),
+  // boxd reads sandbox_session_image as the snapshot a machine starts from.
+  boxd: new Set(["sandbox_url"]),
+}
 
 interface ManagedToolSpec {
   toolId: string
@@ -170,7 +175,7 @@ const SERVICES: ServiceSpec[] = [
         urlBacked: true,
         unavailableSummary: "Unavailable · no sandbox",
         unavailableHelp:
-          "No sandbox is configured, so every call is rejected with 400.",
+          "No sandbox is configured, or a hosted provider has no key, so every call is rejected with 400.",
         help: "Lets the model run Python to do math, analyze data, and make charts or files.",
       },
     ],
@@ -209,20 +214,33 @@ const SERVICES: ServiceSpec[] = [
 
 const toolsDocs = (anchor?: string) => docsSourceHref("tools.md", anchor)
 
+const HOSTED_SANDBOX_NAMES = { e2b: "E2B", boxd: "boxd" } as const
+
 /** Which sandbox runs the code. Chosen at startup, so it is stated, not edited. */
-function SandboxProviderRow({ provider }: { provider: "protocol" | "e2b" }) {
+function SandboxProviderRow({
+  provider,
+  needsKey = false,
+}: {
+  provider: "protocol" | keyof typeof HOSTED_SANDBOX_NAMES
+  /** A hosted provider with no key is selected, but every lease is refused. */
+  needsKey?: boolean
+}) {
+  const name =
+    provider === "protocol" ? "Self-hosted" : HOSTED_SANDBOX_NAMES[provider]
   return (
     <SettingRow
       label="Provider"
       configKey="sandbox_provider"
       help={
-        provider === "e2b"
-          ? "E2B runs the code. Set with sandbox_provider at startup."
-          : "A sandbox you run. To use E2B instead, set sandbox_provider: e2b and restart."
+        provider === "protocol"
+          ? "A sandbox you run. To use E2B instead, set sandbox_provider: e2b and restart."
+          : needsKey
+            ? `${name} is selected but has no key, so every code execution is refused until one is set below.`
+            : `${name} runs the code. Set with sandbox_provider at startup.`
       }
       control={
         <span className="text-caption text-foreground">
-          {provider === "e2b" ? "E2B" : "Self-hosted"}
+          {needsKey ? `${name} · needs a key` : name}
         </span>
       }
     />
@@ -244,27 +262,26 @@ function PricingLinkRow({ to }: { to: "/admin/code-execution" }) {
   )
 }
 
-/** The frames, at the real row height, so settings arriving does not move the page. */
-function LoadingGroups() {
+/**
+ * A setting row before the settings answer: the real row with its words and
+ * control held, one line each, so the answer lands in the same space.
+ */
+function LoadingSettingRow() {
   return (
-    <>
-      {[0, 1].map((group) => (
-        <SettingsGroup isBounded key={group}>
-          {[0, 1, 2].map((row) => (
-            <div
-              key={row}
-              className="flex min-h-11 flex-col gap-2.5 px-4 py-3 md:flex-row md:items-center md:gap-6"
-            >
-              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <Skeleton className="h-4 w-40" />
-                <Skeleton className="h-3.5 w-64" />
-              </div>
-              <Skeleton className={`h-8 ${CONTROL_LANE}`} />
-            </div>
-          ))}
-        </SettingsGroup>
-      ))}
-    </>
+    <SettingRow
+      label={
+        <span className="flex h-5 items-center">
+          <Skeleton className="h-3.5 w-32" />
+        </span>
+      }
+      help={
+        <span className="flex h-[1.1875rem] items-center">
+          <Skeleton className="h-3 w-64 max-w-full" />
+        </span>
+      }
+      // The row's own field height, which a phone raises to 44px.
+      control={<Skeleton className="h-(--field-height) w-full" />}
+    />
   )
 }
 
@@ -295,12 +312,16 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
 
   const data = query.data
   const disabled = !data
+  const isPending = query.isPending && !data
   const sandboxProvider = data?.sandbox_provider ?? undefined
+  const hostedSandbox =
+    sandboxProvider !== undefined && sandboxProvider !== "protocol"
   const byKey = new Map(
     (data?.fields ?? [])
       .filter(
         (field) =>
-          sandboxProvider !== "e2b" || !PROTOCOL_ONLY_KEYS.has(field.key),
+          !hostedSandbox ||
+          !UNREAD_BY_HOSTED_SANDBOX[sandboxProvider]?.has(field.key),
       )
       .map((field) => [field.key, field]),
   )
@@ -309,8 +330,6 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
   return (
     <div className="flex flex-col gap-10 pb-10">
       <ErrorBanner error={query.error} />
-
-      {query.isLoading ? <LoadingGroups /> : null}
 
       {shown.map((service) => {
         const managed = (service.managedTools ?? []).flatMap((spec) => {
@@ -342,12 +361,21 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
             .filter((field): field is ToolSettingField => Boolean(field))
         const renderField = (field: ToolSettingField) => {
           const copy = copyFor(FIELD_COPY, field)
+          // On boxd the same setting is a snapshot name, not an image reference.
+          const providerCopy =
+            field.key === "sandbox_session_image" && sandboxProvider === "boxd"
+              ? {
+                  ...copy,
+                  help: "The boxd snapshot a sandbox starts from. Blank gives a fresh Ubuntu machine.",
+                  placeholder: "my-snapshot",
+                }
+              : copy
           return (
             <ToolSettingRow
               key={field.key}
               field={field}
-              copy={copy}
-              defaultLabel={copy.defaultLabel}
+              copy={providerCopy}
+              defaultLabel={providerCopy.defaultLabel}
               commit={(key, value) => update.mutateAsync(oneField(key, value))}
               disabled={disabled}
               readOnly={!isOperator}
@@ -356,7 +384,7 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
               // forwarded whatever this says.
               note={
                 field.key === "code_execution_executor" &&
-                sandboxProvider !== "e2b" &&
+                !hostedSandbox &&
                 !urlField?.value
                   ? EXECUTOR_NEEDS_SANDBOX
                   : undefined
@@ -403,10 +431,20 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
           )
         }
 
+        // Each tool's row is held by its id and help, which are known before
+        // the tool list answers, so the card does not grow when it does.
         const leading =
-          managed.length > 0
-            ? managed.map((entry) => statusRow({ ...entry, asRow: true }))
-            : undefined
+          tools.isPending && !tools.data
+            ? (service.managedTools ?? []).map((spec) => (
+                <PendingToolStatusRow
+                  key={spec.toolId}
+                  toolId={spec.toolId}
+                  help={spec.help}
+                />
+              ))
+            : managed.length > 0
+              ? managed.map((entry) => statusRow({ ...entry, asRow: true }))
+              : undefined
 
         return (
           <Fragment key={service.key}>
@@ -445,13 +483,32 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
               const providerRow =
                 service.key === "sandbox" && sandboxProvider ? (
                   <>
-                    <SandboxProviderRow provider={sandboxProvider} />
+                    <SandboxProviderRow
+                      provider={sandboxProvider}
+                      needsKey={hostedSandbox && !sandboxCredential?.source}
+                    />
                     {sandboxCredential ? (
                       <SandboxCredentialRow credential={sandboxCredential} />
                     ) : null}
                   </>
                 ) : null
+              // Before the settings answer, one held row per field the group
+              // lists, plus the sandbox's provider row: a hosted sandbox swaps
+              // its URL row for a credential row, so the count holds either way.
+              // Held for the operator only: a tenant is answered without the
+              // service endpoints, so the rows held for them would vanish.
+              if (isPending && !isOperator) return null
+              const pendingRows = isPending
+                ? [
+                    ...(service.key === "sandbox" ? ["sandbox_provider"] : []),
+                    ...group.keys,
+                  ].map((key) => <LoadingSettingRow key={key} />)
+                : null
+              const hasAdvanced = isPending
+                ? (group.advanced ?? []).length > 0
+                : advanced.length > 0
               if (
+                !isPending &&
                 fields.length === 0 &&
                 advanced.length === 0 &&
                 !pricingRow &&
@@ -466,11 +523,15 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
                   description={group.blurb}
                   docsHref={toolsDocs(group.docsAnchor)}
                 >
+                  {pendingRows}
                   {providerRow}
                   {fields.map(renderField)}
                   {pricingRow}
-                  {advanced.length > 0 ? (
-                    <AdvancedRows>{advanced.map(renderField)}</AdvancedRows>
+                  {hasAdvanced ? (
+                    // Inert while held: there is nothing behind it to open yet.
+                    <div inert={isPending}>
+                      <AdvancedRows>{advanced.map(renderField)}</AdvancedRows>
+                    </div>
                   ) : null}
                 </SettingsGroup>
               )

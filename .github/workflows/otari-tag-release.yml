@@ -28,7 +28,7 @@ name: Otari Release (tag + publish)
 # the workflow from main with the merged release PR's number instead: the run
 # reads that PR and holds it to the same checks as a merge.
 on:
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] runs no PR code, see above
     types: [closed]
     branches: [main]
   workflow_dispatch:
@@ -163,8 +163,12 @@ jobs:
             echo "::error::Tag $TAG already exists at $tagged, not at the merge commit $SHA"
             exit 1
           fi
-          # Listed rather than looked up by tag: the by-tag endpoint skips drafts.
-          draft="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .draft")"
+          if ! draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>&1)"; then
+            case "$draft" in
+              *"release not found"*) draft="" ;;
+              *) echo "::error::Could not read the Release for $TAG: $draft"; exit 1 ;;
+            esac
+          fi
           case "$draft" in
             "") gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file /tmp/notes.md ;;
             true) gh release edit "$TAG" --notes-file /tmp/notes.md ;;

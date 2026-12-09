@@ -17,12 +17,10 @@ import { canOpenInKeys } from "@/features/home/keyAccess"
 import { MemberFirstRun } from "@/features/home/MemberFirstRun"
 import {
   hasActiveKey,
-  isSpendRefusal,
-  lowerLimitNote,
   memberLimit,
-  memberLimitLabel,
-  rosterRowOf,
-  unseenLimitLines,
+  memberLimitFigure,
+  memberLimitLine,
+  memberLimitNote,
 } from "@/features/home/memberHomeModel"
 import { hasProviderSlot, ProviderSlot } from "@/features/home/ProviderSlot"
 import { ShareCell } from "@/features/home/ShareCell"
@@ -55,10 +53,14 @@ import { billedTokenTotal, cacheSums } from "@/features/usage/usageTotals"
 import { useTopModels } from "@/features/usage/useTopModels"
 import { useWorkspaceActivation } from "@/shared/api/activation"
 import { useKeys } from "@/shared/api/apiKeys"
+import { useOwnSpendCeilings } from "@/shared/api/budgets"
 import { useModels } from "@/shared/api/models"
-import { useOrganizationMembers } from "@/shared/api/organizations"
+import {
+  useOrganizationContext,
+  useOrganizationMembers,
+} from "@/shared/api/organizations"
 import { useTraceCount } from "@/shared/api/traces"
-import { useRefusedUsage, useUsageSummary } from "@/shared/api/usage"
+import { useOrganizationHasRequests } from "@/shared/api/usage"
 import { useWorkspaceBudgetDefaults } from "@/shared/api/workspaces"
 import {
   deltaFraction,
@@ -131,6 +133,9 @@ export function MemberHome({
   const keys = useKeys(workspaceId)
   const members = useOrganizationMembers()
   const defaults = useWorkspaceBudgetDefaults(workspaceId)
+  const ownCeilings = useOwnSpendCeilings()
+  const context = useOrganizationContext()
+  const callerMemberId = context.data?.organization_member_id
   // A deployment that records no sessions serves no route to count them, and
   // has none to open.
   const hasSurface = useSurfaces()
@@ -218,111 +223,68 @@ export function MemberHome({
     graphic ?? (hasGraphicRow ? <span aria-hidden /> : undefined)
   const isFirstRun =
     !keys.isLoading && !hasActiveKey(keys.data ?? [], now) && sessionCount === 0
-  // While the setup guide is offered to this member it is their first run, so
-  // the band below stays away: the same reads the guide opens on (the layout
-  // mounts it over Home), a model to call and the server's offer.
+  // While the first-request page is offered to this member it is their first
+  // run, so the band below stays away: the same reads the page opens on, a
+  // model to call, the server's offer and no request in their workspaces.
   const asksGuide = isFirstRun && canCreateKey
   const activation = useWorkspaceActivation(workspaceId, asksGuide, {
     poll: false,
   })
   const models = useModels(asksGuide, workspaceId)
+  const { hasRequests } = useOrganizationHasRequests(workspaceId, asksGuide)
   const isGuideOffered =
     activation.data?.experience_eligible === true &&
-    (models.data?.data.length ?? 0) > 0
-  // Until both answer, the band could flash in and out under the guide.
+    (models.data?.data.length ?? 0) > 0 &&
+    hasRequests === false
+  // Until all three answer, the band could flash in and out under the guide.
   const isGuideSettled =
-    !asksGuide || (!activation.isPending && !models.isPending)
+    !asksGuide ||
+    (!activation.isPending && !models.isPending && hasRequests !== undefined)
   const mySessions = {
     ...sessionsSearchFor(window),
     ...(me ? { user_id: me } : {}),
   }
 
-  const limitReads = [readState(members), readState(defaults)]
-  const limitRead: ReadState =
-    owner.isFailed || limitReads.includes("failed")
-      ? "failed"
-      : limitReads.includes("loading")
-        ? "loading"
-        : "ready"
+  const limitReads = [
+    readState(members),
+    readState(defaults),
+    readState(ownCeilings),
+    readState(context),
+  ]
+  const limitRead: ReadState = limitReads.includes("failed")
+    ? "failed"
+    : limitReads.includes("loading")
+      ? "loading"
+      : "ready"
+  // The caller's roster row names their membership of this workspace, which
+  // is what a ceiling on them here is keyed on. Without it a limit here could
+  // be missed, so the cell says it could not load rather than none.
+  const caller = members.data?.find(
+    (one) => one.organization_member_id === callerMemberId,
+  )
   const limit =
-    limitRead === "ready"
+    limitRead === "ready" && caller
       ? memberLimit({
-          member: rosterRowOf(members.data ?? [], me),
+          ceilings: ownCeilings.data ?? [],
+          member: caller,
           workspaceId,
           defaults: defaults.data ?? [],
           now,
         })
       : undefined
-  // The note weighs the per-person figure against its own period, not the
-  // window shown. Read from the refused requests themselves: the summary
-  // counts every 403 alike, and only a spend refusal says the limit is why.
-  // An unseen limit is only said to have refused the member over the window.
-  const periodStart = limit?.kind === "default" ? limit.periodStart : ""
-  const refusedSince = limit?.kind === "unseen" ? window.start : periodStart
-  const refused = useRefusedUsage(
-    { userIds: me ? [me] : undefined, workspaceId },
-    refusedSince,
-    100,
-    me !== undefined && refusedSince !== "",
-    limit?.kind === "unseen" ? window.end : "",
-  )
-  const spendRefusals =
-    limit?.kind === "default"
-      ? (refused.data ?? []).filter((row) => isSpendRefusal(row.error_message))
-          .length
-      : 0
-  const periodSpend = useUsageSummary(
-    {
-      workspace_id: workspaceId,
-      user_id: me ? [me] : undefined,
-      start_date: periodStart,
-    },
-    "day",
-    [],
-    me !== undefined && spendRefusals > 0,
-    "organization",
-  )
-
-  const unseen = unseenLimitLines({
-    limit,
-    // A caller with no billing id has no refused requests to read.
-    refusals:
-      me === undefined || refused.isError
-        ? []
-        : refused.data?.map((row) => row.error_message),
-    words,
-    workspace,
-  })
-  // An unseen limit reads as loading until its lines are known.
-  const shown = limit?.kind === "unseen" && !unseen ? undefined : limit
 
   const limitWords =
-    shown === undefined
-      ? limitRead === "failed"
-        ? "Could not load"
-        : "Loading"
-      : shown.kind === "own"
-        ? isMobile
-          ? `in ${workspace}, set by an owner or admin`
-          : "Set by an owner or admin"
-        : shown.kind === "default"
-          ? `${shown.per ? `${shown.per}, ` : ""}for everyone in ${workspace}`
-          : (unseen?.subline ?? "")
-
-  const limitNote =
-    (periodSpend.data && !periodSpend.isPlaceholderData
-      ? lowerLimitNote({
-          limit,
-          since: periodSpend.data.start_date,
-          spent: periodSpend.data.totals.cost,
-          spendRefusals,
-        })
-      : undefined) ?? unseen?.note
+    limit === undefined
+      ? limitRead === "loading"
+        ? "Loading"
+        : "Could not load"
+      : memberLimitLine(limit)
+  const limitNote = limit ? memberLimitNote(limit, workspace) : undefined
 
   const open = (row: SpendRow) => {
     if (!row.filterKey) return
     void navigate({
-      to: cut.value === "providers" ? "/requests" : "/sessions",
+      to: cut.value === "providers" ? "/requests" : "/traces",
       search: {
         ...mySessions,
         [cut.value === "keys"
@@ -354,7 +316,7 @@ export function MemberHome({
           ? "Disable, edit or regenerate it"
           : "See its details",
         icon: FiKey,
-        run: () => void navigate({ to: "/keys" }),
+        run: () => void navigate({ to: "/keys", search: { scope: "all" } }),
       })
     }
     return actions
@@ -455,7 +417,7 @@ export function MemberHome({
   return (
     <div className="flex flex-col gap-6">
       <PageIntro
-        title="Home"
+        title="Activity"
         action={
           <SpendPeriodPicker
             value={period}
@@ -507,23 +469,15 @@ export function MemberHome({
           )}
         />
         <KpiCell
-          label={memberLimitLabel(limit, workspace)}
-          value={
-            shown === undefined
-              ? "—"
-              : shown.kind === "unseen"
-                ? "Not shown"
-                : formatUsd(shown.amount)
-          }
+          label="Your limit"
+          value={limit === undefined ? "—" : memberLimitFigure(limit)}
           subline={isMobile ? undefined : limitWords}
-          // A half-width cell would cut the subline short, and it is where the
-          // workspace is named now that the label is not: on a phone the
-          // words and the hint wrap together, under the figure, as far apart
-          // as the desktop cell sets them (18px between the two lines, there
-          // by the graphic row centering the hint).
+          // A half-width cell would cut the subline short, so on a phone the
+          // words and the note wrap together under the figure, as far apart
+          // as the desktop cell sets them.
           delta={
             isMobile && limitWords ? (
-              <span className="flex flex-col gap-4.5 whitespace-normal">
+              <span className="flex flex-col gap-3.5 whitespace-normal">
                 <span>{limitWords}</span>
                 {limitNote ? <span>{limitNote}</span> : null}
               </span>
@@ -533,7 +487,8 @@ export function MemberHome({
           // sentence that must be read whole.
           graphic={
             limitNote && !isMobile ? (
-              <span className="whitespace-normal text-caption">
+              // Top-aligned, so a one-line note starts where a two-line one does.
+              <span className="self-start whitespace-normal text-caption">
                 {limitNote}
               </span>
             ) : (
@@ -584,7 +539,7 @@ export function MemberHome({
             graphic={slot(
               sessionCount ? (
                 <Link
-                  to="/sessions"
+                  to="/traces"
                   search={mySessions}
                   className="self-start text-xs text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
                 >

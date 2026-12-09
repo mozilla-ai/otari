@@ -38,6 +38,7 @@ the identical rule, so what is storable and what is resolvable cannot disagree.
 """
 
 import asyncio
+import math
 import uuid
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -57,7 +58,7 @@ from gateway.exceptions.pricing_exceptions import (
     OrganizationPricingOverlapError,
     OrganizationPricingToolRateError,
 )
-from gateway.models.money import to_usd, to_usd_or_none
+from gateway.models.money import MAX_USD_RATE, to_usd, to_usd_or_none
 from gateway.models.pricing import (
     API_ORIGIN,
     MODEL_KIND,
@@ -541,7 +542,7 @@ class OrganizationPricingService:
         CHECK violation, a foreign key) is not a conflict anybody caused and
         propagates unchanged. The ``except`` stays broad because the error's
         constraint name is dialect-specific, which is how
-        ``OrganizationService.create_active_organization_member_for_user`` handles
+        ``OrganizationService.invite_active_organization_member_for_user`` handles
         the same problem.
 
         ``exclude_id`` is what keeps that read-back honest on the update path. The
@@ -661,15 +662,16 @@ class OrganizationPricingService:
 
 
 def validate_rates(override: PricingOverrideInput) -> None:
-    """Refuse a negative rate before it reaches the table's CHECK.
+    """Refuse a rate that cannot be stored, before the column bind raises.
 
-    The route already bounds all five with ``Field(ge=0)``, so nothing over HTTP
-    arrives here negative. This exists for the other callers: the service is the
-    boundary the entity contract is stated at, and a direct call (a test, a future
-    importer, an overlay) would otherwise surface a negative rate as an
-    ``IntegrityError`` at flush, which reads as an internal fault rather than as
-    the refusal it is. Names the field, because "a rate is negative" is not
-    actionable when there are five of them.
+    Three refusals, each of which the table only reaches as a failure at flush
+    that reads as an internal fault rather than the refusal it is: a negative
+    rate (the CHECK), a non-finite one (``Infinity`` binds nothing), and one
+    past the rate column's ceiling (a numeric overflow). The route bounds the
+    base rates with ``Field(ge=0, le=MAX_USD_RATE)``, so nothing over HTTP
+    arrives here bad; this exists for the other callers of the service, a test,
+    a future importer or an overlay. Names the field, because "a rate is
+    negative" is not actionable when there are five of them.
     """
     rates = {
         "input_price_per_million": override.input_price_per_million,
@@ -678,8 +680,28 @@ def validate_rates(override: PricingOverrideInput) -> None:
         "cache_write_price_per_million": override.cache_write_price_per_million,
     }
     for field, value in rates.items():
-        if value is not None and value < 0:
-            raise TenancyValidationError(f"{field} must be non-negative; got {value}")
+        _require_storable_rate(field, value)
+    for index, tier in enumerate(override.pricing_tiers):
+        for tier_field, tier_rate in tier.items():
+            if tier_field in rates:
+                _require_storable_rate(f"pricing_tiers[{index}].{tier_field}", tier_rate)
+
+
+def _require_storable_rate(field: str, value: object) -> None:
+    """The one rule, applied to a base rate and to a tier's override of it."""
+    if value is None:
+        return
+    if not isinstance(value, int | float):
+        raise TenancyValidationError(f"{field} must be a number; got {value!r}")
+    # Only a float has infinity to ask about, and ``isfinite`` would first
+    # convert an int too large for a float, raising where a refusal belongs. An
+    # int like that then fails the ceiling below.
+    if isinstance(value, float) and not math.isfinite(value):
+        raise TenancyValidationError(f"{field} must be a finite number; got {value}")
+    if value < 0:
+        raise TenancyValidationError(f"{field} must be non-negative; got {value}")
+    if value > MAX_USD_RATE:
+        raise TenancyValidationError(f"{field} must be at most {MAX_USD_RATE:g}; got {value}")
 
 
 def validate_unit(kind: PricingKind, unit: str) -> None:

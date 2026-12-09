@@ -52,13 +52,14 @@ from gateway.models.tools import (
     ResolvedWebSearchConfig,
     WorkspaceWebSearchConfig,
 )
-from gateway.models.users import User
 from gateway.repositories.tenancy import WorkspaceRepository
-from gateway.repositories.users_repository import get_or_create_attribution_user
+from gateway.repositories.users_repository import ensure_attribution_user
 from gateway.services.model_access import resolve_request_mcp_access
+from gateway.services.sandbox_backend import CODE_EXECUTION_TOOL_NAME
 from gateway.services.tenancy import OrganizationService
 from gateway.services.tenancy.authorization import resolve_workspace_in_organization
 from gateway.services.tools import (
+    BUILTIN_TOOLS,
     McpSignedInServers,
     McpWorkspaceServers,
     WorkspaceCodeExecutionPolicies,
@@ -172,21 +173,16 @@ async def resolve_playground_principal(
         db, identity=identity, workspace_id=workspace_id, spending=True
     )
 
-    # Deleting a spend identity is an operator's revocation
-    # (``DELETE /api/v1/users`` soft-deletes the row and deactivates every key it
-    # holds), and ``get_or_create_attribution_user`` *revives* a soft-deleted
-    # row, which is right for the membership paths that call it and wrong here.
-    # Refused rather than revived, exactly as ``POST
-    # /api/v1/organizations/me/keys`` refuses the same owner.
-    revoked = (await db.execute(select(User.deleted_at).where(User.user_id == str(identity.id)))).scalar_one_or_none()
-    if revoked is not None:
-        raise TenancyConflictError(_SPEND_IDENTITY_REVOKED)
-
-    owner = await get_or_create_attribution_user(
+    # Deleting a spend identity is an operator's revocation: it soft-deletes the
+    # row and deactivates every key it holds. Refused and never revived, exactly
+    # as the member key surface refuses the same owner.
+    owner = await ensure_attribution_user(
         db,
         user_id=str(identity.id),
         alias=identity.full_name or identity.email,
     )
+    if owner.deleted_at is not None:
+        raise TenancyConflictError(_SPEND_IDENTITY_REVOKED)
     return SessionPrincipal(
         user_id=owner.user_id,
         workspace_id=resolved_workspace_id,
@@ -272,6 +268,17 @@ class WebAccessPolicies(Protocol):
         ...
 
 
+def _sandbox_ready(config: GatewayConfig) -> bool:
+    """Whether the code-execution tool can lease a sandbox now.
+
+    Asked through the registry rather than re-deriving it, so the menu and
+    ``GET /api/v1/tools`` cannot disagree: a hosted provider with no key is
+    unavailable there, and the menu must say the same.
+    """
+    tool = next((candidate for candidate in BUILTIN_TOOLS if candidate.name == CODE_EXECUTION_TOOL_NAME), None)
+    return bool(tool is not None and tool.configured(config))
+
+
 class LocalToolOffer:
     """A deployment that runs the Playground's completions itself, with its own sandbox and file store."""
 
@@ -281,7 +288,7 @@ class LocalToolOffer:
     def code_execution(self, workspace_enabled: bool | None) -> ToolAvailability:
         """The same question the request path asks, so the menu cannot hide a tool a request may use."""
         return _tool_availability(
-            self._config.sandbox_configured(),
+            _sandbox_ready(self._config),
             workspace_enabled,
             on_without_policy=self._config.code_execution_workspace_default,
         )

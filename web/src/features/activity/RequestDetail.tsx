@@ -23,6 +23,7 @@ import {
   sortChargeLines,
 } from "./activityModel"
 import { DetailField } from "./DetailField"
+import { EnclaveAttestation } from "./EnclaveAttestation"
 import { RoutingPlan } from "./RoutingPlan"
 import { apiKeyLabel } from "./requestColumns"
 
@@ -101,6 +102,9 @@ export function RequestDetail({
           the failure raises: what served the request instead. */}
       {entry.policy_name !== null && entry.policy_name !== undefined ? (
         <RoutingPlan entry={entry} />
+      ) : null}
+      {entry.enclave_attestation ? (
+        <EnclaveAttestation attestation={entry.enclave_attestation} />
       ) : null}
       <div className="grid gap-x-6 gap-y-3 @xs:grid-cols-2 @3xl:grid-cols-4">
         {/* In full: the row's Model and API key lanes cut them short, and a
@@ -185,6 +189,10 @@ export function RequestDetail({
         </DetailField>
         <DetailField label="Time to first token">
           {formatLatencyCell(entry.ttft_ms)}
+        </DetailField>
+        {/* Otari's share of the two times above: until it first called a provider. */}
+        <DetailField label="Time to dispatch">
+          {formatLatencyCell(entry.dispatch_ms ?? null)}
         </DetailField>
         <DetailField label="Throughput">
           {entry.output_tokens_per_second == null

@@ -17,6 +17,7 @@ from gateway.api.routes._pipeline import (
     _ToolBackendKind,
     open_stream,
 )
+from gateway.services.mcp_loop import LoopRounds
 
 
 async def _raise(exc: BaseException) -> None:
@@ -122,6 +123,7 @@ def _eager_stream(stack: AsyncExitStack, failure: BaseException | None = None) -
         use_budget=None,
         round_gate=None,
         native_tools=lambda _name: frozenset(),
+        rounds=LoopRounds(),
     )
     opened = _OpenedTools(pool=cast(Any, SimpleNamespace(purpose_hints=lambda: [])), sandbox=None)
     return _eager_backend_stream(cast(Any, _TwoChunkAdapter(failure)), {}, opened, stack, cast(Any, tool_ctx))
@@ -180,6 +182,7 @@ def _held_tool_ctx(hold_ms: int) -> Any:
         use_budget=None,
         round_gate=None,
         native_tools=lambda _name: frozenset(),
+        rounds=LoopRounds(),
         guardrails=None,
     )
 
@@ -199,6 +202,29 @@ async def test_a_backend_slower_than_the_hold_opens_after_the_stream_returns(mon
     )
     release.set()
 
+    assert [chunk async for chunk in stream] == ["first", "second"]
+
+
+@pytest.mark.asyncio
+async def test_with_the_hold_off_the_dispatch_is_noted_before_the_stream_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hold of 0 leaves the stream unread, so the response's timing headers would find no dispatch."""
+
+    async def open_at_once(*_args: object) -> _OpenedTools:
+        return _OpenedTools(pool=cast(Any, SimpleNamespace(purpose_hints=lambda: [])), sandbox=None)
+
+    monkeypatch.setattr("gateway.api.routes._pipeline._open_tool_backends", open_at_once)
+    dispatched: list[bool] = []
+
+    stream = await open_stream(
+        adapter=cast(Any, _TwoChunkAdapter()),
+        tool_ctx=_held_tool_ctx(0),
+        call_kwargs={},
+        on_dispatch=lambda: dispatched.append(True),
+    )
+
+    assert dispatched == [True]
     assert [chunk async for chunk in stream] == ["first", "second"]
 
 

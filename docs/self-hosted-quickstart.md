@@ -44,7 +44,8 @@ export OTARI_MASTER_KEY=$(grep '^OTARI_MASTER_KEY=' .env | cut -d= -f2-)
 - `OTARI_MASTER_KEY` is the key you manage the gateway with.
 - `OTARI_SECRET_KEY` encrypts the provider credentials Otari stores.
 - `OTARI_PROVIDER_ACCOUNT_PEPPER` names the provider accounts that hold copies
-  of attached files. Compose requires it.
+  of attached files. Without it, Otari turns provider copies off and logs a
+  warning.
 
 The last command puts the master key in your shell for steps 4 and 5; run it
 again in a new shell. If `.env` already existed, check that it sets all six
@@ -114,7 +115,7 @@ The answer is an OpenAI-style chat completion, with the model's reply in
 ## 7. See it in the dashboard
 
 Open <http://localhost:8000/> and sign in with your master key (`echo
-$OTARI_MASTER_KEY` prints it). Open **Sessions**, then its **Requests** view, to
+$OTARI_MASTER_KEY` prints it). Open **Traces**, then its **Requests** view, to
 see your request with its model, tokens and cost. The OpenAI provider is under
 **Deployment**, **Hosted providers**, in the account menu.
 

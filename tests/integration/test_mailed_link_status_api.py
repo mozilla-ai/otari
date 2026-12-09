@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from _mail_support import RecordingTransport, configure_mail, token_in
+from _roster_support import SeedMember
 from gateway.core.config import API_ROOT, GatewayConfig
 
 PASSWORD = "a-real-password"  # pragma: allowlist secret
@@ -31,17 +32,14 @@ def _mailed_token(mail: RecordingTransport, client: TestClient, path: str, body:
 
 def test_checking_links_never_uses_them(
     client: TestClient,
-    master_key_header: dict[str, str],
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
     recorded_mail: RecordingTransport,
+    seed_member: SeedMember,
 ) -> None:
     configure_mail(monkeypatch, test_config)
     monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members", json={"email": EMAIL, "role": "member"}, headers=master_key_header
-    )
-    assert added.status_code == 201, added.text
+    seed_member(email=EMAIL)
 
     verification = _mailed_token(recorded_mail, client, "/auth/signup", {"email": EMAIL, "password": PASSWORD})
     check = client.post(f"{API_ROOT}/auth/verify-email/validate", json={"token": verification})

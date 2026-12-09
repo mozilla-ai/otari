@@ -26,15 +26,21 @@ import type { ReactNode } from "react"
  * edged ghosts reads as a grid of boxes. See design/actions.md, "Places".
  */
 export function Toolbar({
+  align = "center",
   className = "",
   children,
 }: {
+  /** `end` lines the row up on its bottom edge, so a caption beside the
+   * controls sits level with their text rather than their middle. */
+  align?: "center" | "end"
   className?: string
   children: ReactNode
 }) {
   return (
     <div
-      className={`otari-toolbar flex flex-wrap items-center gap-2 ${className}`}
+      className={`otari-toolbar flex flex-wrap gap-2 ${
+        align === "end" ? "items-end" : "items-center"
+      } ${className}`}
     >
       {children}
     </div>

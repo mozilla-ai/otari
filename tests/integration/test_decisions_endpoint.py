@@ -11,8 +11,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
+from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
 from gateway.core.config import API_KEY_HEADER, API_ROOT, REQUEST_ID_HEADER, GatewayConfig
+from gateway.models.users import User
+from gateway.rate_limit import UserRateLimiter
 from gateway.services.inference import DecisionProviderError
 
 DECISIONS_USAGE_LABEL = "/v1/decisions"
@@ -314,6 +318,38 @@ def test_decisions_reserves_against_the_token_limit(client: TestClient, master_k
     assert resp.status_code == 403
     assert "token" in resp.json()["detail"]
     mock.assert_not_awaited()
+
+
+def test_a_service_keys_decisions_are_throttled_by_its_owners_limit(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    """An end user shares its key owner's limit, so it is never charged a bucket of its own."""
+    client.post(f"{API_ROOT}/pricing", json={"model_key": "typesafe:jev-latest"}, headers=master_key_header)
+    key = client.post(
+        f"{API_ROOT}/keys",
+        json={"key_name": "svc-throttled", "user_id": "svc-throttled", "is_service_key": True},
+        headers=master_key_header,
+    )
+    assert key.status_code == 200, key.text
+    headers = {API_KEY_HEADER: f"Bearer {key.json()['key']}"}
+    client.app.state.rate_limiter = UserRateLimiter(InMemoryRateLimitStore(), 2)  # type: ignore[attr-defined]
+
+    with _mock_decision():
+        statuses = [
+            client.post(f"{API_ROOT}/decisions", json={**PAYLOAD, "user": end_user}, headers=headers).status_code
+            for end_user in ("customer-1", "customer-2", "customer-3")
+        ]
+
+    assert statuses == [200, 200, 429]
+    db_session.expire_all()
+    owner = db_session.query(User).filter(User.user_id == "svc-throttled").one()
+    assert owner.current_requests == 0
+    assert (
+        db_session.query(User)
+        .filter(User.parent_user_id == "svc-throttled", User.external_id == "customer-3")
+        .one_or_none()
+        is None
+    )
 
 
 def test_decisions_require_pricing_refuses_an_unpriced_model(

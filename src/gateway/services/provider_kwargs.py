@@ -161,6 +161,7 @@ _MAX_RETRIES_CLIENT_PROVIDERS: frozenset[LLMProvider] = frozenset(
         LLMProvider.SAMBANOVA,
         LLMProvider.TELNYX,
         LLMProvider.TOGETHER,
+        LLMProvider.VERDA,
         LLMProvider.VLLM,
         LLMProvider.ZAI,
     }
@@ -531,6 +532,29 @@ def warn_about_ignored_provider_variables(config: GatewayConfig) -> None:
     )
 
 
+def serves_on_organization_key(
+    config: GatewayConfig, instance: str, provider: LLMProvider, *, workspace_id: uuid.UUID | None
+) -> bool:
+    """Whether ``instance`` is served on an organization's own key for ``workspace_id``.
+
+    Asked in the order :func:`resolve_provider_selector` and
+    ``resolve_provider_by_name`` resolve one, so this answers what actually served:
+    a ``providers:`` instance first, then a slug, then a hosted provider's own
+    name. A slug a hosted provider's name matches is the organization's, because
+    both resolvers try the slug before the hosted name. ``provider`` is what the
+    instance resolved to, or its implementation's name for a keyless selector.
+    """
+    if instance in config.providers:
+        return False
+    if workspace_id is not None and org_key_slug_provider(instance, workspace_id) is not None:
+        return True
+    if _hosted_names(instance) is not None:
+        return False
+    if workspace_id is None:
+        return False
+    return cached_org_provider_kwargs(workspace_id, provider.value) is not None
+
+
 def reaches_organization_key(config: GatewayConfig, instance: str) -> bool:
     """Whether a selector naming ``instance`` can be served on an organization's own key.
 
@@ -791,6 +815,13 @@ class ResolvedProvider:
     and charged to its organization's funds through ``BillingPort``. Only the
     hosted rung of the credential ladder sets it.
     """
+    on_organization_key: bool = False
+    """Whether the credential served is an organization's own.
+
+    An organization's key was chosen by its tenant, so the endpoint it names is
+    the tenant's to choose, whatever name it answers to. Only a selector that
+    reaches an organization key, and finds one, sets this.
+    """
 
     @property
     def dispatch_model(self) -> str:
@@ -894,12 +925,12 @@ def resolve_catalog_fallback(
 
     Empty when an alias or a static policy claims the name, because both come before a catalog spelling.
     """
-    if _claimed_target(config, model_selector, user_id, workspace_id) is not None:
+    if claimed_target(config, model_selector, user_id, workspace_id) is not None:
         return ()
     return resolve_catalog_offerings(model_selector, workspace_id=workspace_id)
 
 
-def _claimed_target(
+def claimed_target(
     config: GatewayConfig, model_selector: str, user_id: str | None, workspace_id: uuid.UUID | None
 ) -> str | None:
     """The target an alias or a static routing policy gives a name, or ``None``."""
@@ -919,7 +950,38 @@ def _claimed_target(
     return resolve_static_policy_target(config, model_selector, user_id, workspace_id=workspace_id)
 
 
+def tinfoil_relay_only_detail(selector: str) -> str:
+    """Why ``selector`` is refused outside the Tinfoil relay."""
+    return f"'{selector}' is served only through the Tinfoil relay, to a client that encrypts its requests"
+
+
 def resolve_provider_selector(
+    config: GatewayConfig,
+    model_selector: str,
+    user_id: str | None = None,
+    *,
+    workspace_id: uuid.UUID | None = None,
+    owned_endpoints: bool = False,
+    tinfoil_relay: bool = False,
+) -> ResolvedProvider:
+    """Resolve a request model selector, refusing Tinfoil anywhere but its relay.
+
+    Tinfoil is served only to a client that attests the enclave and encrypts to
+    it, through the relay, which reads no content. Served anywhere else, the
+    gateway would attest and encrypt on the caller's behalf and so read the
+    plaintext, which is the guarantee Tinfoil exists to give. The relay passes
+    ``tinfoil_relay``; every other path gets the refusal as an unresolvable
+    selector. The rest is :func:`_resolve_selector`.
+    """
+    resolved = _resolve_selector(
+        config, model_selector, user_id, workspace_id=workspace_id, owned_endpoints=owned_endpoints
+    )
+    if resolved.provider == LLMProvider.TINFOIL and not tinfoil_relay:
+        raise ValueError(tinfoil_relay_only_detail(model_selector))
+    return resolved
+
+
+def _resolve_selector(
     config: GatewayConfig,
     model_selector: str,
     user_id: str | None = None,
@@ -962,7 +1024,7 @@ def resolve_provider_selector(
     names neither a configured instance nor a known provider, mirroring the
     prior ``AnyLLM.split_model_provider`` behavior.
     """
-    alias = _claimed_target(config, model_selector, user_id, workspace_id)
+    alias = claimed_target(config, model_selector, user_id, workspace_id)
     if alias is None:
         # The catalog's own spellings: a catalog id for the first of the model's
         # offerings, or ``instance:<catalog id>`` to pin the instance. Consulted last and only
@@ -1016,6 +1078,7 @@ def resolve_provider_selector(
             model=model,
             kwargs=get_provider_kwargs(config, slug_provider, instance=instance, workspace_id=workspace_id),
             alias=model_selector if alias is not None else None,
+            on_organization_key=True,
         )
 
     if split is not None and (implementation := _hosted_names(split[0])) is not None:
@@ -1044,6 +1107,7 @@ def resolve_provider_selector(
         model=model,
         kwargs=get_provider_kwargs(config, provider, instance=provider.value, workspace_id=workspace_id),
         alias=model_selector if alias is not None else None,
+        on_organization_key=serves_on_organization_key(config, provider.value, provider, workspace_id=workspace_id),
     )
 
 

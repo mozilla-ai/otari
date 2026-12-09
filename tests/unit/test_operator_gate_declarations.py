@@ -159,6 +159,8 @@ _UNGATED_ROUTERS: dict[str, str] = {
     "rerank.router": _DATA_PLANE,
     "responses.router": _DATA_PLANE,
     "search.router": _DATA_PLANE,
+    # Its attestation relay is public, as Tinfoil's SDKs fetch the bundle with no credential.
+    "tinfoil.router": _DATA_PLANE,
     "videos.router": _DATA_PLANE,
     "auth_oauth.router": _PUBLIC_AUTH,
     "auth_password_reset.router": _PUBLIC_AUTH,
@@ -176,6 +178,10 @@ _UNGATED_ROUTERS: dict[str, str] = {
     "bootstrap.router": "unauthenticated on purpose: read before a browser knows whether to sign in",
     "health.router": "unauthenticated liveness and readiness",
     "retired_root.router": "a 404 naming the API root that replaced /v1; serves nothing",
+    "metrics.router": (
+        "the Prometheus scrape: open by default, and checked per route for the master key or a metrics:read key "
+        "where metrics_require_api_key is set"
+    ),
 }
 
 

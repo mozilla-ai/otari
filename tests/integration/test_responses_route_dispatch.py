@@ -43,7 +43,7 @@ from gateway.core.config import (
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
 
-from .conftest import ALL_KEY_SCOPES
+from .conftest import ALL_KEY_SCOPES, serve_search_tools
 
 _MODEL = "openai:gpt-4o-mini"
 
@@ -579,9 +579,12 @@ def test_invalid_web_search_max_uses_is_rejected_by_this_format(
     client: TestClient,
     api_key_header: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
+    test_config: GatewayConfig,
 ) -> None:
     """A malformed cap is a 400 in this format's own envelope, not an uncapped request."""
-    monkeypatch.setenv("OTARI_WEB_SEARCH_URL", "http://127.0.0.1:9999/search")
+    serve_search_tools(
+        monkeypatch, test_config, {"searxng": {"provider": "searxng", "api_base": "http://127.0.0.1:9999/search"}}
+    )
 
     resp = client.post(
         f"{API_ROOT}/responses",
@@ -638,11 +641,9 @@ def test_provider_code_execution_passes_through_to_upstream(
 def test_provider_web_tool_passes_through_to_upstream(
     client: TestClient,
     api_key_header: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
     tool_type: str,
 ) -> None:
     """Provider-native web declarations pass through to the provider."""
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
     captured: dict[str, Any] = {}
 
     async def fake_aresponses(**kwargs: Any) -> Response:
@@ -915,6 +916,7 @@ def test_stream_mcp_servers_dispatches_through_tool_loop_stream(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        rounds: Any = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
         seen["pool"] = pool
         seen["max_iterations"] = max_iterations
@@ -972,6 +974,7 @@ def test_stream_mcp_pool_close_failure_does_not_cut_off_the_stream(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        rounds: Any = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
         yield _stream_completed_event()
 
@@ -1014,6 +1017,7 @@ def test_stream_sandbox_close_failure_does_not_cut_off_the_stream(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        rounds: Any = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
         yield _stream_completed_event()
 
@@ -1060,6 +1064,7 @@ def test_stream_code_execution_dispatches_through_sandbox(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        rounds: Any = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
         pool_seen.append(pool)
         yield _stream_completed_event()
@@ -1262,6 +1267,47 @@ def test_provider_without_responses_api_streams_responses_events(
     )
     assert completed["response"]["output"][0]["content"][0]["text"] == "Bonjour"
     assert completed["response"]["usage"]["total_tokens"] == 13
+
+
+def test_a_cut_bridged_stream_bills_the_usage_its_provider_already_sent(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    """The provider reported a cached prompt and then stopped short of a finish_reason."""
+    reported = {
+        "prompt_tokens": 100_000,
+        "completion_tokens": 5,
+        "total_tokens": 100_005,
+        "prompt_tokens_details": {"cached_tokens": 99_000},
+    }
+
+    async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chat_chunk({"role": "assistant", "content": "partial"}, usage=reported)
+
+    async def fake_acompletion(**_kwargs: Any) -> AsyncIterator[ChatCompletionChunk]:
+        return chunks()
+
+    with patch(_ACOMPLETION, new=fake_acompletion):
+        resp = client.post(
+            f"{API_ROOT}/responses",
+            json={"model": _BRIDGED_MODEL, "input": "hello", "stream": True},
+            headers=api_key_header,
+        )
+
+    assert resp.status_code == 200, resp.text
+    assert "response.completed" not in resp.text
+    rows: list[UsageLog] = []
+    for _ in range(50):
+        rows, _spend, _reserved = _usage_rows_and_holds(db_session)
+        if rows:
+            break
+        time.sleep(0.1)
+    (row,) = rows
+    assert row.status == "error"
+    assert row.stream_cut_by == "provider"
+    assert (row.prompt_tokens, row.completion_tokens) == (100_000, 5)
+    assert row.cache_read_tokens == 99_000
 
 
 def test_provider_without_responses_api_refuses_server_state(

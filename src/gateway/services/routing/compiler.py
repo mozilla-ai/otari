@@ -9,11 +9,10 @@ queries.
 
 What it deliberately does **not** do:
 
-* **No pricing lookups.** Pricing is one query per model, so checking every
-  candidate would be an N+1 on the request path. The existing pricing gate keys on
-  the selected head candidate exactly as it does for a plain model name, and the
-  ``explain`` surface is where an operator sees an unpriced fallback before it
-  matters.
+* **No pricing lookups.** The pricing gate prices the head as it does a plain
+  model name, and the later candidates, in one batched read, only when the head
+  is unpriced. The ``explain`` surface is where an operator sees an unpriced
+  fallback before it matters.
 * **No dispatch.** It returns candidates; the walker tries them.
 
 Drops are values, not silence. Every candidate removed from the plan is recorded
@@ -101,7 +100,8 @@ class DroppedCandidate:
 
     selector: str
     reason: str
-    """Machine-readable: ``unresolvable``, ``not_allowed``, ``country_not_supported``, ``duplicate``, ``over_cap``."""
+    """Machine-readable: ``unresolvable``, ``not_allowed``, ``country_not_supported``, ``duplicate``, ``over_cap``,
+    ``cooling``."""
     detail: str
     """Human-readable, for an operator."""
 

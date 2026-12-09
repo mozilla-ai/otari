@@ -256,8 +256,7 @@ async def test_http_exception_from_an_attempt_is_passed_through() -> None:
 
 @pytest.mark.asyncio
 async def test_a_gateway_side_refusal_reports_the_candidate_it_happened_on() -> None:
-    """A refused reservation top-up (or an unpriced fallback under
-    ``require_pricing``) raises an ``HTTPException`` from the middle of the plan.
+    """A refused reservation top-up raises an ``HTTPException`` from the middle of the plan.
     The caller writes the failure's usage row from ``on_terminal``, so without it
     the row would name the last candidate, which was never called.
     """
@@ -1216,6 +1215,7 @@ async def test_a_failed_attempt_never_logs_echoed_request_text(
         ([_http_error(402), _http_error(402)], logging.WARNING),
         ([_http_error(503), httpx.ConnectError("refused")], logging.WARNING),
         ([_http_error(503), RuntimeError("unclassified")], logging.ERROR),
+        ([UnsupportedParameterError("reasoning_effort", "bedrock"), _http_error(429)], logging.WARNING),
     ],
 )
 async def test_exhaustion_is_logged_as_an_error_only_when_a_failure_is_unclassified(

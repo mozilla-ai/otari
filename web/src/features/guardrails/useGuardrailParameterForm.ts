@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 
 import type { GuardrailParameterSpec } from "@/client"
 import {
@@ -8,6 +8,7 @@ import {
   parameterErrors,
   parseExtraJson,
   type SeededParameters,
+  sameArguments,
   seedParameters,
 } from "@/features/guardrails/guardrailParameters"
 
@@ -56,6 +57,18 @@ export function useGuardrailParameterForm(
     setRawError(undefined)
   }, [identity, specsJson, storedJson])
 
+  // What the form sends untouched. It is not quite what is stored: a blank
+  // optional parameter is left out, and each one is given its declared type.
+  const untouched = useMemo(() => {
+    const parsedSpecs = JSON.parse(specsJson) as GuardrailParameterSpec[]
+    const seeded = seedParameters(
+      parsedSpecs,
+      JSON.parse(storedJson) as Record<string, unknown>,
+    )
+    return buildValidateKwargs(parsedSpecs, seeded.values, seeded.extraJson)
+  }, [specsJson, storedJson])
+  const built = buildValidateKwargs(specs, state.values, state.extraJson)
+
   return {
     values: state.values,
     extraJson: state.extraJson,
@@ -81,5 +94,7 @@ export function useGuardrailParameterForm(
       return raw === undefined && Object.keys(found).length === 0
     },
     build: () => buildValidateKwargs(specs, state.values, state.extraJson),
+    /** Whether the parameters differ from what the form held when it was seeded. */
+    isChanged: !sameArguments(built, untouched),
   }
 }

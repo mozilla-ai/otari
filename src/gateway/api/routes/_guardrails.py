@@ -46,6 +46,7 @@ from gateway.services.guardrails import (
     cached_result,
     check_guardrail_urls,
     check_identity,
+    readable_score,
     remember_result,
     run_input_guardrails,
     withheld_tool_result,
@@ -67,7 +68,12 @@ def _refusal(message: str, results: Sequence[GuardrailResult]) -> dict[str, Any]
         "message": message,
         "code": GUARDRAIL_VIOLATION,
         "guardrails": [
-            {"profile": r.profile, "explanation": r.explanation, "score": r.score, "categories": list(r.categories)}
+            {
+                "profile": r.profile,
+                "explanation": r.explanation,
+                "score": readable_score(r.score),
+                "categories": list(r.categories),
+            }
             for r in results
         ],
     }
@@ -97,6 +103,11 @@ class _Content:
     def reported(self) -> bool:
         """Whether its verdicts belong on the header and the trace: new content, or content withheld now."""
         return self.new or self.withheld
+
+
+def deployment_guardrails_url(config: GatewayConfig | None) -> str | None:
+    """The operator's guardrails service, where an entry with no ``url`` of its own is sent, or None."""
+    return (config.guardrails_url if config is not None else None) or otari_env("GUARDRAILS_URL") or None
 
 
 class RequestGuardrails:
@@ -148,9 +159,7 @@ class RequestGuardrails:
         # Effective guardrails URL: dashboard override / config / env, falling back to
         # the env var when no config is threaded in (e.g. unit tests). A dashboard
         # override mutates config, so it hot-applies on the next request.
-        self._default_url = (
-            (config.guardrails_url if config is not None else None) or otari_env("GUARDRAILS_URL") or None
-        )
+        self._default_url = deployment_guardrails_url(config)
         self._unsafe: Mapping[str, UnsafeURLError] | None = None
         self._reported: list[GuardrailResult] = []
         self._withheld: dict[str, int] = {}
@@ -511,7 +520,7 @@ def _summary(result: GuardrailResult, *, withheld: int = 0) -> dict[str, object]
         "profile": result.profile,
         "mode": result.mode,
         "valid": result.valid,
-        "score": result.score,
+        "score": readable_score(result.score),
         "status": result.status,
     }
     if result.unavailable is not None:

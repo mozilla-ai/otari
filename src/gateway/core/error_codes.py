@@ -62,6 +62,8 @@ STRUCTURED_OUTPUT_FAILED = "structured_output_failed"
 # The model is a kind the endpoint cannot serve, such as an embedding model sent a chat completion.
 WRONG_MODEL_TYPE = "wrong_model_type"
 PRICING_REQUIRED = "pricing_required"
+# The organization keeps private inference off, or mandates guardrails, which cannot run on a request Otari cannot read.
+PRIVATE_INFERENCE_NOT_ALLOWED = "private_inference_not_allowed"
 # A stored MCP server sends each user's own credential, and the caller's user has not signed in to it.
 MCP_SIGN_IN_REQUIRED = "mcp_sign_in_required"
 # A workspace with ``request_mcp_servers_allowed`` off refused a request that named an MCP server by URL.
@@ -90,7 +92,10 @@ PROVIDER_ERROR = "provider_error"
 PROVIDER_STREAM_INTERRUPTED = "provider_stream_interrupted"
 # Creating or first claiming an account needs the terms of service the deployment publishes.
 TERMS_NOT_ACCEPTED = "terms_not_accepted"
-# An address only another organization recorded, so this one cannot add or invite it until its holder proves it.
+DISPOSABLE_EMAIL_ADDRESS = "disposable_email_address"
+# The deployment's signup challenge (a CAPTCHA) did not admit an email signup.
+SIGNUP_VERIFICATION_REQUIRED = "signup_verification_required"
+# An address only another organization recorded, so this one cannot invite it until its holder proves it.
 MEMBER_ADDRESS_UNPROVEN = "member_address_unproven"
 # A workspace with web access (fetch or search) turned off refused a request that declared a web tool.
 WEB_ACCESS_DISABLED = "web_access_disabled"

@@ -9,7 +9,7 @@ import playwrightConfig from "../playwright.config"
  *
  * A project's `testMatch`/`testDir` is the only thing that collects its files,
  * and this version of Playwright supports neither wildcards nor negation in
- * `--project`, so both scripts in package.json list their projects by hand. A
+ * `--project`, so the scripts in package.json list their projects by hand. A
  * project nobody lists runs in no script at all: `pnpm run e2e` and
  * `pnpm run e2e:screenshots` both pass, having silently skipped it. That is the
  * same failure the config's own comment warns about one level down, and it is
@@ -29,8 +29,18 @@ describe("the Playwright project list", () => {
     expect(declared.length).toBeGreaterThan(0)
   })
 
+  it("runs both halves of the behavioral suite in e2e", () => {
+    expect(scripts.e2e).toContain("pnpm run e2e:flows")
+    expect(scripts.e2e).toContain("pnpm run e2e:docs")
+  })
+
   it.each(declared)("runs %s in an e2e script", (name) => {
-    const runners = [scripts.e2e, scripts["e2e:screenshots"]].join(" ")
+    // `e2e` runs the first two in turn; CI runs each as its own job.
+    const runners = [
+      scripts["e2e:flows"],
+      scripts["e2e:docs"],
+      scripts["e2e:screenshots"],
+    ].join(" ")
     expect(runners, `no e2e script runs the "${name}" project`).toContain(
       `--project=${name}`,
     )

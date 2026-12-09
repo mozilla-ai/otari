@@ -9,5 +9,20 @@ allowBuilds:
   esbuild: true
 
 # minimatch 10.2.6 is below the fixed 11.0.1. Leave the 5.x copy alone.
+# The Storybook docgen plugin asks for glob 13, which has no fix. Use glob 14.0.6.
+# rehype-katex and micromark-extension-math-extended ask for katex 0.16, which
+# is below the fixed 0.18.2. Give them the same katex as the app.
 overrides:
+  "glob@>=13.0.5 <14.0.6": 14.0.6
   "minimatch@>=7 <11.0.1": 11.0.1
+  "katex@<0.18.2": 0.18.11
+
+# A version is not installed until it is 7 days old (10080 minutes), so a
+# hijacked release is usually unpublished before it lands here. Setting it
+# explicitly also makes it strict: when only a younger version fits a range the
+# install stops rather than taking it, and a frozen install fails on a lockfile
+# entry that young. For an
+# urgent fix, list the package (or `name@version`) under
+# `minimumReleaseAgeExclude` and drop it once the release is a week old;
+# `pnpm audit --fix` writes that entry itself.
+minimumReleaseAge: 10080

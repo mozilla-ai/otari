@@ -33,15 +33,15 @@ from gateway.exceptions import TenancyConflictError, TenancyNotFoundError, Tenan
 from gateway.exceptions.identity_exceptions import BlockedEmailError, TermsNotAcceptedError
 from gateway.exceptions.organizations_exceptions import (
     DefaultOrganizationDeletionError,
-    DirectMemberAddUnavailableError,
     InvitationAlreadyPendingError,
     InvitationAlreadyUsedError,
     InvitationClosedError,
     InvitationExpiredError,
     InvitationNotFoundError,
     InvitationPasswordNotAcceptedError,
+    InvitedMembershipNeedsAcceptanceError,
     LastOrganizationError,
-    MembershipActivationNeedsAcceptanceError,
+    MembershipNeverAcceptedError,
     MembershipUpdateError,
     NoActiveOrganizationError,
     NotAuthorizedError,
@@ -68,8 +68,6 @@ from gateway.models.tenancy import (
     OWNER_ROLE,
     AcceptedMembershipPublic,
     AcceptInvitationResultPublic,
-    ActiveOrganizationMemberCreateRequest,
-    ActiveOrganizationMemberCreateResultPublic,
     ActiveOrganizationMemberPublic,
     ActiveOrganizationMembersPublic,
     ActiveOrganizationMemberUpdateRequest,
@@ -121,9 +119,12 @@ from gateway.repositories.tenancy import (
 from gateway.repositories.tenancy.organization_repository import SsoSettings
 from gateway.repositories.users_repository import (
     attribution_spend,
+    ensure_attribution_user,
+    get_active_user,
     get_or_create_attribution_user,
     get_or_create_default_user,
     live_attribution_user_ids,
+    owned_by_organization,
 )
 from gateway.services.mail import Mailer
 
@@ -243,11 +244,10 @@ def _way_in_without_the_link(settings: "InvitationClaimSettings") -> str:
     return ", or ".join(ways)
 
 
-def _admits_without_acceptance(*, operator: bool, open_signup: bool) -> bool:
-    """Whether a caller may give an address an active membership that its holder has not accepted.
+def _may_share_accept_link(*, operator: bool, open_signup: bool) -> bool:
+    """Whether the response hands a caller the unsent accept link, which accepts for the invitee when opened.
 
     Where ``open_signup`` is on, anyone can create an organization, so only a deployment operator may.
-    Holding an unsent accept link counts, because opening the link accepts for the invitee.
     """
     return operator or not open_signup
 
@@ -263,11 +263,11 @@ def _hash_invitation_token(token: str) -> str:
 
 
 def _refuse_unproven_address(target: User, membership: OrganizationMember | None, email: str) -> None:
-    """Refuse adding an identity whose address only another organization recorded.
+    """Refuse admitting an identity whose address only another organization recorded.
 
     An identity verified but not proved (``email_proven_at`` is null) carries a password
-    its first organization's admins could have chosen, so a second organization adding it
-    would hand them that organization's access. One this organization already holds a
+    its first organization's admins could have chosen, so a second organization admitting
+    it would hand them that organization's access. One this organization already holds a
     membership for, in any status, is left alone.
     """
     if membership is None and target.email_verified_at is not None and target.email_proven_at is None:
@@ -434,6 +434,13 @@ class SignInDestination:
 _GRANT_REFUSALS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, TenancyNotFoundError)
 
 
+PRIVATE_INFERENCE_OFF_DETAIL = "Private inference is turned off for this organization"
+PRIVATE_INFERENCE_GUARDED_DETAIL = (
+    "This organization requires guardrails, which cannot run on requests Otari cannot read. "
+    "An owner or admin can allow private inference anyway in the organization's settings."
+)
+
+
 class OrganizationService:
     """Business logic for the organization surface."""
 
@@ -518,6 +525,20 @@ class OrganizationService:
         The plural form, for deciding over several accounts without a lookup each.
         """
         return await self._deployment_access().administration_access_ids(users)
+
+    async def require_user_in_organization(self, user_id: str, organization_id: uuid.UUID) -> None:
+        """Refuse a write naming ``user_id`` unless it is a live user ``organization_id`` can name.
+
+        Unknown ids are caught before the write: the column is a foreign key, so one
+        would otherwise surface as an opaque 500 from the commit. Soft-deleted users
+        cannot authenticate, so a row naming one would be dead on arrival. Another
+        organization's user gets the same 404, so the write does not report which ids
+        another organization holds.
+        """
+        if await get_active_user(self.db, user_id) is None or not await owned_by_organization(
+            self.db, user_id, organization_id
+        ):
+            raise TenancyNotFoundError(f"User '{user_id}' not found")
 
     async def get_active_organization_for_user(self, user: User) -> Organization:
         """Return the organization the caller acts in, or a live membership where the pointer is stale.
@@ -783,6 +804,19 @@ class OrganizationService:
             None if organization_member is None else organization_member.id,
         )
 
+    async def get_own_membership_ids(
+        self, *, user: User, organization: Organization
+    ) -> tuple[uuid.UUID, list[uuid.UUID]]:
+        """The caller's active membership of an organization and of each of its workspaces they are active in.
+
+        Refuses a caller with no active membership of the organization, whatever their role.
+        """
+        membership = await self._require_active_membership(user, organization)
+        workspace_memberships, _ = await self.workspaces.get_workspaces_for_user(
+            user_id=user.id, organization_id=organization.id, limit=CALLER_WORKSPACE_LIMIT
+        )
+        return membership.id, [one.id for one in workspace_memberships]
+
     async def get_workspace_ids_in_organization(self, organization_id: uuid.UUID) -> list[uuid.UUID]:
         """Return the ID of every workspace in an organization."""
         return await self.workspace_rows.get_ids_by_organization(organization_id)
@@ -960,6 +994,10 @@ class OrganizationService:
         name = _validated_organization_name(request.name)
         try:
             async with self._require_unit_of_work():
+                # Serialize with account deletion before taking the closed-signup membership lock.
+                identity = await self.users.get_locked(user.id)
+                if identity is None or not identity.is_active:
+                    raise NotAuthorizedError("This account has been deactivated")
                 if not config.open_signup and await self.members.get_first_active_for_user(user.id, lock=True) is None:
                     raise NotAuthorizedError("Only a member of an organization can create another one")
                 organization = await self.organizations.create_organization(
@@ -1052,10 +1090,9 @@ class OrganizationService:
                 user_id=identity.id,
                 role=default_role,
             )
-            # The request-plane owner every other membership path mints beside the membership,
-            # without which this account carries no attribution id and could never be offered as
-            # the owner of a key.
-            await get_or_create_attribution_user(self.db, user_id=str(identity.id), alias=full_name)
+            # The request-plane owner, without which this account carries no attribution id and
+            # could never be offered as the owner of a key.
+            await ensure_attribution_user(self.db, user_id=str(identity.id), alias=full_name)
             await self.grant_default_workspace(user_id=identity.id, organization_id=organization_id, role=default_role)
             return identity
 
@@ -1069,16 +1106,16 @@ class OrganizationService:
         takes the management authority a plain member has not got, so nobody but a manager
         could resolve it.
 
-        Keyed on ``DEFAULT_WORKSPACE_NAME``, the name every path that provisions a workspace
-        gives the first one. An organization whose workspaces are all named something else is
-        granted nothing. A membership of that workspace the user already holds is set to the
-        role named here and made active.
+        Keyed on ``DEFAULT_WORKSPACE_NAME``, the name every path that provisions a workspace gives
+        the first one, or else the organization's only workspace, whatever its name. An organization
+        with several workspaces, none of that name, is granted nothing. A membership of that
+        workspace the user already holds is set to the role named here and made active.
 
         Owns every failure of its own, the workspace lookup included, rather than passing one
         up, because the admission this completes matters more than the workspace it adds. Both
         statements run in one savepoint, so a refusal is discarded and logged while the
         admission around it still lands, leaving the member exactly where an organization with
-        no such workspace leaves them. Without that, contending for the workspace row with
+        no workspace to grant leaves them. Without that, contending for the workspace row with
         another membership write would refuse the admission, and on the paths that admit
         somebody as they sign in it would refuse the sign-in. The lookup is inside the savepoint
         rather than merely inside the handler because a failed statement leaves the transaction
@@ -1095,10 +1132,11 @@ class OrganizationService:
                     organization_id, DEFAULT_WORKSPACE_NAME
                 )
                 if workspace is None:
+                    workspace = await self.workspace_rows.get_sole_by_organization(organization_id)
+                if workspace is None:
                     logger.info(
-                        "Organization %s has no workspace named %r, so identity %s holds none in it",
+                        "Organization %s has no workspace to grant, so identity %s holds none in it",
                         organization_id,
-                        DEFAULT_WORKSPACE_NAME,
                         user_id,
                     )
                     return
@@ -1182,10 +1220,9 @@ class OrganizationService:
             user_id=identity.id,
             role="owner",
         )
-        # The request-plane owner every other roster path mints beside a
-        # membership (`create_active_organization_member_for_user`), without
-        # which this identity could not hold a key in the organization it owns.
-        await get_or_create_attribution_user(self.db, user_id=str(identity.id), alias=address)
+        # The request-plane owner, without which this identity could not hold a
+        # key in the organization it owns.
+        await ensure_attribution_user(self.db, user_id=str(identity.id), alias=address)
         workspace = await self.workspace_rows.create_workspace(
             name=DEFAULT_WORKSPACE_NAME,
             organization_id=organization.id,
@@ -1308,6 +1345,57 @@ class OrganizationService:
             organization=updated,
             workspace_memberships=await self._caller_workspace_memberships(user=user, organization=updated),
         )
+
+    async def set_private_inference_for_user(
+        self,
+        *,
+        user: User,
+        enabled: bool | None,
+    ) -> OrganizationMembershipContextPublic:
+        """Choose whether the caller's organization lets its members use private inference.
+
+        Owners and admins only. ``None`` returns to the default, which
+        allows it unless the organization mandates guardrails.
+        """
+        async with self._require_unit_of_work():
+            organization = await self.get_active_organization_for_user(user)
+            membership = await self.require_active_organization_management_access(user=user, organization=organization)
+            # An explicit None is kept: it returns the organization to the default.
+            updated = await self.organizations.update_organization(organization, {"private_inference_enabled": enabled})
+
+        return await self._to_context(
+            user=user,
+            membership=membership,
+            organization=updated,
+            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=updated),
+        )
+
+    async def private_inference_refusal(self, *, organization_id: uuid.UUID, workspace_id: uuid.UUID) -> str | None:
+        """Why the workspace may not use private inference, or ``None`` when it may.
+
+        Otari cannot read a private request, so the organization's mandated
+        guardrails cannot run on it. Where any is in effect for the workspace,
+        private inference is off until an admin turns it on anyway. A mandate
+        whose credential will not decrypt still counts, so the answer fails
+        closed.
+        """
+        from gateway.services.secret_box import SecretBoxUnavailableError, SecretDecryptionError
+        from gateway.services.tenancy.organization_guardrail_service import resolve_organization_guardrails
+
+        enabled = await self.organizations.private_inference_enabled(organization_id)
+        if enabled is True:
+            return None
+        if enabled is False:
+            return PRIVATE_INFERENCE_OFF_DETAIL
+        try:
+            mandated = bool(
+                await resolve_organization_guardrails(
+                    self.db, organization_id=organization_id, workspace_id=workspace_id
+                )
+            )
+        except (SecretBoxUnavailableError, SecretDecryptionError):
+            mandated = True
+        return PRIVATE_INFERENCE_GUARDED_DETAIL if mandated else None
 
     async def delete_active_organization_for_user(
         self, *, user: User, sso_enforcement: SsoEnforcement
@@ -1463,118 +1551,6 @@ class OrganizationService:
             count=count,
         )
 
-    async def create_active_organization_member_for_user(
-        self,
-        *,
-        user: User,
-        request: ActiveOrganizationMemberCreateRequest,
-        blocked_addresses: BlockedAddresses,
-        open_signup: bool,
-    ) -> ActiveOrganizationMemberCreateResultPublic:
-        """Add someone to the caller's organization, by address.
-
-        The platform's two branches both end at a membership that has to be
-        accepted: a known address gets an ``invited`` membership, an unknown one
-        gets an emailed invitation. Neither half exists here, and a membership
-        nobody can accept is a dead state, so both branches land ``active``
-        instead and an unknown address creates a local identity carrying it, the
-        claimable kind. That identity cannot authenticate until the sign-in
-        flow lands; until then it is a roster and attribution entry, which is
-        what the gateway's own ``users`` are today.
-
-        Any workspace assignments are applied in the same transaction rather than
-        parked, since there is no acceptance to park them until.
-
-        Under ``open_signup`` only a deployment operator may add this way. Anyone can
-        create an organization there, so a membership nobody accepted would let a
-        stranger put any address on their roster; everyone else invites instead.
-        """
-        organization = await self.get_active_organization_for_user(user)
-        actor_membership = await self.require_active_organization_management_access(
-            user=user,
-            organization=organization,
-        )
-        operator = await self.is_deployment_operator(user)
-        if not _admits_without_acceptance(operator=operator, open_signup=open_signup):
-            raise DirectMemberAddUnavailableError
-
-        email = _validated_email(request.email)
-        assignments = request.workspace_assignments or []
-        await self._require_workspaces_in_organization(organization, assignments)
-
-        try:
-            async with self._require_unit_of_work():
-                # Inside the block, so the blocklist lock it holds lasts until the membership commits.
-                if await blocked_addresses.blocked_among([email]):
-                    raise BlockedEmailError(email)
-                if not operator:
-                    await self._refuse_address_at_domain_proven_elsewhere(email, organization)
-                target = await self._identity_for_address(email, organization)
-                membership = await self.members.get_by_organization_and_user(organization.id, target.id)
-                if membership is not None and membership.status == "active":
-                    raise OrganizationMemberAlreadyExistsError(email)
-                _refuse_unproven_address(target, membership, email)
-
-                if membership is None:
-                    # The same rule the revive branch gets from
-                    # `_validate_membership_update`: an admin may not mint an owner.
-                    # There is no membership to validate against yet, so the one
-                    # applicable clause is applied directly.
-                    if actor_membership.role != "owner" and request.role == "owner":
-                        raise MembershipUpdateError("Only organization owners can grant the owner role")
-                    membership = await self.members.create_membership(
-                        organization_id=organization.id,
-                        user_id=target.id,
-                        role=request.role,
-                    )
-                else:
-                    # Re-adding someone who was removed: removal suspends the
-                    # membership rather than deleting it, so this revives that row
-                    # and keeps their history attached to it.
-                    #
-                    # Through the same guard PATCH and DELETE use, because this
-                    # branch also writes a role. Without it, adding an address whose
-                    # membership is suspended lets an admin rewrite an owner's role,
-                    # which PATCH refuses; the write is the same, so the rule is.
-                    await self._validate_membership_update(
-                        actor_membership=actor_membership,
-                        target_membership=membership,
-                        update_data={"role": request.role, "status": "active"},
-                        organization_id=organization.id,
-                    )
-                    membership = await self._update_membership(
-                        membership,
-                        {"role": request.role, "status": "active"},
-                    )
-
-                # After both branches, not inside either: keyed on the identity's
-                # UUID, so the create path mints and the revive path finds the row it
-                # minted the first time rather than a second one.
-                attribution = await get_or_create_attribution_user(
-                    self.db,
-                    user_id=str(target.id),
-                    alias=email,
-                )
-
-                await self._apply_workspace_assignments(user_id=target.id, assignments=assignments)
-        except IntegrityError:
-            # Two admins adding the same address at once: the unique index on
-            # email, or on (organization, user), decides, and the loser reports
-            # the conflict rather than a 500.
-            raise OrganizationMemberAlreadyExistsError(email) from None
-
-        return ActiveOrganizationMemberCreateResultPublic(
-            status="active",
-            organization_member_id=membership.id,
-            user_id=target.id,
-            attribution_user_id=attribution.user_id,
-            email=email,
-            full_name=target.full_name,
-            role=membership.role,
-            created_at=membership.created_at,
-            updated_at=membership.updated_at,
-        )
-
     async def _require_workspaces_in_organization(
         self,
         organization: Organization,
@@ -1583,7 +1559,7 @@ class OrganizationService:
         """Refuse the whole request if an assignment names a workspace elsewhere.
 
         Checked before anything is written, so a foreign or unknown workspace id
-        fails the add rather than silently dropping that one grant. A workspace
+        fails the request rather than silently dropping that one grant. A workspace
         in another organization is reported as not found, like everywhere else.
         """
         if not assignments:
@@ -1722,19 +1698,18 @@ class OrganizationService:
     ) -> InviteOrganizationMemberResultPublic:
         """Invite an address to the caller's organization by email.
 
-        Unlike ``create_active_organization_member_for_user``, the membership
-        lands ``invited`` rather than ``active``: an ``Invitation`` row is
-        created alongside it, and only ``accept_invitation`` (below) flips the
-        pair to ``active``. Workspace assignments are parked on the invitation
-        rather than applied now, for the same reason there is nothing yet to
-        grant them to.
+        The membership lands ``invited`` rather than ``active``: an
+        ``Invitation`` row is created alongside it, and only
+        ``accept_invitation`` (below) flips the pair to ``active``.
+        Workspace assignments are parked on the invitation rather than applied
+        now, for the same reason there is nothing yet to grant them to.
 
         Refuses an address that already holds an active membership, or one
         with a still-unexpired invitation pending: resending on purpose is
         ``reissue_organization_member_invitation_for_user``. An address whose invitation
         has expired unaccepted is not refused, though: this supersedes it
         directly through the same "revive a suspended membership" branch
-        below that re-adding a removed address already goes through, since
+        below that re-inviting a removed address already goes through, since
         without that a link nobody ever opened would dead-end every future
         invite to the same address with no way through but revoke-then-invite.
 
@@ -1755,7 +1730,7 @@ class OrganizationService:
             raise MembershipUpdateError("Only organization owners can grant the owner role")
         # Before the commit, so a failed read cannot leave a committed invitation unmailed.
         operator = await self.is_deployment_operator(user)
-        share_link = _admits_without_acceptance(operator=operator, open_signup=config.open_signup)
+        share_link = _may_share_accept_link(operator=operator, open_signup=config.open_signup)
 
         try:
             async with self._require_unit_of_work():
@@ -1833,7 +1808,7 @@ class OrganizationService:
 
         # Before the commit, and once, since the emails go out concurrently on one session.
         operator = await self.is_deployment_operator(user)
-        share_link = _admits_without_acceptance(operator=operator, open_signup=config.open_signup)
+        share_link = _may_share_accept_link(operator=operator, open_signup=config.open_signup)
         staged: list[tuple[Invitation, OrganizationMember, str]] = []
         failed: list[BulkInvitationFailurePublic] = []
         seen: set[str] = set()
@@ -1969,7 +1944,7 @@ class OrganizationService:
             # Reviving a suspended or lapsed membership. The role it offered
             # last time is no longer anyone's, so it does not decide who may
             # offer a new one; the role being granted still does.
-            await self._validate_membership_update(
+            membership = await self._validate_membership_update(
                 actor_membership=actor_membership,
                 target_membership=membership,
                 update_data={"role": role, "status": "invited"},
@@ -2159,8 +2134,7 @@ class OrganizationService:
 
         No session is minted (see ``AcceptInvitationResultPublic``): this
         flips the paired membership to ``active`` and applies the parked
-        workspace assignments, the same way immediate ones are applied on
-        ``POST /me/members``.
+        workspace assignments.
 
         ``password`` is what lets a deployment with no mail let an invitee in:
         signup has to mail a verification link, but the invitation link already
@@ -2286,13 +2260,7 @@ class OrganizationService:
             # invitation permanently stuck pending).
             assignments = await self._drop_vanished_workspace_assignments(organization, assignments)
             await self._apply_workspace_assignments(user_id=membership.user_id, assignments=assignments)
-            # Same as the immediate-add path: keyed on the identity's UUID, so an
-            # address invited and later re-invited (revoke, then re-add) finds the
-            # row it minted the first time rather than a second one. Without this,
-            # an accepted invitee's roster row would carry no attribution_user_id
-            # and could never be offered as a key owner, unlike a member added
-            # directly through POST /me/members.
-            await get_or_create_attribution_user(self.db, user_id=str(membership.user_id), alias=invitation.email)
+            await ensure_attribution_user(self.db, user_id=str(membership.user_id), alias=invitation.email)
 
         return AcceptedMembershipPublic(organization_name=organization.name, role=membership.role)
 
@@ -2307,8 +2275,8 @@ class OrganizationService:
         """Make this person an active member with this role, granting each workspace that still exists.
 
         The organization becomes the person's active one, and an attribution row is minted, so the
-        member can own API keys as a directly added one can. A workspace that has been deleted since
-        the offer was made is dropped rather than refused.
+        member can own API keys. A workspace that has been deleted since the offer was made is
+        dropped rather than refused.
 
         Locks the organization, then the identity, then the workspaces, which is the order the
         membership update path takes.
@@ -2343,7 +2311,7 @@ class OrganizationService:
                 await self._require_membership_listener().organization_member_changed(membership, workspace_ids)
             assignments = await self._drop_vanished_workspace_assignments(organization, list(workspaces))
             await self._apply_workspace_assignments(user_id=user_id, assignments=assignments)
-            await get_or_create_attribution_user(self.db, user_id=str(user_id), alias=identity.email)
+            await ensure_attribution_user(self.db, user_id=str(user_id), alias=identity.email)
             await self.users.move_active_organization([user_id], organization_id)
             return AdmittedMember(created=created, member_id=membership.id)
 
@@ -2545,8 +2513,7 @@ class OrganizationService:
         later would flip the membership to ``active`` and silently undo the
         decline; ``_update_membership`` gives the same reasoning for every
         path that suspends. It is not a dead end either: a later invite to the
-        same address revives a suspended membership through the branch
-        re-adding a removed member already uses.
+        same address revives a suspended membership.
 
         Deliberately without the ``_validate_membership_update`` rank guard
         that ``revoke_organization_member_invitation_for_user`` runs. That
@@ -2608,7 +2575,7 @@ class OrganizationService:
         # One that became active another way keeps its access; the stale link goes.
         suspended = membership if membership is not None and membership.status == "invited" else None
         if suspended is not None:
-            await self._validate_membership_update(
+            suspended = await self._validate_membership_update(
                 actor_membership=actor_membership,
                 target_membership=suspended,
                 update_data={"status": "suspended"},
@@ -2678,7 +2645,7 @@ class OrganizationService:
             if membership is None or membership.status != "invited":
                 raise InvitationClosedError("cancelled")
             # The role guard revoke applies: an admin may not act on an owner's invitation.
-            await self._validate_membership_update(
+            membership = await self._validate_membership_update(
                 actor_membership=actor_membership,
                 target_membership=membership,
                 update_data={},
@@ -2712,7 +2679,7 @@ class OrganizationService:
             token=token,
             config=config,
             mail_limit=mail_limit,
-            share_link=_admits_without_acceptance(operator=operator, open_signup=config.open_signup),
+            share_link=_may_share_accept_link(operator=operator, open_signup=config.open_signup),
         )
 
     async def _update_membership(
@@ -2761,6 +2728,11 @@ class OrganizationService:
                     )
                 )
                 workspace_ids = [workspace_id for workspace_id in workspace_ids if workspace_id not in kept]
+                # Where they stay a viewer member, the role took them from writing to reading,
+                # which is what a workspace's own demotion to viewer does.
+                for member in await self.workspaces.get_by_workspaces_and_user(kept, membership.user_id):
+                    if member.status == "active" and member.role == "viewer":
+                        await self._membership_listener.member_role_changed(member)
             if workspace_ids:
                 await self._membership_listener.member_lost_workspaces(membership.user_id, workspace_ids)
 
@@ -2794,8 +2766,9 @@ class OrganizationService:
         """Whether a membership's holder ever agreed to it.
 
         An accepted invitation says they did. A membership never invited at all
-        came from sign-in, domain auto-join, SSO or a direct add, each of which
-        the holder or an operator agreed to, so it counts too.
+        came from the holder's own act, signing in, auto-joining a domain or
+        founding the organization, or from first-boot provisioning, so it counts
+        too.
         """
         statuses = await self.invitations.get_statuses_by_organization_member(membership.id)
         return not statuses or "accepted" in statuses
@@ -2825,13 +2798,14 @@ class OrganizationService:
         organization_member_id: uuid.UUID,
         request: ActiveOrganizationMemberUpdateRequest,
         sso_enforcement: SsoEnforcement,
-        open_signup: bool,
     ) -> ActiveOrganizationMemberPublic:
         """Change a member's role or status.
 
-        Under ``open_signup``, only a deployment operator may make active a membership
-        whose holder never accepted it, for the reason only an operator may add one
-        directly there. Reactivating someone who once accepted is anyone's.
+        An invited membership becomes active when its holder accepts the invitation,
+        which is also what grants the workspaces it offers, so no update sets one
+        active. A suspended membership is set active again only where its holder is
+        on record as having agreed to it. An invitation that was revoked or declined
+        is no such record, so inviting the address again is their way back.
 
         NOTE: A role or status this organization's own enforcement refuses also ends the member's
         live session, because no later request re-asks and the session was minted while it admitted
@@ -2852,21 +2826,17 @@ class OrganizationService:
         # columns are NOT NULL, so passing it through reached the database as an
         # integrity error rather than as "leave this field alone".
         update_data = {key: value for key, value in request.model_dump(exclude_unset=True).items() if value is not None}
-        await self._validate_membership_update(
+        target = await self._validate_membership_update(
             actor_membership=actor_membership,
             target_membership=target,
             update_data=update_data,
             organization_id=organization.id,
         )
-        if (
-            update_data.get("status") == "active"
-            and target.status != "active"
-            and not await self._membership_was_accepted(target)
-            and not _admits_without_acceptance(
-                operator=await self.is_deployment_operator(user), open_signup=open_signup
-            )
-        ):
-            raise MembershipActivationNeedsAcceptanceError
+        if update_data.get("status") == "active" and target.status != "active":
+            if target.status == "invited":
+                raise InvitedMembershipNeedsAcceptanceError
+            if not await self._membership_was_accepted(target):
+                raise MembershipNeverAcceptedError
 
         async with self._require_unit_of_work():
             # Suspension may move the identity's active-organization pointer.
@@ -2914,7 +2884,7 @@ class OrganizationService:
         if target is None:
             raise OrganizationMemberNotFoundError(organization_member_id)
 
-        await self._validate_membership_update(
+        target = await self._validate_membership_update(
             actor_membership=actor_membership,
             target_membership=target,
             update_data={"status": "suspended"},
@@ -2935,19 +2905,33 @@ class OrganizationService:
         update_data: dict[str, str],
         organization_id: uuid.UUID,
         target_role_counts: bool = True,
-    ) -> None:
-        """Refuse the membership changes that would break the organization.
+    ) -> OrganizationMember:
+        """Refuse the membership changes that would break the organization, returning the target as it now stands.
 
         An admin cannot act on an owner (only an owner outranks an owner), an
         admin cannot *make* an owner either, and the last active owner cannot be
         demoted or deactivated, which would leave the organization with nobody
         able to manage or delete it.
+
+        Both memberships are re-read under the organization lock. The actor must still
+        be an active manager there, and the caller writes to the returned target rather
+        than the one it resolved before the lock.
+
+        Raises:
+            NotAuthorizedError: the actor stopped being an active owner or admin before the lock.
         """
-        # Serialized on the parent row before anything is read: the last-owner
-        # rule below is read-then-write with no unique index behind it, so
-        # without this two concurrent demotions of two different owners both
-        # count two and both commit. See ``OrganizationRepository.lock``.
         await self.organizations.lock(organization_id)
+        actor = await self.members.get_by_id_and_organization(actor_membership.id, organization_id, refresh=True)
+        if actor is None or actor.status != "active":
+            raise NotAuthorizedError(
+                f"Identity {actor_membership.user_id} has no active membership in this organization"
+            )
+        self._enforce_management_role(actor)
+        actor_membership = actor
+        current = await self.members.get_by_id_and_organization(target_membership.id, organization_id, refresh=True)
+        if current is None:
+            raise OrganizationMemberNotFoundError(target_membership.id)
+        target_membership = current
 
         new_role = update_data.get("role", target_membership.role)
         new_status = update_data.get("status", target_membership.status)
@@ -2969,6 +2953,7 @@ class OrganizationService:
         await self._require_an_owner_remains(
             target_membership, organization_id=organization_id, new_role=new_role, new_status=new_status
         )
+        return target_membership
 
     async def _require_an_owner_remains(
         self,

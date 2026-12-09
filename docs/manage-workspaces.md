@@ -8,7 +8,7 @@ For background on what workspaces are and how they fit into the organization, se
 
 ## Create a workspace
 
-1. From the main dashboard, click **Organization** in the bottom-left corner, then **Workspaces**.
+1. From the main dashboard, open the account menu in the bottom-left corner and choose **Organization settings**, then **Workspaces**.
 2. Click **Create workspace**.
 3. Give it a name, an optional description, and create it.
 
@@ -20,9 +20,9 @@ To select which provider keys a workspace can use, open the workspace from the l
 
 ## Manage a workspace
 
-From the main dashboard, select the workspace in the top-left corner. Its menu has **Home**, **Sessions**, **People**, **Rules**, **Models**, **Tools** and **API keys**, with **Create API key** above them. **Routing** is a tab of **Rules**, and **People** links to the workspace's member list.
+From the main dashboard, select the workspace in the top-left corner. Its menu has **Activity**, **Traces**, **People**, **Guardrails**, **Routing**, **Models**, **Tools**, **MCP servers** and **API keys**, with **Create API key** above them. **People** links to the workspace's member list.
 
-Click **Organization** at the bottom of the menu, then use the sidebar to move between different areas:
+Open the account menu in the bottom-left corner and choose **Organization settings**, then use the sidebar to move between different areas:
 
 * **Members & roles**: to invite members and manage their workspace-specific access.
 * **Spend & budgets**: to define how much can be spent and over what period. To enforce the budget, you need to create a **spend ceiling** that applies it to an organization or workspace.
@@ -35,7 +35,7 @@ For naming conventions and team patterns, see [How teams use workspaces](workspa
 
 ## Delete a workspace
 
-1. From the main dashboard, click **Organization** in the bottom-left corner, then **Workspaces**.
+1. From the main dashboard, open the account menu in the bottom-left corner and choose **Organization settings**, then **Workspaces**.
 2. Open the menu at the end of the workspace you want to delete, choose **Delete**, and confirm the deletion.
 
 ![The Workspaces page, listing the organization's workspaces with a Delete action on each.](assets/screenshots/manage-workspaces-list.png)

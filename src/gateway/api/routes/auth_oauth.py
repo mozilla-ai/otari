@@ -63,6 +63,7 @@ from gateway.core.config import API_ROOT, OAUTH_PROVIDERS, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.exceptions import TenancyError
 from gateway.exceptions.identity_exceptions import (
+    OAuthAccountSignsInAnotherWayError,
     OAuthIdentityLinkConflictError,
     OAuthNotConfiguredError,
     OAuthProviderUnavailableError,
@@ -180,9 +181,8 @@ class OAuthSessionResponse(BaseModel):
     password_removed: bool = Field(
         default=False,
         description=(
-            "Whether this sign-in removed a password the account held: the first provider sign-in on an "
-            "address nobody had proven removes the password set before then. The person can set a new one "
-            "from Account settings."
+            "Whether this sign-in removed a password the account held: a sign-in through a link the account "
+            "already holds retires the credentials set before it where its address carried no proof."
         ),
     )
     new_account: bool = Field(
@@ -312,9 +312,14 @@ async def callback(
             db=db,
         )
         signed_in = await identities.sign_in_with_oauth(external, terms_accepted=body.terms_accepted)
-    except (OAuthIdentityLinkConflictError, SignInBlockedError, TermsNotAcceptedError):
-        # A concurrent sign-in finished first, the address is blocked, or the terms are still to accept, so nobody
-        # failed to authenticate.
+    except (
+        OAuthAccountSignsInAnotherWayError,
+        OAuthIdentityLinkConflictError,
+        SignInBlockedError,
+        TermsNotAcceptedError,
+    ):
+        # A concurrent sign-in finished first, the account signs in another way, the address is blocked, or the
+        # terms are still to accept, so nobody failed to authenticate.
         raise
     except OAuthProviderUnavailableError as exc:
         # Rendered here so the 502 keeps its message, which the tenancy handler would blank.

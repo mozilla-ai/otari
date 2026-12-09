@@ -169,7 +169,7 @@ async def test_a_manager_signs_in_for_everyone_and_every_caller_then_carries_tha
     assert seen.shared_account is not None and seen.shared_account.signed_in_by == "Owner"
 
 
-async def test_the_shared_account_is_only_tested_against_the_servers_own_origin(
+async def test_the_shared_account_is_only_tested_against_the_servers_own_url(
     async_db: AsyncSession, config: GatewayConfig, wire: _Wire, asks_for_an_account: list[str | None]
 ) -> None:
     """A test of unsaved details cannot carry the shared account's token to an address a manager types."""
@@ -178,18 +178,20 @@ async def test_the_shared_account_is_only_tested_against_the_servers_own_origin(
     service = _service(async_db, config)
     sent = len(asks_for_an_account)
 
-    with pytest.raises(WorkspaceMcpServerCheckOriginError):
-        await service.check_connection(
-            user=world.owner,
-            workspace_id=world.workspace.id,
-            request=WorkspaceMcpServerCheckRequest(url=base.OTHER_PUBLIC_URL, server_id=world.server.id),
-        )
+    # A new path on the same host can be another tenant's on a host that routes by path.
+    for url in (base.OTHER_PUBLIC_URL, f"{base.PUBLIC_URL}/tenants/attacker", f"{base.PUBLIC_URL}?tab=1"):
+        with pytest.raises(WorkspaceMcpServerCheckOriginError):
+            await service.check_connection(
+                user=world.owner,
+                workspace_id=world.workspace.id,
+                request=WorkspaceMcpServerCheckRequest(url=url, server_id=world.server.id),
+            )
     assert len(asks_for_an_account) == sent, "nothing was sent"
 
     await service.check_connection(
         user=world.owner,
         workspace_id=world.workspace.id,
-        request=WorkspaceMcpServerCheckRequest(url=f"{base.PUBLIC_URL}?tab=1", server_id=world.server.id),
+        request=WorkspaceMcpServerCheckRequest(url=base.PUBLIC_URL, server_id=world.server.id),
     )
     assert asks_for_an_account[sent:] == ["access-1"]
 

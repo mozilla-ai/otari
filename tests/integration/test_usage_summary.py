@@ -734,6 +734,122 @@ def test_summary_series_hour_buckets(
     assert series["2025-03-01T09:00:00Z"] == 0
 
 
+@pytest.mark.parametrize(
+    ("bucket", "start", "end", "spent", "expected_buckets", "expected_point"),
+    [
+        # Local [Jan 1, Jan 4) is [Dec 31 18:30Z, Jan 3 18:30Z), so the UTC grid
+        # runs Dec 31, Jan 1, Jan 2, Jan 3 beside local Jan 1, 2, 3.
+        (
+            "day",
+            "2026-01-01T00:00:00+05:30",
+            "2026-01-04T00:00:00+05:30",
+            datetime(2026, 1, 2, 0, 0, tzinfo=UTC),
+            4,
+            ("2026-01-02T00:00:00Z", 1),
+        ),
+        (
+            "day",
+            "2026-01-01T00:00:00-08:00",
+            "2026-01-04T00:00:00-08:00",
+            datetime(2026, 1, 2, 0, 0, tzinfo=UTC),
+            4,
+            ("2026-01-02T00:00:00Z", 1),
+        ),
+        (
+            "day",
+            "2026-01-01T00:00:00Z",
+            "2026-01-04T00:00:00Z",
+            datetime(2026, 1, 2, 20, 0, tzinfo=UTC),
+            3,
+            ("2026-01-02T00:00:00Z", 1),
+        ),
+        # Local [Mar 1 00:00, 06:00) is [Feb 28 18:30Z, Mar 1 00:30Z), seven UTC
+        # hours, the first six of them on the day before.
+        (
+            "hour",
+            "2026-03-01T00:00:00+05:30",
+            "2026-03-01T06:00:00+05:30",
+            datetime(2026, 2, 28, 18, 30, tzinfo=UTC),
+            7,
+            ("2026-02-28T18:00:00Z", 1),
+        ),
+        # Local [Feb 28 21:00, Mar 1 03:00) is [Mar 1 05:00Z, 11:00Z): six UTC hours,
+        # and local Feb 28 21:00 is Mar 1 05:00Z.
+        (
+            "hour",
+            "2026-02-28T21:00:00-08:00",
+            "2026-03-01T03:00:00-08:00",
+            datetime(2026, 3, 1, 5, 30, tzinfo=UTC),
+            6,
+            ("2026-03-01T05:00:00Z", 1),
+        ),
+        (
+            "hour",
+            "2026-03-01T00:00:00Z",
+            "2026-03-01T06:00:00Z",
+            datetime(2026, 3, 1, 0, 30, tzinfo=UTC),
+            6,
+            ("2026-03-01T00:00:00Z", 1),
+        ),
+    ],
+)
+def test_summary_series_buckets_an_offset_window_on_the_utc_grid(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+    bucket: str,
+    start: str,
+    end: str,
+    spent: datetime,
+    expected_buckets: int,
+    expected_point: tuple[str, int],
+) -> None:
+    # The query buckets in UTC, so the zero-filled series has to walk that grid or
+    # a bucket it counted lands on no point and the chart drops that spend.
+    user_id = f"offset-{bucket}-{start[-6:]}"
+    _make_log(db_session, user_id=user_id, timestamp=spent, cost=0.01, total_tokens=1)
+    db_session.commit()
+
+    body = client.get(
+        SUMMARY_PATH,
+        headers=master_key_header,
+        params={"user_id": user_id, "bucket": bucket, "start_date": start, "end_date": end},
+    ).json()
+    series = body["series"]
+
+    assert len(series) == expected_buckets
+    assert len({point["bucket_start"] for point in series}) == expected_buckets
+    assert all(point["bucket_start"].endswith("Z") for point in series)
+    assert sum(point["requests"] for point in series) == body["totals"]["request_count"] == expected_point[1]
+    assert [(point["bucket_start"], point["requests"]) for point in series if point["requests"]] == [expected_point]
+
+
+def test_summary_series_keeps_an_evening_row_on_its_utc_day(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    # Local Jan 2 [00:00, 24:00) in UTC-5 is [Jan 2 05:00Z, Jan 3 05:00Z). 21:00
+    # local is the evening of the local day and 02:00Z the next UTC day, which the
+    # query files under Jan 3 and the series has to carry.
+    _make_log(db_session, user_id="offset-evening", timestamp=datetime(2026, 1, 3, 2, 0, tzinfo=UTC), total_tokens=1)
+    db_session.commit()
+
+    body = client.get(
+        SUMMARY_PATH,
+        headers=master_key_header,
+        params={
+            "user_id": "offset-evening",
+            "bucket": "day",
+            "start_date": "2026-01-02T00:00:00-05:00",
+            "end_date": "2026-01-03T00:00:00-05:00",
+        },
+    ).json()
+
+    assert [(point["bucket_start"], point["requests"]) for point in body["series"]] == [
+        ("2026-01-02T00:00:00Z", 0),
+        ("2026-01-03T00:00:00Z", 1),
+    ]
+
+
 def test_summary_defaults_to_last_30_days(
     client: TestClient, master_key_header: dict[str, str], db_session: Session
 ) -> None:

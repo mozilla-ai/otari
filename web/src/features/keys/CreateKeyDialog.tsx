@@ -126,7 +126,7 @@ function KeyCreated({
           <ErrorBanner error={limitError} />
           <p className="text-sm text-muted">
             The key works, but its limit was not saved. Set it from the key’s
-            row on Home.
+            row on Activity.
           </p>
         </div>
       ) : null}
@@ -456,6 +456,7 @@ export function CreateKeyDialog({
             value={keyScopes}
             onChange={setKeyScopes}
             isServiceKey={isServiceKey}
+            isOperator={isOperator}
           />
           {keyBudgets.canCap &&
           (budgetChoices.isLoading || budgetChoices.budgets.length > 0) ? (

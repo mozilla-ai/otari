@@ -1,6 +1,7 @@
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable
+from functools import partial
 from typing import Annotated, Any
 
 from any_llm import LLMProvider
@@ -28,13 +29,25 @@ from gateway.api.deps import (
 )
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import responses_targets
-from gateway.api.routes._helpers import USER_MISMATCH_METADATA_DETAIL, routing_signal, with_retry_hint
+from gateway.api.routes._helpers import (
+    USER_MISMATCH_METADATA_DETAIL,
+    opening_digest,
+    routing_signal,
+    with_retry_hint,
+)
 from gateway.api.routes._idempotency import IdempotencyGuardDep, IdempotentReplay
-from gateway.api.routes._normalize import normalize_request_messages, sandbox_requested
+from gateway.api.routes._normalize import (
+    interpreter_copies_step,
+    interpreter_file_ids,
+    normalize_request_messages,
+    resolve_interpreter_files,
+    sandbox_requested,
+)
 from gateway.api.routes._pipeline import (
     DeclaredTools,
     ToolBackends,
     ToolContext,
+    domain_error,
     prepare_gateway_tools,
     release_reservation,
     resolve_dispatch_provider,
@@ -46,6 +59,7 @@ from gateway.api.routes._pipeline import (
 from gateway.api.routes._request_tags import RequestMetadata, RequestTagsHeader, forwarded_metadata, resolved_tags
 from gateway.api.routes._schema_derive import SESSION_LABEL_DESC, SESSION_LABEL_MAX_LENGTH, derive_request_base
 from gateway.api.routes._tools import _strip_gateway_fields
+from gateway.api.routes._unavailable_files import report_unavailable_files
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import ErrorKind
 from gateway.core.unit_of_work import UnitOfWork
@@ -65,14 +79,14 @@ from gateway.services.inference import (
     with_upstream_user,
 )
 from gateway.services.log_writer import LogWriter
-from gateway.services.mcp_loop import RoundGate, ToolBackend
+from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend
 from gateway.services.mcp_loop_responses import (
     MAX_TOOL_ITERATIONS_CAP,
     responses_tool_loop,
     responses_tool_loop_stream,
 )
 from gateway.services.pricing import PriceFacts
-from gateway.services.provider_kwargs import apply_endpoint_defaults
+from gateway.services.provider_kwargs import ProviderAccounts, apply_endpoint_defaults
 from gateway.services.providers import aresponses
 from gateway.services.tool_format import inject_purpose_hints_responses, openai_to_responses_tools
 from gateway.services.tools import (
@@ -208,6 +222,7 @@ def _usage_to_completion_usage(
         cache_read_tokens=cache_read_tokens,
         cache_write_tokens=cache_write_tokens,
         reasoning_tokens=getattr(output_details, "reasoning_tokens", 0) or 0,
+        image_output_tokens=getattr(output_details, "image_tokens", None) or 0,
         provider_web_searches=provider_searches,
         service_tier=service_tier,
     )
@@ -386,9 +401,12 @@ class _ResponsesAdapter:
         native_tools: frozenset[str] = frozenset(),
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
+        rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
         extra: dict[str, Any] = {}
+        if rounds is not None:
+            extra["rounds"] = rounds
         if on_first_response is not None:
             extra["on_first_response"] = on_first_response
         if use_budget is not None:
@@ -431,10 +449,20 @@ class _ResponsesAdapter:
 
 def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:
     """Put the carried end-user identifier in the field this call's provider reads."""
-    return with_upstream_user(kwargs, lambda out, identifier: responses_user_fields(out.get("provider"), identifier))
+    return with_upstream_user(
+        kwargs,
+        lambda out, identifier, overrides: responses_user_fields(
+            out.get("provider"), identifier, model=out.get("model"), overrides=overrides
+        ),
+    )
 
 
 _ADAPTER = _ResponsesAdapter()
+
+BACKGROUND_REFUSED_DETAIL = (
+    "background is not supported: the gateway cannot read a background response back to bill it. "
+    "Send the request without background, and stream it if it runs long."
+)
 
 
 @router.post("/responses", response_model=None, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
@@ -458,6 +486,13 @@ async def create_response(
     Supports MCP tool-use loops, sandboxed code execution, and SearXNG
     web_search.
     """
+    if getattr(request_body, "background", None):
+        # The provider answers a queued response with no usage and bills the run
+        # later, and nothing here can fetch it back, so no budget or funds see it.
+        raise _ADAPTER.error(400, BACKGROUND_REFUSED_DETAIL, ErrorKind.INVALID_REQUEST)
+    report_files = report_unavailable_files(
+        raw_request, lambda detail: _ADAPTER.error(400, detail, ErrorKind.INVALID_REQUEST)
+    )
     # max_output_tokens comes from an extra="allow" body, so it may be absent,
     # non-int, or negative — only trust a non-negative int for the estimate.
     raw_max_output = getattr(request_body, "max_output_tokens", None)
@@ -466,8 +501,14 @@ async def create_response(
     # Uploads the normalizer found for the code-execution sandbox, handed to the
     # sandbox session once the billed user and workspace are resolved.
     sandbox_inputs: list[StagedFile] = []
+    interpreter_inputs: list[StagedFile] = []
 
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
+        interpreter_inputs.extend(
+            await resolve_interpreter_files(
+                interpreter_file_ids(request_body.tools), files=files, target=target, config=config
+            )
+        )
         # Resolve uploaded file/image blocks into the Responses input payload
         # before the cost estimate. A no-op when the request has no attachments.
         request_body.input, stats = await normalize_request_messages(
@@ -483,6 +524,7 @@ async def create_response(
             workspace_id=target.file_workspace_id,
             upstream_user=target.upstream_user,
             country_gate=target.country_gate,
+            vision_spend=target.vision_spend,
             sandbox_requested=sandbox_requested(
                 request_body.tools,
                 config=config,
@@ -528,7 +570,14 @@ async def create_response(
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
             user_forbidden_detail=USER_MISMATCH_METADATA_DETAIL,
             streaming=bool(request_body.stream),
-            routing_signal=lambda: routing_signal(raw_request),
+            routing_signal=lambda: routing_signal(
+                raw_request,
+                prompt_cache_key=request_body.prompt_cache_key,
+                # A turn that continues stored state sends only its new input, which opens nothing.
+                opening=None
+                if request_body.previous_response_id or request_body.conversation
+                else opening_digest(request_body.instructions, request_body.input),
+            ),
             normalize_messages=_normalize,
             declared=declared,
             code_execution_policies=tool_ports.code_execution_policy,
@@ -614,7 +663,7 @@ async def create_response(
         input_payload, codex_extra_body = _codex_extra_body(request_fields.pop("input"), client_metadata)
         request_fields.pop("stream", None)
         request_fields.pop("model", None)
-        bind_upstream_user(request_fields, ctx.upstream_user)
+        bind_upstream_user(request_fields, ctx.upstream_user, overrides=config.model_end_user_fields)
 
         # What gets merged with per-attempt creds; it includes ``provider`` and
         # ``input_data`` so each attempt has the full call shape.
@@ -626,6 +675,15 @@ async def create_response(
         return base_request_fields
 
     base_request_fields = tool_ctx.build_request_fields(_request_fields)
+    prepare_kwargs = None
+    if interpreter_inputs:
+        assert files is not None and config.provider_account_pepper is not None
+        prepare_kwargs = interpreter_copies_step(
+            files=files,
+            inputs=interpreter_inputs,
+            accounts=ProviderAccounts(pepper=config.provider_account_pepper, workspace_id=ctx.workspace_id),
+            render=partial(domain_error, _ADAPTER),
+        )
     stream = bool(request_body.stream)
 
     # ------------------------------------------------------------------
@@ -644,7 +702,9 @@ async def create_response(
             model=model,
             display_model=resolved.alias,
             base_request_fields=base_request_fields,
+            prepare_kwargs=prepare_kwargs,
             response=response,
+            report_unavailable_files=report_files,
         )
 
     # ------------------------------------------------------------------
@@ -663,6 +723,7 @@ async def create_response(
         model=model,
         display_model=resolved.alias,
         base_request_fields=base_request_fields,
+        prepare_kwargs=prepare_kwargs,
     )
 
     body = response_body(result)

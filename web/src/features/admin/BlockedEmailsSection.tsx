@@ -32,7 +32,7 @@ function blockedSummary(created: BlockedEmailCreated): string {
     return `Blocked ${created.pattern}. No existing account matched.`
   const accounts =
     count === 1 ? "1 existing account" : `${count} existing accounts`
-  return `Blocked ${created.pattern}. ${accounts} can no longer sign in, and their sessions were ended.`
+  return `Blocked ${created.pattern}. ${accounts} can no longer sign in or use their API keys, and their sessions were ended.`
 }
 
 export function BlockedEmailsSection() {
@@ -132,11 +132,12 @@ export function BlockedEmailsSection() {
           Blocked emails
         </h2>
         <p className="text-caption">
-          A blocked address cannot sign up, be added to or invited into an
-          organization, or sign in, and is sent no signup or reset mail. A
-          domain also blocks its subdomains. Blocking ends the matching
-          accounts' sessions; unblocking lets them sign in again. API keys are
-          not affected.
+          A blocked address cannot sign up, be invited into an organization, or
+          sign in, and is sent no signup or reset mail. A domain also blocks its
+          subdomains. Blocking ends the matching accounts' sessions and stops
+          their API keys until the entry is removed; unblocking lets them sign
+          in and use their keys again, unless another entry, such as their
+          domain, still matches them.
         </p>
       </div>
 

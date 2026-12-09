@@ -9,7 +9,7 @@ name: "PR Review"
 # trigger it is checked before the secret is reachable, and the review's
 # instructions come from main, never from the PR.
 on:
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers] write access is checked first, see above
     types: [created]
 
 permissions: {}

@@ -50,6 +50,8 @@ export interface SessionStats {
   /** What reading from the cache saved over paying for those tokens as fresh input. */
   cacheSaved: number | null
   pricedRequests: number
+  /** Requests served inside an attested enclave, encrypted for it by the client. */
+  privateRequests: number
   /** Each model the requests ran on, the costliest first. */
   models: ModelTally[]
 }
@@ -276,6 +278,7 @@ export function sessionStats(
   const cost: Meters = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   let cacheSaved = 0
   let pricedRequests = 0
+  let privateRequests = 0
   const models = new Map<string, ModelTally>()
   const tallyOf = (span: TraceSpan) => {
     const model = span.model ?? "unknown model"
@@ -292,6 +295,8 @@ export function sessionStats(
   }
   for (const span of calls) {
     tallyOf(span).requests += 1
+    if (span.attributes["otari.private_inference"] === true)
+      privateRequests += 1
     const cacheRead = span.cache_read_tokens ?? 0
     const cacheWrite = span.cache_write_tokens ?? 0
     const used: Meters = {
@@ -367,6 +372,7 @@ export function sessionStats(
     cost: pricedRequests > 0 ? cost : null,
     cacheSaved: pricedRequests > 0 ? cacheSaved : null,
     pricedRequests,
+    privateRequests,
     models: [...models.values()].sort((a, b) => (b.cost ?? 0) - (a.cost ?? 0)),
   }
 }

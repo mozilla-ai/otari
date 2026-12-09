@@ -140,7 +140,10 @@ class BlockedEmailCreatedPublic(BlockedEmailPublic):
     """A new entry, and how many existing accounts it now blocks."""
 
     blocked_account_count: int = Field(
-        description="How many existing accounts the entry matches. Their dashboard sessions were ended."
+        description=(
+            "How many existing accounts the entry matches. Their dashboard sessions were ended, and their API keys "
+            "are refused while the entry stands."
+        )
     )
 
 
@@ -392,8 +395,8 @@ class SsoSessionPublic(BaseModel):
     password_removed: bool = Field(
         default=False,
         description=(
-            "Whether this sign-in removed a password the account held: the first provider sign-in on an "
-            "address nobody had proven removes the password set before then."
+            "Whether this sign-in removed a password the account held: a sign-in through a link the account "
+            "already holds retires the credentials set before it where its address carried no proof."
         ),
     )
 

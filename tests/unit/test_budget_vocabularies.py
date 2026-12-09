@@ -1,14 +1,12 @@
 """Guards on the budget vocabularies.
 
 The named constants cover each ``Literal``.
-The deployment route's scope table has a row for every scope type.
 Both ceiling create bodies refuse a scope type outside the vocabulary.
 """
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from gateway.api.routes.scoped_budgets import _SCOPE_SUBJECTS
 from gateway.models.budgets import (
     ALIGN_DAY,
     ALIGN_MONTH,
@@ -41,10 +39,6 @@ def test_the_scope_constants_cover_the_literal() -> None:
 def test_the_reservation_status_constants_cover_the_literal() -> None:
     named = {RESERVATION_ACTIVE, RESERVATION_SETTLED, RESERVATION_RELEASED, RESERVATION_EXPIRED}
     assert named == set(RESERVATION_STATUSES)
-
-
-def test_the_deployment_route_resolves_every_scope_type() -> None:
-    assert set(_SCOPE_SUBJECTS) == set(SCOPE_TYPES)
 
 
 @pytest.mark.parametrize("create_body", [CreateScopedBudgetRequest, OrganizationScopedBudgetCreate])

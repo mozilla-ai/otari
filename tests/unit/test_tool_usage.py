@@ -144,6 +144,21 @@ def test_a_tool_past_the_name_cap_records_its_label_under_the_overflow_meter() -
     assert tally.overflowed
 
 
+def test_a_tool_past_the_name_cap_is_still_priced_under_its_own_row() -> None:
+    """The overflow meter keeps the usage JSON bounded; the call still prices at ``otari:<tool>``."""
+    tally = ToolUsageTally()
+    for index in range(MAX_TOOL_NAMES):
+        tally.record_success(f"filler_{index}")
+    tally.record_success("paid_mcp_tool")
+
+    overflow = [entry for entry in tally.label_calls() if entry.tool == OVERFLOW_TOOL_NAME]
+    [entry] = overflow
+    assert entry.calls == 1
+    lookup = tool_rate_lookup(entry)
+    assert lookup is not None
+    assert lookup.rate_keys == (gateway_tool_pricing_key("paid_mcp_tool"),)
+
+
 _LONG_TOOL = "mcp__acme_analytics_platform__reporting__generate_quarterly_revenue_pdf"
 
 
@@ -200,6 +215,34 @@ async def test_the_spend_gate_prices_a_long_tool_name_under_its_full_name() -> N
     lookup = tool_rate_lookup(asked)
     assert lookup is not None
     assert lookup.rate_keys == (gateway_tool_pricing_key(_LONG_TOOL),)
+
+
+@pytest.mark.asyncio
+async def test_the_spend_gate_prices_a_tool_past_the_name_cap_under_its_own_row() -> None:
+    """The hold prices a tool past the cap under ``otari:<tool>``, the row settlement prices it under."""
+    tally = ToolUsageTally()
+    for index in range(MAX_TOOL_NAMES):
+        tally.record_success(f"filler_{index}")
+    tally.spend_gate = gate = _Gate(fits=True)
+
+    assert await tally.admit("paid_mcp_tool")
+    [asked] = gate.asked
+    lookup = tool_rate_lookup(asked)
+    assert lookup is not None
+    assert lookup.rate_keys == (gateway_tool_pricing_key("paid_mcp_tool"),)
+
+
+def test_a_tool_named_other_keeps_its_own_row_when_it_folds_into_the_overflow_meter() -> None:
+    """The reserved meter name is not a rate key: a tool really called ``_other`` still prices under its own name."""
+    tally = ToolUsageTally()
+    for index in range(MAX_TOOL_NAMES):
+        tally.record_success(f"filler_{index}")
+    tally.record_success(OVERFLOW_TOOL_NAME)
+
+    [entry] = [entry for entry in tally.label_calls() if entry.tool == OVERFLOW_TOOL_NAME]
+    lookup = tool_rate_lookup(entry)
+    assert lookup is not None
+    assert lookup.rate_keys == (gateway_tool_pricing_key(OVERFLOW_TOOL_NAME),)
 
 
 @pytest.mark.asyncio

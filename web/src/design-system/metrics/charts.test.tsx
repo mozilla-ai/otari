@@ -130,6 +130,37 @@ describe("TrendChart", () => {
     )
   })
 
+  it("labels the y axis with its own formatter and keeps the tooltip's", async () => {
+    const { container } = render(
+      <TrendChart
+        data={[
+          { x: "2025-07-19T00:00:00Z", cost: 320.96 },
+          { x: "2025-07-20T00:00:00Z", cost: 840.5 },
+        ]}
+        series={COST_SERIES}
+        formatValue={(v: number) => `$${v.toFixed(2)}`}
+        formatYTick={(v: number) => `$${Math.round(v)}`}
+        ariaLabel="cost per day"
+        showYAxis
+      />,
+    )
+
+    const ticks = [
+      ...container.querySelectorAll(".recharts-yAxis-tick-labels text"),
+    ]
+    expect(ticks.length).toBeGreaterThan(0)
+    for (const tick of ticks) {
+      expect(tick.textContent).toMatch(/^\$\d+$/)
+    }
+    const chart = container.querySelector(".recharts-wrapper")!
+    vi.spyOn(chart, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 800, 300),
+    )
+    fireEvent.mouseMove(chart, { clientX: 200, clientY: 40 })
+    // The tooltip keeps the cents the axis drops.
+    expect(await screen.findByText("$320.96")).toBeVisible()
+  })
+
   it("is only brush-selectable when a handler and 2+ buckets exist", () => {
     const onSelect = vi.fn()
     const { rerender } = render(

@@ -1,15 +1,14 @@
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { DeploymentBootstrap } from "@/client"
 import { HostedProvidersPage } from "@/features/hostedProviders/HostedProvidersPage"
-import { WelcomeDialog } from "@/features/welcome/WelcomeDialog"
 import {
   OWN_KEYS,
   WELCOME_ANSWERED_KEY,
+  writeWelcomeAnswer,
 } from "@/features/welcome/welcomeAnswer"
-import { organizationContext } from "@/tests/fixtures"
 import {
   countriesFileInput,
   EMPTY_SWEEP,
@@ -1268,30 +1267,15 @@ describe("HostedProvidersPage, named providers and the move", () => {
       }
     })
 
-    it("follows a Skip pressed in the welcome over the open empty page", async () => {
+    it("follows an answer given over the open empty page", async () => {
       mockApi({ providers: [] })
-      // The welcome greets only the deployment's operator.
-      const served = vi.mocked(globalThis.fetch).getMockImplementation()
-      vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
-        String(input).endsWith("/organizations/me")
-          ? jsonResponse(organizationContext())
-          : ((await served?.(input, init)) ?? jsonResponse({})),
-      )
-      const user = userEvent.setup()
-      await renderHosted(
-        <>
-          <HostedProvidersPage />
-          <WelcomeDialog />
-        </>,
-        "/admin/hosted-providers",
-        { platform_connect: true },
-      )
+      await renderPage({ platform_connect: true })
+      expect(
+        await screen.findByRole("heading", { name: "Bring your own provider" }),
+      ).toBeInTheDocument()
 
-      await user.click(
-        await screen.findByRole("button", {
-          name: "Skip, I’ll use my own keys",
-        }),
-      )
+      // What the first run writes when the operator chooses their own keys.
+      act(() => writeWelcomeAnswer(OWN_KEYS))
 
       await waitFor(() =>
         expect(

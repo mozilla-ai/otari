@@ -72,7 +72,7 @@ describe("navRowClass", () => {
     const nested = navRowClass({ isNested: true })
     const nestedSelected = navRowClass({ isNested: true, isActive: true })
     for (const row of [nested, nestedSelected]) {
-      expect(row).toContain("pl-[3.125rem]")
+      expect(row).toContain("pl-[2.875rem]")
     }
     // No `dark:` override. The surface family sits one rung above the
     // background family in both themes, so `surface-alt` is a step off the
@@ -155,15 +155,43 @@ describe("navRowClass", () => {
     })
   })
 
-  it("keeps the 44px floor and the shared shape on every variant", () => {
+  it("keeps the touch floor and the shared shape on every variant", () => {
     for (const row of [
       resting,
       selected,
       navRowClass({ isNested: true }),
       navRowClass({ isCollapsed: true }),
     ]) {
-      expect(row).toContain("min-h-11")
+      expect(row).toContain("pointer-coarse:min-h-11")
       expect(row).toContain("rounded-lg")
     }
+  })
+})
+
+describe("navRowClass shape", () => {
+  const row = navRowClass()
+  // A class list is a set of tokens: `toContain` on the string would also pass
+  // on a longer class that holds the one named.
+  const tokens = (classes: string) => classes.split(" ")
+
+  it("is 32px with a mouse and keeps 44px on touch", () => {
+    expect(tokens(row)).toContain("min-h-8")
+    expect(tokens(row)).toContain("pointer-coarse:min-h-11")
+    expect(row).not.toMatch(/(?<![\w:-])min-h-11/)
+  })
+
+  it("sets the label in the rail-row role and holds the glyph gap at 8px", () => {
+    expect(tokens(row)).toContain("text-shell-label")
+    expect(tokens(row)).not.toContain("text-sm")
+    expect(tokens(row)).not.toContain("leading-[1.375rem]")
+    expect(tokens(row)).toContain("gap-2")
+    expect(tokens(row)).not.toContain("gap-3")
+  })
+
+  it("indents a nested row from the 8px gap: 0.75rem, 1rem, 0.5rem and 0.625rem", () => {
+    expect(tokens(navRowClass({ isNested: true }))).toContain("pl-[2.875rem]")
+    expect(tokens(navRowClass({ isNested: true }))).not.toContain(
+      "pl-[3.125rem]",
+    )
   })
 })

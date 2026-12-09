@@ -6,9 +6,10 @@ the route and its rules without a network: auth, which tool and which key, the
 workspace's policy and domain lists, the gateway's own URL checks, pricing, the
 provider's failure and the usage row that makes a fetch visible in Activity.
 The built-in fetcher, which would reach the network, is exercised only up to
-the checks that refuse a URL before it is called.
+the checks that refuse a URL: before it is called, or at its host lookup.
 """
 
+import ipaddress
 import uuid
 from collections.abc import AsyncIterator, Generator, Sequence
 from typing import Any
@@ -20,9 +21,10 @@ from fastapi.testclient import TestClient
 from gateway.api.deps import get_web_provider_client, get_workspace_web_search_policies
 from gateway.core.config import API_KEY_HEADER, API_ROOT, COST_USD_HEADER, PRICING_SOURCE_HEADER, GatewayConfig
 from gateway.core.error_codes import ERROR_CODE_HEADER, WEB_ACCESS_DISABLED
-from gateway.exceptions.tools_exceptions import WebAccessNotEnabledError
+from gateway.exceptions.tools_exceptions import DirectFetchUrlRefusedError, WebAccessNotEnabledError
 from gateway.models.tools import ResolvedWebSearchConfig, WebFetchCredential, WebTool
 from gateway.services.secret_box import generate_secret_key
+from gateway.services.web_retrieval_network import SystemAddressResolver
 
 from .conftest import ALL_KEY_SCOPES, ALL_SERVICE_KEY_SCOPES, build_test_client
 
@@ -249,6 +251,32 @@ def test_a_url_the_gateway_refuses_is_a_400_before_the_tool_runs(
     (row,) = _fetch_rows(builtin_client, master_key_header, "bad-url-user")
     assert (row["model"], row["provider"], row["status_code"]) == ("builtin_fetch", "builtin", 400)
     assert url not in (row["error_message"] or "")
+
+
+@pytest.mark.parametrize("answer", [(), ("10.0.0.7",)], ids=["does not resolve", "resolves to a private address"])
+def test_a_host_the_builtin_fetcher_refuses_is_a_400_after_the_lookup(
+    builtin_client: TestClient,
+    master_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    answer: tuple[str, ...],
+) -> None:
+    """The caller's URL, not a failed fetch: no 502, and no provider failure's headers."""
+
+    async def resolve(self: SystemAddressResolver, host: str, port: int) -> tuple[Any, ...]:
+        return tuple(ipaddress.ip_address(address) for address in answer)
+
+    monkeypatch.setattr(SystemAddressResolver, "resolve", resolve)
+    headers = _keyed(builtin_client, master_key_header, "unresolved-user")
+    url = "https://nowhere.example/page"
+    resp = builtin_client.post(f"{API_ROOT}/fetch", json={"url": url}, headers=headers)
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"] == DirectFetchUrlRefusedError().message
+    assert "Otari-Error-Tag" not in resp.headers
+    assert "nowhere" not in resp.text
+    (row,) = _fetch_rows(builtin_client, master_key_header, "unresolved-user")
+    assert (row["model"], row["provider"], row["status_code"], row["cost"]) == ("builtin_fetch", "builtin", 400, None)
+    assert "nowhere" not in (row["error_message"] or "")
 
 
 class _StubPolicy:

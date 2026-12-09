@@ -65,9 +65,23 @@ class RoutingSignal:
     """
 
     conversation_id: str | None = None
-    """The client's ``Otari-Conversation-Id``, which automatic routing keeps a conversation on."""
+    """The client's ``Otari-Conversation-Id``."""
+    prompt_cache_key: str | None = None
+    """The caller's own ``prompt_cache_key``, which automatic routing keeps a conversation on without a session."""
+    opening: str | None = None
+    """A digest of the conversation's opening messages, which automatic routing falls back to last."""
     opted_out: bool = False
     """The client sent ``Otari-Router: off`` for this request."""
+
+
+def _affinity(signal: RoutingSignal) -> str | None:
+    if signal.conversation_id:
+        return f"conversation:{signal.conversation_id}"
+    if signal.prompt_cache_key:
+        return f"prompt_cache_key:{signal.prompt_cache_key}"
+    if signal.opening:
+        return f"opening:{signal.opening}"
+    return None
 
 
 async def decide_ordering(
@@ -131,6 +145,7 @@ async def decide_ordering(
         candidate_pool=pool,
         workspace_id=workspace_id,
         weights=spec.router_weights,
+        affinity=_affinity(signal),
     )
     try:
         async with asyncio.timeout(ROUTER_DEADLINE_SECONDS):

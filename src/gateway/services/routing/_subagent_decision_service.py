@@ -18,7 +18,11 @@ from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.metered_pricing import RATE_FIELDS, calculate_token_cost, priced_per_request, quantize_cost
 from gateway.core.sql import WorkspaceIds
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.exceptions.routing_exceptions import RecommenderNotConfiguredError, SubagentDecisionNotFoundError
+from gateway.exceptions.routing_exceptions import (
+    RecommenderNotConfiguredError,
+    SubagentDecisionNotFoundError,
+    UnresolvedModelKeyError,
+)
 from gateway.log_config import logger
 from gateway.models.routing import (
     BASELINE_PARENT,
@@ -50,8 +54,12 @@ from gateway.services.usage_and_telemetry import UsageFilters, UsageScope, Usage
 SAVINGS_TOP_N = 20
 _NOTHING = DecisionSums((), 0, 0, 0, 0, Decimal(0), Decimal(0), Decimal(0))
 
-SubagentRateLookup = Callable[[str, uuid.UUID], Awaitable[Any]]
-"""The rate a ``<provider>:<model>`` is priced at for a workspace's organization, or None."""
+SubagentRateLookup = Callable[[str, uuid.UUID, str | None], Awaitable[Any]]
+"""The rate a model key is priced at for a workspace's organization and a user's aliases, or None.
+
+The key is a ``<provider>:<model>``, a catalog id or a bare catalog name. It
+raises :class:`UnresolvedModelKeyError` where the key names no offering.
+"""
 
 # Claude Code's spelling of "the parent's model" in an agent definition.
 _INHERIT = "inherit"
@@ -241,7 +249,10 @@ class SubagentDecisionService:
         )
         if key is None:
             return _Priced(unpriced_reason=UNPRICED_BASELINE_UNRESOLVED)
-        baseline = await self._rate(key, row.workspace_id)
+        try:
+            baseline = await self._rate(key, row.workspace_id, row.user_id)
+        except UnresolvedModelKeyError:
+            return _Priced(unpriced_reason=UNPRICED_BASELINE_UNRESOLVED)
         if baseline is None:
             return _Priced(baseline_model_key=key, unpriced_reason=UNPRICED_BASELINE)
         if priced_per_request(baseline):
@@ -249,7 +260,7 @@ class SubagentDecisionService:
         actual = Decimal(0)
         for line in lines:
             line_key = model_key(row.harness, line.model)
-            rate = await self._rate(line_key, row.workspace_id) if line_key is not None else None
+            rate = await self._line_rate(line_key, row.workspace_id, row.user_id)
             if line_key is None or rate is None:
                 return _Priced(baseline_model_key=key, unpriced_reason=UNPRICED_ACTUAL)
             if priced_per_request(rate):
@@ -260,6 +271,14 @@ class SubagentDecisionService:
             baseline_cost=quantize_cost(_cost(_base_rate(key, baseline), lines)),
             actual_cost=quantize_cost(actual),
         )
+
+    async def _line_rate(self, key: str | None, workspace_id: uuid.UUID, user_id: str | None) -> Any:
+        if key is None:
+            return None
+        try:
+            return await self._rate(key, workspace_id, user_id)
+        except UnresolvedModelKeyError:
+            return None
 
     async def savings(
         self,

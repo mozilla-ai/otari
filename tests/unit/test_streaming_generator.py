@@ -1,8 +1,10 @@
 """Unit tests for the shared streaming_generator utility."""
 
 import asyncio
+import inspect
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from typing import Never
 
 import anyio
 import anyio.lowlevel
@@ -18,6 +20,7 @@ from gateway.streaming import (
     OPENAI_STREAM_FORMAT,
     RESPONSES_STREAM_FORMAT,
     IncompleteStreamError,
+    TerminalPrefix,
     streaming_generator,
 )
 
@@ -47,6 +50,48 @@ def _extract_usage(chunk: str) -> CompletionUsage | None:
 async def _items(*values: str) -> AsyncIterator[str]:
     for value in values:
         yield value
+
+
+@pytest.mark.asyncio
+async def test_disconnect_before_stream_exhaustion_omits_the_buffered_terminal_prefix() -> None:
+    waiting_after_terminal = asyncio.Event()
+    incomplete = False
+
+    async def upstream() -> AsyncIterator[str]:
+        yield "answer"
+        yield "terminal"
+        waiting_after_terminal.set()
+        await asyncio.Future()
+
+    async def unexpected(*_args: object) -> Never:
+        pytest.fail("A disconnected stream must not finish or format its terminal prefix")
+
+    async def on_incomplete() -> None:
+        nonlocal incomplete
+        incomplete = True
+
+    stream = streaming_generator(
+        stream=upstream(),
+        format_chunk=_format_chunk,
+        extract_usage=_extract_usage,
+        fmt=RESPONSES_STREAM_FORMAT,
+        on_complete=unexpected,
+        on_error=unexpected,
+        on_incomplete=on_incomplete,
+        label="test:model",
+        keepalive_interval_seconds=_KEEPALIVE_INTERVAL,
+        terminal_prefix=TerminalPrefix(lambda chunk: chunk == "terminal", unexpected),
+    )
+    while (event := await anext(stream)) == RESPONSES_STREAM_FORMAT.keepalive:
+        pass
+    assert event == _format_chunk("answer")
+    async with asyncio.timeout(1):
+        while not waiting_after_terminal.is_set():
+            assert await anext(stream) == RESPONSES_STREAM_FORMAT.keepalive
+
+    await stream.aclose()
+
+    assert incomplete
 
 
 @pytest.mark.asyncio
@@ -727,8 +772,8 @@ async def test_on_first_chunk_fires_on_flush_not_on_buffering() -> None:
     assert calls == 0
 
     release.set()
-    # "trailing" also gets buffered (buffering_terminal stays true), the
-    # stream then ends and the terminal buffer flushes both chunks: this is
+    # "trailing" also gets buffered behind the carrier. When the stream
+    # ends, the terminal buffer flushes both chunks: this is
     # the first point anything is actually sent, and where TTFT must land.
     assert await gen.__anext__() == "data: carrier\n\n"
     assert calls == 1
@@ -828,6 +873,73 @@ async def test_a_carrier_followed_by_more_than_a_terminal_suffix_is_not_held() -
 
 def _is_stop(chunk: str) -> bool:
     return chunk == "stop"
+
+
+@pytest.mark.asyncio
+async def test_an_eligible_terminal_event_stays_buffered_when_the_cost_buffer_overflows() -> None:
+    buffered = ["usage", *(f"filler-{i}" for i in range(_MAX_TERMINAL_BUFFER_CHUNKS - 1))]
+    warning = "event: otari.unavailable_files\ndata: warning\n\n"
+    settled = False
+
+    async def on_complete(_usage: CompletionUsage) -> None:
+        nonlocal settled
+        settled = True
+
+    async def format_prefix() -> str:
+        assert settled
+        return warning
+
+    frames = [
+        frame
+        async for frame in streaming_generator(
+            stream=_items("citation", *buffered, "stop"),
+            format_chunk=_format_chunk,
+            extract_usage=_extract_usage,
+            fmt=ANTHROPIC_STREAM_FORMAT,
+            on_complete=on_complete,
+            on_error=_fail_on_error,
+            label="test:model",
+            is_cost_carrier=lambda chunk: chunk == "usage",
+            completes_stream=_is_stop,
+            terminal_prefix=TerminalPrefix(_is_stop, format_prefix),
+        )
+    ]
+
+    assert frames == [*map(_format_chunk, ("citation", *buffered)), warning + _format_chunk("stop")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["matches", "format"])
+async def test_terminal_prefix_failure_delivers_the_settled_terminal_event(failure: str) -> None:
+    settlements: list[CompletionUsage] = []
+
+    async def on_complete(usage: CompletionUsage) -> None:
+        settlements.append(usage)
+
+    def matches(_chunk: str) -> bool:
+        assert len(settlements) == 1
+        if failure == "matches":
+            raise RuntimeError("could not match")
+        return True
+
+    async def format_prefix() -> str:
+        assert len(settlements) == 1
+        raise RuntimeError("could not format")
+
+    stream = streaming_generator(
+        stream=_items("usage"),
+        format_chunk=_format_chunk,
+        extract_usage=_extract_usage,
+        fmt=OPENAI_STREAM_FORMAT,
+        on_complete=on_complete,
+        on_error=_fail_on_error,
+        label="test:model",
+        is_cost_carrier=lambda chunk: chunk == "usage",
+        terminal_prefix=TerminalPrefix(matches, format_prefix),
+    )
+
+    assert [frame async for frame in stream] == [_format_chunk("usage"), OPENAI_STREAM_FORMAT.done_marker]
+    assert len(settlements) == 1
 
 
 async def _run_with_completion_check(
@@ -960,7 +1072,7 @@ def _settles_after_one_await(log: list[str], name: str) -> Callable[..., Awaitab
 
 
 async def _read_until_the_client_leaves(
-    gen: AsyncIterator[str], leaves: Callable[[list[str]], bool]
+    gen: AsyncIterator[str], leaves: Callable[[list[str]], bool | Awaitable[bool]]
 ) -> list[type[BaseException]]:
     """Read ``gen`` as Starlette does, canceling its task group once ``leaves`` accepts the events read so far.
 
@@ -975,7 +1087,8 @@ async def _read_until_the_client_leaves(
         try:
             async for event in gen:
                 received.append(event)
-                if leaves(received):
+                verdict = leaves(received)
+                if await verdict if inspect.isawaitable(verdict) else verdict:
                     scope.cancel()
             # Starlette's closing send, where a cancellation the generator did not raise surfaces.
             await anyio.lowlevel.checkpoint()
@@ -1012,6 +1125,121 @@ async def test_a_stream_canceled_by_a_client_disconnect_settles_once_and_closes_
     assert settlement == ["incomplete started", "incomplete finished"]
     assert source.closed
     assert observed == [asyncio.CancelledError]
+
+
+class _UsageAfterIdle:
+    """One usage chunk, delivered only once ``release`` is set, and never again."""
+
+    def __init__(self) -> None:
+        self.release = asyncio.Event()
+        self.delivered = False
+
+    def __aiter__(self) -> "_UsageAfterIdle":
+        return self
+
+    async def __anext__(self) -> str:
+        if self.delivered:
+            raise StopAsyncIteration
+        await self.release.wait()
+        self.delivered = True
+        return "usage"
+
+    async def aclose(self) -> None:
+        return None
+
+
+def _record_usage_for(reported: list[CompletionUsage]) -> Callable[[str], CompletionUsage | None]:
+    """``_extract_usage``, recording every chunk it reports usage for."""
+
+    def _record_usage(chunk: str) -> CompletionUsage | None:
+        chunk_usage = _extract_usage(chunk)
+        if chunk_usage is not None:
+            reported.append(chunk_usage)
+        return chunk_usage
+
+    return _record_usage
+
+
+@pytest.mark.asyncio
+async def test_usage_read_during_a_keepalive_is_reported_when_the_client_leaves_on_it() -> None:
+    """A keepalive leaves the next provider read running, and that read can finish with usage.
+
+    The client is gone, so the stream closes as incomplete, and what it reports to
+    usage accounting is what that disconnect bills. The provider billed this chunk
+    all the same, so its usage is read exactly once, rather than being canceled
+    with the read it no longer is, and it is read before the disconnect settles.
+    """
+    source = _UsageAfterIdle()
+    reported: list[CompletionUsage] = []
+    reported_at_disconnect: list[list[CompletionUsage]] = []
+
+    async def _on_incomplete() -> None:
+        reported_at_disconnect.append(list(reported))
+
+    gen = streaming_generator(
+        stream=source,
+        format_chunk=_format_chunk,
+        extract_usage=_record_usage_for(reported),
+        fmt=OPENAI_STREAM_FORMAT,
+        on_complete=_noop_complete,
+        on_error=_fail_on_error,
+        label="test:model",
+        on_incomplete=_on_incomplete,
+        keepalive_interval_seconds=_KEEPALIVE_INTERVAL,
+    )
+
+    async def leaves_after_the_prefetched_read_returns(received: list[str]) -> bool:
+        if received[-1] != OPENAI_STREAM_FORMAT.keepalive:
+            return False
+        source.release.set()
+        # The read the keepalive left running returns while the client is going.
+        await asyncio.sleep(0)
+        return True
+
+    observed = await _read_until_the_client_leaves(gen, leaves_after_the_prefetched_read_returns)
+
+    assert observed == [asyncio.CancelledError]
+    expected = [CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)]
+    assert reported == expected
+    # What the disconnect settles is read once on_incomplete runs, so the usage has to be there by then.
+    assert reported_at_disconnect == [expected]
+
+
+@pytest.mark.asyncio
+async def test_usage_behind_a_keepalive_is_reported_once_when_the_client_stays() -> None:
+    """The client stays connected while the read a keepalive interrupted returns with usage.
+
+    The read finishes as the keepalive is delivered, and the client then reads the
+    chunk. That chunk is the stream's to deliver, so the stream reports it once,
+    when it takes it. Reading it early too would double the streamed text an
+    estimate is built from, which overbills a client that leaves later.
+    """
+    release = asyncio.Event()
+
+    async def _usage_after_the_first_keepalive() -> AsyncIterator[str]:
+        await release.wait()
+        yield "usage"
+
+    reported: list[CompletionUsage] = []
+    gen = streaming_generator(
+        stream=_usage_after_the_first_keepalive(),
+        format_chunk=_format_chunk,
+        extract_usage=_record_usage_for(reported),
+        fmt=OPENAI_STREAM_FORMAT,
+        on_complete=_noop_complete,
+        on_error=_fail_on_error,
+        label="test:model",
+        keepalive_interval_seconds=_KEEPALIVE_INTERVAL,
+    )
+
+    assert await gen.__anext__() == ": keepalive\n\n"
+    release.set()
+    await asyncio.sleep(_KEEPALIVE_INTERVAL)
+    assert await gen.__anext__() == "data: usage\n\n"
+    async for _ in gen:
+        pass
+
+    assert reported == [CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)]
 
 
 @pytest.mark.asyncio
@@ -1332,3 +1560,40 @@ async def test_a_failed_stream_is_logged_at_the_level_its_cause_calls_for(
 
     [record] = [r for r in caplog.records if r.getMessage().startswith("Streaming error for test:model")]
     assert record.levelno == expected_level
+
+
+@pytest.mark.asyncio
+async def test_a_failed_settle_on_close_does_not_replace_the_disconnect() -> None:
+    """Reading usage off the chunk nobody took can fail; the stream still closes as the client leaving."""
+    source = _UsageAfterIdle()
+    incomplete: list[bool] = []
+
+    def _broken_usage(chunk: str) -> CompletionUsage | None:
+        raise ValueError(chunk)
+
+    async def _on_incomplete() -> None:
+        incomplete.append(True)
+
+    gen = streaming_generator(
+        stream=source,
+        format_chunk=_format_chunk,
+        extract_usage=_broken_usage,
+        fmt=OPENAI_STREAM_FORMAT,
+        on_complete=_noop_complete,
+        on_error=_fail_on_error,
+        label="test:model",
+        on_incomplete=_on_incomplete,
+        keepalive_interval_seconds=_KEEPALIVE_INTERVAL,
+    )
+
+    async def leaves_after_the_prefetched_read_returns(received: list[str]) -> bool:
+        if received[-1] != OPENAI_STREAM_FORMAT.keepalive:
+            return False
+        source.release.set()
+        await asyncio.sleep(0)
+        return True
+
+    observed = await _read_until_the_client_leaves(gen, leaves_after_the_prefetched_read_returns)
+
+    assert observed == [asyncio.CancelledError]
+    assert incomplete == [True]

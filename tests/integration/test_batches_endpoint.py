@@ -1054,7 +1054,7 @@ def test_recorded_batch_results_log_each_item_and_redact_errors(
     ):
         with (
             patch(
-                "gateway.api.deps.record_external_spend",
+                "gateway.api.deps.batches.record_external_spend",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("spend fold failed"),
             ),
@@ -1416,6 +1416,38 @@ def test_an_unrecorded_batch_is_priced_at_the_time_the_provider_created_it(
     logs = client.get(f"{API_ROOT}/users/{api_key_obj['user_id']}/usage", headers=master_key_header).json()
     row = next(log for log in logs if log["endpoint"] == "/v1/batches/results")
     assert row["cost"] == pytest.approx(2.0)
+
+
+def test_a_batch_line_is_priced_at_the_batch_price(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+) -> None:
+    """models.dev's batch multiplier (``when = {batch: {equals: true}}``) applies to a batch's lines."""
+    pricing_resp = client.post(
+        f"{API_ROOT}/pricing",
+        json={
+            "model_key": "openai:gpt-4o-mini",
+            "rates": {
+                "text": {"input": {"price": 2}, "output": {"price": 4}},
+                "multipliers": [{"when": {"batch": {"equals": True}}, "factor": 0.5}],
+            },
+        },
+        headers=master_key_header,
+    )
+    assert pricing_resp.status_code == 200, pricing_resp.text
+
+    retrieve_patch, results_patch = _completed_results_patches(
+        CompletionUsage(prompt_tokens=1_000_000, completion_tokens=0, total_tokens=1_000_000)
+    )
+    with retrieve_patch, results_patch:
+        resp = client.get(f"{API_ROOT}/batches/legacy_batch/results?provider=openai", headers=api_key_header)
+    assert resp.status_code == 200
+
+    logs = client.get(f"{API_ROOT}/users/{api_key_obj['user_id']}/usage", headers=master_key_header).json()
+    row = next(log for log in logs if log["endpoint"] == "/v1/batches/results")
+    assert row["cost"] == pytest.approx(1.0)
 
 
 def test_recorded_batch_foreign_caller_never_reaches_the_provider(

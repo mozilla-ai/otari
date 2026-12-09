@@ -27,6 +27,7 @@ from gateway.services.model_identity import (
         ("GLM 5.3", "glm53"),
         ("GLM5.3", "glm53"),
         ("glm-5p3", "glm53"),
+        ("Command R+", "commandr+"),
         ("Kimi K2.6", "kimik26"),
         ("kimi-k2p6", "kimik26"),
         ("GPT OSS 120B", "gptoss120b"),
@@ -320,3 +321,43 @@ def test_a_routing_profile_keeps_a_qualifier_that_is_not_a_region() -> None:
     ]
 
     assert len(group_offerings(seeds)) == 2
+
+
+def test_a_plus_tier_is_its_own_model() -> None:
+    """Command R and Command R+ differ by 16x in price, so ``+`` tells them apart."""
+    assert identity_key("cohere", "command-r-08-2024", "Command R") != identity_key(
+        "cohere", "command-r-plus-08-2024", "Command R+"
+    )
+    assert identity_key("openrouter", "cohere/command-r-08-2024", "Command R (08-2024)") != identity_key(
+        "openrouter", "cohere/command-r-plus-08-2024", "Command R+ (08-2024)"
+    )
+    assert identity_key("cohere", "command-a-03-2025", "Command A") != identity_key(
+        "openrouter", "cohere/command-a-plus", "Command A+"
+    )
+
+    groups = group_offerings(
+        [
+            OfferingSeed(
+                "openrouter:cohere/command-r-08-2024",
+                "openrouter",
+                "cohere/command-r-08-2024",
+                "Command R",
+                "cohere/command-r-08-2024",
+            ),
+            OfferingSeed(
+                "openrouter:cohere/command-r-plus-08-2024",
+                "openrouter",
+                "cohere/command-r-plus-08-2024",
+                "Command R+",
+                "cohere/command-r-plus-08-2024",
+            ),
+        ]
+    )
+
+    assert len(groups) == 2
+    assert {identity.id for identity in groups.values()} == {"cohere/command-r", "cohere/command-r+"}
+
+
+def test_a_plus_survives_into_the_slug() -> None:
+    assert slugify("Command R+") == "command-r+"
+    assert normalize(slugify("Command R+")) == "commandr+"

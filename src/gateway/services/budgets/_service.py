@@ -11,9 +11,14 @@ from gateway.core.settings.api_keys import ApiKeyConfig
 from gateway.core.settings.budgets import BudgetConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions import TenancyError
+from gateway.exceptions.api_keys_exceptions import ServiceKeyHasEndUsersError
 from gateway.exceptions.budget_exceptions import (
     DeclaredAccessError,
     DeploymentBudgetIsEndUserDefaultError,
+    OrganizationBudgetNotFoundError,
+    OrganizationScopedBudgetAlreadyExistsError,
+    OrganizationScopeNotFoundError,
+    SpendCeilingAlreadyExistsError,
 )
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
@@ -25,6 +30,7 @@ from gateway.repositories.budgets import BudgetRepositories
 from gateway.schemas.budgets import (
     BudgetResponse,
     CreateBudgetRequest,
+    CreateScopedBudgetRequest,
     EndUserBudgetPublic,
     EndUserPublic,
     KeyBudgetPublic,
@@ -37,6 +43,9 @@ from gateway.schemas.budgets import (
     OrganizationScopedBudgetPublic,
     OrganizationScopedBudgetsPublic,
     OrganizationScopedBudgetUpdate,
+    OwnSpendCeilingsPublic,
+    ScopedBudgetResponse,
+    UpdateScopedBudgetRequest,
     WorkspaceMemberBudgetPoliciesPublic,
     WorkspaceMemberBudgetPolicyCreate,
     WorkspaceMemberBudgetPolicyPublic,
@@ -48,16 +57,24 @@ from gateway.services.budgets._deployment_surface import _DeploymentSurface
 from gateway.services.budgets._end_users import ResolvedEndUser, _EndUsers, end_user_budget_list
 from gateway.services.budgets._key_limits import _KeyLimits
 from gateway.services.budgets._member_policies import _MemberPolicies
-from gateway.services.budgets._organization_surface import _OrganizationSurface
+from gateway.services.budgets._organization_surface import _current_window, _OrganizationSurface
 from gateway.services.budgets._reservation_moves import (
     MoveOutcome,
     PricingLookup,
     ReservationMove,
     _ReservationMoves,
 )
-from gateway.services.budgets._reservations import EstimateInputs, ReservationHandle, _normalize_strategy
-from gateway.services.budgets._scopes import ScopeOwnership
+from gateway.services.budgets._reservations import (
+    EstimateInputs,
+    MissingUsageSettlement,
+    RequestSize,
+    ReservationHandle,
+    _normalize_strategy,
+    missing_usage_settlement,
+)
+from gateway.services.budgets._scopes import ScopeOwnership, lock_workspace_for_scope
 from gateway.services.organizations import UserAccess
+from gateway.services.pricing import NO_FACTS
 from gateway.services.tenancy.authorization import WorkspaceAccess
 from gateway.services.tenancy.organization_service import OrganizationService
 from gateway.types.attempt import Attempt
@@ -132,11 +149,128 @@ class BudgetService:
                 scopes, skip=skip, limit=limit, scope_type=scope_type, scope_id=scope_id
             )
 
-    async def get_deployment_ceiling(self, ceiling_id: str, organization_id: uuid.UUID) -> ScopedBudget | None:
-        """The ceiling with this ID when its scope is inside the operator's organization."""
+    async def get_deployment_ceiling_response(
+        self, ceiling_id: str, organization_id: uuid.UUID
+    ) -> ScopedBudgetResponse | None:
+        """The ceiling with this ID, when its scope is inside the operator's organization."""
         async with self._uow:
-            scopes = await self._scopes.get_scope_ids_in(organization_id)
-            return await self._repositories.ceilings.get_in_scopes(ceiling_id, scopes)
+            ceiling = await self._ceiling_in_reach(ceiling_id, organization_id)
+            if ceiling is None:
+                return None
+            budget = await self._budget_of(ceiling)
+            return ScopedBudgetResponse.from_model(ceiling, budget)
+
+    async def create_deployment_ceiling(
+        self, organization_id: uuid.UUID, request: CreateScopedBudgetRequest
+    ) -> ScopedBudgetResponse:
+        """Create a ceiling on a scope inside the operator's organization.
+
+        The lock, both checks and the insert share one block, so a workspace
+        deletion cannot commit between the check and the insert. Answers 404
+        rather than creating a ceiling that can never bind, or one another tenant
+        can move by editing the budget it names.
+        """
+        async with self._uow:
+            await lock_workspace_for_scope(self._organizations, request.scope_type, request.scope_id)
+            await self._require_scope_in_organization(request.scope_type, request.scope_id, organization_id)
+            budget = await self._require_reachable_budget(request.budget_id, organization_id)
+            # The window opens now rather than on first spend, so a period-limited
+            # ceiling has a defined end before any request has arrived. An aligned
+            # one opens on the boundary it is already past, so its first period is
+            # the remainder of the calendar period it was created in rather than a
+            # full one starting now. The cadence is the budget's, which is the
+            # whole point of naming one.
+            period_start, period_end = _current_window(budget)
+            try:
+                ceiling = await self._repositories.ceilings.add_for_scope(
+                    scope_type=request.scope_type,
+                    scope_id=request.scope_id,
+                    provider_key_id=request.provider_key_id,
+                    budget_id=budget.budget_id,
+                    name=request.name,
+                    period_start=period_start,
+                    period_end=period_end,
+                )
+            except SpendCeilingAlreadyExistsError:
+                raise OrganizationScopedBudgetAlreadyExistsError(request.scope_type) from None
+            return ScopedBudgetResponse.from_model(ceiling, budget)
+
+    async def update_deployment_ceiling(
+        self, organization_id: uuid.UUID, ceiling_id: str, request: UpdateScopedBudgetRequest
+    ) -> ScopedBudgetResponse | None:
+        """Relabel a ceiling, or point it at a budget the caller may reach, in one block.
+
+        The scope and the provider narrowing are not editable: changing either
+        would move the ceiling to a different identity while carrying its spend,
+        which is a delete and a create, not an update.
+        """
+        async with self._uow:
+            ceiling = await self._ceiling_in_reach(ceiling_id, organization_id)
+            if ceiling is None:
+                return None
+            budget = await self._budget_of(ceiling)
+            if request.budget_id is not None and request.budget_id != ceiling.budget_id:
+                budget = await self._require_reachable_budget(request.budget_id, organization_id)
+                ceiling.budget_id = budget.budget_id
+                # Retiming restarts the window from now rather than re-deriving an
+                # end from a ``period_start`` belonging to the old budget's cadence.
+                # Spend already recorded stays: the ceiling is the same allowance,
+                # held to a different figure from here on.
+                ceiling.period_start, ceiling.period_end = _current_window(budget)
+            # Tri-state on ``name`` only, keyed on ``model_fields_set`` rather than on
+            # the value: omitting it leaves it alone, and an explicit null clears it
+            # back to unnamed, which is a state ``POST`` can create.
+            if "name" in request.model_fields_set:
+                ceiling.name = request.name
+            return ScopedBudgetResponse.from_model(ceiling, budget)
+
+    async def delete_deployment_ceiling(self, organization_id: uuid.UUID, ceiling_id: str) -> bool:
+        """Delete a ceiling whose scope is inside the operator's organization, reporting whether it existed."""
+        async with self._uow:
+            ceiling = await self._ceiling_in_reach(ceiling_id, organization_id)
+            if ceiling is None:
+                return False
+            await self._repositories.ceilings.remove(ceiling)
+        return True
+
+    async def _ceiling_in_reach(self, ceiling_id: str, organization_id: uuid.UUID) -> ScopedBudget | None:
+        """The ceiling with this ID when its scope sits in this organization."""
+        scopes = await self._scopes.get_scope_ids_in(organization_id)
+        return await self._repositories.ceilings.get_in_scopes(ceiling_id, scopes)
+
+    async def _budget_of(self, ceiling: ScopedBudget) -> Budget:
+        """The budget a ceiling names, which the foreign key's RESTRICT keeps alive."""
+        budget = await self._budgets.get(ceiling.budget_id)
+        if budget is None:  # pragma: no cover - RESTRICT keeps the budget alive
+            raise OrganizationBudgetNotFoundError(ceiling.budget_id)
+        return budget
+
+    async def _require_reachable_budget(self, budget_id: str, organization_id: uuid.UUID) -> Budget:
+        """The budget a ceiling names, refused as not found when it is out of the caller's reach.
+
+        In reach is the deployment's own, which belongs to no tenant, and one the
+        caller's organization owns. Another organization's is refused, or an
+        operator could hand a ceiling to a budget that tenant then edits or
+        deletes, moving the cap of the organization the ceiling actually caps.
+        """
+        budget = await self._budgets.get_in_reach_of(budget_id, organization_id)
+        if budget is None:
+            raise OrganizationBudgetNotFoundError(budget_id)
+        return budget
+
+    async def _require_scope_in_organization(
+        self, scope_type: ScopeType, scope_id: str, organization_id: uuid.UUID
+    ) -> None:
+        """Refuse a ceiling on a scope that resolves to nothing or into another organization.
+
+        One answer for both, so another tenant's id cannot be told from one that
+        was never created. A scope id is a bare uuid with nothing in it saying
+        whose it is, which is why the write surface needs this as much as the read
+        surface does.
+        """
+        owner = await self._scopes.get_organization_id_for(scope_type, scope_id)
+        if owner != organization_id:
+            raise OrganizationScopeNotFoundError(scope_type, scope_id)
 
     async def apply_declared_access(
         self,
@@ -159,6 +293,9 @@ class BudgetService:
         placed first.
 
         A new key lands in ``workspace_id``, which may be None only when no key is declared.
+
+        An entry that changes a stored service key into a plain one is refused while that stored key's user has a live
+        end user, as the key's own update is.
 
         Raises:
             DeclaredAccessError: an entry cannot be applied. Nothing is written.
@@ -187,6 +324,8 @@ class BudgetService:
                         key.end_user_budget_ids, key.end_user_budget_id, check_default=True, check_list=True
                     )
                     await self._end_users.require_assignable_budgets(to_check, None)
+                    if not key.is_service_key:
+                        await self._refuse_live_end_users(await self._api_keys.declared_key_to_write(name, key))
                     key_id, written = await self._api_keys.apply_declared_key(
                         name,
                         key,
@@ -310,6 +449,11 @@ class BudgetService:
         async with self._uow:
             return await self._organization.list_ceilings(user=user, skip=skip, limit=limit)
 
+    async def list_own_ceilings(self, *, user: User) -> OwnSpendCeilingsPublic:
+        """Return the ceilings on the caller's own memberships in their active organization, whatever their role."""
+        async with self._uow:
+            return await self._organization.list_own_ceilings(user=user)
+
     async def put_deployment_budget(self, budget_id: str, request: CreateBudgetRequest) -> tuple[BudgetResponse, bool]:
         """Create a deployment budget under an id the caller chose, or replace it; True when created."""
         async with self._uow:
@@ -349,6 +493,43 @@ class BudgetService:
             else:
                 found = await self._key_limits.read(api_key)
         return found.model_copy(update={"end_users": end_users})
+
+    async def missing_usage_settlement(
+        self,
+        policy: str,
+        *,
+        instance: str,
+        model: str,
+        estimate_inputs: EstimateInputs | None,
+        price_of: PricingLookup,
+    ) -> MissingUsageSettlement:
+        """How a successful answer the provider returned without usage settles, per ``policy``.
+
+        The amount is the request's own estimate, priced from ``estimate_inputs`` here rather than read from
+        a budget hold: a request holds nothing for a user with no per-user budget, only scoped ceilings, an
+        exempt key, or a deployment that disables its budget strategy, and that zero is not what it cost.
+        ``price_of`` is the request's rate lookup, so the amount is priced at the rate the candidate serves
+        at, for the payer the request was admitted on. The output it prices is what ``estimate_inputs``
+        bounds, the same figure admission held, so a declared ``max_tokens`` beyond what the model serves
+        is not charged.
+        """
+        pricing = await price_of(instance, model) if estimate_inputs is not None else None
+        return missing_usage_settlement(
+            policy,
+            pricing=pricing,
+            size=(
+                RequestSize(
+                    prompt_chars=estimate_inputs.prompt_chars,
+                    max_output_tokens=estimate_inputs.max_output_tokens,
+                    default_output_tokens=estimate_inputs.default_output_tokens,
+                    model_output_limit=estimate_inputs.model_output_limit,
+                )
+                if estimate_inputs is not None
+                else None
+            ),
+            cache_write_ttl=estimate_inputs.cache_write_ttl if estimate_inputs is not None else None,
+            facts=estimate_inputs.facts if estimate_inputs is not None else NO_FACTS,
+        )
 
     async def minute_limits(self, user_id: str, *, strategy: str | None) -> BudgetMinuteLimits | None:
         """The user's own budget and its per-minute limits, or None when the user is on none or budgets are disabled."""
@@ -424,10 +605,30 @@ class BudgetService:
         async with self._uow:
             await self._end_users.require_owner(api_key)
 
+    async def refuse_demotion_with_live_end_users(self, key: APIKey) -> None:
+        """Refuse making ``key`` a plain key while its user owns a live end user.
+
+        Raises:
+            ServiceKeyHasEndUsersError: the key's user has a live end user.
+        """
+        async with self._uow:
+            await self._refuse_live_end_users(key)
+
+    async def _refuse_live_end_users(self, key: APIKey | None) -> None:
+        if key is None or not key.is_service_key or key.user_id is None:
+            return
+        if await self._repositories.end_users.has_live(str(key.user_id)):
+            raise ServiceKeyHasEndUsersError
+
     async def get_end_user(self, *, api_key: APIKey, external_id: str) -> EndUserPublic:
         """Return the end user of the key's owner that the service named ``external_id``."""
         async with self._uow:
             return await self._end_users.get(api_key, external_id)
+
+    async def has_end_user(self, *, api_key: APIKey, user_id: str) -> bool:
+        """Whether ``user_id`` is a live end user of the key's owner, found by the row's id."""
+        async with self._uow:
+            return await self._end_users.has(api_key, user_id)
 
     async def put_end_user(self, *, api_key: APIKey, external_id: str, budget_id: str) -> tuple[EndUserPublic, bool]:
         """Put an end user on a budget from the key's list, creating it first if needed; True when created."""

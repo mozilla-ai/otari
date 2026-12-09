@@ -12,6 +12,13 @@ supported-markers = [
     "python_full_version < '3.15' and sys_platform == 'darwin'",
 ]
 
+[options]
+exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
+exclude-newer-span = "P7D"
+
+[options.exclude-newer-package]
+any-llm-sdk = false
+
 [manifest]
 members = [
     "any-fetch",
@@ -313,7 +320,7 @@ wheels = [
 
 [[package]]
 name = "any-llm-sdk"
-version = "1.55.2"
+version = "1.58.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anthropic" },
@@ -324,9 +331,9 @@ dependencies = [
     { name = "rich" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/39/b7/618f0d5a9f1ad0a888a261b5bd16b7b1f38af75b3415e940173e6d95b1c6/any_llm_sdk-1.55.2.tar.gz", hash = "sha256:16fc237d53c0c30113f7438177fb4e53b12b7bef2c5c0aa4b4cfdfd59b176a6a", size = 356699, upload-time = "2026-11-30T19:27:23.199Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d8/8f/8cb56253412f347042efa572cdc63228459c8290737cc2f22db16731b457/any_llm_sdk-1.58.0.tar.gz", hash = "sha256:a44501d77a040c9156f38495976c653619c91e447021a3ad082ec6a7a8beb0fd", size = 379324, upload-time = "2026-12-08T21:55:24.415Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cc/91/980b17572b2fadd45b0efbde86f778b4ad0a70832288ad23cf78b5310387/any_llm_sdk-1.55.2-py3-none-any.whl", hash = "sha256:05cf16a3db6b567c847ac7089e8f5d5524847784efad2f0109e9a2b1d0ed2f51", size = 430460, upload-time = "2026-11-30T19:27:21.512Z" },
+    { url = "https://files.pythonhosted.org/packages/34/96/07bcaa99eae96ca51da509afc456e693dbe067b80b4fecdbd73314a8491b/any_llm_sdk-1.58.0-py3-none-any.whl", hash = "sha256:49507c94b2dd71ab32548aa14673da1a980100351bbae6b26527dd443db7ffb9", size = 453940, upload-time = "2026-12-08T21:55:22.808Z" },
 ]
 
 [package.optional-dependencies]
@@ -663,6 +670,22 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/7f/81/79693e833291c00dc89ee610e5e915381b6f08233912e28df50106840780/botocore_stubs-1.43.14.tar.gz", hash = "sha256:9e3bc1fdd51da7473f0df726c82747a1b0ae913449d629659765c247fecc2039", size = 42738, upload-time = "2026-05-25T06:06:37.484Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/89/ca/f017727b11895908c5dedc829cf2ec35e0c4b2a26ba875db325fef2cefdf/botocore_stubs-1.43.14-py3-none-any.whl", hash = "sha256:fb98f1475c92fd718644e786b5c543a20f1b1f610e89e0a7191c3f1f429c75aa", size = 67093, upload-time = "2026-05-25T06:06:34.532Z" },
+]
+
+[[package]]
+name = "boxd"
+version = "0.3.7"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "grpcio" },
+    { name = "httpx" },
+    { name = "protobuf" },
+    { name = "pydantic" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/10/f0/c9e6130db1995f81a16b9d0e8e8ee00e92346b9a1e4f8c1b98ca106386bf/boxd-0.3.7.tar.gz", hash = "sha256:f2dacbcb04d0d66562cfeef34b416165afe8932a06c1e633f8fb0dbab2409272", size = 375388, upload-time = "2026-11-27T15:43:35.924Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f1/38/e62bb07dfa2e2661016364b399c1ce483edf0c13dba8bda3f393b78f26e5/boxd-0.3.7-py3-none-any.whl", hash = "sha256:1d973dd8be024d3d7b8155c2ff3d39e02f41e3de37138ea7bbfbf55f2a387b0c", size = 236858, upload-time = "2026-11-27T15:43:34.636Z" },
 ]
 
 [[package]]
@@ -1369,6 +1392,7 @@ dependencies = [
     { name = "httpx" },
     { name = "httpx2" },
     { name = "idna" },
+    { name = "maxminddb" },
     { name = "mcp" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-proto" },
@@ -1388,15 +1412,15 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+boxd = [
+    { name = "boxd" },
+]
 e2b = [
     { name = "e2b" },
     { name = "e2b-code-interpreter" },
 ]
 fsspec = [
     { name = "fsspec" },
-]
-geoip = [
-    { name = "maxminddb" },
 ]
 kms = [
     { name = "boto3" },
@@ -1419,7 +1443,6 @@ s3 = [
 dev = [
     { name = "boto3-stubs", extra = ["s3"] },
     { name = "jsonschema" },
-    { name = "maxminddb" },
     { name = "moto", extra = ["s3"] },
     { name = "mypy" },
     { name = "packaging" },
@@ -1449,13 +1472,14 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.13.0" },
     { name = "any-fetch", editable = "any-fetch" },
     { name = "any-guardrail", extras = ["azure-content-safety", "bedrock", "openai", "watsonx"], specifier = ">=0.7.7,<0.8.0" },
-    { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.55.2" },
+    { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.58.0" },
     { name = "any-search", editable = "any-search" },
     { name = "apron-auth", specifier = ">=0.24.0,<0.25.0" },
     { name = "asyncpg", specifier = ">=0.32.0" },
     { name = "bcrypt", specifier = ">=5.0.0" },
     { name = "boto3", marker = "extra == 'kms'", specifier = ">=1.42.0" },
     { name = "boto3", marker = "extra == 's3'", specifier = ">=1.43.115" },
+    { name = "boxd", marker = "extra == 'boxd'", specifier = ">=0.3.7" },
     { name = "click", specifier = ">=8.1.0" },
     { name = "cryptography", specifier = ">=50.0.0" },
     { name = "dnspython", specifier = ">=2.9.2" },
@@ -1466,7 +1490,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "httpx2", specifier = ">=2.13.1" },
     { name = "idna", specifier = ">=3.10" },
-    { name = "maxminddb", marker = "extra == 'geoip'", specifier = ">=3.0" },
+    { name = "maxminddb", specifier = ">=3.0" },
     { name = "mcp", specifier = ">=2.3.0,<2.4.0" },
     { name = "numpy", marker = "extra == 'ocr'", specifier = ">=2.5.4" },
     { name = "opentelemetry-api", specifier = ">=1.45.2" },
@@ -1488,13 +1512,12 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
     { name = "webauthn", specifier = ">=2.5.0" },
 ]
-provides-extras = ["ocr", "s3", "kms", "fsspec", "e2b", "redis", "metrics", "geoip"]
+provides-extras = ["ocr", "s3", "kms", "fsspec", "e2b", "boxd", "redis", "metrics", "geoip"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "boto3-stubs", extras = ["s3"] },
     { name = "jsonschema", specifier = ">=4.26.0" },
-    { name = "maxminddb", specifier = ">=3.0" },
     { name = "moto", extras = ["s3", "kms"], specifier = ">=5.2.4" },
     { name = "mypy" },
     { name = "packaging", specifier = ">=24.0" },
@@ -1895,7 +1918,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'" },
+    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
     { name = "httpx" },
     { name = "packaging" },
     { name = "pyyaml" },

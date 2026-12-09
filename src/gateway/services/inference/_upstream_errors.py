@@ -12,9 +12,12 @@ from typing import Literal, TypeVar
 import httpx
 import httpx2
 from anthropic import APIConnectionError as _AnthropicAPIConnectionError
+from anthropic import APIError as _AnthropicAPIError
 from anthropic import APITimeoutError as _AnthropicAPITimeoutError
 from any_llm.exceptions import AnyLLMError
+from botocore.exceptions import EventStreamError
 from openai import APIConnectionError as _OpenAIAPIConnectionError
+from openai import APIError as _OpenAIAPIError
 from openai import APITimeoutError as _OpenAIAPITimeoutError
 
 from gateway.core.database import DATABASE_ERRORS
@@ -100,6 +103,22 @@ def is_empty_completion(exc: BaseException) -> bool:
     return any(isinstance(link, EmptyCompletionError) for link in upstream_exception_chain(exc))
 
 
+# The status Anthropic answers each of its documented ``error.type`` values with.
+# https://docs.anthropic.com/en/api/errors
+_ANTHROPIC_ERROR_TYPE_STATUS: Mapping[str, int] = {
+    "invalid_request_error": 400,
+    "authentication_error": 401,
+    "billing_error": 402,
+    "permission_error": 403,
+    "not_found_error": 404,
+    "request_too_large": 413,
+    "rate_limit_error": 429,
+    "api_error": 500,
+    "timeout_error": 504,
+    "overloaded_error": 529,
+}
+
+
 def _error_status_code(exc: BaseException) -> int | None:
     """The HTTP error status an upstream exception carries, or ``None``.
 
@@ -117,7 +136,22 @@ def _error_status_code(exc: BaseException) -> int | None:
     ):
         if isinstance(value, int) and 400 <= value <= 599:
             return value
-    return None
+    return _error_event_status(exc)
+
+
+def _error_event_status(exc: BaseException) -> int | None:
+    """The status an Anthropic SSE ``error`` event stands for, or ``None``.
+
+    Anthropic can answer a stream with a 200 and then an ``error`` event, which
+    its SDK raises as an ``APIStatusError`` whose status is that 200 and whose
+    ``body`` is the event. The event's ``error.type`` is the only status it has.
+    """
+    body = getattr(exc, "body", None)
+    if not isinstance(body, Mapping) or body.get("type") != "error":
+        return None
+    error = body.get("error")
+    error_type = error.get("type") if isinstance(error, Mapping) else None
+    return _ANTHROPIC_ERROR_TYPE_STATUS.get(error_type) if isinstance(error_type, str) else None
 
 
 def _response_metadata_status(response: object) -> int | None:
@@ -532,20 +566,37 @@ def is_upstream_stream_interrupted(exc: BaseException) -> bool:
     )
 
 
+def is_provider_reported_error(exc: BaseException) -> bool:
+    """Whether a provider SDK raised ``exc`` for an error the provider itself sent.
+
+    A provider that fails once its stream is open reports it as an error event
+    on a stream that opened with a 200. The OpenAI SDK raises that as a bare
+    ``APIError``, Anthropic's as an ``APIStatusError`` carrying the 200, and
+    botocore as an ``EventStreamError``. None carries an error status, so
+    :func:`upstream_exception_shape` cannot see them.
+    """
+    return any(
+        isinstance(link, (_OpenAIAPIError, _AnthropicAPIError, EventStreamError))
+        for link in upstream_exception_chain(exc)
+    )
+
+
 def is_provider_cut(exc: BaseException) -> bool:
     """Whether a stream failed because the provider ended it, not because of a fault of the gateway's own.
 
     A dropped or incomplete stream, a mid-stream timeout, and a failure the provider reports with an HTTP
-    status or through any-llm. An error that is none of these (a bug while formatting a chunk, a guardrail, a database
-    failure) is the gateway's own. So is a bare ``TimeoutError`` or a database error: a provider's timeout reaches
-    here wrapped by its HTTP client or SDK, while those two are what the gateway's own ``asyncio.timeout`` and its
-    connection pool raise, and the shape checks below would otherwise read them as the provider's.
+    status, in an error event or through any-llm. An error that is none of these (a bug while formatting a
+    chunk, a guardrail, a database failure) is the gateway's own. So is a bare ``TimeoutError`` or a database
+    error: a provider's timeout reaches here wrapped by its HTTP client or SDK, while those two are what the
+    gateway's own ``asyncio.timeout`` and its connection pool raise, and the shape checks below would
+    otherwise read them as the provider's.
     """
     if any(isinstance(link, DATABASE_ERRORS) for link in upstream_exception_chain(exc)):
         return False
     return (
         is_upstream_stream_interrupted(exc)
         or upstream_exception_shape(exc) != (None, None)
+        or is_provider_reported_error(exc)
         or any(isinstance(link, AnyLLMError) for link in upstream_exception_chain(exc))
     )
 

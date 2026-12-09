@@ -114,7 +114,16 @@ workspace's files only through that workspace's key. Anything they cannot see
 answers 404, not 403, and a request that attaches a `file_id` it cannot see is
 refused with a 400 that names the ID, never forwarded to the provider. That
 covers every turn the request carries, so a conversation that still attaches a
-deleted or expired file is refused until the client drops that block.
+deleted or expired file is refused until the client drops that block. It covers
+a file block placed inside a tool result or an output too: Anthropic's
+`tool_result.content`, and the `output` of a Responses `function_call_output`,
+`custom_tool_call_output` or `computer_call_output`, are resolved the same way.
+A `document` with a `content` source is covered wherever it stands, inside a
+tool result included: every image it is built from is resolved in place, the
+document stays a document, and one image the caller cannot see refuses the whole
+request. Any failure refuses: a file store that cannot answer, or a payload
+nested deeper than the walk reads, is refused rather than forwarded, so a
+provider file ID passed back from a tool never reaches the provider.
 
 A [service key](end-users.md) that sends `user` naming one of its end users acts
 as that end user on every verb: the upload is theirs, and the listing, the
@@ -215,11 +224,32 @@ request asked for code over that file:
 the provider, which they do either way, inline in the request. It decides
 whether a copy is stored in the provider's account until it expires.
 
-Today this applies to Anthropic's code execution, whose `container_upload` block
-is the only provider-native block that names a file. Anthropic's Files API is
-generally available on the Claude API and is not available on Amazon Bedrock or
-Google Cloud, so a deployment reaching Anthropic through one of those refuses
-rather than copying.
+OpenAI Code Interpreter on Responses accepts Otari file IDs in an automatic
+container. Upload through Otari first, then use the returned ID:
+
+```http
+POST /api/v1/responses
+Otari-Code-Execution: provider
+Content-Type: application/json
+
+{
+  "model": "openai:gpt-4.1",
+  "input": "Use Python to open data.csv and chart its values.",
+  "tools": [{
+    "type": "code_interpreter",
+    "container": {"type": "auto", "file_ids": ["file-your-otari-upload-id"]}
+  }]
+}
+```
+
+Use live Otari file IDs the caller can read; raw upstream IDs are refused.
+Give `file_ids` as an array of strings. An omitted or null value attaches no files.
+This requires OpenAI's native executor (`provider`, or `auto` when native).
+OpenAI copies expire after at most 30 days, subject to the lifetime rules above.
+
+Anthropic's code execution uses `container_upload` blocks. Anthropic's Files
+API is available on the Claude API, but unavailable on Amazon Bedrock or
+Google Cloud, so those deployments refuse copying.
 
 Deleting the Otari file before its expiry does not yet reach the copy, so the
 copy stands at the provider until its own expiry, never later than the file's
@@ -252,7 +282,9 @@ those files into its store and keeps the provider's ID as the file's ID. The
 copy belongs to the user and workspace the request is billed to, like an
 upload. So `GET /v1/files/{id}/content` serves a chart whichever sandbox drew
 it, and still serves it after the provider has discarded its container. OpenAI
-discards a container 20 minutes after its last use.
+discards a container 20 minutes after its last use. Each file is read back with
+the credential the serving provider was sent, so a file an owned endpoint
+produced is read from that endpoint's account.
 
 The ID stays the provider's so that a client sending the turn back with its
 container reference still names a file the provider issued. The copy is a
@@ -265,12 +297,11 @@ stream waits for the download, for at most `files_provider_copy_max_sec` (60
 seconds by default) across the whole request. A stream keeps emitting its usual
 keepalive while it waits (`streaming_keepalive_interval_ms`).
 
-Some files are not copied: one past an allowance below or past the time limit,
-one the provider will not serve, and any file from a provider other than
-Anthropic or OpenAI. Such a file's ID still appears in the reply, and Otari
-answers 404 for it. A provider that merely refused is retried on a later event
-naming the same file, where the response offers one; an allowance it ran past
-is not, because the allowance only shrinks.
+Otari skips files that exceed a copy limit, that the provider won't serve, or
+that come from providers other than Anthropic or OpenAI. Their IDs stay in the
+reply, and downloads return 404 while the files are absent from Otari's store.
+A later event naming the same file can trigger a retry after a provider read
+failure. Files that exceed an allowance stay skipped.
 
 Gemini is the exception to keeping the provider's ID: its code returns what it
 produced as bytes in the reply, with no ID at all. Otari stores each such file
@@ -295,6 +326,41 @@ produced file is streamed from the sandbox into the store and never held whole.
 > file-reference list empty, so with it collection depends on `ListFiles`, which
 > it implements. A backend that neither names nor lists a file does not have it
 > collected.
+
+#### Unavailable file warnings
+
+For Messages and Responses, Otari reports provider-issued file IDs that lack
+live storage metadata for the request's user and workspace. With the Files API
+disabled, all referenced provider IDs count as unavailable. Warnings list each
+ID once, in first-seen order. Otari omits the warning when the list is empty
+or the lookup fails or exceeds its one-second deadline.
+
+**Non-streaming.** Successful Messages replies and successful Responses
+replies with status `completed` or `incomplete` include this header:
+
+```http
+Otari-Unavailable-Files: {"file_ids":["file_01chart"],"truncated":false}
+```
+
+If the header value exceeds 4,096 bytes, Otari keeps the longest prefix that
+fits and sets `"truncated":true`. Check Files metadata for omitted IDs before
+offering downloads. An `Idempotency-Key` replay returns the original warning.
+
+**Streaming.** Send `Otari-Report-Unavailable-Files: 1` and use a raw SSE reader.
+An omitted or blank value keeps the usual stream. Any other nonblank value
+returns HTTP 400 before inference.
+
+```text
+event: otari.unavailable_files
+data: {"type":"otari.unavailable_files","file_ids":["file_01chart"],"truncated":false}
+
+```
+
+On normal stream completion, this event comes immediately before
+`message_stop`, `response.completed`, or `response.incomplete`. It includes
+the full list and carries no sequence number, which makes the OpenAI Responses
+`starting_after` resume helper incompatible with this opt-in. Wait for the
+terminal event before offering attachment downloads.
 
 ## What Otari does per attachment
 

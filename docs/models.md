@@ -500,7 +500,18 @@ model's id is its vendor and its name, `z-ai/glm-5.3`, or the bare name where
 nobody could say the vendor. The vendor is the org of models.dev's
 `canonical_model_id` where the dataset has one, else the org segment of the
 provider's id, else the model family (`claude`, `nemotron`). A dated build, a size or tier, and a mode a
-reseller exposes as its own id stay separate models. models.dev's description,
+reseller exposes as its own id stay separate models, and so does a `+` tier: Command R and Command R+
+are two models with two ids (`cohere/command-r`, `cohere/command-r+`). A request that names a base tier
+never settles on the `+` tier's offering, and one that names either `+` id never settles on the base
+model's, which is what keeps a cheaper model's request from billing at a tier several times its price.
+An id a tier used to be known by, spelling the vendor's `+` model as its base one
+(`cohere/cohere-command-r`), still reaches that tier, bare and in its `instance:` form, so a pin saved on
+the old id keeps reaching the same model. That holds only while no live model carries that id and
+exactly one `+` model reads as it: an id a model now carries, or one two tiers' names drop to, is left
+to them rather than guessed. Put the other way, an id that used to reach a `+` tier only because the
+`+` was dropped reaches the base tier now, or nothing: a base-tier request never settles on a `+`
+offering once the base model is served.
+models.dev's description,
 capabilities and modalities are served to every catalog reader here, where
 `GET /api/v1/models/metadata` stays operator-only.
 
@@ -514,15 +525,12 @@ the overrides and multipliers that change a price when a condition holds (see
 Each offering also carries the provider's list price from the live models.dev
 catalog, where it has one. The default is billed from the accepted models.dev
 snapshot, which can lag that catalog, so a difference between the two means a
-price update is waiting for review. Each offering also carries, for a signed-in
-caller, the organization's last thirty days on that offering: requests, cache
-hit rate, and the effective price per million tokens after cache reads and
-tiers.
+price update is waiting for review.
 
-For the same caller, each offering carries how fast it answered the
-organization over the last seven days, in `speed_7d`: the time to first token
-and the output tokens per second, each at the median (p50) and at p95, and how
-many requests each was read from. p95 is the slow tail of each: the 95th
+With `include_speed=true`, each offering also carries, for a signed-in caller,
+how fast it answered the organization over the last seven days, in `speed_7d`:
+the time to first token and the output tokens per second, each at the median
+(p50) and at p95, and how many requests each was read from. p95 is the slow tail of each: the 95th
 percentile of the time to first token, and the 5th percentile of the rate, the
 speed 95% of requests reached. Throughput counts the
 whole request, time to first token included, as OpenRouter measures it, so the
@@ -531,9 +539,11 @@ because a fallback's timings include the attempts before it, and so does only a
 request that ran no gateway tool. A value is null on fewer than 20 measured
 requests: the time to first token needs streamed requests, and throughput needs
 responses of 20 output tokens or more. These are the organization's own
-requests, so an offering that served the longer prompts reads slower. The
-model's page shows them as the Latency and Throughput columns, with a switch
-between the two percentiles.
+requests, so an offering that served the longer prompts reads slower. They are
+read from the organization's usage rows, which takes a busy organization
+seconds, so a read without the parameter leaves `speed_7d` null. The model's
+page asks for them when you press **Show measured speed**, and shows them as the
+Latency and Throughput columns, with a switch between the two percentiles.
 
 Each offering also lists the Otari routes its models.dev protocols map to, in
 `endpoints`. A route is a path below the API base, so `/embeddings` is called at
@@ -729,17 +739,21 @@ flowchart LR
     G -->|Success| I[Remember provider + credential<br/>Refresh idle expiry<br/>1 hour by default]
 ```
 
-Send the same `Otari-Conversation-Id` on each turn. Without it, every request is
-ranked independently. Region remains a preference, so fallback can cross regions.
+A conversation keeps its binding while each turn names the same
+[session](sessions-reference.md): `Otari-Conversation-Id`, or the session header an
+agent harness such as opencode sends on its own. Without a session, requests sharing
+a `prompt_cache_key` keep one binding, and failing that, requests opening with the
+same instructions and first message. Region remains a preference, so fallback can
+cross regions.
 
 Selection uses these signals:
 
 - **Health:** recent upstream 429s, 5xx responses, connection failures and timeouts
   put an offering behind healthy alternatives for 15 seconds, doubling with each
   consecutive failure up to 10 minutes; a success resets it. A stream whose first
-  output took more than 15 seconds still answers its caller, but counts as such a
-  failure, so the next request starts elsewhere and the session is not kept on
-  that offering; a stream running the gateway's own tools is exempt, since its
+  output took more than 15 seconds still answers its caller and keeps its session,
+  whose prompt cache that provider now holds, but new sessions start elsewhere for
+  the same backoff; a stream running the gateway's own tools is exempt, since its
   first output also waits on them. A 402 or a rejected
   credential cools every model served on that credential the same way, for the
   workspace that saw it. An offering the deployment refuses to serve a caller on its
@@ -749,6 +763,8 @@ Selection uses these signals:
   last for that workspace, API and credential for an hour, then 3 and 12 hours while it
   still fails each time that lapses; a success clears it. Each stays available as a last
   resort. Client cancellation and other gateway refusals do not count as outages.
+  An offering left out of the best five while it cools down says so in the request's
+  routing plan (`cooling`), rather than reading as outranked.
 - **Estimated cost:** known prices come before unknown prices. The estimate
   includes input and output tokens, applicable long-context tiers, and cache-write
   pricing where requested. It uses the caller's organization prices, then the
@@ -771,16 +787,26 @@ Selection uses these signals:
   exponentially weighted latency estimate: time to first output for streams,
   completion time otherwise, kept separately by API and response mode. Unknown
   latency is neutral; measurements expire after five minutes.
-- **Sticky sessions:** send the same `Otari-Conversation-Id` on every turn. After
-  a successful response, that conversation keeps its provider and credential,
-  even if another offering becomes cheaper or faster. The binding is reused only
+- **Sticky sessions:** after a successful response, a conversation in a
+  [session](sessions-reference.md) keeps its provider and credential, even if
+  another offering becomes cheaper or faster. The session is named by
+  `Otari-Conversation-Id` or by the session header an agent harness such as Claude
+  Code or opencode sends. Outside a session, requests that send the same
+  `prompt_cache_key` are kept together the same way, and failing that, requests
+  with the same instructions and first other message, which every turn repeats.
+  Only the text of those messages counts, so openings that differ only in their
+  images share a binding, and one whose first message has no text is ranked
+  independently. Each is scoped to the API key, the user and the requested model.
+  Two conversations that open identically therefore share a provider; send
+  `Otari-Conversation-Id` to keep them apart. The binding is reused only
   while the provider is healthy, matches the current region preference, remains
   allowed, and passes budget and rate-limit admission (including concurrency).
   An unhealthy or refused bound provider loses its binding; a successful fallback
   becomes the new binding. Cancellation does not invalidate or refresh it.
   Sessions expire after one hour without a successful response by default,
-  configurable with `automatic_routing.session_ttl_seconds`. Without a conversation
-  ID, each request is ranked independently; matching prompt text is not a session.
+  configurable with `automatic_routing.session_ttl_seconds`. A Responses request
+  that continues a stored response or conversation carries no opening messages, so
+  without a session or cache key it is ranked independently.
   Stickiness does not require cache pricing. It improves the chance of reusing a
   provider prompt cache but neither enables caching nor guarantees a hit, and
   never discounts the budget reservation.

@@ -3,19 +3,25 @@ import { type ReactNode, useEffect, useRef, useState } from "react"
 import { FiPlus } from "react-icons/fi"
 import type { ApiKey, CreateKeyResponse } from "@/client"
 import { Button } from "@/design-system/actions/Button"
-import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
+import {
+  CellPlaceholder,
+  DataTable,
+  type DataTableColumn,
+} from "@/design-system/data/DataTable"
 import {
   PAGE_SIZE_OPTIONS,
   TablePagination,
 } from "@/design-system/data/TablePagination"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
-import { Skeleton } from "@/design-system/feedback/Skeleton"
+import { SearchField } from "@/design-system/forms/SearchField"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { DismissChip } from "@/design-system/indicators/DismissChip"
 import { PageIntro } from "@/design-system/layout/PageIntro"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
+import { Toolbar } from "@/design-system/layout/Toolbar"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
+import { Segmented } from "@/design-system/navigation/Segmented"
 import { limitLabel } from "@/features/budgets/organizationBudget"
 import { EditKeyForm } from "@/features/keys/EditKeyForm"
 import { EndUsersDialog } from "@/features/keys/EndUsersDialog"
@@ -33,6 +39,7 @@ import {
   canAddWorkloadIdentity,
   compareRows,
   countLine,
+  emptyState,
   type KeyMenuId,
   type KeyRow,
   keyAccess,
@@ -40,9 +47,13 @@ import {
   keyMenu,
   keyRow,
   keyState,
+  keysInScope,
+  keysMatchingName,
   listsOtherPeoplesKeys,
+  parseScopeFilter,
   parseStateFilter,
   rowsInState,
+  SCOPE_FILTERS,
   STATE_FILTERS,
 } from "@/features/keys/keyList"
 import { useOpenCreateKey } from "@/features/keys/openCreateKey"
@@ -52,7 +63,7 @@ import {
   useIsOrganizationManager,
 } from "@/features/organization/access"
 import {
-  useCurrentOwnerId,
+  useCurrentOwner,
   useMemberAttributionLabels,
 } from "@/features/organization/attribution"
 import { perWords } from "@/features/spend/limits"
@@ -77,7 +88,10 @@ import {
   formatUsd,
 } from "@/shared/helpers/format"
 import { useUrlState } from "@/shared/helpers/urlState"
-import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
+import {
+  useNarrowingWorkspace,
+  useSelectedWorkspace,
+} from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 
 /** A row of the table: a key, or one of the placeholders that hold its height while the list loads. */
@@ -98,17 +112,18 @@ const LOADING_NAME_WIDTHS = [
 ]
 
 // `owner` is set by a person's page, which links here with the id their keys
-// are issued under. `state` opens on Active.
+// are issued under. `state` opens on Active, and `scope` on the caller's own
+// keys: everyone's are one segment away.
 const URL_DEFAULTS = {
   owner: "",
+  scope: "mine",
+  q: "",
   state: "active",
   page: "0",
   size: String(PAGE_SIZE_OPTIONS[0]),
 } as const
 
-const placeholder = (width: string) => (
-  <Skeleton className={`h-2.5 max-w-full ${width}`} />
-)
+const placeholder = (width: string) => <CellPlaceholder barClassName={width} />
 
 const UNKNOWN = <span className="text-mono-caption text-subtle">—</span>
 
@@ -285,9 +300,12 @@ function columnsFor({
 
 /**
  * Every API key the caller may read, one line each, with its state, when it
- * was last used, when it expires, and what it spent this month. The State
- * filter opens on Active; keys that stopped working are a pick away. Each
- * row's menu holds exactly the changes the server accepts from the caller.
+ * was last used, when it expires, and what it spent this month. The list opens
+ * on the caller's own keys; everyone else's are one segment away, where the
+ * caller is allowed to read them, and the search narrows either by name. The
+ * State filter opens on Active; keys that stopped working are a pick away.
+ * Each row's menu holds exactly the changes the server accepts from the
+ * caller.
  *
  * The deployment operator reads every key through `/keys`, with an Owner
  * column; anyone else reads their own, and an owner or admin the
@@ -298,6 +316,8 @@ export function KeysPage() {
   const month = windowOf("month", now)
   const url = useUrlState(URL_DEFAULTS)
   const owner = url.get("owner")
+  const pickedScope = parseScopeFilter(url.get("scope"))
+  const query = url.get("q")
   const filter = parseStateFilter(url.get("state"))
   const page = Math.max(0, url.getNumber("page"))
   const rawSize = url.getNumber("size")
@@ -307,15 +327,35 @@ export function KeysPage() {
   const isMobile = useIsMobile()
   const navigate = useNavigate()
 
-  const { isOperator } = useDeploymentOperator()
-  const context = useOrganizationContext().data
-  const me = useCurrentOwnerId()
+  const { isOperator, isSettled: isCallerKnown } = useDeploymentOperator()
+  const organization = useOrganizationContext()
+  const context = organization.data
+  // The id the caller bills through, which is what "my keys" means. It is the
+  // empty string until the roster answers, which the scope reads as no keys of
+  // their own rather than as everyone's.
+  const {
+    ownerId: me,
+    isPending: isMePending,
+    isFailed: isMeFailed,
+    error: meError,
+  } = useCurrentOwner()
   const deployment = useDeployment()
-  const { selected: workspace, select } = useSelectedWorkspace()
+  const {
+    selected: workspace,
+    select,
+    isUnknown: isWorkspaceUnknown,
+  } = useSelectedWorkspace()
   const canCreate = useCanCreateKey()
   const isManager = useIsOrganizationManager()
+  // A member is listed only their own keys, so the two scopes are one list and
+  // the control that picks between them would do nothing.
+  const showsScope = isOperator || isManager
+  const isRoleKnown = isCallerKnown && !organization.isPending
+  const scope = showsScope ? pickedScope : "all"
   const openCreateKey = useOpenCreateKey()
-  const keys = useKeys()
+  const narrowingWorkspace = useNarrowingWorkspace()
+  const workspaceId = organization.isPending ? null : narrowingWorkspace
+  const keys = useKeys(workspaceId || undefined, workspaceId !== null)
   const filterRef = useRef<HTMLDivElement>(null)
   const {
     canCap,
@@ -391,20 +431,32 @@ export function KeysPage() {
   )
   const isViewer = context?.role === "viewer" || workspace?.role === "viewer"
 
-  const allKeys = keys.data ?? []
-  const isLoading = keys.isPending && !keys.data
+  const allKeys = workspaceId === null ? [] : (keys.data ?? [])
+  const usageRead = readOf(usage)
+  // A key's spend sorts it, so the rows wait for the usage read's first
+  // attempt rather than re-sort when it lands. A retry means the read is in
+  // trouble, and the keys are drawn in the order they have. The roster is
+  // waited on too while the list depends on which keys are the caller's own.
+  const needsMe = owner ? !isOperator : scope === "mine"
+  const isLoading =
+    workspaceId === null ||
+    (keys.isPending && !keys.data) ||
+    !isCallerKnown ||
+    (needsMe && isMePending) ||
+    (usageRead === "pending" && usage.failureCount === 0)
   // Decided while loading too, so the lanes do not move when the rows land:
   // only the operator is listed other people's keys.
-  const showOwner = isLoading ? isOperator : listsOtherPeoplesKeys(allKeys, me)
+  const showOwner =
+    isOperator && (isLoading || listsOtherPeoplesKeys(allKeys, me))
   // Anyone but the operator is listed their own keys alone, so another
   // person's never come back however the URL asks.
   const ownerHidden = !isOperator && owner !== "" && owner !== me
   const usageByKey = usage.data
     ? new Map((usage.data.by_api_key ?? []).map((one) => [one.key, one]))
     : null
-  const rows: KeyRow[] = allKeys
-    .filter((key) => !owner || key.user_id === owner)
-    .map((key) => keyRow(key, usageByKey, now))
+  const inScopeKeys = keysInScope(allKeys, { owner, scope, me })
+  const matchedKeys = keysMatchingName(inScopeKeys, query)
+  const rows: KeyRow[] = matchedKeys.map((key) => keyRow(key, usageByKey, now))
   const listed = rowsInState(rows, filter).sort(compareRows)
   const lastPage = Math.max(0, Math.ceil(listed.length / pageSize) - 1)
   const shownPage = Math.min(page, lastPage)
@@ -439,7 +491,7 @@ export function KeysPage() {
       // Sessions lists one workspace, so it opens on the key's own.
       select(key.workspace_id)
       void navigate({
-        to: "/sessions",
+        to: "/traces",
         search: { start_date: month.start, api_key_id: key.id },
       })
     }
@@ -503,11 +555,18 @@ export function KeysPage() {
     showOwner,
     budgetOf: canCap ? budgetOf : undefined,
     budgetRead,
-    usageRead: readOf(usage),
+    usageRead,
     renderMenu,
   })
 
   const ownerName = owners.get(owner) ?? "This person"
+  const empty = emptyState({
+    total: allKeys.length,
+    inScope: inScopeKeys.length,
+    matched: matchedKeys.length,
+    listed,
+    isMine: scope === "mine" && owner === "",
+  })
   const emptyContent = ownerHidden ? (
     <span className="flex w-full flex-col gap-0.5 text-left">
       <span className="text-body">
@@ -515,12 +574,40 @@ export function KeysPage() {
       </span>
       <span className="text-caption">
         Each person sees and changes their own keys.
-        {/* Home lists every key's spend for an owner or admin, and only a
+        {/* Activity lists every key's spend for an owner or admin, and only a
             member's own for anyone else. */}
-        {isManager ? " Their spend per key is on Home, under API keys." : null}
+        {isManager
+          ? " Their spend per key is on Activity, under API keys."
+          : null}
       </span>
     </span>
-  ) : rows.length === 0 ? (
+  ) : empty === "mine" ? (
+    <span className="flex w-full flex-wrap items-baseline gap-3 text-left">
+      <span className="text-body">
+        {isMeFailed
+          ? "Your own keys cannot be told apart: the member list did not load."
+          : "No API keys of your own."}
+      </span>
+      <button
+        type="button"
+        onClick={() => url.patch({ scope: "all", page: 0 })}
+        className="min-h-11 text-body text-link underline"
+      >
+        Show all keys
+      </button>
+    </span>
+  ) : empty === "search" ? (
+    <span className="flex w-full flex-wrap items-baseline gap-3 text-left">
+      <span className="text-body">No keys match “{query.trim()}”.</span>
+      <button
+        type="button"
+        onClick={() => url.patch({ q: "", page: 0 })}
+        className="min-h-11 text-body text-link underline"
+      >
+        Clear the search
+      </button>
+    </span>
+  ) : empty === "none" ? (
     <span className="flex w-full flex-wrap items-center justify-between gap-3 text-left">
       {canCreate ? (
         <>
@@ -579,7 +666,30 @@ export function KeysPage() {
 
       <div className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">
-          <div className="otari-toolbar flex items-end gap-3">
+          <Toolbar align="end">
+            <SearchField
+              label="Search API keys"
+              placeholder="Search by name"
+              value={query}
+              onChange={(value) => url.patch({ q: value, page: 0 })}
+              className="w-64 max-w-full max-md:w-full"
+            />
+            {/* Its place is held until the caller is known, so the State
+                filter does not move when it lands. */}
+            {showsScope || !isRoleKnown ? (
+              <div className={isRoleKnown ? "contents" : "invisible"}>
+                <Segmented
+                  label="Whose keys"
+                  options={SCOPE_FILTERS}
+                  // A person named in the Owner chip is neither scope, and a
+                  // segment drawn chosen could not be pressed to clear them.
+                  value={owner ? "" : scope}
+                  onChange={(value) =>
+                    url.patch({ scope: value, owner: "", page: 0 })
+                  }
+                />
+              </div>
+            ) : null}
             <div ref={filterRef} className="max-md:min-w-0 max-md:flex-1">
               <FilterSelect
                 label="State"
@@ -590,46 +700,65 @@ export function KeysPage() {
               />
             </div>
             <span className="ml-auto shrink-0 pb-1.5 text-caption tabular-nums">
-              {isLoading || ownerHidden || rows.length === 0
+              {isLoading || ownerHidden || listed.length === 0
                 ? null
                 : countLine(rows, filter)}
             </span>
-          </div>
+          </Toolbar>
           {owner ? (
             <div className="otari-toolbar flex flex-wrap items-center gap-2 pointer-coarse:gap-y-5">
               <DismissChip
                 label="Owner"
                 value={owners.get(owner) ?? owner}
-                onDismiss={() => url.patch({ owner: "", page: 0 })}
+                // Dismissing the person lands where the list started for
+                // everyone who can be listed another's keys: the whole list.
+                onDismiss={() =>
+                  url.patch({ owner: "", scope: "all", page: 0 })
+                }
                 dismissLabel="Show every key"
               />
             </div>
           ) : null}
         </div>
 
+        {isWorkspaceUnknown ? (
+          <div className="flex flex-col items-start gap-3">
+            <ErrorBanner error={organization.error} />
+            <Button onPress={() => organization.refetch()}>Retry</Button>
+          </div>
+        ) : null}
+
         {/* Whenever a read failed, a refetch over cached rows included. */}
         <ErrorBanner
           error={
-            keys.error ?? usage.error ?? (canCap ? ceilingsRead.error : null)
+            keys.error ??
+            usage.error ??
+            (canCap ? ceilingsRead.error : null) ??
+            (needsMe ? meError : null)
           }
         />
         <ErrorBanner error={updateKey.error} />
 
         <TableScrollFrame className="otari-keys-table">
-          <DataTable
-            ariaLabel="API keys"
-            columns={columns}
-            rows={
-              isLoading
-                ? LOADING_ROWS
-                : ownerHidden
-                  ? []
-                  : pageRows.map((row) => ({ id: row.key.id, row }))
-            }
-            getRowKey={(row) => row.id}
-            emptyContent={keys.isError && !keys.data ? "" : emptyContent}
-            mobileLayout="cards"
-          />
+          {/* Which lanes there are (Owner, Budget) is the caller's answer, so the
+              table waits for it: placeholder rows under guessed lanes would
+              re-flow every column when the answer lands. */}
+          {isCallerKnown && !isWorkspaceUnknown ? (
+            <DataTable
+              ariaLabel="API keys"
+              columns={columns}
+              rows={
+                isLoading
+                  ? LOADING_ROWS
+                  : ownerHidden
+                    ? []
+                    : pageRows.map((row) => ({ id: row.key.id, row }))
+              }
+              getRowKey={(row) => row.id}
+              emptyContent={keys.isError && !keys.data ? "" : emptyContent}
+              mobileLayout="cards"
+            />
+          ) : null}
         </TableScrollFrame>
 
         {listed.length > PAGE_SIZE_OPTIONS[0] && !ownerHidden ? (

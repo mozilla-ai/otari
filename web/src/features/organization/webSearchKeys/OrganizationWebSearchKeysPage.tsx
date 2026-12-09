@@ -21,7 +21,11 @@ import { Dot } from "@/design-system/indicators/Dot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
 import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
 import { canManage } from "@/features/organization/roles"
-import { WEB_TOOL_KINDS, type WebToolKind } from "@/features/webSearch/webTools"
+import {
+  NO_PAGES,
+  WEB_TOOL_KINDS,
+  type WebToolKind,
+} from "@/features/webSearch/webTools"
 import {
   useOrganizationContext,
   useProviderKeyEncryption,
@@ -128,6 +132,9 @@ function KeysTable({
             <span className="break-all text-caption text-subtle">
               {row.api_base}
             </span>
+          ) : null}
+          {row.fetch_tool === NO_PAGES ? (
+            <span className="text-caption text-subtle">Reads no pages</span>
           ) : null}
         </div>
       ),

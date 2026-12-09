@@ -18,10 +18,11 @@ from httpx2 import Response
 from sqlalchemy import create_engine, text
 
 from _mail_support import MAIL_CONFIGURED, RecordingTransport, token_in
+from _roster_support import SeededMember, seed_member_for_the_operator
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.exceptions.identity_exceptions import ResetTokenInvalidError
 from gateway.main import create_app
-from gateway.models.tenancy import User
+from gateway.models.tenancy import OrganizationMemberRole, User
 from gateway.services.password_service import hash_password_async
 from gateway.services.tenancy.organization_service import OrganizationService, _default_organization_name
 from gateway.services.tenancy.provisioning_service import (
@@ -65,14 +66,21 @@ def _sign_in_with_master_key(client: TestClient) -> None:
     assert client.post(f"{API_ROOT}/auth/session", json={"master_key": MASTER_KEY}).status_code == 200
 
 
-def _add_member(client: TestClient, *, email: str, role: str = "member") -> None:
-    """Put a password-less, unclaimed identity on the roster, as an admin would."""
-    response = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": email, "role": role},
-        headers={"Otari-Key": MASTER_KEY},
+def _seed_member(
+    client: TestClient, tmp_path: Path, *, email: str, role: OrganizationMemberRole = "member"
+) -> SeededMember:
+    """Put a member in the operator's organization, holding the address and no way to sign in.
+
+    That is the state signup claims, and the one every admission leaves behind
+    until somebody proves the address.
+    """
+    return seed_member_for_the_operator(
+        client,
+        {"Otari-Key": MASTER_KEY},
+        f"sqlite:///{tmp_path / 'signup-test.db'}",
+        email=email,
+        role=role,
     )
-    assert response.status_code == 201, response.text
 
 
 def _signup(client: TestClient, *, email: str, password: str = PASSWORD, **extra: object) -> Response:
@@ -139,7 +147,7 @@ def test_signup_claims_a_roster_identity_and_sends_a_verification_link(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
 
         token = _captured_verification_link(recorded_mail, client, email="ada@example.com", full_name="Ada Lovelace")
 
@@ -159,7 +167,7 @@ def test_signup_preserves_the_existing_membership_and_organization(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _add_member(client, email="grace@example.com", role="admin")
+        _seed_member(client, tmp_path, email="grace@example.com", role="admin")
         headers = {"Otari-Key": MASTER_KEY}
 
         def _roster_row() -> dict[str, object]:
@@ -188,7 +196,7 @@ def test_signup_on_an_already_completed_address_is_enumeration_safe(
 ) -> None:
     """An earlier version answered 409 here, letting a caller enumerate signup progress."""
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
         _captured_verification_link(recorded_mail, client, email="ada@example.com")
         already_sent = len(recorded_mail.sent)
 
@@ -216,7 +224,7 @@ def test_signup_on_a_deactivated_identity_writes_nothing(tmp_path: Path, recorde
     the moment an operator reactivated the identity.
     """
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
         _deactivate(tmp_path, email="ada@example.com")
 
         response = _signup(client, email="ada@example.com")
@@ -230,7 +238,7 @@ def test_signup_on_a_deactivated_identity_writes_nothing(tmp_path: Path, recorde
 
 def test_signup_cannot_set_a_password_on_a_verified_identity(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
         _mark_verified_by_a_provider(tmp_path, email="ada@example.com")
 
         assert _signup(client, email="ada@example.com").status_code == 200
@@ -244,7 +252,7 @@ def test_signup_on_a_verified_identity_writes_nothing_and_tells_the_owner_how_it
 ) -> None:
     """The response is the one any address gets; the mailbox learns it already has an account."""
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
         _mark_verified_by_a_provider(tmp_path, email="ada@example.com")
 
         response = _signup(client, email="ada@example.com")
@@ -262,7 +270,7 @@ def test_signup_on_a_verified_password_account_mails_its_owner_a_notice(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
         token = _captured_verification_link(recorded_mail, client, email="ada@example.com")
         assert (
             client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
@@ -284,7 +292,7 @@ def test_signup_writes_nothing_when_the_address_is_verified_after_its_check(
         return await hash_password_async(password)
 
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
         # Signup hashes the password between its check and its write.
         monkeypatch.setattr("gateway.services.tenancy.user_service.hash_password_async", verify_then_hash)
 
@@ -309,7 +317,7 @@ def test_signup_password_policy_is_enforced_before_any_enumeration_check(tmp_pat
         unknown = _signup(client, email="nobody@example.com", password=too_long)
         assert unknown.status_code == 400
 
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
         known = _signup(client, email="ada@example.com", password=too_long)
         assert known.status_code == 400
         assert known.json() == unknown.json()
@@ -317,7 +325,7 @@ def test_signup_password_policy_is_enforced_before_any_enumeration_check(tmp_pat
 
 def test_signup_without_mail_configured_is_refused_and_writes_nothing(tmp_path: Path) -> None:
     with _client(tmp_path, mail_ready=False) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
 
         response = _signup(client, email="ada@example.com")
         assert response.status_code == 503
@@ -340,7 +348,7 @@ def test_signup_without_mail_configured_is_refused_and_writes_nothing(tmp_path: 
 
 
 # =============================================================================
-# Open signup: registering an address nobody put on the roster
+# Open signup: registering an address no organization invited
 # =============================================================================
 
 
@@ -396,7 +404,7 @@ def test_closed_signup_claims_an_identity_with_a_pending_invitation(
 def test_closed_signup_refuses_an_identity_the_roster_no_longer_holds(
     tmp_path: Path, recorded_mail: RecordingTransport, ending: str
 ) -> None:
-    """Inviting or adding an address creates its identity, and ending that leaves the identity behind.
+    """Inviting an address creates its identity, and ending the membership leaves the identity behind.
 
     Claiming it would let somebody an admin revoked or removed sign in to a
     deployment that keeps signup closed, and from there create an organization.
@@ -404,14 +412,9 @@ def test_closed_signup_refuses_an_identity_the_roster_no_longer_holds(
     headers = {"Otari-Key": MASTER_KEY}
     with _client(tmp_path) as client:
         if ending == "removed":
-            added = client.post(
-                f"{API_ROOT}/organizations/me/members",
-                json={"email": "eve@example.com", "role": "member"},
-                headers=headers,
-            )
-            assert added.status_code == 201, added.text
+            seeded = _seed_member(client, tmp_path, email="eve@example.com")
             removed = client.delete(
-                f"{API_ROOT}/organizations/me/members/{added.json()['organization_member_id']}", headers=headers
+                f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}", headers=headers
             )
             assert removed.status_code == 200, removed.text
         else:
@@ -532,12 +535,12 @@ def test_open_signup_claims_a_roster_address_rather_than_registering_a_second_te
 ) -> None:
     """The setting widens what an *unknown* address does and changes nothing else.
 
-    An address an admin added is still claimed in place, keeping the membership
+    An address an admission recorded is still claimed in place, keeping the membership
     and the organization they were added to. Registering a fresh tenant for them
     instead would quietly undo the admin's act.
     """
     with _client(tmp_path, open_signup=True) as client:
-        _add_member(client, email="grace@example.com", role="admin")
+        _seed_member(client, tmp_path, email="grace@example.com", role="admin")
         headers = {"Otari-Key": MASTER_KEY}
         before = client.get(f"{API_ROOT}/organizations/me/members", headers=headers).json()["data"]
 
@@ -579,7 +582,7 @@ def test_a_signup_without_mail_answers_alike_whether_the_address_is_taken(tmp_pa
     configuration, so the two refusals have to be the same one.
     """
     with _client(tmp_path, mail_ready=False) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
         _deactivate(tmp_path, email="ada@example.com")
 
         taken = _signup(client, email="ada@example.com")
@@ -604,18 +607,13 @@ def test_open_signup_without_mail_configured_registers_nobody(tmp_path: Path) ->
         assert _identity_count(tmp_path) == before
 
 
-def _signed_in_member(client: TestClient, mail: RecordingTransport, *, email: str) -> str:
-    """Add, claim, verify and sign in a member; return their organization membership id."""
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": email, "role": "member"},
-        headers={"Otari-Key": MASTER_KEY},
-    )
-    assert added.status_code == 201, added.text
+def _signed_in_member(client: TestClient, tmp_path: Path, mail: RecordingTransport, *, email: str) -> str:
+    """Seed, claim, verify and sign in a member; return their organization membership id."""
+    seeded = _seed_member(client, tmp_path, email=email)
     token = _captured_verification_link(mail, client, email=email)
     assert client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
     assert client.post(f"{API_ROOT}/auth/session", json={"email": email, "password": PASSWORD}).status_code == 200
-    return str(added.json()["organization_member_id"])
+    return str(seeded.organization_member_id)
 
 
 def _remove(client: TestClient, organization_member_id: str) -> None:
@@ -633,7 +631,7 @@ def test_a_member_can_create_an_organization_where_signup_is_closed(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _signed_in_member(client, recorded_mail, email="ada@example.com")
+        _signed_in_member(client, tmp_path, recorded_mail, email="ada@example.com")
 
         created = client.post(f"{API_ROOT}/organizations", json={"name": "Ada Corp"})
 
@@ -649,7 +647,7 @@ def test_a_removed_member_cannot_create_an_organization_where_signup_is_closed(
     that admits nobody it was not invited into.
     """
     with _client(tmp_path) as client:
-        membership_id = _signed_in_member(client, recorded_mail, email="eve@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="eve@example.com")
         _remove(client, membership_id)
 
         created = client.post(f"{API_ROOT}/organizations", json={"name": "Eve Corp"})
@@ -665,7 +663,7 @@ def test_a_removed_member_can_create_an_organization_where_signup_is_open(
 ) -> None:
     """Open signup already gives any address an organization of its own, so refusing here would protect nothing."""
     with _client(tmp_path, open_signup=True) as client:
-        membership_id = _signed_in_member(client, recorded_mail, email="eve@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="eve@example.com")
         _remove(client, membership_id)
 
         created = client.post(f"{API_ROOT}/organizations", json={"name": "Eve Corp"})
@@ -755,12 +753,8 @@ def test_open_signup_gives_an_identity_nobody_still_wants_an_organization_of_its
                 headers={"Otari-Key": MASTER_KEY},
             )
         else:
-            added = client.post(
-                f"{API_ROOT}/organizations/me/members",
-                json={"email": "ada@example.com", "role": "member"},
-                headers={"Otari-Key": MASTER_KEY},
-            )
-            _remove(client, str(added.json()["organization_member_id"]))
+            seeded = _seed_member(client, tmp_path, email="ada@example.com")
+            _remove(client, str(seeded.organization_member_id))
         inviting_organization = _master_key_organization_id(client)
 
         token = _captured_verification_link(recorded_mail, client, email="ada@example.com")
@@ -856,7 +850,7 @@ def test_open_signup_leaves_a_pending_invitee_where_the_invitation_is(
 
 def test_signing_in_after_removal_names_no_organization(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        membership_id = _signed_in_member(client, recorded_mail, email="eve@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="eve@example.com")
         _remove(client, membership_id)
         client.cookies.clear()
 
@@ -870,7 +864,7 @@ def test_signing_in_moves_a_stale_pointer_to_an_organization_the_member_still_be
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        membership_id = _signed_in_member(client, recorded_mail, email="ada@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="ada@example.com")
         created = client.post(f"{API_ROOT}/organizations", json={"name": "Ada Corp"})
         assert created.status_code == 201, created.text
         _remove(client, membership_id)
@@ -966,7 +960,7 @@ def test_open_signup_leaves_a_proven_member_who_was_removed_without_an_organizat
 ) -> None:
     """An address is claimed once; afterwards the person creates an organization from the empty state."""
     with _client(tmp_path, open_signup=True) as client:
-        membership_id = _signed_in_member(client, recorded_mail, email="eve@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="eve@example.com")
         _remove(client, membership_id)
         client.cookies.clear()
 
@@ -999,7 +993,7 @@ def test_the_context_of_a_caller_in_no_organization_says_so_without_naming_one(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        membership_id = _signed_in_member(client, recorded_mail, email="eve@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="eve@example.com")
         former, _ = _organization_ids(tmp_path, email="eve@example.com")
         assert former is not None
         _remove(client, membership_id)
@@ -1019,7 +1013,7 @@ def test_removal_clears_the_active_organization_and_the_next_read_chooses(
     Reading their context is what chooses, so the member still lands on the one they kept.
     """
     with _client(tmp_path) as client:
-        membership_id = _signed_in_member(client, recorded_mail, email="ada@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="ada@example.com")
         created = client.post(f"{API_ROOT}/organizations", json={"name": "Ada Corp"})
         assert created.status_code == 201, created.text
 

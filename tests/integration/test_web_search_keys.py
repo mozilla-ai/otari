@@ -55,7 +55,7 @@ from gateway.services.tenancy import OrganizationService
 from gateway.services.tenancy.authorization import WorkspaceAccess
 from gateway.services.tools import WebSearchKeyService, _web_search_keys
 
-from .conftest import FAKE_SEARCH, MODEL_NAME, build_test_client
+from .conftest import FAKE_SEARCH, MODEL_NAME, build_test_client, serve_search_tools
 
 _SEARCH_URL = "http://127.0.0.1:9998/search"
 _KEYS = f"{API_ROOT}/organizations/me/web-search-keys"
@@ -70,7 +70,11 @@ _REQUEST = {
 @pytest.fixture(autouse=True)
 def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
-    monkeypatch.setenv("OTARI_WEB_SEARCH_URL", _SEARCH_URL)
+
+
+@pytest.fixture(autouse=True)
+def _deployment_search(monkeypatch: pytest.MonkeyPatch, test_config: GatewayConfig) -> None:
+    serve_search_tools(monkeypatch, test_config, {"searxng": {"provider": "searxng", "api_base": _SEARCH_URL}})
 
 
 def _workspace_id(client: TestClient, headers: dict[str, str]) -> str:
@@ -104,10 +108,7 @@ def _add_key(
 
 
 def _searched_with(client: TestClient, headers: dict[str, str]) -> dict[str, Any]:
-    """The keyword arguments the request's search backend was built with.
-
-    A search the libraries run adds the search it runs on, under ``search``.
-    """
+    """The keyword arguments the request's search backend was built with, the search it runs on under ``search``."""
     seen: dict[str, Any] = {}
 
     async def fake_loop(**kwargs: Any) -> MessageResponse:
@@ -301,7 +302,7 @@ def test_removing_the_default_returns_unpinned_workspaces_to_the_deployments_sea
 
     assert (removed.status_code, removed.json()["is_org_default"]) == (200, False)
     assert (again.status_code, again.json()["is_org_default"]) == (200, False)
-    # The legacy URL is the deployment's search.
+    # The searxng tool is the deployment's search.
     listed = client.get(view, headers=master_key_header).json()
     assert listed["search_provider"] == "searxng"
     assert [row["is_org_default"] for row in listed["data"]] == [False]
@@ -522,6 +523,26 @@ def test_a_key_has_a_kind_and_may_carry_its_own_endpoint_and_options(
     assert (cleared.json()["api_base"], cleared.json()["options"]["effort"]) == (None, "standard")
 
 
+def test_a_search_keys_fetch_tool_is_none_or_nothing(client: TestClient, master_key_header: dict[str, str]) -> None:
+    key = _add_key(client, master_key_header, provider="exa", name="snippets", api_key="exa-1", fetch_tool="None")
+    assert key["fetch_tool"] == "none"
+    url = f"{_KEYS}/{key['id']}"
+    assert client.patch(url, json={"fetch_tool": None}, headers=master_key_header).json()["fetch_tool"] is None
+    assert client.patch(url, json={"fetch_tool": "NONE"}, headers=master_key_header).json()["fetch_tool"] == "none"
+
+    for refused in ("builtin_fetch", " "):
+        named = client.patch(url, json={"fetch_tool": refused}, headers=master_key_header)
+        assert named.status_code == 400
+        assert "takes only none" in named.json()["detail"]
+    on_fetch = client.post(
+        _KEYS,
+        json={"provider": "tabstack", "kind": "fetch", "name": "pages", "api_key": "tbs-1", "fetch_tool": "none"},
+        headers=master_key_header,
+    )
+    assert on_fetch.status_code == 400
+    assert "only a search key has one" in on_fetch.json()["detail"]
+
+
 def test_moving_a_key_to_another_host_needs_its_secret_again(
     client: TestClient, master_key_header: dict[str, str]
 ) -> None:
@@ -700,19 +721,19 @@ def test_pinning_a_key_unpins_only_the_workspaces_other_key_of_its_kind(
 
 
 def test_the_workspace_listing_reports_what_its_calls_run_on(
-    client: TestClient, master_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    client: TestClient, master_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch, test_config: GatewayConfig
 ) -> None:
     workspace_id = _workspace_id(client, master_key_header)
     view = f"{API_ROOT}/workspaces/{workspace_id}/web-search-keys"
 
     on_the_deployment = client.get(view, headers=master_key_header).json()
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL")
+    serve_search_tools(monkeypatch, test_config, {})
     on_nothing = client.get(view, headers=master_key_header).json()
     key = _add_key(client, master_key_header, provider="exa", api_key="exa-1", default=True)
     turned_off = client.patch(f"{view}/{key['id']}", json={"disabled": True}, headers=master_key_header).json()
     on_its_key = client.delete(f"{view}/{key['id']}", headers=master_key_header).json()
 
-    # The legacy URL is the deployment's search; the built-in fetcher its fetch.
+    # The searxng tool is the deployment's search; the built-in fetcher its fetch.
     assert (on_the_deployment["search_provider"], on_the_deployment["fetch_provider"]) == ("searxng", "builtin")
     assert (on_the_deployment["deployment_search_tool"], on_the_deployment["deployment_fetch_tool"]) == (
         "searxng",
@@ -756,7 +777,7 @@ def test_the_workspace_listing_names_the_deployments_tools_while_a_key_serves(
 
 @pytest.fixture
 def no_search_of_its_own(monkeypatch: pytest.MonkeyPatch, test_config: GatewayConfig) -> None:
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL")
+    serve_search_tools(monkeypatch, test_config, {})
     monkeypatch.setattr(test_config, "web_search_extract", False)
     monkeypatch.setattr(test_config, "web_fetch_enabled", True)
 
@@ -1043,3 +1064,59 @@ def test_a_search_keys_pages_are_read_on_the_fetch_key_and_billed_as_the_organiz
     assert (search["label"], search["deployment_paid"]) == ("org:exa", False)
     assert (pages["label"], pages["units"], pages["deployment_paid"]) == ("org:tabstack", 1, False)
     assert pages["cost"] == pytest.approx(0.001)
+
+
+def test_a_search_key_whose_fetch_tool_is_none_reads_no_page_even_with_a_fetch_key(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    db_session_factory: Callable[[], Session],
+    no_search_of_its_own: None,
+    monkeypatch: pytest.MonkeyPatch,
+    test_config: GatewayConfig,
+) -> None:
+    monkeypatch.setattr(test_config, "web_search_extract", True)
+    _add_key(
+        client,
+        master_key_header,
+        provider="exa",
+        name="search",
+        api_key="exa-org-secret",
+        kind="search",
+        default=True,
+        fetch_tool="none",
+    )
+    _add_key(
+        client,
+        master_key_header,
+        provider="tabstack",
+        name="pages",
+        api_key="tbs-org-secret",
+        kind="fetch",
+        default=True,
+    )
+    _price(client, master_key_header, "otari:web_search", 0.01)
+    hosts: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        return httpx.Response(200, json={"results": [{"url": "https://a.example", "title": "A"}]})
+
+    _answer_provider_calls(client, answer)
+    with _scripted(_call("web_search", '{"query": "q"}'), _call("", "")):
+        response = client.post(
+            f"{API_ROOT}/chat/completions",
+            json={
+                "model": MODEL_NAME,
+                "messages": [{"role": "user", "content": "q"}],
+                "tools": [{"type": "otari_web_search"}],
+            },
+            headers=api_key_header,
+        )
+
+    assert response.status_code == 200, response.text
+    assert hosts == ["api.exa.ai"]
+    assert _tool_line(db_session_factory, api_key_obj["user_id"], "web_search_calls")["label"] == "org:exa"
+    with pytest.raises(ValueError):
+        _tool_line(db_session_factory, api_key_obj["user_id"], "web_fetch_calls")

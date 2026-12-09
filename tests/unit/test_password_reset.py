@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlmodel import col
 
 from _mail_support import MAIL_CONFIGURED, RecordingTransport, token_in
+from _roster_support import SeededMember, seed_member_for_the_operator
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.main import create_app
 from gateway.models.tenancy import DashboardSession, User, WebAuthnCredential
@@ -40,16 +41,20 @@ def _client(tmp_path: Path, **overrides: object) -> TestClient:
     return TestClient(create_app(_config(tmp_path, **overrides)))
 
 
-def _claimed_and_verified(client: TestClient, mail: RecordingTransport, *, email: str) -> None:
-    """Get an identity onto the roster, signed up, and verified, ready to sign in."""
-    assert (
-        client.post(
-            f"{API_ROOT}/organizations/me/members",
-            json={"email": email, "role": "member"},
-            headers={"Otari-Key": MASTER_KEY},
-        ).status_code
-        == 201
+def _seed_member(client: TestClient, tmp_path: Path, *, email: str) -> SeededMember:
+    """Put a member in the operator's organization, holding the address and no way to sign in.
+
+    That is what a reset claims, and the state every admission leaves behind
+    until somebody proves the address.
+    """
+    return seed_member_for_the_operator(
+        client, {"Otari-Key": MASTER_KEY}, f"sqlite:///{tmp_path / 'reset-test.db'}", email=email
     )
+
+
+def _claimed_and_verified(client: TestClient, tmp_path: Path, mail: RecordingTransport, *, email: str) -> None:
+    """Get an identity recorded, signed up, and verified, ready to sign in."""
+    _seed_member(client, tmp_path, email=email)
 
     signup = client.post(f"{API_ROOT}/auth/signup", json={"email": email, "password": PASSWORD})
     assert signup.status_code == 200, signup.text
@@ -79,7 +84,7 @@ def _sessions(tmp_path: Path, db_name: str) -> list[DashboardSession]:
 
 def test_reset_round_trips_end_to_end(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
 
         token = _reset_token(client, recorded_mail, email="ada@example.com")
 
@@ -103,14 +108,7 @@ def test_reset_round_trips_end_to_end(tmp_path: Path, recorded_mail: RecordingTr
 def test_reset_works_before_the_address_is_verified(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     """Forgetting a password predates ever verifying it."""
     with _client(tmp_path) as client:
-        assert (
-            client.post(
-                f"{API_ROOT}/organizations/me/members",
-                json={"email": "ada@example.com", "role": "member"},
-                headers={"Otari-Key": MASTER_KEY},
-            ).status_code
-            == 201
-        )
+        _seed_member(client, tmp_path, email="ada@example.com")
         signup = client.post(f"{API_ROOT}/auth/signup", json={"email": "ada@example.com", "password": PASSWORD})
         assert signup.status_code == 200
 
@@ -124,7 +122,7 @@ def test_reset_works_before_the_address_is_verified(tmp_path: Path, recorded_mai
 
 def test_reset_revokes_the_identity_s_other_sessions(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         assert (
             client.post(f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": PASSWORD}).status_code
             == 200
@@ -139,7 +137,7 @@ def test_reset_revokes_the_identity_s_other_sessions(tmp_path: Path, recorded_ma
 def test_a_reused_reset_token_is_refused(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     """The concrete fix over the platform's stateless reset JWT: single use, enforced."""
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         token = _reset_token(client, recorded_mail, email="ada@example.com")
 
         first = client.post(
@@ -163,7 +161,7 @@ def test_an_unknown_reset_token_is_refused(tmp_path: Path) -> None:
 
 def test_an_expired_reset_token_is_refused(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         token = _reset_token(client, recorded_mail, email="ada@example.com")
 
     engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
@@ -189,7 +187,7 @@ def test_a_reset_token_is_refused_once_the_identity_is_deactivated(
     has to end every road back in, not just sign-in.
     """
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         token = _reset_token(client, recorded_mail, email="ada@example.com")
 
     engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
@@ -213,7 +211,7 @@ def test_a_reset_link_minted_before_deactivation_stays_dead_after_reactivation(
 ) -> None:
     """Deactivating an account clears its pending links, so reactivating it does not bring one back."""
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         token = _reset_token(client, recorded_mail, email="ada@example.com")
         account_id = _account_id(client, email="ada@example.com")
         for is_active in (False, True):
@@ -240,7 +238,7 @@ def test_a_password_change_elsewhere_invalidates_an_outstanding_reset_token(
     letting whoever holds it undo the change.
     """
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         token = _reset_token(client, recorded_mail, email="ada@example.com")
 
         # The account owner changes their password through the ordinary,
@@ -261,7 +259,7 @@ def test_a_password_change_elsewhere_invalidates_an_outstanding_reset_token(
 
 def test_request_reset_is_enumeration_safe(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
 
         known_status, known_sent = _request_reset(client, recorded_mail, email="ada@example.com")
         unknown_status, unknown_sent = _request_reset(client, recorded_mail, email="nobody@example.com")
@@ -275,7 +273,7 @@ def test_request_reset_for_a_deactivated_identity_sends_nothing(
 ) -> None:
     """Deactivation closes this road too, matching the refusal ``reset_password`` already makes."""
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
 
         engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
         with engine.begin() as connection:
@@ -295,14 +293,7 @@ def test_request_reset_for_a_verified_identity_with_no_password_mails_how_it_sig
 ) -> None:
     """It signs in with a provider, so it gets no reset link, and a notice saying so rather than silence."""
     with _client(tmp_path) as client:
-        assert (
-            client.post(
-                f"{API_ROOT}/organizations/me/members",
-                json={"email": "ada@example.com", "role": "member"},
-                headers={"Otari-Key": MASTER_KEY},
-            ).status_code
-            == 201
-        )
+        _seed_member(client, tmp_path, email="ada@example.com")
         engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
         with engine.begin() as connection:
             connection.execute(
@@ -335,7 +326,7 @@ def test_request_reset_for_a_verified_identity_with_no_password_mails_how_it_sig
 
 def test_request_reset_without_mail_configured_is_refused(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
 
     with _client(tmp_path, mail_transport="none", public_base_url=None) as client:
         response = client.post(f"{API_ROOT}/auth/password/reset", json={"email": "ada@example.com"})
@@ -385,17 +376,13 @@ def _invite(client: TestClient, *, email: str) -> str:
     return str(response.json()["invitation_id"])
 
 
-def test_reset_claims_an_identity_an_admin_added_and_nobody_signed_in_to(
-    tmp_path: Path, recorded_mail: RecordingTransport
-) -> None:
-    """Forgot password is what someone added by an admin tries first, so it mails a link that claims the account."""
+def test_reset_claims_an_identity_nobody_signed_in_to(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+    """Forgot password is what somebody an admission recorded tries first.
+
+    So it mails a link that claims the account.
+    """
     with _client(tmp_path) as client:
-        added = client.post(
-            f"{API_ROOT}/organizations/me/members",
-            json={"email": "ada@example.com", "role": "member"},
-            headers={"Otari-Key": MASTER_KEY},
-        )
-        assert added.status_code == 201, added.text
+        _seed_member(client, tmp_path, email="ada@example.com")
 
         token = _reset_token(client, recorded_mail, email="ada@example.com")
         _complete_reset(client, token)
@@ -424,11 +411,7 @@ def test_reset_claims_an_invitee_who_then_finds_the_invitation_waiting(
 def test_reset_before_verification_lets_the_identity_sign_in(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     """A lost verification email is recovered by a reset, whose link proves the same mailbox."""
     with _client(tmp_path) as client:
-        client.post(
-            f"{API_ROOT}/organizations/me/members",
-            json={"email": "ada@example.com", "role": "member"},
-            headers={"Otari-Key": MASTER_KEY},
-        )
+        _seed_member(client, tmp_path, email="ada@example.com")
         client.post(f"{API_ROOT}/auth/signup", json={"email": "ada@example.com", "password": PASSWORD})
 
         token = _reset_token(client, recorded_mail, email="ada@example.com")
@@ -500,7 +483,7 @@ def test_reset_request_says_the_same_thing_for_a_first_password_and_a_forgotten_
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         _invite(client, email="ida@example.com")
 
         messages: set[str] = set()
@@ -576,11 +559,7 @@ def test_a_reset_does_not_ask_again_for_terms_already_accepted(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path, terms_url=TERMS_URL) as client:
-        client.post(
-            f"{API_ROOT}/organizations/me/members",
-            json={"email": "ada@example.com", "role": "member"},
-            headers={"Otari-Key": MASTER_KEY},
-        )
+        _seed_member(client, tmp_path, email="ada@example.com")
         client.post(
             f"{API_ROOT}/auth/signup",
             json={"email": "ada@example.com", "password": PASSWORD, "terms_accepted": True},
@@ -619,7 +598,7 @@ def test_a_reset_that_replaces_an_unproved_address_removes_the_passkeys_register
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
         with engine.begin() as connection:
             connection.execute(
@@ -637,7 +616,7 @@ def test_a_reset_that_replaces_an_unproved_address_removes_the_passkeys_register
 
 def test_an_ordinary_reset_keeps_the_passkeys(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         _add_passkey(tmp_path, email="ada@example.com")
 
         token = _reset_token(client, recorded_mail, email="ada@example.com")
@@ -665,7 +644,7 @@ def test_an_operator_hands_a_member_a_password_link_where_mail_is_off(
 ) -> None:
     """The way back for a member who forgot their password on a deployment that cannot mail a link."""
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         account_id = _account_id(client, email="ada@example.com")
 
     with _client(tmp_path, mail_transport="none", public_base_url=None) as client:
@@ -695,7 +674,7 @@ def test_an_operator_password_link_is_handed_back_where_the_transport_reaches_no
     leaves the address attested rather than proven.
     """
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         account_id = _account_id(client, email="ada@example.com")
 
     with _client(tmp_path, mail_transport="none") as client:
@@ -718,7 +697,7 @@ def test_an_operator_password_link_is_mailed_where_the_transport_reaches_the_mai
 ) -> None:
     """Delivered, so the link is not handed back and the mailbox proves the address."""
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         account_id = _account_id(client, email="ada@example.com")
 
         issued = _password_link(client, account_id, headers={"Otari-Key": MASTER_KEY})
@@ -739,16 +718,9 @@ def test_an_operator_password_link_is_refused_where_it_could_not_help(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         ada = _account_id(client, email="ada@example.com")
-        assert (
-            client.post(
-                f"{API_ROOT}/organizations/me/members",
-                json={"email": "grace@example.com", "role": "member"},
-                headers={"Otari-Key": MASTER_KEY},
-            ).status_code
-            == 201
-        )
+        _seed_member(client, tmp_path, email="grace@example.com")
         engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
         with engine.begin() as connection:
             connection.execute(
@@ -776,7 +748,7 @@ def test_an_operator_password_link_is_refused_where_it_could_not_help(
 def test_a_member_cannot_issue_a_password_link(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     """The surface answers a non-operator as if it did not exist, like the rest of /admin."""
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="ada@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         account_id = _account_id(client, email="ada@example.com")
         signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": PASSWORD})
         assert signed_in.status_code == 200, signed_in.text
@@ -792,7 +764,7 @@ def test_a_shared_link_retires_the_proof_without_moving_the_verification_date(
 ) -> None:
     """``email_verified_at`` records the first verification, so a link no mailbox saw must not move it."""
     with _client(tmp_path) as client:
-        _claimed_and_verified(client, recorded_mail, email="hopper@example.com")
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="hopper@example.com")
         account_id = _account_id(client, email="hopper@example.com")
 
     engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
@@ -827,14 +799,9 @@ def test_an_operator_password_link_claims_no_organization_until_the_mailbox_prov
 ) -> None:
     """A shared link does not prove the address, so open signup founds an organization at the later proof."""
     with _client(tmp_path, open_signup=True) as client:
-        added = client.post(
-            f"{API_ROOT}/organizations/me/members",
-            json={"email": "grace@example.com", "role": "member"},
-            headers={"Otari-Key": MASTER_KEY},
-        )
-        assert added.status_code == 201, added.text
+        seeded = _seed_member(client, tmp_path, email="grace@example.com")
         removed = client.delete(
-            f"{API_ROOT}/organizations/me/members/{added.json()['organization_member_id']}",
+            f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}",
             headers={"Otari-Key": MASTER_KEY},
         )
         assert removed.status_code == 200, removed.text

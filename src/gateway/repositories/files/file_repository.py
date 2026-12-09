@@ -228,6 +228,24 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         result = await self.db.execute(select(FileObject.id).where(FileObject.id.in_(usable)))
         return set(result.scalars())
 
+    async def available_ids(self, file_ids: Collection[str], *, user_id: str, workspace_id: uuid.UUID) -> set[str]:
+        """Which IDs currently name stored, live files in this user's workspace."""
+        usable = [file_id for file_id in file_ids if could_name_a_file(file_id)]
+        if not usable:
+            return set()
+        result = await self.db.execute(
+            select(FileObject.id).where(
+                FileObject.id.in_(usable),
+                FileObject.user_id == user_id,
+                FileObject.workspace_id == workspace_id,
+                FileObject.pending_since.is_(None),
+                FileObject.deleted_at.is_(None),
+                or_(FileObject.expires_at.is_(None), FileObject.expires_at >= datetime.now(UTC)),
+                FileObject.storage_ref.is_not(None),
+            )
+        )
+        return set(result.scalars())
+
     async def reclaimable(
         self,
         *,
@@ -240,11 +258,15 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
 
         Three kinds qualify: soft-deleted, served and expired, and pending since
         before ``pending_before``. A pending row is reclaimed only through its own
-        grace and never through expiry, because it may still be receiving its
-        bytes. ``pending_before`` has no default for the same reason.
+        grace and never through expiry or deletion, because it may still be
+        receiving its bytes; :meth:`claim` holds a deleted one back until then.
+        ``pending_before`` has no default for the same reason.
         ``after`` is the previous batch's last key: paging by key rather than from
         the top is what keeps a row whose blob keeps failing to delete from parking
         at the head and hiding everything behind it.
+        What a row is selected as, its ``pending_since`` in particular, is what
+        :meth:`claim` matches it on, so a caller keeps the rows it selected
+        rather than their IDs.
         """
         stmt = select(FileObject).where(
             or_(
@@ -258,20 +280,50 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         stmt = stmt.order_by(*_ordering(ascending=True)).limit(batch_size)
         return (await self.db.execute(stmt)).scalars().all()
 
-    async def claim(self, file_ids: Collection[str], at: datetime) -> None:
-        """Stage the sweep's claim on these rows, so no write can complete one it has selected.
+    async def claim(
+        self,
+        selected: Sequence[tuple[str, datetime | None, datetime | None]],
+        at: datetime,
+        *,
+        pending_before: datetime,
+    ) -> set[str]:
+        """Stage the sweep's claim on these rows, returning the ones whose bytes may go.
 
+        Each row is named by the ``(id, pending_since, deleted_at)`` the sweep
+        selected it in. The claim is what the sweep leans on to stay ahead of a
+        write: it moves a row to the state every write refuses, so nothing can
+        serve bytes about to go. A row is claimed only while it is still one the
+        sweep selected: deleted, served and expired, or pending before
+        ``pending_before``. A row still pending is claimed only past that grace,
+        deleted or not, since its upload may still land bytes; a later sweep
+        takes it. An upload whose bytes land in the gap clears
+        ``pending_since`` and takes its row out of the claim, rather than being
+        deleted under a write that already succeeded.
         A claimed row is out of every read, which is what ``deleted_at`` already
         means, and it stays reclaimable if its bytes will not go on this pass.
         """
-        if not file_ids:
-            return
-        await self.db.execute(
+        if not selected:
+            return set()
+        unchanged = or_(
+            *(
+                and_(
+                    FileObject.id == file_id,
+                    FileObject.deleted_at.is_(None) if deleted_at is None else FileObject.deleted_at == deleted_at,
+                    FileObject.pending_since.is_(None)
+                    if pending_since is None
+                    else FileObject.pending_since < pending_before,
+                )
+                for file_id, pending_since, deleted_at in selected
+            )
+        )
+        result = await self.db.execute(
             update(FileObject)
-            .where(FileObject.id.in_(list(file_ids)), FileObject.deleted_at.is_(None))
+            .where(unchanged)
             .values(deleted_at=at)
+            .returning(FileObject.id)
             .execution_options(synchronize_session=False)
         )
+        return set(result.scalars())
 
     async def remove_all(self, file_ids: Collection[str]) -> None:
         """Stage the deletion of the rows whose blobs are gone."""

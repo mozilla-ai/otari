@@ -133,6 +133,52 @@ class InferenceSettings(BaseModel):
         ),
     )
 
+    tinfoil_max_output_tokens: Annotated[int, Shown(SettingsGroup.MODELS)] = Field(
+        default=16_384,
+        ge=1,
+        le=1_000_000,
+        description=(
+            "The most a private inference request through the Tinfoil relay may generate, which the enclave "
+            "enforces and Otari holds budget for. A client may ask for less with X-Tinfoil-Max-Output-Tokens."
+        ),
+    )
+
+    tinfoil_max_request_bytes: Annotated[int, Shown(SettingsGroup.MODELS)] = Field(
+        default=8 * 1024 * 1024,
+        ge=1024,
+        le=64 * 1024 * 1024,
+        description=(
+            "The largest encrypted request body the Tinfoil relay accepts, in bytes. Otari holds a token of "
+            "budget for each byte, so this also bounds what one request may hold."
+        ),
+    )
+
+    tinfoil_connect_timeout_seconds: Annotated[float, Shown(SettingsGroup.MODELS)] = Field(
+        default=30.0,
+        gt=0,
+        le=120,
+        description="How long the Tinfoil relay waits to connect to an enclave, in seconds.",
+    )
+
+    tinfoil_read_timeout_seconds: Annotated[float, Shown(SettingsGroup.MODELS)] = Field(
+        default=600.0,
+        gt=0,
+        description=(
+            "How long the Tinfoil relay waits for an enclave's next bytes before treating its answer as cut "
+            "off, in seconds. A model that thinks before answering sends nothing for a while."
+        ),
+    )
+
+    tinfoil_usage_grace_seconds: Annotated[float, Shown(SettingsGroup.MODELS)] = Field(
+        default=2.0,
+        ge=0,
+        le=30,
+        description=(
+            "How long the Tinfoil relay keeps reading an answer its client stopped reading, so a usage report "
+            "about to arrive still settles the request on what it used rather than on its whole hold."
+        ),
+    )
+
     provider_user_identifier_key: Annotated[str | None, SECRET] = Field(
         default=None,
         min_length=32,
@@ -168,7 +214,7 @@ class InferenceSettings(BaseModel):
         description=(
             "Path to a MaxMind DB country file (GeoLite2 Country, DB-IP Lite Country) in which the "
             "client address is looked up. A replaced file is read again without a restart. When set, "
-            "a country file stored from the Settings page is not read. Needs the geoip extra."
+            "a country file stored from the Settings page is not read."
         ),
     )
 
@@ -234,6 +280,14 @@ class InferenceSettings(BaseModel):
         default=3600,
         ge=1,
         description="How often expired idempotency records are deleted.",
+    )
+    job_settlement_sweep_interval_sec: Annotated[int, OMITTED] = Field(
+        default=60,
+        ge=1,
+        description=(
+            "How often video jobs and batches nobody has read back are asked about and billed. The provider "
+            "charges for them whether or not anyone fetches the result, so this cannot be off."
+        ),
     )
 
     @field_validator("client_country_header", "client_country_database")

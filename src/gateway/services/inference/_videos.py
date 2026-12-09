@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from any_llm.types.video import VideoJob, VideoOutput
 
@@ -16,10 +16,13 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.inference_exceptions import VideoJobNotFoundError
 from gateway.log_config import logger
 from gateway.repositories.inference import VideoJobRepository
+from gateway.services.inference._video_download import download_output as _download_output
 from gateway.services.pricing import PriceFacts, charged_as_reported, price_video, reported_video_cost
 
 if TYPE_CHECKING:
     import uuid
+
+    from any_llm import LLMProvider
 
     from gateway.models.inference import VideoJobRecord
     from gateway.services.pricing import UsageCharge
@@ -124,23 +127,24 @@ class VideoJobService:
         record: VideoJobRecord | None,
         video_id: str,
         *,
-        user_id: str | None,
+        user_ids: Collection[str | None],
         workspace_id: uuid.UUID | None,
         is_master_key: bool,
     ) -> VideoJobRecord:
-        """The job's record for its owner or the master key; an unknown or foreign id is not found.
+        """The job's record for one of its users or the master key; an unknown or foreign id is not found.
 
-        Both the owning user and the owning workspace have to match, as for a
-        batch: the workspace half keeps a key in one workspace from reaching a
-        job the same user started in another, and from dispatching that job's
-        calls on the other workspace's organization credential. A job whose
-        workspace was deleted since has none to match, so only the master key
-        reads it.
+        ``user_ids`` are the users the caller bills: a key's own user, and the
+        end users a service key started the job for. Both the owning user and
+        the owning workspace have to match, as for a batch: the workspace half
+        keeps a key in one workspace from reaching a job the same user started
+        in another, and from dispatching that job's calls on the other
+        workspace's organization credential. A job whose workspace was deleted
+        since has none to match, so only the master key reads it.
         """
         if record is not None:
             if is_master_key:
                 return record
-            if record.user_id == user_id and record.workspace_id is not None and record.workspace_id == workspace_id:
+            if record.user_id in user_ids and record.workspace_id is not None and record.workspace_id == workspace_id:
                 return record
         raise VideoJobNotFoundError(video_id)
 
@@ -160,15 +164,26 @@ class VideoJobService:
         input_video: bool | None,
         generate_audio: bool | None,
         created_at: datetime,
+        deployment_paid: bool,
+        held: Decimal | None = None,
+        hold_id: str | None = None,
+        on_tenant_credential: bool = False,
     ) -> None:
         """Keep the record of a job the provider accepted, with what its price's rules may ask.
 
         ``created_at`` is when the request started, the time the job is billed at.
+        ``deployment_paid`` says the deployment paid for the credential that
+        started it, which its settlement charges by. ``held`` is the hold its
+        start claimed on its organization's funds under ``hold_id``, which its
+        settlement ends. ``on_tenant_credential`` says the job ran on an
+        organization's key, or on an endpoint it named, which its output is read
+        under from then on.
 
         A write that fails is tried once more. One that fails again is logged
-        with the job's id, so an operator can reconcile the job upstream, and
-        raised: a job the gateway cannot find again must not be handed to the
-        caller as started.
+        with the job's id, workspace and hold, so an operator can reconcile the
+        job upstream, and raised: a job the gateway cannot find again must not
+        be handed to the caller as started. Its hold is kept until it lapses,
+        since the provider still renders the job.
         """
         for attempt in (1, 2):
             try:
@@ -187,13 +202,22 @@ class VideoJobService:
                         input_video=input_video,
                         generate_audio=generate_audio,
                         created_at=created_at,
+                        deployment_paid=deployment_paid,
+                        held=held if held else None,
+                        hold_id=hold_id if held else None,
+                        on_tenant_credential=on_tenant_credential,
                     )
             except DATABASE_ERRORS as exc:
                 if attempt == 2:
                     logger.error(
-                        "The record of video job '%s' on %s could not be written; the job runs upstream unrecorded: %s",
+                        "The record of video job '%s' on %s could not be written; the job runs upstream unrecorded, "
+                        "uncharged, with its hold of %s left to lapse (workspace=%s deployment_paid=%s). "
+                        "Reconcile it upstream: %s",
                         video_id,
                         provider,
+                        held,
+                        workspace_id,
+                        deployment_paid,
                         describe_database_error(exc),
                     )
                     raise
@@ -205,18 +229,27 @@ class VideoJobService:
         async with self._uow:
             return await self._jobs.find(video_id)
 
-    async def page(self, *, user_id: str | None, workspace_id: uuid.UUID | None, limit: int) -> list[VideoJobRecord]:
-        """The newest ``limit`` jobs, those of ``user_id`` and in ``workspace_id`` where either is given."""
+    async def page(
+        self,
+        *,
+        user_id: str | None,
+        end_user_of: str | None,
+        workspace_id: uuid.UUID | None,
+        limit: int,
+    ) -> list[VideoJobRecord]:
+        """The newest ``limit`` jobs of ``user_id``, and of the end users of ``end_user_of``, in ``workspace_id``."""
         async with self._uow:
-            return await self._jobs.page(user_id=user_id, workspace_id=workspace_id, limit=limit)
+            return await self._jobs.page(
+                user_id=user_id, end_user_of=end_user_of, workspace_id=workspace_id, limit=limit
+            )
 
     async def remember_completed(self, record: VideoJobRecord, job: VideoJob) -> None:
-        """Keep what a completed job reported, so a later read needs no provider that may have forgotten it.
+        """Keep what a completed job reported, with its length, the charge, and the first output's address.
 
-        Its length, the provider's charge, and the first output's address and
-        media type are kept; inline data is not, since a provider that returns
-        it also keeps the job. The record then answers every later read of the
-        job and serves its content.
+        Inline data is not kept, and a job with no output address is not
+        remembered as final: the record still bills it and knows its length,
+        but each read asks the provider, which keeps the bytes it returned
+        inline.
         """
         output = next((item for item in job.outputs if item.url is not None), None)
         async with self._uow:
@@ -229,14 +262,38 @@ class VideoJobService:
                 completed_at=datetime.now(UTC),
             )
 
+    async def remember_output(self, record: VideoJobRecord, job: VideoJob) -> VideoOutput | None:
+        """Keep the address a fresh report of a completed job gives its video, and return that output.
+
+        A provider's address can expire (Together's links do), so the one a
+        record kept may no longer serve the video while the provider still has
+        it. None when the report holds no address other than the one kept. An
+        address that cannot be kept is still returned, since it serves this
+        download; a later one asks the provider again.
+        """
+        video_id = record.id
+        output = next((item for item in job.outputs if item.url is not None), None)
+        if output is None or output.url is None or output.url == record.output_url:
+            return None
+        try:
+            async with self._uow:
+                await self._jobs.remember_output(video_id, output_url=output.url, output_mime_type=output.mime_type)
+        except DATABASE_ERRORS as exc:
+            logger.warning("Could not keep a fresh address for video %s: %s", video_id, describe_database_error(exc))
+        return output
+
     @staticmethod
     def remembered(record: VideoJobRecord) -> VideoJob | None:
-        """The completed job the record remembers, or None when the provider has to be asked."""
-        if record.completed_at is None:
+        """The completed job the record remembers, or None when the provider has to be asked.
+
+        A record whose completion carried no output address remembers only
+        that the job completed, which a provider that returned the video
+        inline, or returned none at all, can do, so the provider is asked for
+        the job itself.
+        """
+        if record.completed_at is None or record.output_url is None:
             return None
-        outputs = []
-        if record.output_url is not None:
-            outputs.append(VideoOutput(url=record.output_url, mime_type=record.output_mime_type or "video/mp4"))
+        outputs = [VideoOutput(url=record.output_url, mime_type=record.output_mime_type or "video/mp4")]
         return VideoJob(
             id=record.id,
             model=record.model,
@@ -246,6 +303,48 @@ class VideoJobService:
             seconds=record.completed_seconds,
             outputs=outputs,
             cost=None if record.completed_cost is None else float(record.completed_cost),
+        )
+
+    @staticmethod
+    def as_recorded(record: VideoJobRecord) -> VideoJob | None:
+        """The completion the record alone states, for a provider that no longer knows the job.
+
+        A job whose video the provider returned inline, and that has since
+        forgotten the job, reads as completed with its stored length and
+        charge. It has no output address, so the bytes cannot be downloaded.
+        """
+        if record.completed_at is None:
+            return None
+        return VideoJob(
+            id=record.id,
+            model=record.model,
+            status="completed",
+            created_at=int(record.created_at.timestamp()),
+            completed_at=int(record.completed_at.timestamp()),
+            seconds=record.completed_seconds,
+            cost=None if record.completed_cost is None else float(record.completed_cost),
+        )
+
+    @staticmethod
+    async def download_output(
+        output: VideoOutput,
+        provider: LLMProvider,
+        kwargs: dict[str, Any],
+        *,
+        allow_private_hosts: bool = False,
+        operator_instance: bool = False,
+    ) -> bytes:
+        """The bytes of one output, fetched only from an address the gateway may reach.
+
+        ``operator_instance`` says the provider is a Gemini instance the
+        deployment configured, which downloads through its own endpoint.
+        """
+        return await _download_output(
+            output,
+            provider,
+            kwargs,
+            allow_private_hosts=allow_private_hosts,
+            operator_instance=operator_instance,
         )
 
     async def settle_completed(
@@ -259,6 +358,7 @@ class VideoJobService:
         organization_id: uuid.UUID | None,
         deployment_paid: bool,
         charge_deployment: Callable[[Decimal | None], Awaitable[None]] | None = None,
+        release_hold: Callable[[Decimal, str], Awaitable[None]] | None = None,
     ) -> bool:
         """Bill a completed job once and tell whether this call did.
 
@@ -270,7 +370,8 @@ class VideoJobService:
         bills it once a rate exists. A rate's price far from what the provider
         charged is warned of, since the rate is then likely stale or wrong.
         ``charge_deployment`` is given the cost before the row is written,
-        where the deployment paid for the job.
+        where the deployment paid for the job, and ``release_hold`` ends the
+        hold its start claimed first.
         """
         if record.accounted_at is not None:
             return False
@@ -316,7 +417,7 @@ class VideoJobService:
             pricing=found,
         )
         charge_cost = None if charge_deployment is None else partial(charge_deployment, usage.cost)
-        return await self.settle_once(record.id, usage, charge_deployment=charge_cost)
+        return await self.settle_once(record.id, usage, charge_deployment=charge_cost, release_hold=release_hold)
 
     async def settle_once(
         self,
@@ -324,6 +425,7 @@ class VideoJobService:
         usage: CompletedVideoUsage,
         *,
         charge_deployment: Callable[[], Awaitable[None]] | None = None,
+        release_hold: Callable[[Decimal, str], Awaitable[None]] | None = None,
     ) -> bool:
         """Settle the job for the one caller that claims its accounting, and tell whether this caller did.
 
@@ -331,11 +433,14 @@ class VideoJobService:
         settlement that fails leaves the job unclaimed for a later caller, and
         no caller sees a claimed job without its row. ``charge_deployment``
         charges a deployment-paid job's cost to its organization first, where
-        there is an organization to charge.
+        there is an organization to charge, after ``release_hold`` ends the
+        hold its start claimed.
         """
         async with self._uow:
             if not await self._jobs.claim_accounting(video_id):
                 return False
+            if release_hold is not None and (taken := await self._jobs.take_hold(video_id)) is not None:
+                await release_hold(*taken)
             if charge_deployment is not None:
                 await charge_deployment()
             await self._usage.record(usage)
@@ -344,3 +449,24 @@ class VideoJobService:
                 await self._fold_spend(usage.user_id, cost)
         await self._usage.recorded(usage)
         return True
+
+    async def end_uncharged(
+        self, video_id: str, *, release_hold: Callable[[Decimal, str], Awaitable[None]] | None
+    ) -> bool:
+        """End a job that will not be charged, and the hold its start claimed, in one transaction.
+
+        True to the one caller that ends it; False for a job already ended or charged.
+        """
+        async with self._uow:
+            if not await self._jobs.end(video_id):
+                return False
+            if release_hold is not None and (taken := await self._jobs.take_hold(video_id)) is not None:
+                await release_hold(*taken)
+        return True
+
+    async def due_for_settlement(self, *, started_before: datetime, limit: int, now: datetime) -> list[VideoJobRecord]:
+        """The jobs the settlement sweep asks about next, marked as tried at ``now`` in the same commit."""
+        async with self._uow:
+            records = await self._jobs.unsettled(started_before=started_before, limit=limit)
+            await self._jobs.mark_attempted([record.id for record in records], at=now)
+        return records

@@ -6,7 +6,7 @@ import dataclasses
 import math
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -47,6 +47,8 @@ from gateway.types.traces import (
     ContentReader,
     ContentShare,
     GuardrailDefinition,
+    ModelLabel,
+    SessionModel,
     SessionOwners,
     ShareAudience,
     SpanRecord,
@@ -94,6 +96,9 @@ MAX_GUARDRAIL_VERSIONS_PER_WORKSPACE = 1_000
 # A model's context window as a session's organization reaches it: (provider, model, organization).
 OrganizationContextWindowOf = Callable[[str | None, str, uuid.UUID | None], int | None]
 
+# The model each recorded id belongs to. An id it leaves out is named as written.
+ModelNamer = Callable[[Collection[str]], Mapping[str, ModelLabel]]
+
 
 class TraceService:
     """Agent traces in this deployment's database, inside a tenant scope.
@@ -111,11 +116,13 @@ class TraceService:
         content: SpanContent,
         owners: SessionOwners,
         context_window_of: OrganizationContextWindowOf,
+        name_models: ModelNamer,
     ) -> None:
         self._uow = uow
         self._content = content
         self._owners = owners
         self._context_window_of = context_window_of
+        self._name_models = name_models
         self._traces = repositories.traces
         self._spans = repositories.spans
         self._definitions = repositories.definitions
@@ -277,10 +284,36 @@ class TraceService:
     async def search(
         self, scope: TraceScope, filters: TraceFilter, *, limit: int, offset: int, sort: TraceSort = TraceSort()
     ) -> TracePage:
-        """Return one page of the scope's traces in ``sort`` order, newest activity first by default."""
+        """One page of the scope's traces in ``sort`` order, newest activity first by default, with their models."""
         async with self._uow:
             rows = await self._traces.page(_workspace_ids(scope), filters, limit=limit + 1, offset=offset, sort=sort)
-            return TracePage(items=tuple(_summary(row) for row in rows[:limit]), has_more=len(rows) > limit)
+            items = await self._summaries(rows[:limit])
+            used = await self._spans.models_of([(item.workspace_id, item.trace_id) for item in items])
+        return TracePage(items=items, has_more=len(rows) > limit, models=self._session_models(used))
+
+    def _session_models(
+        self, used: Sequence[tuple[uuid.UUID, str, str, int, datetime | None]]
+    ) -> dict[TraceKey, tuple[SessionModel, ...]]:
+        """Each trace's models, the spellings of one model folded together, the most tokens first, then the earliest.
+
+        A folded model goes by the spelling that carried the most of its tokens.
+        """
+        labels = self._name_models({model for _, _, model, _, _ in used})
+        folded: dict[TraceKey, dict[str, _FoldedModel]] = defaultdict(dict)
+        for workspace_id, trace_id, model, tokens, first in used:
+            label = labels.get(model) or ModelLabel(group=model, name=model, maker=None)
+            group = folded[(workspace_id, trace_id)].setdefault(label.group, _FoldedModel(label))
+            group.tokens += tokens
+            group.first = min(group.first, _utc(first) if first is not None else _NEVER)
+            if (tokens, model) > (group.busiest_tokens, group.busiest):
+                group.busiest, group.busiest_tokens = model, tokens
+        return {
+            key: tuple(
+                SessionModel(model=group.busiest, name=group.label.name, maker=group.label.maker)
+                for group in sorted(groups.values(), key=lambda group: (-group.tokens, group.first, group.label.name))
+            )
+            for key, groups in folded.items()
+        }
 
     async def count(self, scope: TraceScope, filters: TraceFilter) -> int:
         """Return how many of the scope's traces match."""
@@ -320,6 +353,7 @@ class TraceService:
             if len(rows) > 1:
                 raise TraceAmbiguousError(trace_id)
             row = rows[0]
+            [summary] = await self._summaries([row])
             spans = list(await self._spans.for_trace(row.workspace_id, row.trace_id, limit=span_limit + 1))
             records = [_span_record(span) for span in spans[:span_limit]]
             digests = {
@@ -380,7 +414,7 @@ class TraceService:
             )
             records[position] = dataclasses.replace(records[position], content=content)
         return TraceDetail(
-            summary=_summary(row),
+            summary=summary,
             spans=tuple(records),
             truncated=len(spans) > span_limit,
             definitions=tuple(_definition(definition) for definition in definitions),
@@ -652,7 +686,18 @@ class TraceService:
             rows = [] if key is None else await self._traces.find(workspace_ids, key[1], workspace_id=key[0])
             if not rows:
                 raise RequestTraceNotFoundError(request_id)
-            return _summary(rows[0])
+            [summary] = await self._summaries(rows[:1])
+            return summary
+
+    async def _summaries(self, rows: Sequence[Trace]) -> tuple[TraceSummary, ...]:
+        """Each row's summary, marked private where one of its model requests was served inside an attested enclave.
+
+        One lookup for all of them, so the list, a session's detail and a request's lookup agree.
+        """
+        private = await self._spans.private_traces([(row.workspace_id, row.trace_id) for row in rows])
+        return tuple(
+            dataclasses.replace(_summary(row), private=(row.workspace_id, row.trace_id) in private) for row in rows
+        )
 
     async def purge_user(self, user_id: str) -> int:
         """Delete every trace a user owns, in every workspace, for erasure.
@@ -685,6 +730,20 @@ def _bucket_starts(lower: datetime, upper: datetime, grain: timedelta, limit: in
     first = datetime.fromtimestamp((lower.timestamp() // step) * step, tz=UTC)
     total = math.ceil((upper - first) / grain)
     return [first + grain * index for index in range(max(0, total - limit), total)]
+
+
+_NEVER = datetime.max.replace(tzinfo=UTC)
+
+
+@dataclasses.dataclass
+class _FoldedModel:
+    """One model of one trace while its spellings are added up."""
+
+    label: ModelLabel
+    tokens: int = 0
+    first: datetime = _NEVER
+    busiest: str = ""
+    busiest_tokens: int = -1
 
 
 def _utc(moment: datetime) -> datetime:

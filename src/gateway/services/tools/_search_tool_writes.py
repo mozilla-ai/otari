@@ -13,6 +13,7 @@ from typing import Any
 from gateway.core.config import GatewayConfig
 from gateway.core.settings.tools import (
     BUILTIN_FETCH,
+    NO_FETCH_TOOL,
     RESERVED_INSTANCE_NAMES,
     SEARCH_PROVIDERS_REQUIRING_API_BASE,
     ToolKind,
@@ -104,10 +105,10 @@ def check_tool_write(
         return
     if kind == "fetch":
         raise SearchToolRefusedError(f"fetch_tools.{name}.fetch_tool is refused: only a search instance has one.")
-    if fetch_tool not in effective_fetch_instances(config):
+    if fetch_tool != NO_FETCH_TOOL and fetch_tool not in effective_fetch_instances(config):
         raise SearchToolRefusedError(
-            f"search_tools.{name}.fetch_tool must name a fetch instance, or {BUILTIN_FETCH}; "
-            f"there is no '{fetch_tool}'."
+            f"search_tools.{name}.fetch_tool must name a fetch instance or {BUILTIN_FETCH}, or be "
+            f"{NO_FETCH_TOOL} to read no page; there is no '{fetch_tool}'."
         )
 
 

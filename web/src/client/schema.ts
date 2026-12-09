@@ -47,10 +47,11 @@ export interface paths {
          * Block Email
          * @description Block an address, or a domain and its subdomains, from holding an account on this deployment.
          *
-         *     A blocked address cannot sign up, be added to or invited into an organization, or sign in by password,
+         *     A blocked address cannot sign up, be invited into an organization, or sign in by password,
          *     passkey or provider, and nothing is mailed to it for signup, verification or a password reset. Every
-         *     existing account the entry matches has its dashboard sessions ended now; the account itself is kept, so
-         *     removing the entry lets it sign in again. API keys are not affected.
+         *     existing account the entry matches has its dashboard sessions ended now, and its API keys are refused with 401
+         *     while the entry stands. The account and its keys are kept, so removing the entry lets it sign in and its keys
+         *     work again, unless another entry, such as its domain, still matches it.
          *
          *     Refused with 400 for a value that is neither an address nor a domain, or one that would block your own
          *     address or the deployment's bootstrap operator's, and with 409 for one already blocked.
@@ -340,7 +341,7 @@ export interface paths {
         put?: never;
         /**
          * Set Alias
-         * @description Create or update a stored alias in one workspace, optionally for one user.
+         * @description Create or update a stored alias in one workspace of your organization, optionally for one user.
          */
         post: operations["aliases-set_alias"];
         delete?: never;
@@ -832,7 +833,11 @@ export interface paths {
          *     from signing in until it verifies, so there is nothing yet to sign it into.
          *
          *     Refused with a 400 where the deployment publishes terms and ``terms_accepted``
-         *     is not set, whatever the address.
+         *     is not set, whatever the address. Also refused with a 400 and code
+         *     ``disposable_email_address`` when the deployment's signup policy rejects a
+         *     disposable email domain, including for invited addresses. Refused with a 403
+         *     and code ``signup_verification_required`` when the deployment's signup
+         *     challenge (a CAPTCHA) does not admit ``challenge_token``, before any of that.
          *
          *     With an ``invite`` that names this address, the account is verified as it is
          *     created and ``verified`` says so: the invitation reached the mailbox, so a
@@ -1395,9 +1400,10 @@ export interface paths {
          *
          *     A model the caller may not see answers 404, the same as one that does not
          *     exist, so the route cannot be used to probe the catalog behind an allow-list.
-         *     A signed-in caller's offerings also carry their organization's own usage of
-         *     each over the last 30 days, and how fast each answered it over the last 7, and
-         *     so do an API key's when it holds ``usage:read``.
+         *     With ``include_speed``, a signed-in caller's offerings also carry how fast
+         *     each answered their organization over the last 7 days, and so do an API
+         *     key's when it holds ``usage:read``. It is opt-in because it is read from the
+         *     organization's usage rows, which costs a busy organization seconds.
          */
         get: operations["catalog-get_catalog_model"];
         put?: never;
@@ -2435,14 +2441,39 @@ export interface paths {
          * Refresh Hosted Models
          * @description Ask the provider again and offer whatever is newly listed.
          *
-         *     Nothing already offered is removed, even when the provider no longer lists
-         *     it. New models follow the offer rule, seeded with the community default
+         *     Nothing already offered is removed. A model the provider no longer lists
+         *     is flagged as delisted, and switched off when three listings in a row lack
+         *     it. When the provider lists it again the flag clears, and a model switched
+         *     off for that reason is served again. New models follow the offer rule, seeded with the community default
          *     price and off when nothing prices them. A seeded price nobody changed moves
          *     with the default. An offered model whose stored price has since been
          *     deleted is seeded again, or switched off where the default does not price
          *     it, even one an operator switched on: a refresh never switches a model on.
          */
         post: operations["hosted-providers-refresh_hosted_models"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/hosted-providers/{provider}/models/remove-delisted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Delisted Hosted Models
+         * @description Stop offering every model the provider no longer lists, of one vendor or of all.
+         *
+         *     A model counts once a refresh found the provider's listing without it. Pricing history stays,
+         *     so a model offered again later is priced as it was.
+         */
+        post: operations["hosted-providers-remove_delisted_hosted_models"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2485,8 +2516,9 @@ export interface paths {
          * Switch Hosted Vendor Models
          * @description Switch every model of one vendor on or off at once.
          *
-         *     Switching on serves only the models that have a price; the rest stay off and are counted
-         *     as skipped. ``only_unpriced`` with switching off withholds only the models served without a price.
+         *     Switching on serves only the models that have a price and that the provider neither refused
+         *     nor delisted; the rest stay off and are counted as skipped. ``only_unpriced`` with switching off
+         *     withholds only the models served without a price.
          */
         post: operations["hosted-providers-switch_hosted_vendor_models"];
         delete?: never;
@@ -3328,6 +3360,12 @@ export interface paths {
          *     Aliases and routing policies are listed beside the models. An
          *     `instance:model` selector still pins a request to one provider, and
          *     GET /api/v1/catalog/models/{model_id} lists the offerings of a model.
+         *
+         *     A model a provider serves inside attested enclaves lists those offerings in
+         *     `private_inference`: a client calls one through its `relay`, with the request
+         *     encrypted for the enclave, and a plain request never reaches it. A model only
+         *     such offerings serve is marked `private_only`. They are listed where the
+         *     caller's organization allows private inference.
          */
         get: operations["models-list_models"];
         put?: never;
@@ -3363,6 +3401,10 @@ export interface paths {
          *     the call does not wait on a slow or unreachable provider. Each provider
          *     carries the ``checked_at`` its result was produced at; a null one has not been
          *     dialed yet. Pass ``refresh=true`` to force a live re-dial of every provider.
+         *     An access token may not: it is refused on ``refresh=true``, on a configuration
+         *     that dials on every read (``model_cache_ttl_seconds`` 0 or ``model_discovery``
+         *     off), and on a provider the cache holds nothing for yet, since reading the
+         *     cache never covers the cost of those.
          */
         get: operations["models-list_discoverable_models"];
         put?: never;
@@ -3999,7 +4041,10 @@ export interface paths {
          *     Organization owners and admins only. Omitted fields are left as they are.
          *     ``create_kwargs`` replaces the arguments whole when sent, an argument sent as
          *     ``***`` keeps the value stored under that name, and omitting the field
-         *     entirely leaves the stored credentials untouched and unread.
+         *     entirely leaves the stored credentials untouched and unread. A ``***``
+         *     keeps a credential only while ``guardrail_name`` and every argument that is
+         *     not a credential, but a top-level number or switch, stay as they were: an
+         *     edit that changes any of them must type the credentials again, or it is a 400.
          *
          *     The guardrail is rebuilt afterwards and the response reports the outcome in
          *     ``build_state``, so repairing a credential shows the definition running
@@ -4068,6 +4113,11 @@ export interface paths {
          *     ``applies_to_all_workspaces`` for it to cover workspaces created later;
          *     otherwise a new workspace inherits nothing and the entry runs only in the
          *     workspaces ``workspace_ids`` lists.
+         *
+         *     An entry with no ``url`` of its own goes to the deployment's guardrails
+         *     service, and may send it only the ``validate_kwargs`` its catalog declares
+         *     for the profile, never ``model_id`` or ``system_prompt``: anything else is
+         *     a 400.
          */
         post: operations["organization-guardrails-create_organization_guardrail"];
         delete?: never;
@@ -4103,6 +4153,16 @@ export interface paths {
          *     Organization owners and admins only. Omitted fields are left as they are;
          *     ``workspace_ids`` replaces the scope whole when sent, and ``url`` and
          *     ``credential`` are cleared by sending an empty string rather than null.
+         *     An entry left with no ``url`` of its own is held to the deployment
+         *     guardrails service's catalog, as on a create.
+         *     A change that sends the checks somewhere else (another ``url``, a new path
+         *     included, a definition, or the deployment's guardrails URL) must send ``credential``
+         *     and any secret ``validate_kwargs`` again, or clear them, while any are
+         *     stored: otherwise it is a 400. A change of ``profile``, or of anything in
+         *     ``validate_kwargs`` beside a ``***`` but a top-level number or switch,
+         *     must send the secret ``validate_kwargs`` again; the credential may stay.
+         *     While the stored arguments cannot be decrypted, a move or a ``profile``
+         *     change is a 400: they would go with it, and nothing overwrites them.
          */
         patch: operations["organization-guardrails-update_organization_guardrail"];
         trace?: never;
@@ -4599,12 +4659,12 @@ export interface paths {
          * Invite Active Organization Member
          * @description Invite an address to the caller's active organization by email.
          *
-         *     Organization owners and admins only. Unlike ``POST /me/members``, the
-         *     membership lands ``invited`` rather than ``active``: it becomes active
-         *     once the recipient accepts (``POST /api/v1/invitations/accept``). When the
-         *     email did not go out (``mail_sent`` is false: mail is not configured, the
-         *     send failed, or the invitation mail limit was reached), the response
-         *     carries the accept link so the caller can share it themselves, except under
+         *     Organization owners and admins only. The membership lands ``invited``
+         *     rather than ``active``: it becomes active once the recipient accepts
+         *     (``POST /api/v1/invitations/accept``). When the email did not go out
+         *     (``mail_sent`` is false: mail is not configured, the send failed, or the
+         *     invitation mail limit was reached), the response carries the accept link so
+         *     the caller can share it themselves, except under
          *     ``open_signup`` to a caller who is not a deployment operator, whose invitee
          *     accepts from their pending invitations once signed in. An address whose
          *     invitation is still pending is refused; reissue that invitation to send a
@@ -4710,23 +4770,7 @@ export interface paths {
          */
         get: operations["organizations-list_active_organization_members"];
         put?: never;
-        /**
-         * Create Active Organization Member
-         * @description Add a member to the caller's active organization, by email address.
-         *
-         *     Organization owners and admins only. The member is active immediately, with
-         *     no invitation to accept and no email sent, so the person has to be told
-         *     some other way. An address that belongs to no identity yet creates one,
-         *     which gets in by signing up, by "Forgot your password?" or by a Google or
-         *     GitHub sign-in; on a deployment with no mail and no provider it waits for
-         *     an operator's password link, so invite it instead
-         *     (``POST /me/member-invitations``), whose link can set its first password.
-         *
-         *     On a deployment with ``open_signup`` on, only a deployment operator may add
-         *     members this way (403 for anyone else, who invites instead). An address at an
-         *     email domain another organization has verified is refused with 409.
-         */
-        post: operations["organizations-create_active_organization_member"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4754,8 +4798,10 @@ export interface paths {
          * Update Active Organization Member
          * @description Change a member's role or status. Organization owners and admins only.
          *
-         *     On a deployment with ``open_signup`` on, only a deployment operator may make
-         *     active a member who never accepted an invitation (403 for anyone else).
+         *     Setting ``status`` to ``active`` is refused with 409 for an invited
+         *     membership, whose holder accepts the invitation themselves, and for a
+         *     suspended membership that was invited and never accepted, such as one
+         *     whose offer was revoked.
          */
         patch: operations["organizations-update_active_organization_member"];
         trace?: never;
@@ -4994,6 +5040,31 @@ export interface paths {
          *     operator may remove.
          */
         delete: operations["organization-pricing-delete_organization_pricing"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/private-inference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Private Inference
+         * @description Choose whether the caller's organization lets its members use private inference.
+         *
+         *     Owners and admins only. Private inference relays requests Otari cannot read,
+         *     so the organization's mandated guardrails cannot run on them: it is allowed
+         *     by default unless the organization mandates guardrails, and ``enabled``
+         *     overrides that either way. ``null`` returns to the default.
+         */
+        put: operations["organizations-set_private_inference"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -5373,6 +5444,30 @@ export interface paths {
          *     organization's.
          */
         post: operations["organization-budgets-create_organization_spend_ceiling"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/spend-ceilings/mine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Own Spend Ceilings
+         * @description List the ceilings on the caller themselves in this organization. Any role.
+         *
+         *     Their membership of the organization and of each of its workspaces they are in, which are the
+         *     person limits a request of theirs must pass. A workspace's, the organization's or a key's ceiling
+         *     is not listed, because its spend is not the caller's alone.
+         */
+        get: operations["organization-budgets-list_own_spend_ceilings"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5955,7 +6050,7 @@ export interface paths {
         head?: never;
         /**
          * Update Org Web Search Key
-         * @description Rename a key, replace its secret, or change its api_base or options. Organization owners and admins only.
+         * @description Change a key's name, secret, api_base, options or fetch_tool. Organization owners and admins only.
          *
          *     Its kind and provider are fixed. A new api_base on a key that holds a secret
          *     needs that secret in the same request, `api_key` and any masked `options`
@@ -6769,7 +6864,10 @@ export interface paths {
          *     when its credentials can list models. Results are served from the discovery
          *     cache (cheap enough to poll), so ``checked_at`` reflects when each provider
          *     was actually dialed. Pass ``refresh=true`` to force a live re-dial of every
-         *     provider.
+         *     provider. An access token may not: it is refused on ``refresh=true``, on a
+         *     configuration that dials on every read (``model_cache_ttl_seconds`` 0 or
+         *     ``model_discovery`` off), and on a provider the cache holds nothing for yet,
+         *     since reading the cache never covers the cost of those.
          *
          *     A provider whose backend serves no model-listing endpoint cannot be verified
          *     this way, but it is not unreachable either: it is reported with
@@ -6939,10 +7037,10 @@ export interface paths {
         put?: never;
         /**
          * Set Policy
-         * @description Create or update a stored policy in one workspace, optionally for one user.
+         * @description Create or update a stored policy in one workspace of your organization, optionally for one user.
          *
-         *     Omitting ``workspace_id`` means the deployment's default workspace, which is
-         *     where an operator acting deployment-wide writes.
+         *     Omitting ``workspace_id`` means your organization's default workspace, which
+         *     is where an operator acting deployment-wide writes.
          */
         post: operations["routing-set_policy"];
         delete?: never;
@@ -7107,8 +7205,9 @@ export interface paths {
          * Create Scoped Budget
          * @description Create a scoped budget.
          *
-         *     Answers 404 when the scope names nothing, rather than creating a ceiling
-         *     that can never bind.
+         *     Answers 404 when the scope names nothing, and when the scope or the budget
+         *     sits in another organization than the one this request acts in, rather than
+         *     creating a ceiling that can never bind or that another tenant can move.
          */
         post: operations["scoped-budgets-create_scoped_budget"];
         delete?: never;
@@ -7462,7 +7561,8 @@ export interface paths {
          *
          *     Each provided field is stored as an override (winning over config/env) and
          *     applied to the running gateway immediately. Operator-gated: these change
-         *     how the gateway meters and lists models.
+         *     how the gateway meters and lists models. Turning default pricing on also
+         *     serves the hosted models that were held off for want of a rate it now gives.
          */
         patch: operations["settings-update_settings"];
         trace?: never;
@@ -7633,6 +7733,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tinfoil/attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tinfoil Attestation
+         * @description Relay Tinfoil's attestation bundle to a client, which verifies it against AMD's root and Sigstore.
+         *
+         *     Unauthenticated, as Tinfoil's SDKs fetch it without a credential, and it is
+         *     public: the only upstream it reaches is Tinfoil's bundle service.
+         */
+        get: operations["tinfoil-tinfoil_attestation"];
+        put?: never;
+        /**
+         * Tinfoil Enclave Attestation
+         * @description Relay the attestation bundle of the enclave or repository a client names, as the GET does for the default.
+         */
+        post: operations["tinfoil-tinfoil_enclave_attestation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tinfoil/{path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tinfoil Relay
+         * @description Relay one encrypted request to a Tinfoil enclave and stream its encrypted answer back.
+         */
+        post: operations["tinfoil-tinfoil_relay"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tool-settings": {
         parameters: {
             query?: never;
@@ -7766,9 +7913,9 @@ export interface paths {
          * Set Sandbox Credential
          * @description Store the key this deployment's hosted sandbox provider leases sandboxes with.
          *
-         *     Wins over the provider's environment variable (``E2B_API_KEY``), on this
-         *     worker at once and on every other within 30 seconds, so a rotated key needs
-         *     no redeploy. Refused for the ``protocol`` provider, which takes no key of
+         *     Wins over the provider's environment variable (``E2B_API_KEY`` or
+         *     ``BOXD_API_KEY``), on this worker at once and on every other within 30
+         *     seconds, so a rotated key needs no redeploy. Refused for the ``protocol`` provider, which takes no key of
          *     its own. Operator-gated.
          */
         put: operations["tool-settings-set_sandbox_credential"];
@@ -8396,9 +8543,10 @@ export interface paths {
          * List Videos
          * @description The caller's video jobs, newest first, from the gateway's own records.
          *
-         *     A key sees the jobs its user started in its workspace; the master key sees
-         *     every job. The records say what the gateway knows without asking a
-         *     provider; a job's status is ``GET /api/v1/videos/{video_id}``'s.
+         *     A key sees the jobs its user started in its workspace, and a service key
+         *     also those it started for its owner's end users; the master key sees every
+         *     job. The records say what the gateway knows without asking a provider; a
+         *     job's status is ``GET /api/v1/videos/{video_id}``'s.
          */
         get: operations["videos-list_videos"];
         put?: never;
@@ -8419,6 +8567,9 @@ export interface paths {
          *     - Master key + user field: Use specified user (must exist)
          *     - API key + user field: Use specified user (must exist)
          *     - API key without user field: Use the shared "default" user
+         *     - Service key: a ``user`` field names one of the key owner's end users,
+         *       created on first use on the budget ``Otari-End-User-Budget`` names (or
+         *       the key's default), and the job is reserved against that end user's budget.
          */
         post: operations["videos-create_video"];
         delete?: never;
@@ -8442,7 +8593,8 @@ export interface paths {
          *     model's per-second video price. A job whose length neither the provider
          *     nor the request states is billed what the provider charged for it, else
          *     the length its reservation assumed. A key reads only the jobs its user
-         *     started in its workspace; the master key reads any job.
+         *     started in its workspace, and a service key also those it started for its
+         *     owner's end users; the master key reads any job.
          */
         get: operations["videos-retrieve_video"];
         put?: never;
@@ -8466,7 +8618,10 @@ export interface paths {
          *
          *     Reads the job first, so a completed job is billed here as it would be on
          *     ``GET /api/v1/videos/{video_id}``. A job still running, or one that failed,
-         *     is a 409 naming its status.
+         *     is a 409 naming its status. A job whose provider returned the video inline,
+         *     with no URL saved from a later response, is asked of the provider on each
+         *     read. A completion with no downloadable output is a 409 whether the provider
+         *     still holds the job or has forgotten it: Otari keeps no video bytes of its own.
          */
         get: operations["videos-retrieve_video_content"];
         put?: never;
@@ -8597,10 +8752,13 @@ export interface paths {
          * @description Issue the setup API key, rotating the one the guide already issued.
          *
          *     The workspace's for its owners and admins, the caller's own for a member who
-         *     does not manage it; a viewer is refused. The plaintext is returned once and
-         *     never stored, so a reopened guide rotates the same key row rather than
-         *     collecting a second one, and answers 409 once the guide is finished or was
-         *     dismissed.
+         *     does not manage it; a viewer of the workspace or of its organization is
+         *     refused. The plaintext is returned once and never stored, so a second press
+         *     rotates the caller's own working key rather than collecting a second one;
+         *     another manager's key, or one switched off or expired, is left as it is and
+         *     a new one issued. Answers 409 once the guide is finished or was dismissed,
+         *     and to a caller whose user an operator deleted. The key is the caller's own,
+         *     so a demotion to viewer or a deactivation switches it off.
          */
         post: operations["workspace-activation-create_workspace_activation_key"];
         delete?: never;
@@ -8977,8 +9135,8 @@ export interface paths {
          *     What a form's Test button calls before it saves. Answers with what a stored
          *     server's `health` would say, and records nothing. Pass `server_id` and omit
          *     `authorization_token` to test with that server's stored credential, which is
-         *     only sent to a URL on that server's own origin (scheme, host and port): any
-         *     other is a 400. The URL is checked for SSRF safety first, with the same 400
+         *     only sent to that server's own URL: any other, a new path on the same host
+         *     included, is a 400. The URL is checked for SSRF safety first, with the same 400
          *     a create gets.
          */
         post: operations["mcp-servers-check_workspace_mcp_server_connection"];
@@ -9066,9 +9224,12 @@ export interface paths {
          *
          *     Only the fields sent are applied. Omit `authorization_token` to leave the
          *     stored token alone, send an empty string to clear it, or send a value to
-         *     rotate it. A change to the URL, the token or the allow-list checks the
-         *     server again, as creating it does. `everyone_tools` is what every key of
-         *     the workspace may call; the server's grants override it per key or user.
+         *     rotate it. A new `url`, even a new path on the same host, must send
+         *     `authorization_token` too while a token is stored, or switch the server to
+         *     `per_user`, which clears it: otherwise it is a 400.
+         *     A change to the URL, the token or the allow-list checks the server again,
+         *     as creating it does. `everyone_tools` is what every key of the workspace
+         *     may call; the server's grants override it per key or user.
          */
         patch: operations["mcp-servers-update_workspace_mcp_server"];
         trace?: never;
@@ -10078,61 +10239,6 @@ export interface components {
             key_suffix: string | null;
         };
         /**
-         * ActiveOrganizationMemberCreateRequest
-         * @description Add someone to the caller's organization, optionally into workspaces at once.
-         */
-        ActiveOrganizationMemberCreateRequest: {
-            /**
-             * Email
-             * Format: email
-             */
-            email: string;
-            /**
-             * Role
-             * @default member
-             * @enum {string}
-             */
-            role: "owner" | "admin" | "member" | "viewer";
-            /** Workspace Assignments */
-            workspace_assignments?: components["schemas"]["WorkspaceAssignmentRequest"][] | null;
-        };
-        /**
-         * ActiveOrganizationMemberCreateResultPublic
-         * @description The outcome of adding a member directly.
-         *
-         *     The platform answers ``invited`` on both its branches, because being added
-         *     there always needs acceptance. A direct add here needs none, so it answers
-         *     on the other arm of the same union, ``active``, and the invitation fields
-         *     stay null; inviting answers ``InviteOrganizationMemberResultPublic``.
-         */
-        ActiveOrganizationMemberCreateResultPublic: {
-            /** Attribution User Id */
-            attribution_user_id?: string | null;
-            /** Created At */
-            created_at?: string | null;
-            /** Email */
-            email: string;
-            /** Expires At */
-            expires_at?: string | null;
-            /** Full Name */
-            full_name?: string | null;
-            /** Invitation Id */
-            invitation_id?: string | null;
-            /** Organization Member Id */
-            organization_member_id?: string | null;
-            /** Role */
-            role: string;
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "active" | "invited";
-            /** Updated At */
-            updated_at?: string | null;
-            /** User Id */
-            user_id?: string | null;
-        };
-        /**
          * ActiveOrganizationMemberPublic
          * @description A member row joined to the identity behind it, as the roster shows it.
          *
@@ -10284,7 +10390,7 @@ export interface components {
             agent_type: string;
             /**
              * Candidates
-             * @description The models the subagent may be sent to, as Otari model ids (`<provider>:<model>`), each with what it is for (or null when the name says enough). Required for `pi`, refused for `claude-code`.
+             * @description The models the subagent may be sent to, each named as a request names it (a catalog id, `<vendor>/<model>`, a bare name the catalog resolves, or a pinned `<provider>:<model>`), with what it is for (or null when the name says enough). A bare name is taken only where the caller's catalog resolves it as it would a request's model. Required for `pi`, refused for `claude-code`.
              */
             candidates?: {
                 [key: string]: string | null;
@@ -10757,7 +10863,7 @@ export interface components {
             user_id?: string | null;
             /**
              * Workspace Id
-             * @description Workspace this alias belongs to. Omit for the deployment's default workspace. The alias resolves only for requests in that workspace, so two workspaces can each point the same name at a different model.
+             * @description Workspace this alias belongs to, in your organization. Omit for your organization's default workspace. The alias resolves only for requests in that workspace, so two workspaces can each point the same name at a different model.
              */
             workspace_id?: string | null;
         };
@@ -11279,7 +11385,7 @@ export interface components {
         BlockedEmailCreatedPublic: {
             /**
              * Blocked Account Count
-             * @description How many existing accounts the entry matches. Their dashboard sessions were ended.
+             * @description How many existing accounts the entry matches. Their dashboard sessions were ended, and their API keys are refused while the entry stands.
              */
             blocked_account_count: number;
             /**
@@ -11731,9 +11837,9 @@ export interface components {
          *
          *     ``email`` and ``full_name`` are nullable for opposite reasons. A local
          *     operator identity has no address, because first boot provisions it with a
-         *     name and nothing to sign in with but the master key; a member added by
-         *     address has no name until they claim the identity and supply one. So a shell
-         *     has to be ready to draw either one alone.
+         *     name and nothing to sign in with but the master key; an invited member has
+         *     no name until they claim the identity and supply one. So a shell has to be
+         *     ready to draw either one alone.
          */
         CallerIdentityPublic: {
             /**
@@ -12204,6 +12310,8 @@ export interface components {
              */
             price_source?: ("organization" | "deployment" | "defaults") | null;
             pricing?: components["schemas"]["ModelPricingInfo"] | null;
+            /** @description Set where the provider serves the model inside attested enclaves: the client calls the `relay` with the request encrypted for the enclave, Otari cannot read it, and a plain request never reaches it. Whether a workspace may use it is its organization's private inference setting. */
+            private_inference?: components["schemas"]["PrivateInference"] | null;
             /**
              * Provider
              * @description The provider instance the selector names.
@@ -12230,7 +12338,6 @@ export interface components {
              */
             short_selector?: string | null;
             speed_7d?: components["schemas"]["OfferingSpeedInfo"] | null;
-            usage_30d?: components["schemas"]["OfferingUsage"] | null;
             /**
              * Zero Data Retention
              * @description Whether whoever holds the serving key declared that the provider keeps no prompt or completion data: the operator for a `hosted` offering, the organization for one on its own keys, where every usable key of the provider must declare it. A declaration, not something the gateway can verify.
@@ -12793,7 +12900,7 @@ export interface components {
             api_base?: string | null;
             /**
              * Fetch Tool
-             * @description A search instance's enrichment fetch instance. Null means the fetch default enriches it.
+             * @description A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.
              */
             fetch_tool?: string | null;
             /**
@@ -13338,7 +13445,7 @@ export interface components {
             api_key?: string | null;
             /**
              * Fetch Tool
-             * @description For a search instance: the fetch instance that enriches its results, a configured or stored one or builtin_fetch. Omit it for the fetch default.
+             * @description For a search instance: the fetch instance that enriches its results, a configured or stored one or builtin_fetch, or none to read no page. Omit it for the fetch default.
              */
             fetch_tool?: string | null;
             /**
@@ -13465,7 +13572,7 @@ export interface components {
             decryptable: boolean;
             /**
              * Fetch Tool
-             * @description A search instance's enrichment fetch instance. Null means the fetch default enriches it.
+             * @description A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.
              */
             fetch_tool?: string | null;
             /**
@@ -13707,7 +13814,7 @@ export interface components {
             oauth_providers: string[];
             /**
              * Open Signup
-             * @description Whether POST /api/v1/auth/signup creates an account for an address nobody has added yet, each with an organization of its own, or only lets an address an admin already put on the roster set its password. The signup page reads as registration or as claiming an invitation accordingly, and the sign-in screen links to it with the wording that matches.
+             * @description Whether POST /api/v1/auth/signup creates an account for an address no organization wants, each with an organization of its own, or only lets an address an organization still wants set its password. The signup page reads as registration or as claiming an invitation accordingly, and the sign-in screen links to it with the wording that matches.
              */
             open_signup: boolean;
             /**
@@ -14123,6 +14230,62 @@ export interface components {
             total_tokens: number;
         };
         /**
+         * EnclaveAttestationRecord
+         * @description The attestation of the Tinfoil enclave a private request was relayed to, as its row recorded it.
+         *
+         *     Otari verified it with Tinfoil's SDK, and checked that the TLS key the
+         *     enclave presented is the one it names, before sending the request.
+         */
+        EnclaveAttestationRecord: {
+            /**
+             * Config Repo
+             * @description The repository whose code the measurement was checked against.
+             */
+            config_repo: string;
+            /**
+             * Host
+             * @description The enclave's host.
+             */
+            host: string;
+            /**
+             * Hpke Public Key
+             * @description The key the enclave holds for clients to encrypt requests to.
+             */
+            hpke_public_key: string;
+            /**
+             * Measurement
+             * @description The enclave's measurement, which matched the code's.
+             */
+            measurement: string;
+            /**
+             * Measurement Type
+             * @description Tinfoil's predicate type for the hardware report, naming the platform (AMD SEV-SNP or Intel TDX).
+             */
+            measurement_type: string;
+            /**
+             * Release Digest
+             * @description The digest of the release Sigstore attests the code repository built, searchable on Sigstore.
+             */
+            release_digest: string;
+            /** Release Tag */
+            release_tag?: string | null;
+            /**
+             * Tls Public Key
+             * @description SHA-256 of the enclave's TLS public key, which the attestation binds and the connection presented.
+             */
+            tls_public_key: string;
+            /**
+             * Verified At
+             * @description When Otari verified the attestation (ISO 8601, UTC).
+             */
+            verified_at: string;
+            /**
+             * Verifier
+             * @description The software that verified it, and its version.
+             */
+            verifier: string;
+        };
+        /**
          * EndUserBudgetPublic
          * @description A budget a service key may put its end users on, and how many of them are on it.
          */
@@ -14355,7 +14518,7 @@ export interface components {
             user_id?: string | null;
             /**
              * Workspace Id
-             * @description Resolve `name` and the policy's candidate selectors in this workspace. Omit for the deployment's default workspace.
+             * @description Resolve `name` and the policy's candidate selectors in this workspace. Omit for your organization's default workspace.
              */
             workspace_id?: string | null;
         };
@@ -15328,6 +15491,8 @@ export interface components {
              * @default false
              */
             credential_unreadable: boolean;
+            /** Delisted */
+            delisted?: string[];
             /**
              * Discovery Unsupported
              * @default false
@@ -15345,6 +15510,8 @@ export interface components {
              * @enum {string}
              */
             source: "database" | "config";
+            /** Switched Off */
+            switched_off?: string[];
         };
         /**
          * HostedCatalogRefreshPublic
@@ -15425,6 +15592,25 @@ export interface components {
             digest?: string | null;
         };
         /**
+         * HostedDelistedRemovePublic
+         * @description The models a removal of delisted models stopped offering, by name.
+         */
+        HostedDelistedRemovePublic: {
+            /** Removed */
+            removed: string[];
+        };
+        /**
+         * HostedDelistedRemoveRequest
+         * @description Stop offering every model the provider no longer lists, narrowed to ``vendor`` when one is given.
+         * @example {
+         *       "vendor": "Mistral"
+         *     }
+         */
+        HostedDelistedRemoveRequest: {
+            /** Vendor */
+            vendor?: string | null;
+        };
+        /**
          * HostedModelCreateRequest
          * @description Offer a model on a hosted provider, optionally at a custom price.
          *
@@ -15466,7 +15652,10 @@ export interface components {
          *     ``enabled`` is the serving switch; a model offered without a discoverable
          *     price starts off. ``disabled_reason`` says why a model is off: ``unpriced``
          *     while it waits for a rate, ``operator`` when an operator switched it off,
-         *     ``unavailable`` when its provider refused to serve it. ``type`` is the
+         *     ``unavailable`` when its provider refused to serve it, ``delisted`` when
+         *     its provider's listing went without it for three refreshes in a row. ``delisted_since``
+         *     is when a refresh first found the provider's listing without the model,
+         *     and None while the provider lists it. ``type`` is the
          *     kind of model, from models.dev, and None when it does not know.
          *     ``vendor`` is who makes the model, ``Other`` when nothing names one.
          *     ``default_rates`` is what the default rung (models.dev, or the provider's
@@ -15487,8 +15676,10 @@ export interface components {
              */
             created_at: string;
             default_rates?: components["schemas"]["HostedModelRates"] | null;
+            /** Delisted Since */
+            delisted_since?: string | null;
             /** Disabled Reason */
-            disabled_reason?: ("unpriced" | "operator" | "unavailable") | null;
+            disabled_reason?: ("unpriced" | "operator" | "unavailable" | "delisted") | null;
             /** Enabled */
             enabled: boolean;
             /**
@@ -15594,6 +15785,11 @@ export interface components {
          * HostedModelsRefreshPublic
          * @description What a refresh did: the models newly offered, the seeded rates it moved, and the list's new size.
          *
+         *     ``delisted`` names the offered models the provider's listing did not
+         *     name, and ``switched_off`` those among them this refresh stopped serving,
+         *     as the third listing in a row without them. Both are empty where a missing model says nothing: a provider that
+         *     serves unlisted models, one that cannot list, and a failed or empty listing.
+         *
          *     Failure is a field rather than a status, for the reason
          *     ``HostedAvailableModelsPublic`` gives: the list is still standing, and the
          *     panel renders the reason beside it.
@@ -15603,6 +15799,8 @@ export interface components {
             added: string[];
             /** Count */
             count: number;
+            /** Delisted */
+            delisted?: string[];
             /**
              * Discovery Unsupported
              * @default false
@@ -15612,6 +15810,8 @@ export interface components {
             error?: string | null;
             /** Repriced */
             repriced: string[];
+            /** Switched Off */
+            switched_off?: string[];
         };
         /**
          * HostedPriceResetChangePublic
@@ -15786,6 +15986,9 @@ export interface components {
          *     nobody declared it. ``regions`` lists the regions it serves from, in the
          *     order they are tried, and is empty for a provider that serves from its own
          *     connection alone. ``models`` counts its offered models, on the list only.
+         *     ``private_inference`` is true for a provider Otari serves only through its
+         *     relay, to a client that encrypts for an attested enclave; it follows from the
+         *     implementation and the name the relay serves, and nothing sets it.
          */
         HostedProviderPublic: {
             /** Api Base */
@@ -15819,6 +16022,8 @@ export interface components {
             name: string;
             /** Privacy Url */
             privacy_url?: string | null;
+            /** Private Inference */
+            readonly private_inference: boolean;
             /** Provider */
             provider: string;
             /** Regions */
@@ -16125,11 +16330,17 @@ export interface components {
          * @description What a vendor-wide switch did: how many models it changed, and how many it left off.
          *
          *     ``skipped_unpriced`` counts those left off for want of a rate, ``skipped_unavailable``
-         *     those the provider refused to serve, which an operator switches on one at a time.
+         *     those the provider refused to serve and ``skipped_delisted`` those it no longer lists,
+         *     which an operator switches on one at a time.
          */
         HostedVendorModelsSwitchPublic: {
             /** Changed */
             changed: number;
+            /**
+             * Skipped Delisted
+             * @default 0
+             */
+            skipped_delisted: number;
             /**
              * Skipped Unavailable
              * @default 0
@@ -16169,13 +16380,15 @@ export interface components {
          *     vendor, including ones offered later, and keeps each model's own switch.
          *     The counts cover the whole provider, whatever the list was narrowed to:
          *     ``serving`` the models served, ``unpriced`` those held off for want of a
-         *     rate, ``unavailable`` those the provider refused to serve, and
-         *     ``custom_differs`` those an operator priced where the default rate now
-         *     says something else.
+         *     rate, ``unavailable`` those the provider refused to serve, ``delisted``
+         *     those the provider no longer lists, and ``custom_differs`` those an
+         *     operator priced where the default rate now says something else.
          */
         HostedVendorPublic: {
             /** Custom Differs */
             custom_differs: number;
+            /** Delisted */
+            delisted: number;
             /** Enabled */
             enabled: boolean;
             /** Serving */
@@ -16352,11 +16565,6 @@ export interface components {
         /**
          * InviteOrganizationMemberRequest
          * @description Invite an address to the caller's organization, optionally into workspaces at once.
-         *
-         *     Field-for-field ``ActiveOrganizationMemberCreateRequest``'s twin: the two
-         *     requests ask for the same thing and differ only in what creating one
-         *     produces (this lands ``invited`` and emails a link; that lands ``active``
-         *     immediately).
          */
         InviteOrganizationMemberRequest: {
             /**
@@ -16607,7 +16815,7 @@ export interface components {
          *     only a service key may hold them.
          * @enum {string}
          */
-        KeyScope: "inference:run" | "files:read" | "files:write" | "batches:read" | "batches:write" | "web:search" | "web:fetch" | "code:execute" | "mcp:read" | "mcp:execute" | "telemetry:write" | "agents:write" | "usage:read" | "usage:write" | "end-users:read" | "end-users:write" | "end-users:delete";
+        KeyScope: "inference:run" | "files:read" | "files:write" | "batches:read" | "batches:write" | "web:search" | "web:fetch" | "code:execute" | "mcp:read" | "mcp:execute" | "telemetry:write" | "agents:write" | "usage:read" | "usage:write" | "metrics:read" | "end-users:read" | "end-users:write" | "end-users:delete";
         /**
          * KnownProviderSchema
          * @description A selected provider's autofill hints for the add-provider form.
@@ -16677,7 +16885,7 @@ export interface components {
             decryptable: boolean;
             /**
              * Fetch Tool
-             * @description A search instance's enrichment fetch instance. Null means the fetch default enriches it.
+             * @description A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.
              */
             fetch_tool?: string | null;
             /**
@@ -17126,7 +17334,7 @@ export interface components {
         McpConnectionStart: {
             /**
              * Return To
-             * @description A dashboard path to land on once signed in, such as /tools/mcp-servers. Anything that is not a path inside the dashboard is refused
+             * @description A dashboard path to land on once signed in, such as /mcp-servers. Anything that is not a path inside the dashboard is refused
              */
             return_to?: string | null;
         };
@@ -17917,6 +18125,10 @@ export interface components {
             } | null;
             /** Prompt Cache Key */
             prompt_cache_key?: string | null;
+            /** Safeguards */
+            safeguards?: {
+                [key: string]: unknown;
+            }[] | null;
             /** Service Tier */
             service_tier?: string | null;
             /**
@@ -18172,6 +18384,10 @@ export interface components {
              * @default none
              */
             pricing_source: string;
+            /** Private Inference */
+            private_inference?: components["schemas"]["PrivateOffering"][] | null;
+            /** Private Only */
+            private_only?: boolean | null;
             reasoning?: components["schemas"]["ModelReasoning"] | null;
             /** Release Date */
             release_date?: string | null;
@@ -18377,7 +18593,7 @@ export interface components {
             new_account: boolean;
             /**
              * Password Removed
-             * @description Whether this sign-in removed a password the account held: the first provider sign-in on an address nobody had proven removes the password set before then. The person can set a new one from Account settings.
+             * @description Whether this sign-in removed a password the account held: a sign-in through a link the account already holds retires the credentials set before it where its address carried no proof.
              * @default false
              */
             password_removed: boolean;
@@ -18537,34 +18753,6 @@ export interface components {
              * @description Streamed requests the time to first token is read from.
              */
             ttft_samples: number;
-        };
-        /**
-         * OfferingUsage
-         * @description What the viewer's organization actually paid for one offering, last 30 days.
-         *
-         *     The listed rate is what a token costs; this is what the tokens cost, which is
-         *     lower wherever prompt caching hit. Absent for a visitor and for an offering
-         *     the organization never called.
-         */
-        OfferingUsage: {
-            /**
-             * Cache Hit Rate
-             * @description Cache-read tokens over prompt tokens. Null when no prompt tokens.
-             */
-            cache_hit_rate: number | null;
-            /** Cache Read Tokens */
-            cache_read_tokens: number;
-            /**
-             * Effective Price Per Million
-             * @description Spend over every token served, per million. Null when no tokens were served.
-             */
-            effective_price_per_million: number | null;
-            /** Requests */
-            requests: number;
-            /** Spend Usd */
-            spend_usd: number;
-            /** Total Tokens */
-            total_tokens: number;
         };
         /**
          * OpenAIFileDeleted
@@ -18943,6 +19131,11 @@ export interface components {
              */
             api_key?: string | null;
             /**
+             * Fetch Tool
+             * @description On a search key, none reads no page of its results. Refused on a fetch key.
+             */
+            fetch_tool?: string | null;
+            /**
              * Kind
              * @description Whether the key serves the search tool or the fetch tool, and enrichment. Fixed once created.
              * @default search
@@ -18981,6 +19174,11 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /**
+             * Fetch Tool
+             * @description none on a search key that reads no page.
+             */
+            fetch_tool?: string | null;
             /**
              * Id
              * Format: uuid
@@ -19021,7 +19219,7 @@ export interface components {
         };
         /**
          * OrgWebSearchKeyUpdateRequest
-         * @description A partial update: only what is set is applied, and ``null`` clears ``api_base`` or ``options``.
+         * @description A partial update: only what is set is applied, and ``null`` clears ``api_base``, ``options`` or ``fetch_tool``.
          *
          *     ``kind`` is fixed once a key is created, so sending it is refused.
          */
@@ -19030,6 +19228,11 @@ export interface components {
             api_base?: string | null;
             /** Api Key */
             api_key?: string | null;
+            /**
+             * Fetch Tool
+             * @description none, on a search key; null clears it.
+             */
+            fetch_tool?: string | null;
             /** Name */
             name?: string | null;
             /** Options */
@@ -19503,6 +19706,11 @@ export interface components {
          *     Changing ``guardrail_name`` without sending ``create_kwargs`` re-splits the
          *     stored arguments under the new class, because the plain/secret split is the
          *     old class's answer and would otherwise go stale.
+         *
+         *     A stored credential is kept through ``***`` only while ``guardrail_name``
+         *     and every argument that is not a credential, but a top-level number or
+         *     switch, stay as they were: an edit that changes any of them and sends
+         *     ``***`` is refused, so the credentials are typed again.
          * @example {
          *       "create_kwargs": {
          *         "api_key": "***",
@@ -19637,7 +19845,9 @@ export interface components {
          *     explicit ``null`` also leaves them alone, matching
          *     `WorkspaceMcpServerUpdate`: a client that serializes its whole form back,
          *     with an empty credential box it never filled in, must not destroy a
-         *     credential it was never shown.
+         *     credential it was never shown. An edit that sends the checks somewhere else
+         *     is the exception: the credential and any secret ``validate_kwargs`` were
+         *     entered for where they went, so the edit must send them again or clear them.
          *
          *     ``workspace_ids`` replaces the scope whole when sent; ``[]`` clears it.
          *
@@ -19886,7 +20096,7 @@ export interface components {
             /** Output Price Per Million */
             output_price_per_million: number;
             /** Pricing Tiers */
-            pricing_tiers: components["schemas"]["PricingTier"][];
+            pricing_tiers: components["schemas"]["StoredPricingTier"][];
             /** @description Every price of the row as a models.dev cost block: each modality's input and output price with its unit, cache and overrides, web_search beside the modalities, and multipliers. A price is per its unit as published (one image, one million tokens, one thousand searches). Given instead of the per-million fields, which are then read out of it; a row always reads back with both. */
             rates: components["schemas"]["RatesDocument-Output"];
             /** Unit */
@@ -19997,6 +20207,8 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /** Private Inference Enabled */
+            private_inference_enabled?: boolean | null;
             /** Slug */
             slug: string;
             /** Updated At */
@@ -20274,6 +20486,60 @@ export interface components {
             active_members: number;
             budgets: components["schemas"]["AllocationHealthResponse"] | null;
             ceilings: components["schemas"]["AllocationHealthResponse"] | null;
+        };
+        /**
+         * OwnSpendCeilingPublic
+         * @description A ceiling on the caller themselves, as they may read it whatever their role.
+         *
+         *     The figures an owner's list carries, less the ceiling's label, which is written for the
+         *     people who manage limits, and less ``manageable``, which answers a question only they ask.
+         *     ``budget_id`` stays so a member can tell their own ceiling from their workspace's default,
+         *     as the roster already lets them.
+         */
+        OwnSpendCeilingPublic: {
+            /** Budget Duration Sec */
+            budget_duration_sec: number | null;
+            /** Budget Id */
+            budget_id: string;
+            /** Current Requests */
+            current_requests: number;
+            /** Current Spend */
+            current_spend: number;
+            /** Current Tokens */
+            current_tokens: number;
+            /** Id */
+            id: string;
+            /** Max Budget */
+            max_budget: number | null;
+            /** Period End */
+            period_end: string | null;
+            /** Period Start */
+            period_start: string | null;
+            /** Provider Key Id */
+            provider_key_id: string | null;
+            /** Request Limit */
+            request_limit: number | null;
+            /** Reserved Requests */
+            reserved_requests: number;
+            /** Reserved Spend */
+            reserved_spend: number;
+            /** Reserved Tokens */
+            reserved_tokens: number;
+            /** Reset Alignment */
+            reset_alignment: string | null;
+            /** Scope Id */
+            scope_id: string;
+            /** Scope Type */
+            scope_type: string;
+            /** Token Limit */
+            token_limit: number | null;
+        };
+        /** OwnSpendCeilingsPublic */
+        OwnSpendCeilingsPublic: {
+            /** Count */
+            count: number;
+            /** Data */
+            data: components["schemas"]["OwnSpendCeilingPublic"][];
         };
         /**
          * PasskeySessionResponse
@@ -20859,7 +21125,7 @@ export interface components {
             user_id?: string | null;
             /**
              * Workspace Id
-             * @description Workspace this policy belongs to. Omit for the deployment's default workspace. The policy resolves only for requests in that workspace, so two workspaces can each define their own 'fast'.
+             * @description Workspace this policy belongs to, in your organization. Omit for your organization's default workspace. The policy resolves only for requests in that workspace, so two workspaces can each define their own 'fast'.
              */
             workspace_id?: string | null;
         };
@@ -21012,7 +21278,7 @@ export interface components {
              */
             price_per_request?: number | null;
             /** Pricing Tiers */
-            pricing_tiers: components["schemas"]["PricingTier"][];
+            pricing_tiers: components["schemas"]["StoredPricingTier"][];
             /** @description Every price of the row as a models.dev cost block: each modality's input and output price with its unit, cache and overrides, web_search beside the modalities, and multipliers. A price is per its unit as published (one image, one million tokens, one thousand searches). Given instead of the per-million fields, which are then read out of it; a row always reads back with both. */
             rates: components["schemas"]["RatesDocument-Output"];
             /**
@@ -21025,7 +21291,7 @@ export interface components {
         };
         /**
          * PricingTier
-         * @description Whole-request price cliff selected by total billable input tokens.
+         * @description Whole-request price cliff selected by total billable input tokens, as a request writes it.
          */
         PricingTier: {
             /** Cache Read Price Per Million */
@@ -21038,6 +21304,75 @@ export interface components {
             min_input_tokens: number;
             /** Output Price Per Million */
             output_price_per_million?: number | null;
+        };
+        /**
+         * PrivateInference
+         * @description How a client uses this offering privately: it encrypts for the enclave, and Otari cannot read it.
+         */
+        PrivateInference: {
+            /**
+             * Model
+             * @description The model as the provider names it, which the relay request carries.
+             */
+            model: string;
+            /**
+             * Protocol
+             * @description How the client verifies the enclave and encrypts each request: `ehbp` for Tinfoil.
+             */
+            protocol: string;
+            /**
+             * Provider
+             * @description The private provider, such as `tinfoil`.
+             */
+            provider: string;
+            /**
+             * Relay
+             * @description Where the client sends the encrypted request, such as `/api/v1/tinfoil/`.
+             */
+            relay: string;
+        };
+        /**
+         * PrivateInferenceUpdateRequest
+         * @description Whether the organization's members may use private inference.
+         *
+         *     ``null`` returns to the default, which allows it unless the organization
+         *     mandates guardrails: those cannot run on a request Otari cannot read.
+         */
+        PrivateInferenceUpdateRequest: {
+            /** Enabled */
+            enabled: boolean | null;
+        };
+        /**
+         * PrivateOffering
+         * @description One private offering of a listed model.
+         */
+        PrivateOffering: {
+            /**
+             * Model
+             * @description The model as the provider names it, which the relay request carries.
+             */
+            model: string;
+            pricing?: components["schemas"]["ModelPricingInfo"] | null;
+            /**
+             * Protocol
+             * @description How the client verifies the enclave and encrypts each request: `ehbp` for Tinfoil.
+             */
+            protocol: string;
+            /**
+             * Provider
+             * @description The private provider, such as `tinfoil`.
+             */
+            provider: string;
+            /**
+             * Relay
+             * @description Where the client sends the encrypted request, such as `/api/v1/tinfoil/`.
+             */
+            relay: string;
+            /**
+             * Selector
+             * @description The offering's `instance:model` selector.
+             */
+            selector: string;
         };
         /**
          * ProviderCapabilitiesSchema
@@ -22127,7 +22462,7 @@ export interface components {
          *     Values are read without regard to case or surrounding whitespace.
          * @enum {string}
          */
-        SandboxProvider: "protocol" | "e2b";
+        SandboxProvider: "protocol" | "e2b" | "boxd";
         /**
          * SavingsAmounts
          * @description What a group of subagent decisions comes to, in USD.
@@ -22473,7 +22808,7 @@ export interface components {
             max_urls_per_call?: number | null;
             /**
              * Options
-             * @description The native options a tool may set, under the provider's own names. Null when there is no schema for the provider yet, so a tool's options are passed unchecked.
+             * @description The native options a tool may set, under the provider's own names.
              */
             options?: components["schemas"]["SearchProviderOptionSchema"][] | null;
             /**
@@ -22535,7 +22870,7 @@ export interface components {
             include_raw: boolean;
             /**
              * Max Results
-             * @description Maximum number of results to return; 10 when unset. Lowered to the workspace's ceiling when it sets one, and to the provider's own maximum.
+             * @description Maximum number of results to return; when unset, the max_results of the tool or of the organization key serving the call, else an Exa tool's numResults, else 10. Lowered to that max_results and to the workspace's ceiling when either is set, and to the provider's own maximum.
              */
             max_results?: number | null;
             /**
@@ -22698,7 +23033,7 @@ export interface components {
             api_key?: string | null;
             /**
              * Fetch Tool
-             * @description For a search instance: the fetch instance that enriches its results, a configured or stored one or builtin_fetch. Omit it for the fetch default.
+             * @description For a search instance: the fetch instance that enriches its results, a configured or stored one or builtin_fetch, or none to read no page. Omit it for the fetch default.
              */
             fetch_tool?: string | null;
             /**
@@ -22828,6 +23163,27 @@ export interface components {
             transport: string;
         };
         /**
+         * SessionModelPublic
+         * @description One model a session's requests named.
+         */
+        SessionModelPublic: {
+            /**
+             * Maker
+             * @description The maker's vendor slug, the prefix of a catalog id (`deepseek`, `moonshotai`); null where nobody can say who made it.
+             */
+            maker: string | null;
+            /**
+             * Model
+             * @description The id its spans named it by; of several spellings, the one with the most tokens.
+             */
+            model: string;
+            /**
+             * Name
+             * @description The catalog's name for the model, or, for a model the catalog does not list, its id without the maker's prefix.
+             */
+            name: string;
+        };
+        /**
          * SessionResponse
          * @description A freshly minted dashboard session (the token travels only in the cookie).
          */
@@ -22948,8 +23304,13 @@ export interface components {
          */
         SignupRequest: {
             /**
+             * Challenge Token
+             * @description Proof from the deployment's signup challenge, such as a CAPTCHA token. Ignored where the deployment asks for none. At most 4096 characters: a longer value is refused with 422 whatever the deployment asks for.
+             */
+            challenge_token?: string | null;
+            /**
              * Email
-             * @description The address to sign in with. An address an admin added or invited where this deployment keeps signup closed; any address where the bootstrap reports open_signup.
+             * @description The address to sign in with. Where this deployment keeps signup closed, an address an organization still wants: an active member, or an invitee with a pending invitation. Any address where the bootstrap reports open_signup.
              */
             email: string;
             /**
@@ -23202,7 +23563,7 @@ export interface components {
             expires_at: string;
             /**
              * Password Removed
-             * @description Whether this sign-in removed a password the account held: the first provider sign-in on an address nobody had proven removes the password set before then.
+             * @description Whether this sign-in removed a password the account held: a sign-in through a link the account already holds retires the credentials set before it where its address carried no proof.
              * @default false
              */
             password_removed: boolean;
@@ -23243,6 +23604,27 @@ export interface components {
             uploaded_at: string;
         };
         /**
+         * StoredPricingTier
+         * @description A tier read back from a price row, held to no bound its writer did not have.
+         *
+         *     A read shape rather than ``PricingTier``, deliberately: a tier stored before
+         *     its rates were bounded must still list, and validating it on read would turn
+         *     an old row into a 500 on a listing nobody could then repair through it. The
+         *     write shapes are ``PricingTier`` and ``PricingTierConfig``.
+         */
+        StoredPricingTier: {
+            /** Cache Read Price Per Million */
+            cache_read_price_per_million?: number | null;
+            /** Cache Write Price Per Million */
+            cache_write_price_per_million?: number | null;
+            /** Input Price Per Million */
+            input_price_per_million?: number | null;
+            /** Min Input Tokens */
+            min_input_tokens: number;
+            /** Output Price Per Million */
+            output_price_per_million?: number | null;
+        };
+        /**
          * StoredSearchToolSchema
          * @description A runtime-stored search or fetch instance. The API key is never returned, only ``last4``.
          */
@@ -23258,7 +23640,7 @@ export interface components {
             decryptable: boolean;
             /**
              * Fetch Tool
-             * @description A search instance's enrichment fetch instance. Null means the fetch default enriches it.
+             * @description A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.
              */
             fetch_tool?: string | null;
             /**
@@ -23755,7 +24137,7 @@ export interface components {
             fields: components["schemas"]["ToolSettingField"][];
             /** @description The key a hosted sandbox_provider leases with. Null for the protocol provider, which takes none, and for a reader who does not operate the deployment. */
             sandbox_credential?: components["schemas"]["SandboxCredentialPublic"] | null;
-            /** @description What runs generated code: 'protocol' (a sandbox at sandbox_url) or 'e2b'. Set at startup, not editable here. Null for a reader who does not operate the deployment. */
+            /** @description What runs generated code: 'protocol' (a sandbox at sandbox_url), 'e2b' or 'boxd'. Set at startup, not editable here. Null for a reader who does not operate the deployment. */
             sandbox_provider?: components["schemas"]["SandboxProvider"] | null;
         };
         /**
@@ -23863,12 +24245,94 @@ export interface components {
             /** Turns */
             turns: components["schemas"]["TurnPublic"][];
         };
+        /**
+         * TraceListItemPublic
+         * @description One agent session as the session list shows it, with the models it used.
+         */
+        TraceListItemPublic: {
+            /** Api Key Id */
+            api_key_id: string | null;
+            /**
+             * Client Language
+             * @description The language the client was written in, from its SDK's headers or its HTTP library's User-Agent. `javascript` covers TypeScript.
+             */
+            client_language?: ("python" | "javascript" | "go" | "java" | "rust" | "ruby") | null;
+            /**
+             * Client Version
+             * @description The client's version, from its own User-Agent.
+             */
+            client_version?: string | null;
+            /**
+             * Cost
+             * @description USD, a snapshot of the usage rows' cost. Usage stays the billing record.
+             */
+            cost: number;
+            /**
+             * Error Count
+             * @description Spans that ended in an error no fallback recovered, including tools' errors, which do not fail the session.
+             */
+            error_count: number;
+            /**
+             * Harness
+             * @description The agent or client that sent the requests, from its User-Agent.
+             */
+            harness: string | null;
+            /** Input Tokens */
+            input_tokens: number;
+            /**
+             * Last Activity At
+             * Format: date-time
+             */
+            last_activity_at: string;
+            /**
+             * Models
+             * @description Every model the session's spans name, a failed attempt's included, one per model however many ids it was requested as: the most tokens first, then the first used.
+             */
+            models: components["schemas"]["SessionModelPublic"][];
+            /** Name */
+            name: string | null;
+            /** Output Tokens */
+            output_tokens: number;
+            /**
+             * Private
+             * @description Whether any of its model requests was served inside an attested enclave, encrypted by the client.
+             * @default false
+             */
+            private: boolean;
+            /**
+             * Session Source
+             * @description What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).
+             * @enum {string}
+             */
+            session_source: "client" | "harness" | "otlp" | "none";
+            /** Span Count */
+            span_count: number;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Step Count
+             * @description Requests the gateway served in the session.
+             */
+            step_count: number;
+            /** Trace Id */
+            trace_id: string;
+            /** User Id */
+            user_id: string | null;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+        };
         /** TraceListPublic */
         TraceListPublic: {
             /** Has More */
             has_more: boolean;
             /** Items */
-            items: components["schemas"]["TraceSummaryPublic"][];
+            items: components["schemas"]["TraceListItemPublic"][];
         };
         /** TraceSeriesPublic */
         TraceSeriesPublic: {
@@ -23923,6 +24387,12 @@ export interface components {
             name: string | null;
             /** Output Tokens */
             output_tokens: number;
+            /**
+             * Private
+             * @description Whether any of its model requests was served inside an attested enclave, encrypted by the client.
+             * @default false
+             */
+            private: boolean;
             /**
              * Session Source
              * @description What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).
@@ -24337,7 +24807,7 @@ export interface components {
             expected_updated_at?: string | null;
             /**
              * Fetch Tool
-             * @description For a search instance: the fetch instance that enriches its results. Null clears it.
+             * @description For a search instance: the fetch instance that enriches its results, or none. Null clears it.
              */
             fetch_tool?: string | null;
             /**
@@ -24561,6 +25031,9 @@ export interface components {
              * @default false
              */
             deployment_paid: boolean;
+            /** Dispatch Ms */
+            dispatch_ms?: number | null;
+            enclave_attestation?: components["schemas"]["EnclaveAttestationRecord"] | null;
             /** Endpoint */
             endpoint: string;
             /** Error Message */
@@ -25330,7 +25803,7 @@ export interface components {
         };
         /**
          * WorkspaceAssignmentRequest
-         * @description A workspace and the role to grant in it, applied when a member is added.
+         * @description A workspace and the role to grant in it, applied when a member joins.
          */
         WorkspaceAssignmentRequest: {
             /**
@@ -25539,9 +26012,9 @@ export interface components {
          * @description Connection details to check without storing them, for a form to test before it saves.
          *
          *     ``server_id`` names a stored server whose credential stands in when
-         *     ``authorization_token`` is omitted, so an edit form can test a new path with
-         *     a token it was never shown. The credential is only sent to that server's own
-         *     origin. ``""`` checks with no token at all.
+         *     ``authorization_token`` is omitted, so an edit form can test the server's
+         *     own URL with a token it was never shown. The credential is only sent to
+         *     that URL, not to a new path on the same host. ``""`` checks with no token at all.
          */
         WorkspaceMcpServerCheckRequest: {
             /**
@@ -25556,7 +26029,7 @@ export interface components {
             authorization_token?: string | null;
             /**
              * Server Id
-             * @description A stored server whose credential to use, when `url` is on that server's origin
+             * @description A stored server whose credential to use, when `url` is that server's own URL
              */
             server_id?: string | null;
             /**
@@ -26025,7 +26498,9 @@ export interface components {
          *     ``""`` to clear it, send a value to rotate it. An explicit ``null`` also
          *     leaves it alone, matching the platform: a client that serializes its whole
          *     form back, with an empty token box it never filled in, must not destroy a
-         *     token it was never shown. ``oauth_client_secret`` follows the same three
+         *     token it was never shown. A new ``url`` is the exception: the stored token
+         *     was entered for the old one, so the edit must send a token or ``""`` while
+         *     one is stored. ``oauth_client_secret`` follows the same three
          *     states, and so does ``oauth_client_id``, where ``""`` goes back to letting
          *     Otari register itself.
          *
@@ -26406,7 +26881,7 @@ export interface components {
             fetch_executor?: components["schemas"]["CodeExecutor"] | null;
             /**
              * Max Results
-             * @description Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the provider's own maximum is the only limit.
+             * @description Search only: ceiling on results one search returns, through otari_web_search and POST /api/v1/search; it only ever lowers the count a request asks for. Unset, the max_results of the tool or the organization key is the limit, or else the provider's own maximum.
              */
             max_results?: number | null;
             /**
@@ -27043,7 +27518,7 @@ export interface operations {
             query?: {
                 /** @description Delete the alias scoped to this user. Omit to delete the workspace-wide alias of that name. */
                 user_id?: string | null;
-                /** @description Delete the alias in this workspace. Omit for the deployment's default workspace. */
+                /** @description Delete the alias in this workspace. Omit for your organization's default workspace. */
                 workspace_id?: string | null;
             };
             header?: never;
@@ -28552,6 +29027,8 @@ export interface operations {
             query?: {
                 /** @description For a signed-in caller, only the offerings a request billed to this workspace may call. */
                 workspace_id?: string | null;
+                /** @description Fill each offering's `speed_7d`, for a caller that reads usage. */
+                include_speed?: boolean;
             };
             header?: never;
             path: {
@@ -30128,6 +30605,8 @@ export interface operations {
                 enabled?: boolean | null;
                 /** @description Only models made by this vendor, `Other` for those nothing names one for */
                 vendor?: string | null;
+                /** @description Only models the provider no longer lists (`true`) or only models it still lists (`false`) */
+                delisted?: boolean | null;
             };
             header?: never;
             path: {
@@ -30210,6 +30689,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostedModelsRefreshPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "hosted-providers-remove_delisted_hosted_models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostedDelistedRemoveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedDelistedRemovePublic"];
                 };
             };
             /** @description Validation Error */
@@ -34456,39 +34970,6 @@ export interface operations {
             };
         };
     };
-    "organizations-create_active_organization_member": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ActiveOrganizationMemberCreateRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActiveOrganizationMemberCreateResultPublic"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     "organizations-remove_active_organization_member": {
         parameters: {
             query?: never;
@@ -34914,6 +35395,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "organizations-set_private_inference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrivateInferenceUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationMembershipContextPublic"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -35618,6 +36132,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "organization-budgets-list_own_spend_ceilings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnSpendCeilingsPublic"];
                 };
             };
         };
@@ -38455,7 +38989,7 @@ export interface operations {
             query?: {
                 /** @description Delete the policy scoped to this user. Omit to delete the workspace-wide one. */
                 user_id?: string | null;
-                /** @description Delete the policy in this workspace. Omit for the deployment's default workspace. */
+                /** @description Delete the policy in this workspace. Omit for your organization's default workspace. */
                 workspace_id?: string | null;
             };
             header?: never;
@@ -39456,6 +39990,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DecisionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "tinfoil-tinfoil_attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    "tinfoil-tinfoil_enclave_attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    "tinfoil-tinfoil_relay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -40775,7 +41380,7 @@ export interface operations {
                     "video/*": unknown;
                 };
             };
-            /** @description The job has not completed */
+            /** @description The job has not completed, or it completed with no downloadable output: the provider returned the video inline only, and may or may not still hold the job */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -41732,7 +42337,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspaceMcpServerHealth"];
                 };
             };
-            /** @description The URL failed the SSRF or TLS check, or is on another origin than the stored server whose credential was asked for; nothing was sent to it. */
+            /** @description The URL failed the SSRF or TLS check, or is not the URL of the stored server whose credential was asked for; nothing was sent to it. */
             400: {
                 headers: {
                     [name: string]: unknown;

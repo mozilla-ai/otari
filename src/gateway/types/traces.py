@@ -133,6 +133,8 @@ SPAN_ATTRIBUTES: Mapping[str, type] = {
     "otari.tool_loop.round": int,
     "otari.harness.version": str,
     "otari.llm.ttft_ms": int,
+    # A model request served inside an attested enclave, encrypted for it by the client.
+    "otari.private_inference": bool,
     # USD per million tokens a priced model request paid on each meter, as a decimal.
     "otari.llm.rate.input": str,
     "otari.llm.rate.output": str,
@@ -541,6 +543,8 @@ class TraceSummary:
     input_tokens: int
     output_tokens: int
     cost_snapshot: Decimal
+    # Whether any of its model requests was served inside an attested enclave.
+    private: bool = False
 
 
 # The grain a series is bucketed by. Bucket starts cross the seam as canonical UTC
@@ -572,11 +576,37 @@ class TraceBucket:
 
 
 @dataclass(frozen=True)
+class ModelLabel:
+    """The model one recorded id belongs to, as the catalog names it."""
+
+    group: str
+    """Shared by every spelling of one model."""
+    name: str
+    maker: str | None
+    """The vendor slug of the model's maker, or None where nobody can say."""
+
+
+@dataclass(frozen=True)
+class SessionModel:
+    """One model a session's spans named, with its spellings folded into one."""
+
+    model: str
+    """The spelling that carried the most tokens."""
+    name: str
+    maker: str | None
+
+
+@dataclass(frozen=True)
 class TracePage:
-    """One page of traces, in the order the read asked for."""
+    """One page of traces, in the order the read asked for.
+
+    ``models`` holds each listed trace's models, the most tokens first; a trace
+    whose spans name no model has no entry.
+    """
 
     items: tuple[TraceSummary, ...]
     has_more: bool
+    models: Mapping[TraceKey, tuple[SessionModel, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

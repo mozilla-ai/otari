@@ -56,7 +56,7 @@ from gateway.services.file_extractors import ExtractionResult
 from gateway.services.inference import upstream_user_identifier
 from gateway.services.secret_box import encrypt_secret, generate_secret_key
 
-from .conftest import MODEL_NAME, build_test_client
+from .conftest import MODEL_NAME, build_test_client, serve_search_tools
 from .test_web_fetch_instances import scripted_model, serve_fetch_on_tabstack
 
 _PREFIX = f"{API_ROOT}/playground"
@@ -748,7 +748,9 @@ def test_a_workspace_with_no_row_is_off_where_the_deployment_makes_tools_opt_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The menu reads a missing row the way the request path does, so it offers nothing a request would be refused."""
-    monkeypatch.setenv("OTARI_WEB_SEARCH_URL", "http://127.0.0.1:9998/search")
+    serve_search_tools(
+        monkeypatch, test_config, {"searxng": {"provider": "searxng", "api_base": "http://127.0.0.1:9998/search"}}
+    )
     monkeypatch.setenv("OTARI_SANDBOX_URL", "http://127.0.0.1:9999/sandbox")
     monkeypatch.setattr(test_config, "web_fetch_enabled", True)
     monkeypatch.setattr(test_config, "web_search_workspace_default", False)
@@ -1234,6 +1236,27 @@ def test_the_first_completion_provisions_the_caller_s_spend_row_once(
     owners = db_session.query(BillingUser).filter(BillingUser.user_id == str(world.users["member"])).all()
     assert len(owners) == 1
     assert owners[0].alias == "Member"
+
+
+def test_a_completion_refuses_a_revoked_spend_identity_and_leaves_it_revoked(
+    client: TestClient,
+    world: _World,
+    db_session: Session,
+    _priced: None,
+) -> None:
+    """Deleting a user is the operator's revocation, and a Playground request must not undo it."""
+    owner_id = str(world.users["member"])
+    revoked_at = datetime.now(UTC) - timedelta(days=1)
+    db_session.add(BillingUser(user_id=owner_id, deleted_at=revoked_at))
+    db_session.commit()
+
+    code, body = _chat(client, world, "member")
+
+    assert code == status.HTTP_409_CONFLICT, body
+    db_session.expire_all()
+    owner = db_session.get(BillingUser, owner_id)
+    assert owner is not None
+    assert owner.deleted_at == revoked_at
 
 
 def test_a_completion_honors_the_caller_s_own_model_allow_list(

@@ -30,7 +30,7 @@ class _Billing:
         return None
 
     async def require_funds_on_deposit(
-        self, *, organization_id: Any, billed: Any, tools: frozenset[str], actor_user_id: Any
+        self, *, organization_id: Any, billed: Any, tools: frozenset[str], actor_user_id: Any, api_key_id: Any = None
     ) -> None:
         self.asked.append(tools)
         if tools & self.unfundable:

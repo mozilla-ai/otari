@@ -67,6 +67,44 @@ def _contract_violation(exc: ValidationError) -> str:
     return f"response does not match the code-execution contract ({fields})"
 
 
+def _request_url(exc: httpx.RequestError) -> str | None:
+    """The redacted request URL a transport error names, when it has one.
+
+    ``RequestError.request`` raises ``RuntimeError`` when the error was built
+    without one, so the attribute is not safe to test for ``None``.
+    """
+    try:
+        request = exc.request
+    except RuntimeError:
+        return None
+    return redact_url_secrets(str(request.url))
+
+
+def _failure_detail(exc: Exception) -> str:
+    """Describe a failure without its text, which can render the request URL.
+
+    httpx writes the URL into an HTTP status error, and that URL can carry the
+    backend credential, so the summary is built from the response, the exception
+    type and a redacted URL.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.RequestError):
+        url = _request_url(exc)
+        return type(exc).__name__ if url is None else f"{type(exc).__name__} to {url}"
+    return type(exc).__name__
+
+
+def _chained_cause(exc: Exception) -> Exception | None:
+    """The cause kept on a wrapped failure: the exception itself, unless it renders the URL.
+
+    The chained traceback is rendered for every error response, and httpx's
+    status error carries the request in its text, so keeping it would put back
+    what the message just masked.
+    """
+    return None if isinstance(exc, httpx.HTTPStatusError) else exc
+
+
 class ProtocolCodeExecutionAdapter(CodeExecutionPort):
     """A backend of the operator's own, reached over the published contract."""
 
@@ -162,7 +200,9 @@ class ProtocolCodeExecutionAdapter(CodeExecutionPort):
                 f"failed to create sandbox session at {self._safe_url}: {_contract_violation(exc)}"
             ) from None
         except (httpx.HTTPError, ValueError) as exc:
-            raise SandboxNotReachableError(f"failed to create sandbox session at {self._safe_url}: {exc}") from exc
+            raise SandboxNotReachableError(
+                f"failed to create sandbox session at {self._safe_url}: {_failure_detail(exc)}"
+            ) from _chained_cause(exc)
 
     async def _probe_session(self, client: httpx.AsyncClient, session_id: str) -> None:
         """Confirm a session to resume still exists, through the one read the contract offers.
@@ -174,7 +214,9 @@ class ProtocolCodeExecutionAdapter(CodeExecutionPort):
         try:
             response = await client.get(f"{self._sandbox_url}/sessions/{session_id}/files/list")
         except httpx.HTTPError as exc:
-            raise SandboxNotReachableError(f"failed to reach sandbox session at {self._safe_url}: {exc}") from exc
+            raise SandboxNotReachableError(
+                f"failed to reach sandbox session at {self._safe_url}: {_failure_detail(exc)}"
+            ) from _chained_cause(exc)
         if response.status_code == 404:
             raise SandboxSessionGoneError(f"sandbox session {session_id} is gone")
         if response.status_code == 503:
@@ -182,7 +224,9 @@ class ProtocolCodeExecutionAdapter(CodeExecutionPort):
         try:
             response.raise_for_status()
         except httpx.HTTPError as exc:
-            raise SandboxNotReachableError(f"sandbox session {session_id} could not be resumed: {exc}") from exc
+            raise SandboxNotReachableError(
+                f"sandbox session {session_id} could not be resumed: {_failure_detail(exc)}"
+            ) from _chained_cause(exc)
 
 
 class _ProtocolSession(CodeExecutionSession):
@@ -247,7 +291,7 @@ class _ProtocolSession(CodeExecutionSession):
             # payload into the span. See _contract_violation.
             raise SandboxNotReachableError(f"sandbox exec failed: {_contract_violation(exc)}") from None
         except (httpx.HTTPError, ValueError) as exc:
-            raise SandboxNotReachableError(f"sandbox exec failed: {exc}") from exc
+            raise SandboxNotReachableError(f"sandbox exec failed: {_failure_detail(exc)}") from _chained_cause(exc)
 
     async def put_file(self, path: str, data: bytes, *, mime_type: str) -> None:
         try:
@@ -258,7 +302,7 @@ class _ProtocolSession(CodeExecutionSession):
             )
             response.raise_for_status()
         except httpx.HTTPError as exc:
-            raise SandboxNotReachableError(f"sandbox refused {path!r}: {exc}") from exc
+            raise SandboxNotReachableError(f"sandbox refused {path!r}: {_failure_detail(exc)}") from _chained_cause(exc)
 
     async def list_files(self) -> list[SandboxFileEntry]:
         try:
@@ -267,8 +311,10 @@ class _ProtocolSession(CodeExecutionSession):
             entries = response.json().get("files")
         except (httpx.HTTPError, ValueError, AttributeError) as exc:
             # ``ListFiles`` is optional in the contract, so a backend without it
-            # simply reports nothing rather than failing the run.
-            logger.debug("sandbox session %s workspace not listable: %s", self._session_id, exc)
+            # simply reports nothing rather than failing the run. The detail is
+            # built rather than rendered for the same reason the callers' is: a
+            # 404 here is routine and its text names the credentialed URL.
+            logger.debug("sandbox session %s workspace not listable: %s", self._session_id, _failure_detail(exc))
             return []
         listed: list[SandboxFileEntry] = []
         for entry in entries if isinstance(entries, list) else []:
@@ -286,13 +332,18 @@ class _ProtocolSession(CodeExecutionSession):
         return listed
 
     async def read_file(self, path: str, *, budget_bytes: int) -> AsyncGenerator[bytes, None]:
-        async with self._client.stream("GET", f"{self._base}/files", params={"path": path}) as response:
-            response.raise_for_status()
-            declared = response.headers.get("content-length", "")
-            if declared.isdigit() and int(declared) > budget_bytes:
-                raise OutputOverBudget
-            async for chunk in response.aiter_bytes():
-                yield chunk
+        try:
+            async with self._client.stream("GET", f"{self._base}/files", params={"path": path}) as response:
+                response.raise_for_status()
+                declared = response.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > budget_bytes:
+                    raise OutputOverBudget
+                async for chunk in response.aiter_bytes():
+                    yield chunk
+        except httpx.HTTPError as exc:
+            raise SandboxNotReachableError(
+                f"sandbox could not read {path!r}: {_failure_detail(exc)}"
+            ) from _chained_cause(exc)
 
 
 def build_code_execution_port(
@@ -303,13 +354,18 @@ def build_code_execution_port(
     ``protocol`` (the default) reaches the backend at ``sandbox_url``, which is
     every deployment that existed before the port. Anything else is a hosted
     provider driven in this process and needs no URL; ``hosted_api_key`` is
-    asked for its key on every lease, and without one its SDK reads the
-    environment.
+    asked for its key on every lease. Without one, E2B's SDK reads the
+    environment, and boxd refuses the lease.
     """
-    if config.effective_sandbox_provider() is SandboxProvider.E2B:
+    provider = config.effective_sandbox_provider()
+    if provider is SandboxProvider.E2B:
         from gateway.adapters.e2b_code_execution_adapter import E2BCodeExecutionAdapter
 
         return E2BCodeExecutionAdapter(hosted_api_key)
+    if provider is SandboxProvider.BOXD:
+        from gateway.adapters.boxd_code_execution_adapter import BoxdCodeExecutionAdapter
+
+        return BoxdCodeExecutionAdapter(hosted_api_key)
     sandbox_url = config.sandbox_url or otari_env("SANDBOX_URL") or None
     if sandbox_url is None:
         msg = "sandbox_url is required when sandbox_provider is 'protocol'"
@@ -332,10 +388,15 @@ def verify_code_execution_ready(config: GatewayConfig) -> None:
         return
     try:
         build_code_execution_port(config)
-        if config.effective_sandbox_provider() is SandboxProvider.E2B:
+        provider = config.effective_sandbox_provider()
+        if provider is SandboxProvider.E2B:
             from gateway.adapters.e2b_code_execution_adapter import verify_ready
 
             verify_ready()
+        elif provider is SandboxProvider.BOXD:
+            from gateway.adapters.boxd_code_execution_adapter import verify_ready as verify_boxd_ready
+
+            verify_boxd_ready()
     except SandboxNotReachableError as exc:
         # A transport error class for what is a configuration mistake: restate
         # it as one, since nothing is being reached yet.

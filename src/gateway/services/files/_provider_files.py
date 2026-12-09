@@ -18,20 +18,28 @@ from typing import Any
 from anthropic.types import CodeExecutionOutputBlock
 from any_llm import LLMProvider
 
+from gateway.services.tools import SERVER_TOOL_USE_ID_PREFIX
 from gateway.types.provider_file import ProviderFile
 
 # The shortest life a provider will give a file it stores. Anthropic's Files
 # API takes an expiry between one hour and 90 days, so a copy cannot be asked
 # for less than an hour. A provider absent here sets no floor of its own.
-_MINIMUM_COPY_LIFETIMES = {LLMProvider.ANTHROPIC: timedelta(hours=1)}
+_MINIMUM_COPY_LIFETIMES = {LLMProvider.ANTHROPIC: timedelta(hours=1), LLMProvider.OPENAI: timedelta(hours=1)}
+
+
+def _field(obj: Any, name: str) -> Any:
+    """``obj``'s ``name``, whether a provider sent an object or a plain dict."""
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
 
 
 def _anthropic_files_in(blocks: list[Any]) -> list[ProviderFile]:
     files: dict[str, ProviderFile] = {}
     for block in blocks:
-        content = getattr(block, "content", None)
-        for output in getattr(content, "content", None) or []:
-            file_id = getattr(output, "file_id", None)
+        if str(_field(block, "tool_use_id") or "").startswith(SERVER_TOOL_USE_ID_PREFIX):
+            continue
+        content = _field(block, "content")
+        for output in _field(content, "content") or []:
+            file_id = _field(output, "file_id")
             if isinstance(file_id, str) and file_id and file_id not in files:
                 files[file_id] = ProviderFile(file_id=file_id)
     return list(files.values())
@@ -44,12 +52,7 @@ def anthropic_produced_files(result: Any) -> list[ProviderFile]:
     block of their own, and neither gives a filename, so the shape is what this
     looks for rather than a block name.
     """
-    return _anthropic_files_in(list(getattr(result, "content", None) or []))
-
-
-def _field(obj: Any, name: str) -> Any:
-    """``obj``'s ``name``, whether a stream event carried it as an object or as a plain dict."""
-    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+    return _anthropic_files_in(_field(result, "content") or [])
 
 
 def _cited_files(annotations: Iterable[Any]) -> list[ProviderFile]:
@@ -89,24 +92,30 @@ def produced_files_for(dialect: str, obj: Any) -> list[ProviderFile]:
     """Provider file ids in a completed reply, or in one streamed event, of ``dialect``.
 
     A Messages stream delivers a server tool result whole in its
-    ``content_block_start`` event. A Responses stream names a cited file in the
-    annotation, content part and output item events before it repeats the whole
-    response on ``response.completed``. Anything else (a delta, a chat
-    completion, which has no native code tool) names no file.
+    ``content_block_start`` event. A Responses stream can name a cited file in
+    annotations, content parts, output items, or an embedded response snapshot.
     """
-    kind = getattr(obj, "type", None)
+    kind = _field(obj, "type")
     if dialect == "messages":
         if kind == "content_block_start":
-            return _anthropic_files_in([getattr(obj, "content_block", None)])
+            return _anthropic_files_in([_field(obj, "content_block")])
+        if kind == "message_start":
+            return anthropic_produced_files(_field(obj, "message"))
         return anthropic_produced_files(obj)
     if dialect == "responses":
         if kind == "response.output_text.annotation.added":
             return _cited_files([_field(obj, "annotation")])
-        if kind == "response.content_part.done":
+        if kind in {"response.content_part.added", "response.content_part.done"}:
             return _cited_files(_annotations_in([_field(obj, "part")]))
-        if kind == "response.output_item.done":
+        if kind in {"response.output_item.added", "response.output_item.done"}:
             return _cited_files(_annotations_in(_field(_field(obj, "item"), "content")))
-        if kind == "response.completed":
+        if kind in {
+            "response.created",
+            "response.queued",
+            "response.in_progress",
+            "response.completed",
+            "response.incomplete",
+        }:
             return responses_produced_files(_field(obj, "response"))
         return responses_produced_files(obj)
     return []

@@ -232,6 +232,29 @@ def test_the_count_is_the_declarations_lowered_by_the_resolved_options(
     assert backend._max_results == expected
 
 
+@pytest.mark.parametrize("asked", [50, None], ids=["a-higher-count", "an-unset-count"])
+def test_a_declarations_provider_options_cannot_raise_the_instances_count(asked: int | None) -> None:
+    config = _config(search={"max_results": 3})
+    search = resolve_in_loop_search(config, None, request_options={"max_results": asked})
+    assert search is not None
+
+    (backend,) = build_web_search_backends(
+        config,
+        search,
+        search_tool_entry={"max_results": 50},
+        fetch=None,
+        fetch_policy=DomainPolicy(),
+        cap=WebToolCallCap(10),
+        purpose_hint=None,
+        web_provider_client=None,
+        tally=None,
+        trace=None,
+    )
+
+    assert isinstance(backend, WebSearchBackend)
+    assert backend._max_results == 3
+
+
 @pytest.mark.asyncio
 async def test_hits_off_the_searchs_domain_rules_are_dropped() -> None:
     backend = _backend(policy=_allowing("example.org", "example.net"), enrich=False)
@@ -584,6 +607,24 @@ async def test_no_hold_is_taken_for_a_search_whose_hits_all_have_text() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_search_tool_whose_fetch_tool_is_none_reads_no_page_and_takes_no_hold(fetcher: AsyncMock) -> None:
+    config = GatewayConfig(
+        search_tools={_SEARCH: {"provider": "fake", "options": {"hits": _HITS}, "fetch_tool": "none"}},
+        web_search_default_tool=_SEARCH,
+    )
+    tally = ToolUsageTally()
+    tally.spend_gate = gate = _Gate()
+
+    text = await _search_once(_backend(config, tally=tally))
+
+    assert fetcher.call_count == 0
+    assert "https://example.com/a\nSnippet A." in text
+    assert "The page at" not in text
+    assert [call.tool for call in gate.asked] == [WEB_SEARCH_TOOL_NAME]
+    assert tally.meters() == {WEB_SEARCH_TOOL_NAME: {"billed": 1, "errors": 0}}
+
+
+@pytest.mark.asyncio
 async def test_the_built_in_fetchers_pages_are_recorded_under_builtin_fetch(fetcher: AsyncMock) -> None:
     tally = ToolUsageTally()
 
@@ -602,6 +643,7 @@ async def test_the_built_in_fetchers_pages_are_recorded_under_builtin_fetch(fetc
 @pytest.mark.asyncio
 async def test_pages_read_on_the_workspaces_own_fetch_key_are_recorded_as_its() -> None:
     search = _search(_config(fetch={"cost": 0.002}))
+    assert search.enrichment is not None
     on_key = replace(
         search,
         enrichment=replace(
@@ -627,6 +669,7 @@ async def test_pages_read_on_the_workspaces_own_fetch_key_are_recorded_as_its() 
 async def test_an_enrichment_instance_whose_key_cannot_be_read_leaves_the_snippets_and_the_search_billed() -> None:
     """The fetcher is built inside the fetch's own failure handling, so a missing key costs only the enrichment."""
     search = _search(_config(search={"cost": 0.005}, fetch={}))
+    assert search.enrichment is not None
     unreadable = replace(search, enrichment=replace(search.enrichment, provider="tabstack", api_key=""))
     cap, tally = WebToolCallCap(10), ToolUsageTally()
     backend = WebSearchBackend(unreadable, cap=cap, max_results=1, tally=tally)
@@ -758,6 +801,7 @@ def test_the_in_loop_search_carries_the_fetch_that_enriches_it() -> None:
     by_instance = _search(_config(fetch={}))
     by_default = _search(GatewayConfig(search_tools={_SEARCH: {"provider": "fake"}}))
 
+    assert by_instance.enrichment is not None and by_default.enrichment is not None
     assert (by_instance.search.label, by_instance.enrichment.name) == (_LABEL, _FETCH)
     assert by_default.enrichment.name == "builtin_fetch"
 
@@ -795,6 +839,7 @@ def test_the_legacy_url_resolves_to_in_loop_search_on_searxngs_adapter() -> None
 
     assert in_loop is not None
     assert (in_loop.search.provider, in_loop.search.label) == ("searxng", "otari:web_search")
+    assert in_loop.enrichment is not None
     assert in_loop.enrichment.name == "builtin_fetch"
 
 

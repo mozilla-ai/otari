@@ -14,7 +14,7 @@ import { useOrganizationContext } from "@/shared/api/organizations"
  * It is read from the membership context rather than a request of its own: that
  * is the call the shell already makes to draw the account control, and
  * `caller.full_name` is the very field this writes (otari#832). An identity an
- * admin added to the roster by address carries none until it is supplied here,
+ * organization invited by address carries none until it is supplied here,
  * so before this card such an account was drawn by its address permanently.
  *
  * Clearing it is a real choice and not a broken form: it puts the identity back

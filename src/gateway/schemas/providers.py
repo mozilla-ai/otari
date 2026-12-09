@@ -16,12 +16,13 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal, Self
 
-from pydantic import AwareDatetime, ValidationInfo, field_validator, model_validator
+from pydantic import AwareDatetime, ValidationInfo, computed_field, field_validator, model_validator
 from sqlmodel import Field, SQLModel
 
 from gateway.core.link_urls import normalize_link_url
+from gateway.core.private_inference import private_route
 from gateway.core.settings.inference import country_codes, data_location, data_locations
-from gateway.models.money import as_float
+from gateway.models.money import USDRate, as_float
 from gateway.models.pricing import HostedPriceSource, ModelPricing, PriceSource
 from gateway.models.provider_keys import OrgProviderKey
 from gateway.models.providers import (
@@ -815,6 +816,9 @@ class HostedProviderPublic(SQLModel):
     nobody declared it. ``regions`` lists the regions it serves from, in the
     order they are tried, and is empty for a provider that serves from its own
     connection alone. ``models`` counts its offered models, on the list only.
+    ``private_inference`` is true for a provider Otari serves only through its
+    relay, to a client that encrypts for an attested enclave; it follows from the
+    implementation and the name the relay serves, and nothing sets it.
     """
 
     id: uuid.UUID | None = None
@@ -839,6 +843,11 @@ class HostedProviderPublic(SQLModel):
     models: HostedProviderModelSummary | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def private_inference(self) -> bool:
+        return private_route(self.provider, self.name) is not None
 
     @classmethod
     def from_row(
@@ -1067,10 +1076,10 @@ class HostedModelCreateRequest(SQLModel):
     }
 
     model: str = Field(min_length=1, max_length=255)
-    input_price_per_million: float | None = Field(default=None, ge=0)
-    output_price_per_million: float | None = Field(default=None, ge=0)
-    cache_read_price_per_million: float | None = Field(default=None, ge=0)
-    cache_write_price_per_million: float | None = Field(default=None, ge=0)
+    input_price_per_million: USDRate | None = None
+    output_price_per_million: USDRate | None = None
+    cache_read_price_per_million: USDRate | None = None
+    cache_write_price_per_million: USDRate | None = None
     unit: AcceptedPriceUnit | None = None
 
     @model_validator(mode="after")
@@ -1094,10 +1103,10 @@ class HostedModelUpdateRequest(SQLModel):
     # switch, write a zero price as a new version.
     model_config = {"json_schema_extra": {"example": {"enabled": False}}}
 
-    input_price_per_million: float | None = Field(default=None, ge=0)
-    output_price_per_million: float | None = Field(default=None, ge=0)
-    cache_read_price_per_million: float | None = Field(default=None, ge=0)
-    cache_write_price_per_million: float | None = Field(default=None, ge=0)
+    input_price_per_million: USDRate | None = None
+    output_price_per_million: USDRate | None = None
+    cache_read_price_per_million: USDRate | None = None
+    cache_write_price_per_million: USDRate | None = None
     unit: AcceptedPriceUnit | None = None
     enabled: bool | None = None
 
@@ -1142,7 +1151,10 @@ class HostedModelPublic(SQLModel):
     ``enabled`` is the serving switch; a model offered without a discoverable
     price starts off. ``disabled_reason`` says why a model is off: ``unpriced``
     while it waits for a rate, ``operator`` when an operator switched it off,
-    ``unavailable`` when its provider refused to serve it. ``type`` is the
+    ``unavailable`` when its provider refused to serve it, ``delisted`` when
+    its provider's listing went without it for three refreshes in a row. ``delisted_since``
+    is when a refresh first found the provider's listing without the model,
+    and None while the provider lists it. ``type`` is the
     kind of model, from models.dev, and None when it does not know.
     ``vendor`` is who makes the model, ``Other`` when nothing names one.
     ``default_rates`` is what the default rung (models.dev, or the provider's
@@ -1168,6 +1180,7 @@ class HostedModelPublic(SQLModel):
     vendor: str | None = None
     enabled: bool
     disabled_reason: HostedModelDisabledReason | None = None
+    delisted_since: datetime | None = None
     created_at: datetime
     updated_at: datetime | None = None
 
@@ -1199,6 +1212,7 @@ class HostedModelPublic(SQLModel):
             price_source=rates.source if rates else None,
             enabled=row.enabled,
             disabled_reason=row.disabled_reason,
+            delisted_since=row.delisted_since,
             created_at=row.created_at,
             updated_at=row.updated_at,
         )
@@ -1211,9 +1225,9 @@ class HostedVendorPublic(SQLModel):
     vendor, including ones offered later, and keeps each model's own switch.
     The counts cover the whole provider, whatever the list was narrowed to:
     ``serving`` the models served, ``unpriced`` those held off for want of a
-    rate, ``unavailable`` those the provider refused to serve, and
-    ``custom_differs`` those an operator priced where the default rate now
-    says something else.
+    rate, ``unavailable`` those the provider refused to serve, ``delisted``
+    those the provider no longer lists, and ``custom_differs`` those an
+    operator priced where the default rate now says something else.
     """
 
     vendor: str
@@ -1222,6 +1236,7 @@ class HostedVendorPublic(SQLModel):
     serving: int
     unpriced: int
     unavailable: int
+    delisted: int
     custom_differs: int
 
 
@@ -1266,12 +1281,28 @@ class HostedVendorModelsSwitchPublic(SQLModel):
     """What a vendor-wide switch did: how many models it changed, and how many it left off.
 
     ``skipped_unpriced`` counts those left off for want of a rate, ``skipped_unavailable``
-    those the provider refused to serve, which an operator switches on one at a time.
+    those the provider refused to serve and ``skipped_delisted`` those it no longer lists,
+    which an operator switches on one at a time.
     """
 
     changed: int
     skipped_unpriced: int
     skipped_unavailable: int = 0
+    skipped_delisted: int = 0
+
+
+class HostedDelistedRemoveRequest(SQLModel):
+    """Stop offering every model the provider no longer lists, narrowed to ``vendor`` when one is given."""
+
+    model_config = {"json_schema_extra": {"example": {"vendor": "Mistral"}}}
+
+    vendor: str | None = Field(default=None, max_length=128)
+
+
+class HostedDelistedRemovePublic(SQLModel):
+    """The models a removal of delisted models stopped offering, by name."""
+
+    removed: list[str]
 
 
 class HostedPriceResetRequest(SQLModel):
@@ -1317,6 +1348,11 @@ class HostedPriceResetPublic(SQLModel):
 class HostedModelsRefreshPublic(SQLModel):
     """What a refresh did: the models newly offered, the seeded rates it moved, and the list's new size.
 
+    ``delisted`` names the offered models the provider's listing did not
+    name, and ``switched_off`` those among them this refresh stopped serving,
+    as the third listing in a row without them. Both are empty where a missing model says nothing: a provider that
+    serves unlisted models, one that cannot list, and a failed or empty listing.
+
     Failure is a field rather than a status, for the reason
     ``HostedAvailableModelsPublic`` gives: the list is still standing, and the
     panel renders the reason beside it.
@@ -1324,6 +1360,8 @@ class HostedModelsRefreshPublic(SQLModel):
 
     added: list[str]
     repriced: list[str]
+    delisted: list[str] = Field(default_factory=list)
+    switched_off: list[str] = Field(default_factory=list)
     count: int
     error: str | None = None
     discovery_unsupported: bool = False
@@ -1341,6 +1379,10 @@ class HostedCatalogProviderRefreshPublic(SQLModel):
     added: list[str]
     # Empty in a preview: moving a seeded price is a write.
     repriced: list[str] = Field(default_factory=list)
+    # The offered models the listing did not name, and those among them this run
+    # switched off for it. Empty in a preview: flagging one is a write.
+    delisted: list[str] = Field(default_factory=list)
+    switched_off: list[str] = Field(default_factory=list)
     error: str | None = None
     discovery_unsupported: bool = False
     # The stored key would not decrypt here, as against being refused upstream,

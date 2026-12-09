@@ -41,7 +41,7 @@ class UsageLog(Base):
         Index("ix_usage_logs_user_id_timestamp", "user_id", "timestamp"),
         # Supports the activity-log viewer's primary "show errors, newest-first"
         # query. status is low-cardinality; model is high-cardinality and left
-        # unindexed on purpose.
+        # out of it on purpose.
         Index("ix_usage_logs_status_timestamp", "status", "timestamp"),
         # Supports the setup guide's two questions about one workspace: has any
         # request in it ever succeeded (oldest first), and what did the last one
@@ -56,6 +56,19 @@ class UsageLog(Base):
             "workspace_id",
             "source",
             "status",
+            "timestamp",
+        ),
+        # Supports an offering's measured speed on its catalog page: the newest few
+        # hundred requests one workspace sent to one offering. Without it the read
+        # takes every row the workspace sent in the window to keep that many,
+        # which for a popular model is most of a week's traffic. On PostgreSQL the
+        # migration that adds it also keeps statistics on the read's tool-meter
+        # expression, without which the planner does not use it.
+        Index(
+            "ix_usage_logs_workspace_offering_timestamp",
+            "workspace_id",
+            "provider",
+            "model",
             "timestamp",
         ),
         # Idempotency for imported usage: re-submitting the same (source,
@@ -232,6 +245,10 @@ class UsageLog(Base):
     # the caller (its allow-list, its country), so they cannot be recomputed from
     # the policy after the fact.
     routing_plan: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # The attestation of the Tinfoil enclave a private request was relayed to,
+    # which the relay verified against the TLS key the enclave presented before
+    # sending it. Null on every row the relay did not write.
+    enclave_attestation: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
     # HTTP status that classifies a failure, so failures can be grouped with a
     # GROUP BY instead of substring-matching provider-specific error prose. It is
@@ -265,6 +282,13 @@ class UsageLog(Base):
     # Nothing in the column says so; a percentile keyed by the serving model
     # attributes failover time to the model that actually served.
     ttft_ms: Mapped[int | None] = mapped_column()
+
+    # Milliseconds from request start to the request's first provider attempt: the
+    # gateway's own share of latency_ms and ttft_ms, the ``otari`` metric of
+    # ``Server-Timing``. Every row of a request that reached a provider carries the
+    # same value. Nullable: historical rows predate the column, and neither a
+    # request refused before any provider call nor a skipped candidate dispatched.
+    dispatch_ms: Mapped[int | None] = mapped_column()
 
     api_key = relationship("APIKey", back_populates="usage_logs")
     user = relationship("User", back_populates="usage_logs")

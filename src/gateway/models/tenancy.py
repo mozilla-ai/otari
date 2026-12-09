@@ -92,14 +92,7 @@ WorkspaceActivationClassification = Literal["eligible", "internal", "automated",
 OrganizationMemberRole = Literal["owner", "admin", "member", "viewer"]
 WorkspaceMemberRole = Literal["owner", "admin", "member", "viewer"]
 # What a member's status may be *set* to, which is narrower than what one may
-# hold. "invited" stays a valid stored status because the invitation flow
-# produces it and will rehome, but nothing in this edition can create or accept
-# an invitation, so offering it here would advertise a state with no producer
-# and no exit. (A convergence backfill would not produce it either: the mapping
-# it describes sends a blocked gateway user to "suspended" and every other one
-# to "active".)
-# Widening this back when invitations rehome is additive; narrowing later would
-# not be.
+# hold: "invited" arrives beside an invitation rather than from an update.
 OrganizationMemberSettableStatus = Literal["active", "suspended"]
 
 # One request may not carry an unbounded assignment list, matching the ceiling
@@ -415,6 +408,7 @@ class OrganizationUpdate(SQLModel):
 class OrganizationPublic(OrganizationBase):
     id: uuid.UUID
     created_by_user_id: uuid.UUID | None = None
+    private_inference_enabled: bool | None = None
     created_at: datetime
     updated_at: datetime | None = None
 
@@ -454,6 +448,9 @@ class Organization(OrganizationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtM
     )
 
     sso_required: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    # Whether members may use private inference, which Otari relays without reading: null follows the
+    # default (allowed unless the organization mandates guardrails), true and false are an admin's choice.
+    private_inference_enabled: bool | None = Field(default=None)
     # Null until an admin names a break-glass exception. Enabling enforcement requires this or an
     # explicit waiver to be set, so a half-configured organization cannot exist.
     #
@@ -510,9 +507,9 @@ class CallerIdentityPublic(SQLModel):
 
     ``email`` and ``full_name`` are nullable for opposite reasons. A local
     operator identity has no address, because first boot provisions it with a
-    name and nothing to sign in with but the master key; a member added by
-    address has no name until they claim the identity and supply one. So a shell
-    has to be ready to draw either one alone.
+    name and nothing to sign in with but the master key; an invited member has
+    no name until they claim the identity and supply one. So a shell has to be
+    ready to draw either one alone.
     """
 
     user_id: uuid.UUID
@@ -596,6 +593,16 @@ class OrganizationMembershipContextPublic(SQLModel):
 
 class ActiveOrganizationUpdateRequest(SQLModel):
     name: str = Field(min_length=1, max_length=255)
+
+
+class PrivateInferenceUpdateRequest(SQLModel):
+    """Whether the organization's members may use private inference.
+
+    ``null`` returns to the default, which allows it unless the organization
+    mandates guardrails: those cannot run on a request Otari cannot read.
+    """
+
+    enabled: bool | None
 
 
 class OrganizationCreateRequest(SQLModel):
@@ -802,49 +809,10 @@ class ActiveOrganizationMembersPublic(SQLModel):
 
 
 class WorkspaceAssignmentRequest(SQLModel):
-    """A workspace and the role to grant in it, applied when a member is added."""
+    """A workspace and the role to grant in it, applied when a member joins."""
 
     workspace_id: uuid.UUID
     role: WorkspaceMemberRole = "member"
-
-
-class ActiveOrganizationMemberCreateRequest(SQLModel):
-    """Add someone to the caller's organization, optionally into workspaces at once."""
-
-    # Not ``EmailStr``: that would pull in email-validator for one field, and the
-    # address is a claim handle rather than something this edition delivers to.
-    # The format hint still reaches the generated client, so a form validates it.
-    # SQLModel splats ``schema_extra`` into pydantic's ``FieldInfo``, which drops
-    # a key it does not recognize, so the hint has to arrive under
-    # ``json_schema_extra`` to reach the schema.
-    email: str = Field(max_length=255, schema_extra={"json_schema_extra": {"format": "email"}})
-    role: OrganizationMemberRole = "member"
-    workspace_assignments: list[WorkspaceAssignmentRequest] | None = Field(
-        default=None,
-        max_length=MAX_WORKSPACE_ASSIGNMENTS,
-    )
-
-
-class ActiveOrganizationMemberCreateResultPublic(SQLModel):
-    """The outcome of adding a member directly.
-
-    The platform answers ``invited`` on both its branches, because being added
-    there always needs acceptance. A direct add here needs none, so it answers
-    on the other arm of the same union, ``active``, and the invitation fields
-    stay null; inviting answers ``InviteOrganizationMemberResultPublic``.
-    """
-
-    status: Literal["active", "invited"]
-    email: str
-    role: str
-    organization_member_id: uuid.UUID | None = None
-    user_id: uuid.UUID | None = None
-    attribution_user_id: str | None = None
-    invitation_id: uuid.UUID | None = None
-    full_name: str | None = None
-    expires_at: datetime | None = None
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
 
 
 class ActiveOrganizationMemberUpdateRequest(SQLModel):
@@ -1283,14 +1251,14 @@ class InvitationPreviewPublic(SQLModel):
 
 
 class InviteOrganizationMemberRequest(SQLModel):
-    """Invite an address to the caller's organization, optionally into workspaces at once.
+    """Invite an address to the caller's organization, optionally into workspaces at once."""
 
-    Field-for-field ``ActiveOrganizationMemberCreateRequest``'s twin: the two
-    requests ask for the same thing and differ only in what creating one
-    produces (this lands ``invited`` and emails a link; that lands ``active``
-    immediately).
-    """
-
+    # Not ``EmailStr``: that would pull in email-validator for one field, and the
+    # address is a claim handle rather than something this edition delivers to.
+    # The format hint still reaches the generated client, so a form validates it.
+    # SQLModel splats ``schema_extra`` into pydantic's ``FieldInfo``, which drops
+    # a key it does not recognize, so the hint has to arrive under
+    # ``json_schema_extra`` to reach the schema.
     email: str = Field(max_length=255, schema_extra={"json_schema_extra": {"format": "email"}})
     role: OrganizationMemberRole = "member"
     workspace_assignments: list[WorkspaceAssignmentRequest] | None = Field(
@@ -1476,8 +1444,7 @@ class Invitation(InvitationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin
     ``workspace_assignments`` are parked here rather than applied immediately,
     since there is no active membership yet to grant them to;
     ``accept_invitation`` (``organization_service.py``) applies them once the
-    member is active, the same way immediate assignments are applied on
-    ``POST /me/members``.
+    member is active.
 
     The token itself is never stored, only its hash (``token_hash``), matching
     ``dashboard_session_service``'s reasoning: a bearer-style secret sitting in
@@ -1849,7 +1816,7 @@ class WorkspaceActivationState(Base):
 
 
 class WorkspaceMemberActivationState(Base):
-    """The setup guide's state for one member of a workspace who does not manage it.
+    """The setup guide's state for one person in a workspace: a member's guide, and anyone's setup key.
 
     The guide is per workspace for the workspace's owners and admins
     (``WorkspaceActivationState``), and per person for its members. A member who
@@ -1860,6 +1827,10 @@ class WorkspaceMemberActivationState(Base):
     for themselves is (``self_service``, inheriting their model and tool access).
     One row per workspace and person. Whether they have activated is, again,
     not a column: it is their own first successful request in the workspace.
+
+    An owner or admin has a row too, naming the key the workspace's guide issued
+    them, so each manager rotates their own; its ``dismissed_at`` stays unset,
+    since they dismiss the workspace's guide.
     """
 
     __tablename__ = "workspace_member_activation_state"
@@ -1910,12 +1881,11 @@ __all__ = [
     "AcceptInvitationRequest",
     "AcceptInvitationResultPublic",
     "AcceptedMembershipPublic",
-    "ActiveOrganizationMemberCreateRequest",
-    "ActiveOrganizationMemberCreateResultPublic",
     "ActiveOrganizationMemberPublic",
     "ActiveOrganizationMemberUpdateRequest",
     "ActiveOrganizationMembersPublic",
     "ActiveOrganizationUpdateRequest",
+    "PrivateInferenceUpdateRequest",
     "CallerOrganizationMembershipPublic",
     "CallerOrganizationMembershipsPublic",
     "CallerWorkspaceMembershipPublic",

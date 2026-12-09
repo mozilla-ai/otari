@@ -37,6 +37,7 @@ function Mounted({
   oauthProviders = [],
   openSignup = false,
   organizationOidcEnabled = true,
+  termsUrl = null,
 }: {
   children: React.ReactNode
   signInMethods?: ("master_key" | "password" | "passkey")[]
@@ -45,6 +46,7 @@ function Mounted({
   oauthProviders?: string[]
   openSignup?: boolean
   organizationOidcEnabled?: boolean
+  termsUrl?: string | null
 }) {
   return (
     <AppProviders>
@@ -56,6 +58,7 @@ function Mounted({
           oauth_providers: oauthProviders,
           open_signup: openSignup,
           organization_oidc_enabled: organizationOidcEnabled,
+          terms_url: termsUrl,
         })}
       >
         {children}
@@ -266,7 +269,7 @@ describe("Login", () => {
       </Mounted>,
     )
 
-    // Signup still stands: a member an admin added by address claims it here.
+    // Signup still stands: a member an organization invited claims it here.
     // Asserted before Help opens, because the open popover is a dialog and
     // takes the rest of the page out of the accessibility tree behind it.
     expect(
@@ -1589,6 +1592,70 @@ describe("Login with a passkey", () => {
           name: /^Sign in with (Google|GitHub|acme-oidc)$/,
         }),
       ).toHaveLength(1)
+    })
+
+    it("says a provider sign-in accepts the published terms, and carries the acceptance", async () => {
+      // A provider sign-in can create the account, so the notice under the ways
+      // in is what the press accepts; no second terms page follows.
+      const assign = stubNavigation()
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        jsonResponse({
+          authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?x=1",
+          state: "the-state",
+        }),
+      )
+      const user = userEvent.setup()
+
+      render(
+        <Mounted
+          signInMethods={["password"]}
+          oauthProviders={["google"]}
+          termsUrl="https://otari.example.com/terms"
+        >
+          <Harness />
+        </Mounted>,
+      )
+      expect(
+        screen.getByText(/By continuing, you agree to the/),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole("link", { name: "Terms of Service" }),
+      ).toHaveAttribute("href", "https://otari.example.com/terms")
+      await user.click(
+        screen.getByRole("button", { name: "Sign in with Google" }),
+      )
+
+      await waitFor(() => expect(assign).toHaveBeenCalled())
+      expect(window.sessionStorage.getItem("otari.oauth.terms-accepted")).toBe(
+        "true",
+      )
+    })
+
+    it("shows no terms notice and claims no acceptance where none are published", async () => {
+      const assign = stubNavigation()
+      window.sessionStorage.setItem("otari.oauth.terms-accepted", "true")
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        jsonResponse({
+          authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?x=1",
+          state: "the-state",
+        }),
+      )
+      const user = userEvent.setup()
+
+      render(
+        <Mounted signInMethods={["password"]} oauthProviders={["google"]}>
+          <Harness />
+        </Mounted>,
+      )
+      expect(screen.queryByText(/you agree to the/)).toBeNull()
+      await user.click(
+        screen.getByRole("button", { name: "Sign in with Google" }),
+      )
+
+      await waitFor(() => expect(assign).toHaveBeenCalled())
+      expect(
+        window.sessionStorage.getItem("otari.oauth.terms-accepted"),
+      ).toBeNull()
     })
 
     it("stores the state the gateway minted, then leaves for the provider", async () => {

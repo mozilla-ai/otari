@@ -9,8 +9,8 @@ beside it shows that price held before the call and the final figure charged
 after it. The probe's ledger holds what landed: it writes on the request
 session as a port does, and an entry reaches the ledger when that session
 commits and is dropped when it rolls back or closes. A decisions call on the
-same app never reaches the billing probe, because a pass-through call quotes no
-price.
+same app runs on the deployment's decision provider, so it holds its estimate
+and is charged its priced usage.
 """
 
 import itertools
@@ -28,10 +28,16 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gateway.api.routes import _passthrough
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
+from gateway.core.database import create_session
 from gateway.log_config import logger as gateway_logger
+from gateway.models.budgets import RESERVATION_EXPIRED
+from gateway.services.budgets import _ledger as ledger
+from gateway.services.budgets import reconcile_reservation
 
 from .conftest import ALL_KEY_SCOPES, build_test_client
 
@@ -85,33 +91,51 @@ class ProbeBilling:
     def write(self, entry):
         PENDING.setdefault(id(self.session), []).append(entry)
 
+    def written(self, kind, key):
+        # Whether an entry of ``kind`` under ``key`` has landed, or waits on this session's commit.
+        entries = LEDGER + PENDING.get(id(self.session), [])
+        return any(entry[0] == kind and entry[-1] == key for entry in entries)
+
     async def apply_due_credit(self, *, organization_id):
         pass
 
-    async def require_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id):
+    async def require_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id, api_key_id=None):
         pass
 
     async def concurrency_limit(self, *, organization_id, billed, actor_user_id):
         return LIMIT["concurrency"]
 
-    async def hold(self, *, organization_id, amount):
+    async def hold(self, *, organization_id, amount, hold_id):
         if FUNDS["available"] < amount:
             raise InsufficientFundsError(FUNDS["available"])
-        self.write(("hold", str(organization_id), amount))
+        self.write(("hold", str(organization_id), amount, hold_id))
 
-    async def release_hold(self, *, organization_id, amount):
+    async def release_hold(self, *, organization_id, amount, hold_id):
         RELEASES.append(amount)
+        if self.written("release", hold_id):
+            return
         # A faulted release has written before it raises, as a port that fails midway would.
-        self.write(("release", str(organization_id), amount))
+        self.write(("release", str(organization_id), amount, hold_id))
         if "release" in FAULTS or ("release-once" in FAULTS and len(RELEASES) == 1):
             raise RuntimeError("ledger down")
 
     async def charge(
-        self, *, organization_id, amount, billed, tools, description=None, actor_user_id=None, api_key_id=None
+        self,
+        *,
+        organization_id,
+        amount,
+        billed,
+        tools,
+        description=None,
+        actor_user_id=None,
+        api_key_id=None,
+        idempotency_key=None,
     ):
         if "charge" in FAULTS:
             raise RuntimeError("ledger down")
-        self.write(("charge", str(organization_id), amount, description, api_key_id))
+        if idempotency_key is not None and self.written("charge", idempotency_key):
+            return
+        self.write(("charge", str(organization_id), amount, description, api_key_id, idempotency_key))
 
 
 def register(container: Container) -> None:
@@ -253,7 +277,7 @@ def test_the_bound_recommender_answers_at_the_price_it_quotes(rebound: tuple[Tes
         ("charge", Decimal("0.0015")),
     ]
     assert len({entry[1] for entry in probe.LEDGER}) == 1
-    assert probe.LEDGER[2][3:] == ("probe:recommender", key["id"])
+    assert probe.LEDGER[2][3:5] == ("probe:recommender", key["id"])
 
 
 def test_no_funds_is_refused_before_the_recommender_is_asked(rebound: tuple[TestClient, ModuleType]) -> None:
@@ -273,8 +297,10 @@ def test_no_funds_is_refused_before_the_recommender_is_asked(rebound: tuple[Test
     assert user["reserved"] == pytest.approx(0.0)
 
 
-def test_a_charge_that_fails_settles_nothing(rebound: tuple[TestClient, ModuleType]) -> None:
-    """The hold ends and the charge lands before the budget settles, so a failed charge finds the reservation."""
+def test_a_charge_that_keeps_failing_settles_nothing(
+    rebound: tuple[TestClient, ModuleType], gateway_logs: pytest.LogCaptureFixture
+) -> None:
+    """A served call is settled again once; when that charge fails too, the hold is released and the budget refunded."""
     client, probe = rebound
     key = _key(client)
     probe.FAULTS.add("charge")
@@ -283,8 +309,10 @@ def test_a_charge_that_fails_settles_nothing(rebound: tuple[TestClient, ModuleTy
         client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
 
     assert len(probe.ASKED) == 1
-    # The release before the failed charge went with the rollback and was done again; one landed.
-    assert len(probe.RELEASES) == 2
+    # Each attempt's release went with its rollback; the undo's landed.
+    assert len(probe.RELEASES) == 3
+    (failed,) = [record for record in gateway_logs.records if "goes unanswered" in record.getMessage()]
+    assert failed.exc_info is None
     assert [(entry[0], entry[2]) for entry in probe.LEDGER] == [
         ("hold", Decimal("0.002")),
         ("release", Decimal("0.002")),
@@ -295,23 +323,26 @@ def test_a_charge_that_fails_settles_nothing(rebound: tuple[TestClient, ModuleTy
     assert user["reserved"] == pytest.approx(0.0)
 
 
-def test_a_release_that_fails_midway_is_rolled_back_and_done_again(rebound: tuple[TestClient, ModuleType]) -> None:
-    """What the port wrote before raising goes with the rollback; the second release starts from the committed hold."""
+def test_a_served_call_whose_release_fails_midway_is_settled_again(rebound: tuple[TestClient, ModuleType]) -> None:
+    """What the port wrote before raising goes with the rollback; settling again starts from the committed hold."""
     client, probe = rebound
     key = _key(client)
     probe.FAULTS.add("release-once")
 
-    with pytest.raises(RuntimeError, match="ledger down"):
-        client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
+    response = client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
 
+    assert response.status_code == status.HTTP_200_OK, response.text
     assert len(probe.RELEASES) == 2
     assert [(entry[0], entry[2]) for entry in probe.LEDGER] == [
         ("hold", Decimal("0.002")),
         ("release", Decimal("0.002")),
+        ("charge", Decimal("0.0015")),
     ]
-    assert _usage_rows(client, key["user_id"]) == []
+    (row,) = _usage_rows(client, key["user_id"])
+    assert row["status"] == "success"
+    assert float(row["cost"]) == pytest.approx(0.0015)
     user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
-    assert user["spend"] == pytest.approx(0.0)
+    assert user["spend"] == pytest.approx(0.0015)
     assert user["reserved"] == pytest.approx(0.0)
 
 
@@ -326,7 +357,7 @@ def test_a_hold_still_claimed_after_the_second_release_is_logged(
     with pytest.raises(RuntimeError, match="ledger down"):
         client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
 
-    assert len(probe.RELEASES) == 2
+    assert len(probe.RELEASES) == 3
     assert [(entry[0], entry[2]) for entry in probe.LEDGER] == [("hold", Decimal("0.002"))]
     messages = [record.getMessage() for record in gateway_logs.records]
     assert any("0.002" in message and "still claimed" in message for message in messages), messages
@@ -351,6 +382,80 @@ def test_a_charge_past_the_quote_is_charged_as_the_quote(rebound: tuple[TestClie
     assert float(row["cost"]) == pytest.approx(0.002)
     user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
     assert user["spend"] == pytest.approx(0.002)
+
+
+@pytest.mark.parametrize("with_budget", [True, False], ids=["budget", "no-budget"])
+def test_a_settlement_whose_commit_landed_before_it_raised_is_not_charged_again(
+    rebound: tuple[TestClient, ModuleType], with_budget: bool
+) -> None:
+    """A lost commit acknowledgement is settled again, and its keyed release and charge land nothing the second time."""
+    client, probe = rebound
+    key = _key(client)
+    if with_budget:
+        budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=MASTER)
+        assert budget.status_code == status.HTTP_200_OK, budget.text
+        assigned = client.patch(
+            f"{API_ROOT}/users/{key['user_id']}", json={"budget_id": budget.json()["budget_id"]}, headers=MASTER
+        )
+        assert assigned.status_code == status.HTTP_200_OK, assigned.text
+    real = reconcile_reservation
+    raised: list[bool] = []
+
+    async def commit_then_raise(*args: Any, **kwargs: Any) -> None:
+        await real(*args, **kwargs)
+        if not raised:
+            raised.append(True)
+            raise OperationalError("COMMIT", {}, Exception("connection lost"))
+
+    with patch.object(_passthrough, "reconcile_reservation", commit_then_raise):
+        response = client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert [(entry[0], entry[2]) for entry in probe.LEDGER] == [
+        ("hold", Decimal("0.002")),
+        ("release", Decimal("0.002")),
+        ("charge", Decimal("0.0015")),
+    ]
+    assert len(_usage_rows(client, key["user_id"])) == 1
+    if with_budget:
+        # Without a budget there is no ledger row to settle once by, so the user's spend is counted again.
+        user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
+        assert user["spend"] == pytest.approx(0.0015)
+
+
+def test_a_settlement_the_sweep_reclaimed_before_its_retry_is_charged_once(
+    rebound: tuple[TestClient, ModuleType],
+) -> None:
+    """A reclaimed reservation was not settled, so the retry settles it and records the spend it still owes."""
+    client, probe = rebound
+    key = _key(client)
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=MASTER)
+    assert budget.status_code == status.HTTP_200_OK, budget.text
+    assigned = client.patch(
+        f"{API_ROOT}/users/{key['user_id']}", json={"budget_id": budget.json()["budget_id"]}, headers=MASTER
+    )
+    assert assigned.status_code == status.HTTP_200_OK, assigned.text
+    real = reconcile_reservation
+    raised: list[bool] = []
+
+    async def reclaimed_then_raise(db: AsyncSession, handle: Any, *args: Any, **kwargs: Any) -> None:
+        if not raised:
+            raised.append(True)
+            # The TTL sweep reclaims the row on a session of its own while this one fails.
+            async with create_session() as sweep:
+                assert await ledger.try_terminate(sweep, handle.reservation_id, RESERVATION_EXPIRED)
+                await sweep.commit()
+            raise OperationalError("COMMIT", {}, Exception("connection lost"))
+        await real(db, handle, *args, **kwargs)
+
+    with patch.object(_passthrough, "reconcile_reservation", reclaimed_then_raise):
+        response = client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert [entry[0] for entry in probe.LEDGER] == ["hold", "release", "charge"]
+    assert len(_usage_rows(client, key["user_id"])) == 1
+    user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
+    assert user["spend"] == pytest.approx(0.0015)
 
 
 @contextmanager
@@ -390,7 +495,7 @@ def test_a_failed_recommendation_commits_the_release_with_the_refund(rebound: tu
     assert steps[steps.index("hold") :] == ["hold", "commit", "release", "commit"]
 
 
-def test_a_pass_through_decision_never_reaches_the_billing_port(rebound: tuple[TestClient, ModuleType]) -> None:
+def test_a_decision_on_the_deployments_provider_is_held_and_charged(rebound: tuple[TestClient, ModuleType]) -> None:
     client, probe = rebound
     key = _key(client)
     priced = client.post(
@@ -404,8 +509,14 @@ def test_a_pass_through_decision_never_reaches_the_billing_port(rebound: tuple[T
         response = client.post(f"{API_ROOT}/decisions", json=DECISION, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
 
     assert response.status_code == status.HTTP_200_OK, response.text
-    assert probe.LEDGER == []
     (row,) = _usage_rows(client, key["user_id"])
+    assert row["deployment_paid"] is True
+    kinds = [entry[0] for entry in probe.LEDGER]
+    assert kinds == ["hold", "release", "charge"]
+    hold, release = probe.LEDGER[0][2], probe.LEDGER[1][2]
+    assert hold == release
+    # 100 input tokens at $2 a million and 1 output token at $10 a million.
+    assert probe.LEDGER[2][2] == Decimal("0.00021")
     assert (row["status"], row["provider"], row["model"]) == ("success", "typesafe", "jev-latest")
 
 

@@ -61,10 +61,37 @@ class TraceSummaryPublic(BaseModel):
     input_tokens: int
     output_tokens: int
     cost: float = Field(description="USD, a snapshot of the usage rows' cost. Usage stays the billing record.")
+    private: bool = Field(
+        default=False,
+        description="Whether any of its model requests was served inside an attested enclave, encrypted by the client.",
+    )
+
+
+class SessionModelPublic(BaseModel):
+    """One model a session's requests named."""
+
+    model: str = Field(description="The id its spans named it by; of several spellings, the one with the most tokens.")
+    name: str = Field(
+        description="The catalog's name for the model, or, for a model the catalog does not list, its id without "
+        "the maker's prefix."
+    )
+    maker: str | None = Field(
+        description="The maker's vendor slug, the prefix of a catalog id (`deepseek`, `moonshotai`); null where "
+        "nobody can say who made it."
+    )
+
+
+class TraceListItemPublic(TraceSummaryPublic):
+    """One agent session as the session list shows it, with the models it used."""
+
+    models: list[SessionModelPublic] = Field(
+        description="Every model the session's spans name, a failed attempt's included, one per model however "
+        "many ids it was requested as: the most tokens first, then the first used."
+    )
 
 
 class TraceListPublic(BaseModel):
-    items: list[TraceSummaryPublic]
+    items: list[TraceListItemPublic]
     has_more: bool
 
 
@@ -374,11 +401,24 @@ def summary_public(summary: TraceSummary) -> TraceSummaryPublic:
         input_tokens=summary.input_tokens,
         output_tokens=summary.output_tokens,
         cost=as_float(summary.cost_snapshot) or 0.0,
+        private=summary.private,
     )
 
 
 def list_public(page: TracePage) -> TraceListPublic:
-    return TraceListPublic(items=[summary_public(item) for item in page.items], has_more=page.has_more)
+    return TraceListPublic(
+        items=[
+            TraceListItemPublic(
+                **summary_public(item).model_dump(),
+                models=[
+                    SessionModelPublic(model=model.model, name=model.name, maker=model.maker)
+                    for model in page.models.get((item.workspace_id, item.trace_id), ())
+                ],
+            )
+            for item in page.items
+        ],
+        has_more=page.has_more,
+    )
 
 
 def series_public(bucket: TraceBucketGrain, points: tuple[TraceBucket, ...]) -> TraceSeriesPublic:
