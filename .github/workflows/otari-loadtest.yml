@@ -69,11 +69,15 @@ jobs:
         working-directory: loadtest
         run: |
           (
-            docker volume create otari-loadtest-uv-cache >/dev/null
-            docker compose pull --quiet postgres redis fakeprovider \
+            # The status is written however preparation ends, so the wait below
+            # never spends its 300 seconds on a run that already stopped. The
+            # step runs under bash -e, which exits this subshell before a
+            # trailing write would run, so the write is the EXIT trap instead.
+            trap 'echo $? > "$RUNNER_TEMP/stack-prep.status"' EXIT
+            docker volume create otari-loadtest-uv-cache >/dev/null \
+              && docker compose pull --quiet postgres redis fakeprovider \
               && docker compose build --quiet tools \
               && docker compose run --rm --no-deps --entrypoint uv tools sync --quiet --frozen --only-group loadtest
-            echo $? > "$RUNNER_TEMP/stack-prep.status"
           ) > "$RUNNER_TEMP/stack-prep.log" 2>&1 &
 
       - name: Set up Docker Buildx
