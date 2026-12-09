@@ -155,7 +155,7 @@ make openapi-check
 ## Dependencies
 
 Most dependencies are floored (`>=`) rather than pinned, and `uv.lock` is committed
-because CI and the Docker image both install from it with `--frozen`. Two mechanisms
+because CI and the Docker image both install from it with `--frozen`. Three mechanisms
 keep it current, and they cover different things:
 
 - **Dependabot** (`.github/dependabot.yml`) opens monthly version-update PRs for the
@@ -170,6 +170,13 @@ keep it current, and they cover different things:
   on every PR that changes the dashboard's dependencies and weekly, failing on a
   high or critical advisory, and keeps a tracking issue open while one remains.
   Run it locally with `pnpm --dir web audit`.
+- **`.github/workflows/otari-osv-scanner.yml`** fails on any known advisory in
+  `uv.lock` or `integrations/e2e/uv.lock`. It runs on every PR that changes either,
+  on `main` and weekly, and it also catches a version that an override in
+  `pyproject.toml` holds where a security update cannot move it. An advisory that
+  cannot be fixed yet goes in `osv-scanner.toml` with a reason and an
+  `effectiveUntil` at most 60 days out. Run it locally with
+  `osv-scanner scan --config=osv-scanner.toml -L uv.lock -L integrations/e2e/uv.lock`.
 
 Dependabot moves a direct dependency by raising its floor, and an indirect one only
 when an advisory names it. An indirect dependency with no advisory stays at the
