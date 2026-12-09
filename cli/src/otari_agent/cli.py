@@ -17,6 +17,8 @@ from otari_agent import LOADED_NS, __version__
 SERVER_COMMANDS = frozenset({"serve", "init-db", "migrate", "gen-secret-key", "gen-provider-account-pepper"})
 # Groups both CLIs define; the light one gains the gateway's subcommands where the gateway is installed.
 SHARED_GROUPS = frozenset({"routing"})
+# The subcommands a shared group has only where the gateway is installed.
+SERVER_SUBCOMMANDS = {"routing": frozenset({"explain"})}
 
 # Each command's module loads only when that command runs: `otari status` has no use for the 5,000 lines of
 # hook.py, and `otari hook`, which runs on every tool call, has none for httpx.
@@ -104,6 +106,11 @@ class OtariGroup(click.Group):
         if name in SHARED_GROUPS and isinstance(command, click.Group) and rest and rest[0] not in command.commands:
             self._attach_gateway_commands()
             command = self.commands.get(name, command)
+            if rest[0] in SERVER_SUBCOMMANDS.get(name or "", ()) and rest[0] not in getattr(command, "commands", {}):
+                ctx.fail(
+                    f"'{name} {rest[0]}' is a server command, and this install does not include the otari gateway. "
+                    "Run it from the gateway's Docker image or a source checkout."
+                )
         return name, command, rest
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
