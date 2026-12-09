@@ -45,16 +45,26 @@ order=$(tool "BASE_REF=${BASE_REF:-$base}" "HEAD_REF=${HEAD_REF:-$head}" \
   "BASE_ID=$(docker image inspect -f '{{.Id}}' "$base")" "HEAD_ID=$(docker image inspect -f '{{.Id}}' "$head")" \
   -- python ab.py prepare --dir "$dir")
 image_of() { if [[ $1 == base ]]; then echo "$base"; else echo "$head"; fi; }
-# A turn that fails leaves its runs missing, which a check then reports.
 turn=0
 for variant in $order; do
   turn=$((turn + 1))
-  use "$variant" "$(image_of "$variant")" \
-    && tool -- python ab.py turn --dir "$dir" --variant "$variant" --turn "$turn" || echo "!!! turn $turn failed"
+  if [[ $variant == base ]]; then last_base=$turn; else last_head=$turn; fi
 done
-for variant in base head; do
-  use "$variant" "$(image_of "$variant")" \
-    && tool -- python ab.py statements --dir "$dir" --variant "$variant" || echo "!!! statements for $variant failed"
+# A turn that fails leaves its runs missing, which a check then reports. A build's
+# statements are counted on its last turn's replica, which saves starting another.
+turn=0
+for variant in $order; do
+  turn=$((turn + 1))
+  if ! use "$variant" "$(image_of "$variant")"; then
+    echo "!!! turn $turn failed"
+    continue
+  fi
+  tool -- python ab.py turn --dir "$dir" --variant "$variant" --turn "$turn" || echo "!!! turn $turn failed"
+  last=$last_head
+  if [[ $variant == base ]]; then last=$last_base; fi
+  if [[ $turn == "$last" ]]; then
+    tool -- python ab.py statements --dir "$dir" --variant "$variant" || echo "!!! statements for $variant failed"
+  fi
 done
 
 # Cold reads, last because they restart Postgres: with a buffer cache far smaller

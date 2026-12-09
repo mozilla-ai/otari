@@ -62,6 +62,20 @@ jobs:
           path: base
           persist-credentials: false
 
+      # The stack's other images and the tools container's packages, fetched in the
+      # background while the two builds below run. A runner keeps a step's
+      # background process until the job ends.
+      - name: Prepare the load-test stack
+        working-directory: loadtest
+        run: |
+          (
+            docker volume create otari-loadtest-uv-cache >/dev/null
+            docker compose pull --quiet postgres redis fakeprovider \
+              && docker compose build --quiet tools \
+              && docker compose run --rm --no-deps --entrypoint uv tools sync --quiet --frozen --only-group loadtest
+            echo $? > "$RUNNER_TEMP/stack-prep.status"
+          ) > "$RUNNER_TEMP/stack-prep.log" 2>&1 &
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -82,6 +96,12 @@ jobs:
           load: true
           tags: otari:base
           cache-from: type=gha
+
+      # run.sh redoes whatever the preparation did not finish.
+      - name: Wait for the load-test stack
+        run: |
+          timeout 300 sh -c 'until [ -f "$RUNNER_TEMP/stack-prep.status" ]; do sleep 1; done' || true
+          cat "$RUNNER_TEMP/stack-prep.log"
 
       - name: Read the perf-accepted label
         env:

@@ -23,6 +23,7 @@ import random
 import re
 import statistics
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -88,14 +89,16 @@ READS = {
     "fallbacks": Read("/api/v1/organizations/me/automatic-fallbacks", cold=True),
 }
 ROUTES = [*SCENARIOS, *READS]
-# Requests per read per turn, sent one at a time after one discarded: a read
-# takes hundreds of milliseconds at this volume, so load would only measure a queue.
-READ_REPEATS = 5
+# Requests per read per turn, sent one at a time: a read takes hundreds of
+# milliseconds at this volume, so load would only measure a queue. Their median
+# outlasts one slow request, and the turns carry the signal.
+READ_REPEATS = 3
 # The busy organization the reads aggregate over: about what the busiest one on
 # otari.ai sends in 30 days, so a read costs here what it costs there.
 SEED_ROWS = 400_000
 SEED_DAYS = 30
 SEED_MODEL = "llama-3.3-70b"
+SEED_WORKERS = 2  # inserting in parallel, one per Postgres core
 # Smallest change in buffer pages per read reported.
 MIN_PAGES, MIN_PAGES_PCT = 100, 10.0
 
@@ -317,8 +320,8 @@ def turn(directory: Path, variant: str, number: int) -> None:
     _seed(directory, variant, tenants[False])
     paths = _read_paths(directory, variant)
     with _reader() as client:
+        _get(client, paths[next(iter(READS))])  # discarded: the first read pays for the catalog build
         for name in READS:
-            _get(client, paths[name])  # discarded: the first read pays for the catalog build
             before = cpu_seconds()
             results = [_get(client, paths[name]) for _ in range(READ_REPEATS)]
             cpu = cpu_seconds() - before
@@ -356,6 +359,19 @@ def _seed(directory: Path, variant: str, tenant: Tenant) -> None:
     if marker.exists():
         return
     started = time.perf_counter()
+    chunk = -(-SEED_ROWS // SEED_WORKERS)
+    ranges = [(first, min(first + chunk - 1, SEED_ROWS)) for first in range(1, SEED_ROWS + 1, chunk)]
+    with ThreadPoolExecutor(len(ranges)) as pool:
+        list(pool.map(lambda r: _insert_usage(variant, tenant, *r), ranges))
+    with psycopg.connect(dsn(f"ab_{variant}"), autocommit=True) as conn:
+        conn.execute("VACUUM ANALYZE usage_logs")
+        size = conn.execute("SELECT pg_size_pretty(pg_total_relation_size('usage_logs'))").fetchone()[0]
+    marker.touch()
+    print(f"{variant}: seeded {SEED_ROWS} usage rows ({size}) in {time.perf_counter() - started:.0f}s")
+
+
+def _insert_usage(variant: str, tenant: Tenant, first: int, last: int) -> None:
+    """Seed rows ``first`` to ``last``; each row's values follow from its number."""
     with psycopg.connect(dsn(f"ab_{variant}"), autocommit=True) as conn:
         conn.execute(
             """
@@ -388,14 +404,11 @@ def _seed(directory: Path, variant: str, tenant: Tenant) -> None:
                     'policy', 'summarize', 'router', 'priority',
                     'candidates', json_build_array('vertexsim:gemini-2.5-flash', 'togethersim:llama-3.3-70b'),
                     'note', repeat('x', 120)) END
-            FROM generate_series(1, %(rows)s) AS n, (SELECT id, workspace_id FROM api_keys WHERE id = %(key)s) AS k
+            FROM generate_series(%(first)s, %(last)s) AS n,
+                (SELECT id, workspace_id FROM api_keys WHERE id = %(key)s) AS k
             """,
-            {"days": SEED_DAYS, "model": SEED_MODEL, "rows": SEED_ROWS, "key": tenant.key_id},
+            {"days": SEED_DAYS, "model": SEED_MODEL, "first": first, "last": last, "key": tenant.key_id},
         )
-        conn.execute("VACUUM ANALYZE usage_logs")
-        size = conn.execute("SELECT pg_size_pretty(pg_total_relation_size('usage_logs'))").fetchone()[0]
-    marker.touch()
-    print(f"{variant}: seeded {SEED_ROWS} usage rows ({size}) in {time.perf_counter() - started:.0f}s")
 
 
 def _read_paths(directory: Path, variant: str) -> dict[str, str]:
@@ -492,7 +505,7 @@ def cold(directory: Path, variant: str, name: str, rep: int) -> None:
 def statements(directory: Path, variant: str) -> None:
     """Statements per request over 100 identical requests on end users that already
     exist, straight to Model 2 and spilled past a full Model 1; then each read's
-    buffer pages."""
+    buffer pages. Run on the replica of the build's last turn."""
     tenant, db = _tenants(directory, variant)[False], f"ab_{variant}"
     store = redis.Redis(host="redis")
     for mode, scenario in (("direct", SCENARIOS["direct"]), ("spill", SCENARIOS["spill"])):
