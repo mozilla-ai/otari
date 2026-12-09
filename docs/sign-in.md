@@ -149,8 +149,8 @@ the person, not by address:
 
 **First sign-in.** An address is not a way in, so a first sign-in reaches an
 existing account only where this provider is already how that account signs in.
-That is an account nobody has claimed, meaning one an owner or admin added or
-invited that holds no password and no verified address, or an account that names
+That is an account nobody has claimed, meaning one that holds no password and no
+verified address, as an invitee's does until they claim it, or an account that names
 this provider and holds no password, which is how a sign-in made before Otari
 stored the provider's ID left one. Any other account is refused, and the person
 is told which way that is, so most refusals need nobody else. See
