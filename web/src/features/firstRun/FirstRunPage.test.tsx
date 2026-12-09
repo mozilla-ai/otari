@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-
+import { formatDateTimeMinutes } from "@/shared/helpers/format"
 import {
   type GatewayOptions,
   mockGateway,
@@ -386,10 +386,12 @@ describe("the fork and the send step", () => {
     ).toBeInTheDocument()
   })
 
-  it("says when the key it made expires, under the deployment's key lifetime limit", async () => {
+  it("says the expiry its key comes back with, and the deployment's key lifetime limit", async () => {
+    // A date other than the limit from now, as a rotated key keeps its own: the guide says the key's date.
+    const expiresAt = "2027-01-02T03:04:00.000Z"
     const user = userEvent.setup()
     await renderPage(
-      { hosted: ["openai"], keyLifetimeDays: 30 },
+      { hosted: ["openai"], keyLifetimeDays: 30, keyExpiresAt: expiresAt },
       { hasProvider: true },
     )
 
@@ -397,7 +399,8 @@ describe("the fork and the send step", () => {
 
     expect(
       await screen.findByText(
-        /It expires on .+, as this deployment lets a key live at most 30 days\.$/,
+        `It expires on ${formatDateTimeMinutes(expiresAt)}. This deployment lets a new key live at most 30 days.`,
+        { exact: false },
       ),
     ).toBeVisible()
   })

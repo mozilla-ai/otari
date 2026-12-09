@@ -57,6 +57,8 @@ export interface GatewayOptions {
   workspaces?: { id: string; name: string }[]
   /** The deployment's `max_api_key_lifetime_days`, which the minted key then expires at. */
   keyLifetimeDays?: number
+  /** The expiry the guide's key comes back with, as a rotated key keeps its own; by default the limit from now. */
+  keyExpiresAt?: string
 }
 
 /**
@@ -212,11 +214,13 @@ export function mockGateway(options: GatewayOptions = {}) {
           key_prefix: "gw-first-r",
           key_suffix: "-key",
           key_name: "Setup guide",
-          expires_at: options.keyLifetimeDays
-            ? new Date(
-                Date.now() + options.keyLifetimeDays * 86_400_000,
-              ).toISOString()
-            : null,
+          expires_at:
+            options.keyExpiresAt ??
+            (options.keyLifetimeDays
+              ? new Date(
+                  Date.now() + options.keyLifetimeDays * 86_400_000,
+                ).toISOString()
+              : null),
         })
       }
       if (route.endsWith("/activation/dismiss")) {

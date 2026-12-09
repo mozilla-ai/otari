@@ -6,6 +6,7 @@ import {
   keyExpirySentence,
   newKeyExpiryBound,
 } from "@/features/keys/expiryLimit"
+import { formatDateTimeMinutes } from "@/shared/helpers/format"
 
 const DAY = 86_400_000
 const NOW = Date.parse("2026-12-09T12:00:00.000Z")
@@ -144,11 +145,19 @@ describe("expiryBoundError", () => {
 })
 
 describe("keyExpirySentence", () => {
-  it("says when a key expires, and the limit behind it", () => {
-    expect(keyExpirySentence(iso(30), 30)).toMatch(
-      /^It expires on .+, as this deployment lets a key live at most 30 days\.$/,
+  it("says when a key expires, and the limit on a new key", () => {
+    expect(keyExpirySentence(iso(30), 30)).toBe(
+      `It expires on ${formatDateTimeMinutes(iso(30))}. This deployment lets a new key live at most 30 days.`,
     )
-    expect(keyExpirySentence(iso(30), 0)).toMatch(/^It expires on .+\.$/)
+    expect(keyExpirySentence(iso(30), 0)).toBe(
+      `It expires on ${formatDateTimeMinutes(iso(30))}.`,
+    )
+  })
+
+  it("says the expiry a rotated key keeps, apart from the limit", () => {
+    expect(keyExpirySentence(iso(7), 30)).toBe(
+      `It expires on ${formatDateTimeMinutes(iso(7))}. This deployment lets a new key live at most 30 days.`,
+    )
   })
 
   it("says nothing of a key that never expires", () => {

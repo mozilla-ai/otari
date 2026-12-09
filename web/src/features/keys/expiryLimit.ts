@@ -104,13 +104,14 @@ export function expiryBoundError(
 }
 
 /**
- * What the setup guide says of the key it made, which expires at `expiresAt`
- * ("" for never), under a limit of `days` (0 for none).
+ * What the setup guide says of the key it issued, which expires at `expiresAt`
+ * ("" for never), under a limit of `days` (0 for none). A rotated key keeps the
+ * expiry it had, so the limit is stated for a new key.
  */
 export function keyExpirySentence(expiresAt: string, days: number): string {
   if (!expiresAt) return ""
   const when = formatDateTimeMinutes(expiresAt)
   return days > 0
-    ? `It expires on ${when}, as this deployment lets a key live at most ${days} days.`
+    ? `It expires on ${when}. This deployment lets a new key live at most ${days} days.`
     : `It expires on ${when}.`
 }
