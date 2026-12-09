@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Never, cast
 
-from sqlalchemy import ColumnElement, String, and_, case, func, null, or_, select, tuple_, update
+from sqlalchemy import ColumnElement, String, and_, case, func, null, or_, select, tuple_, union_all, update
 from sqlalchemy import cast as sa_cast
 from sqlalchemy import literal as sa_literal
 from sqlalchemy import literal_column as sa_literal_column
@@ -43,6 +43,10 @@ from gateway.schemas.usage_and_telemetry import (
 # The statuses that end a request. ``absorbed`` is an attempt a later one recovered
 # from, so counting it would count one request twice.
 _REQUEST_STATUSES = ("success", "error", "incomplete")
+
+# The newest-first reads one speed statement unions, which bounds its bind
+# parameters (a dozen a read) on an organization with many workspaces.
+_SPEED_READS_PER_STATEMENT = 200
 
 
 def new_usage_row(
@@ -652,46 +656,68 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         """
         if not workspace_ids or not offerings:
             return []
-        matches = {
-            selector: (UsageLog.provider == instance) & (UsageLog.model == model_id)
-            | UsageLog.provider.is_(None) & (UsageLog.model == selector)
-            for selector, instance, model_id in offerings
-        }
-        # Ranked per offering, so both spellings of one share its cap.
-        offering = case(*((match, selector) for selector, match in matches.items()))
-        rank = (
-            func.row_number()
-            .over(partition_by=offering, order_by=(UsageLog.timestamp.desc(), UsageLog.id.desc()))
-            .label("rank")
+        # PostgreSQL estimates "ran no gateway tool" from the statistics the
+        # migration keeps on this exact expression, and only matches them against
+        # a literal key. Estimated blind, it guesses one row in 200, a few hundred
+        # rows an offering, and reads the whole window rather than the index.
+        tool_key = (
+            sa_literal_column(f"'{TOOL_METER_NAMESPACE}'")
+            if dialect_name(self.db) == "postgresql"
+            else TOOL_METER_NAMESPACE
         )
-        ranked = (
+        measured = (
+            UsageLog.source == SERVED_HERE_SLUG,
+            UsageLog.status == "success",
+            UsageLog.timestamp >= since,
+            UsageLog.latency_ms.is_not(None),
+            or_(UsageLog.attempt_position.is_(None), UsageLog.attempt_position == 1),
+            UsageLog.billing_meters[tool_key].as_string().is_(None),
+            or_(
+                UsageLog.ttft_ms.is_not(None),
+                (UsageLog.completion_tokens >= MIN_THROUGHPUT_TOKENS) & (UsageLog.latency_ms > 0),
+            ),
+        )
+        # One newest-first read per workspace, offering and spelling, each a walk
+        # back along ix_usage_logs_workspace_offering_timestamp that stops at the
+        # cap. Ranking the window's rows instead read a busy offering's whole week
+        # to keep the newest few hundred.
+        reads = [
             select(
+                sa_literal(selector, String).label("selector"),
+                UsageLog.timestamp,
+                UsageLog.id,
                 UsageLog.provider,
                 UsageLog.model,
                 UsageLog.ttft_ms,
                 UsageLog.latency_ms,
                 UsageLog.completion_tokens,
-                rank,
             )
-            .where(
-                UsageLog.workspace_id.in_(sorted(workspace_ids)),
-                UsageLog.source == SERVED_HERE_SLUG,
-                UsageLog.status == "success",
-                UsageLog.timestamp >= since,
-                UsageLog.latency_ms.is_not(None),
-                or_(UsageLog.attempt_position.is_(None), UsageLog.attempt_position == 1),
-                UsageLog.billing_meters[TOOL_METER_NAMESPACE].as_string().is_(None),
-                or_(
-                    UsageLog.ttft_ms.is_not(None),
-                    (UsageLog.completion_tokens >= MIN_THROUGHPUT_TOKENS) & (UsageLog.latency_ms > 0),
-                ),
-                or_(*matches.values()),
-            )
+            .where(UsageLog.workspace_id == workspace_id, spelling, *measured)
+            .order_by(UsageLog.timestamp.desc(), UsageLog.id.desc())
+            .limit(per_offering)
             .subquery()
-        )
-        stmt = select(
-            ranked.c.provider, ranked.c.model, ranked.c.ttft_ms, ranked.c.latency_ms, ranked.c.completion_tokens
-        ).where(ranked.c.rank <= per_offering)
+            for workspace_id in sorted(workspace_ids)
+            for selector, instance, model_id in offerings
+            for spelling in (
+                (UsageLog.provider == instance) & (UsageLog.model == model_id),
+                UsageLog.provider.is_(None) & (UsageLog.model == selector),
+            )
+        ]
+        # Every workspace and both spellings of one offering share its cap, ranked
+        # in SQL so a statement returns at most the cap per offering however many
+        # workspaces it reads; only a second statement's rows are merged here.
+        by_offering: dict[str, list[Any]] = {}
+        for start in range(0, len(reads), _SPEED_READS_PER_STATEMENT):
+            batch = union_all(*(select(read) for read in reads[start : start + _SPEED_READS_PER_STATEMENT])).subquery()
+            ranked = select(
+                batch,
+                func.row_number()
+                .over(partition_by=batch.c.selector, order_by=(batch.c.timestamp.desc(), batch.c.id.desc()))
+                .label("rank"),
+            ).subquery()
+            stmt = select(ranked).where(ranked.c.rank <= per_offering)
+            for row in (await self.db.execute(stmt)).all():
+                by_offering.setdefault(row.selector, []).append(row)
         return [
             SpeedSample(
                 provider=row.provider,
@@ -700,7 +726,8 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
                 latency_ms=row.latency_ms,
                 completion_tokens=row.completion_tokens,
             )
-            for row in (await self.db.execute(stmt)).all()
+            for group in by_offering.values()
+            for row in sorted(group, key=lambda row: (row.timestamp, row.id), reverse=True)[:per_offering]
         ]
 
     async def page(self, filters: UsageFilters, scope: UsageScope, *, skip: int, limit: int) -> list[UsageLog]:
