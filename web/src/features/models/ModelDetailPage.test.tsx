@@ -996,6 +996,56 @@ describe("ModelDetailPage", () => {
     ).toBeNull()
   })
 
+  it("keeps a way to ask for speed again after the request fails", async () => {
+    const user = userEvent.setup()
+    // A refusal for the first ask and the answer for the second. Each call
+    // builds its own Response: a body can only be read once, so handing back
+    // the same object has the retry read the body the failure already consumed.
+    let speedAnswer: () => Response = () =>
+      jsonResponse({ detail: "usage is unreadable" }, 500)
+    let speedCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes(`${API_ROOT}/catalog/models/`)) {
+        if (url.includes("include_speed=true")) {
+          speedCalls += 1
+          return speedAnswer()
+        }
+        return jsonResponse(GLM_DETAIL)
+      }
+      if (url.includes(`${API_ROOT}/organizations/me`))
+        return jsonResponse(organizationContext())
+      return jsonResponse([])
+    })
+
+    renderPage(<ModelDetailPage modelId="z-ai/glm-5.3" />)
+    await screen.findByRole("grid", { name: "Offerings of GLM-5.3" })
+    await user.click(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    // A failed read is worth asking again: nothing else on the page can.
+    expect(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    ).toBeInTheDocument()
+
+    // The button is what asks again, so it has to survive the failure.
+    expect(speedCalls).toBe(1)
+    speedAnswer = () => jsonResponse(GLM_DETAIL)
+    await user.click(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
+    expect(
+      await screen.findByText(
+        "Not enough of your requests in the last 7 days to measure.",
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Show measured speed" }),
+    ).toBeNull()
+  })
+
   it("takes only the speed from a measured read, so a saved detail lands at once", async () => {
     const user = userEvent.setup()
     const client = new QueryClient({
