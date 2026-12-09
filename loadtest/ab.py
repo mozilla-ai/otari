@@ -48,6 +48,10 @@ MODEL1 = "vertexsim:gemini-2.5-flash"
 MIN_EFFECT_MS, MIN_EFFECT_PCT = 1.0, 10.0
 MIN_STATEMENT_INCREASE = 0.5
 TRANSACTION_CONTROL = {"BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"}
+# PostgreSQL's own foreign-key checks, which it runs once per row written. A background
+# write's own statement runs once and a call floor excludes it, but its per-row checks
+# clear that floor, so they are excluded by shape instead.
+FOREIGN_KEY_CHECKS = ("SELECT $_ FROM ONLY%", "SELECT 1 FROM ONLY%")
 
 
 @dataclass(frozen=True)
@@ -449,11 +453,13 @@ def _pages(variant: str, paths: dict[str, str], repeats: int = 3) -> dict[str, d
     A page is 8 KB read from Postgres' cache or, past it, from disk, so the count
     is what the read costs cold, whatever this machine had cached: unlike its
     latency, it does not move between runs. A statement run less than once a read
-    is background work (the reservation sweeper, a usage flush) and is left out.
-    Statements are not counted: the selector index rebuilds every minute, and a
-    rebuild inside a read's window adds dozens of them but almost no pages. A read
-    with any request that failed is left uncounted rather than counted as the
-    nothing it read, which would pass as an improvement.
+    is background work (the reservation sweeper, a usage flush) and is left out. A
+    foreign-key check is left out by its shape instead, because a background write
+    runs one per row written and so clears that floor. Statements are not counted:
+    the selector index rebuilds every minute, and a rebuild inside a read's window
+    adds dozens of them but almost no pages. A read with any request that failed is
+    left uncounted rather than counted as the nothing it read, which would pass as
+    an improvement.
     """
     db = f"ab_{variant}"
     counted: dict[str, dict[str, int]] = {}
@@ -475,9 +481,10 @@ def _pages(variant: str, paths: dict[str, str], repeats: int = 3) -> dict[str, d
                     WHERE dbid = (SELECT oid FROM pg_database WHERE datname = %s)
                       AND query NOT LIKE '%%pg_stat%%'
                       AND upper(split_part(ltrim(query), ' ', 1)) <> ALL(%s)
+                      AND query NOT LIKE ALL(%s)
                       AND calls >= %s
                     """,
-                    (db, sorted(TRANSACTION_CONTROL), repeats),
+                    (db, sorted(TRANSACTION_CONTROL), list(FOREIGN_KEY_CHECKS), repeats),
                 ).fetchone()
             counted[name] = {"pages": round(int(pages) / repeats)}
             print(f"{variant} {name}: {counted[name]['pages']} pages per read")
@@ -526,11 +533,11 @@ def statements(directory: Path, variant: str) -> None:
                 FROM pg_stat_statements
                 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = %s)
                   AND query NOT LIKE '%%pg_stat%%' AND query NOT LIKE '%%budget_reservations r JOIN users%%'
-                  AND query NOT LIKE 'SELECT 1 FROM ONLY%%' AND query NOT LIKE 'SELECT $_ FROM ONLY%%'
+                  AND query NOT LIKE ALL(%s)
                   AND calls >= 50
                 ORDER BY calls DESC
                 """,
-                (db,),
+                (db, list(FOREIGN_KEY_CHECKS)),
             ).fetchall()
         counted = [(round(calls / 100, 2), query) for calls, query in rows]
         save(directory / f"statements-{variant}-{mode}.json", counted)
