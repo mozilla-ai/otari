@@ -1332,9 +1332,13 @@ def _ask_tools() -> tuple[str, ...]:
     if os.environ.get("TERM") == "dumb":
         return _ask_tools_plain(found)
     chosen = _checklist(found)
-    labels = ", ".join(tool.label for tool in found if tool.id in chosen)
-    click.echo(f"{ui.title('Tools')}  {ui.dim(labels)}")
     return tuple(tool.id for tool in found if tool.id in chosen)
+
+
+def _rows(frame: str) -> int:
+    """How many terminal rows `frame` takes, counting lines a narrow terminal wraps."""
+    width = max(shutil.get_terminal_size().columns, 1)
+    return sum(max(1, -(-len(click.unstyle(line)) // width)) for line in frame.split("\n")[:-1])
 
 
 def _checklist(found: list[Tool]) -> set[str]:
@@ -1344,7 +1348,7 @@ def _checklist(found: list[Tool]) -> set[str]:
     on = {tool.id for tool in found}
     cursor = 0
     warning = False
-    lines = len(found) + 2
+    drawn = 0
 
     def draw() -> str:
         rows = [ui.heading("Which coding tools should use Otari?")]
@@ -1357,17 +1361,23 @@ def _checklist(found: list[Tool]) -> set[str]:
             else:
                 rows.append(ui.dim(f"  {box} {tool.label}"))
         if warning:
-            rows.append(ui.warn("Pick at least one tool, or press esc to cancel."))
+            rows.append("  " + ui.warn("Pick at least one tool, or press esc to cancel."))
         else:
             rows.append(ui.dim(f"  {arrows} move   space toggle   a all   enter confirm"))
         return "\n".join(rows) + "\n"
 
+    def show() -> None:
+        nonlocal drawn
+        frame = draw()
+        drawn = _rows(frame)
+        click.echo(frame, nl=False)
+
     def erase() -> None:
-        click.echo(f"\x1b[{lines}A\r\x1b[J", nl=False)
+        click.echo(f"\x1b[{drawn}A\r\x1b[J", nl=False)
 
     click.echo(_CURSOR_HIDE, nl=False)
     try:
-        click.echo(draw(), nl=False)
+        show()
         while True:
             try:
                 key = click.getchar()
@@ -1393,7 +1403,7 @@ def _checklist(found: list[Tool]) -> set[str]:
             elif not was_warning:
                 continue
             erase()
-            click.echo(draw(), nl=False)
+            show()
     finally:
         click.echo(_CURSOR_SHOW, nl=False)
 
@@ -1912,6 +1922,9 @@ def _connect(
 
     # The title goes out before the first round trip, so the command answers at once on a slow connection.
     say(f"{ui.title('Otari setup')}  {ui.dim(base)}")
+    if tools:
+        # Under the address, so a choice made in the checklist (or with --tool) stays on screen.
+        say(f"{ui.dim('Tools'.ljust(len('Otari setup')))}  {', '.join(t.label for t in TOOLS if t.id in tools)}")
     say()
     with httpx.Client(timeout=30, follow_redirects=False) as client:
         try:

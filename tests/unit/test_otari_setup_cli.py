@@ -2610,7 +2610,7 @@ def test_every_tool_starts_on_and_enter_keeps_them(home: Path, pi: _Pi, monkeypa
 
     assert result.exit_code == 0, click.unstyle(result.output)
     assert "Which coding tools should use Otari?" in click.unstyle(result.output)
-    assert "Tools  Claude Code, Codex, OpenCode, Pi" in click.unstyle(result.output)
+    assert "Tools        Claude Code, Codex, OpenCode, Pi" in click.unstyle(result.output)
     assert _written(home) == {"claude-code", "codex", "opencode"}
     assert ["pi", "install", otari_setup.PI_OTARI] in pi.argvs
 
@@ -2622,7 +2622,7 @@ def test_space_turns_the_row_under_the_cursor_off(home: Path, pi: _Pi, monkeypat
     result = _setup_run()
 
     assert result.exit_code == 0, click.unstyle(result.output)
-    assert "Tools  Claude Code, OpenCode, Pi" in click.unstyle(result.output)
+    assert "Tools        Claude Code, OpenCode, Pi" in click.unstyle(result.output)
     assert _written(home) == {"claude-code", "opencode"}
 
 
@@ -2633,7 +2633,7 @@ def test_vim_keys_and_wrapping_move_the_cursor(home: Path, pi: _Pi, monkeypatch:
     result = _setup_run()
 
     assert result.exit_code == 0, click.unstyle(result.output)
-    assert "Tools  Claude Code, OpenCode" in click.unstyle(result.output)
+    assert "Tools        Claude Code, OpenCode" in click.unstyle(result.output)
     assert _written(home) == {"claude-code", "opencode"}
 
 
@@ -2647,7 +2647,7 @@ def test_windows_arrow_codes_move_the_cursor(
     result = _setup_run()
 
     assert result.exit_code == 0, click.unstyle(result.output)
-    assert "Tools  Claude Code, OpenCode, Pi" in click.unstyle(result.output)
+    assert "Tools        Claude Code, OpenCode, Pi" in click.unstyle(result.output)
 
 
 def test_a_toggles_all_off_then_on(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2658,7 +2658,7 @@ def test_a_toggles_all_off_then_on(home: Path, pi: _Pi, monkeypatch: pytest.Monk
 
     assert result.exit_code == 0, click.unstyle(result.output)
     assert click.unstyle(result.output).count("Pick at least one tool, or press esc to cancel.") == 1
-    assert "Tools  Claude Code, Codex, OpenCode, Pi" in click.unstyle(result.output)
+    assert "Tools        Claude Code, Codex, OpenCode, Pi" in click.unstyle(result.output)
 
 
 def test_enter_with_nothing_on_warns_in_place_and_does_not_continue(
@@ -2671,8 +2671,36 @@ def test_enter_with_nothing_on_warns_in_place_and_does_not_continue(
 
     assert result.exit_code == 0, click.unstyle(result.output)
     assert click.unstyle(result.output).count("Pick at least one tool, or press esc to cancel.") == 1
-    assert "Tools  Claude Code" in click.unstyle(result.output)
+    assert "Tools        Claude Code" in click.unstyle(result.output)
     assert _written(home) == {"claude-code"}
+
+
+def test_the_chosen_tools_print_under_the_address(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, "\x1b[B", " ", "\r")
+
+    output = click.unstyle(_setup_run().output)
+
+    title = output.index("Otari setup  ")
+    assert output.index("Tools        Claude Code, OpenCode, Pi") > title
+    assert output.count("Tools  ") == 1
+
+
+def test_the_warning_keeps_the_hint_indent(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, "a", "\r", " ", "\r")
+
+    output = click.unstyle(_setup_run().output)
+
+    assert "\n  Pick at least one tool, or press esc to cancel." in output
+
+
+def test_a_narrow_terminal_counts_wrapped_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "get_terminal_size", lambda fallback=(80, 24): os.terminal_size((20, 24)))  # noqa: ARG005
+
+    frame = "short\n" + "x" * 45 + "\n" + click.style("y" * 20, fg="red") + "\n\n"
+
+    assert otari_setup._rows(frame) == 1 + 3 + 1 + 1  # noqa: SLF001
 
 
 @pytest.mark.parametrize("key", ["\x1b", "q", "\x03"])
