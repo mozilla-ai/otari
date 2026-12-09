@@ -148,7 +148,9 @@ recorded without a name.
   [caller-orchestrated MCP](mcp.md#execution) also names the access rule that
   allowed or refused it. A failed call records why as its error class (a
   failure tag or an exception class, never a message), with the upstream HTTP
-  status and the provider it reached where known.
+  status and the provider it reached where known. A caller-orchestrated call
+  that raises before the server answers the tool records no such type, status or
+  provider, so its error class is the plain `tool_error` instead.
 - **Tools the client runs** (a shell, a file read) are recorded from the request
   that carries their result: name, whether it returned an error, and when. Their
   duration is approximate.
