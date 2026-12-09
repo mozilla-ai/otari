@@ -1247,6 +1247,8 @@ def setup(
         except SetupError as error:
             _fail(as_json, error)
         return
+    if not adopt and _interactive(tools=tools, as_json=as_json, no_wait=no_wait):
+        tools = _ask_tools()
     arguments: dict[str, Any] = {
         "url": url,
         "tools": tools,
@@ -1297,6 +1299,36 @@ def _expiration_given() -> bool:
     """Whether the caller named a lifetime, which makes a stored key with another one ask for a new key."""
     source = click.get_current_context().get_parameter_source("expiration")
     return source not in (None, click.core.ParameterSource.DEFAULT)
+
+
+def _ask_tools() -> tuple[str, ...]:
+    """Ask which of the detected coding tools to set up; an empty answer or a typo asks again."""
+    found = _installed(TOOLS)
+    if len(found) < 2:  # noqa: PLR2004
+        return ()
+    click.echo(f"Found {len(found)} coding tools. Which should use Otari?")
+    for number, tool in enumerate(found, 1):
+        click.echo(f"  {number}  {tool.label}")
+    click.echo("  a  All of them")
+    while True:
+        try:
+            answer = input("Type numbers (1,3) or a: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            click.echo()
+            click.echo("Nothing was changed.")
+            raise click.exceptions.Exit(130) from None
+        if answer == "a":
+            return tuple(tool.id for tool in found)
+        picked = [part for part in re.split(r"[,\s]+", answer) if part]
+        if picked and all(part.isdigit() and 1 <= int(part) <= len(found) for part in picked):
+            chosen = {int(part) for part in picked}
+            return tuple(tool.id for number, tool in enumerate(found, 1) if number in chosen)
+        click.echo(f"Type numbers from 1 to {len(found)} separated by commas, or a.")
+
+
+def _interactive(*, tools: tuple[str, ...], as_json: bool, no_wait: bool) -> bool:
+    """A person at a terminal who named no tool: the one case where setup asks which to configure."""
+    return not tools and not as_json and not no_wait and sys.stdin.isatty() and sys.stdout.isatty()
 
 
 def _detaches(*, wait: bool, no_wait: bool) -> bool:

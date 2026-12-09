@@ -21,7 +21,9 @@ cannot create the account or approve the key: the user does both in the browser.
 1. Check for the CLI: `otari --version`. If it is missing, run
    `brew install mozilla-ai/tap/otari`. If `brew` is missing too, point the user
    to https://brew.sh and stop. Do not use uvx or pip.
-2. Run `otari setup`. With no terminal it returns at once with an approval link.
+2. Ask the user which of Claude Code, Codex, OpenCode and pi to set up. Run
+   `otari setup` with `--tool <id>` for each one they pick (`claude-code`,
+   `codex`, `opencode`, `pi`), or with no `--tool` for all. With no terminal it returns at once with an approval link.
    If it is already connected it says it checked the key just now, then rewrites
    the tool files and sends the test request again. Running it again while an
    approval is pending prints the same link.

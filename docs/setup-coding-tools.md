@@ -15,7 +15,10 @@ brew install mozilla-ai/tap/otari
 otari setup
 ```
 
-The command opens your browser. Sign in or sign up, then approve the key. It
+In a terminal it first lists the coding tools it found and asks which ones to
+set up; only those are changed. To skip the question, name them with `--tool`
+(for example `otari setup --tool claude-code --tool codex`). The command then
+opens your browser. Sign in or sign up, then approve the key. It
 waits up to 15 minutes for you. The key has no spending limit unless you set one,
 and it expires in 30 days. To set a limit up front, run `otari setup --limit 20`
 (in USD). On a gateway you host yourself, add `--url https://your-gateway.example`.

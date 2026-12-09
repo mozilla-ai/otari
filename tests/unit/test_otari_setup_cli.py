@@ -2573,3 +2573,113 @@ def test_a_waiting_setup_that_finds_another_waiter_alive_says_so(home: Path, mon
     body = json.loads(result.stdout)
     assert (body["ok"], body["next"]) == (False, "otari status")
     assert "Another otari approval is already waiting" in body["message"]
+
+
+def _at_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(otari_setup, "_interactive", lambda **_: True)
+
+
+def _written(home: Path) -> set[str]:
+    return {
+        name
+        for name, path in (
+            ("claude-code", _settings_path(home)),
+            ("codex", otari_setup._codex_profile()),  # noqa: SLF001
+            ("opencode", otari_setup._opencode_config()),  # noqa: SLF001
+        )
+        if path.exists()
+    }
+
+
+def test_a_terminal_is_asked_which_tools_to_set_up(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--no-test", "--no-browser", "--wait"], input="1,3\n")
+
+    assert result.exit_code == 0, result.output
+    assert "Found 4 coding tools. Which should use Otari?" in result.output
+    assert "a  All of them" in result.output
+    assert _written(home) == {"claude-code", "opencode"}
+    assert pi.argvs == []
+
+
+def test_all_is_an_answer_of_its_own(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--no-test", "--no-browser", "--wait"], input="a\n")
+
+    assert result.exit_code == 0, result.output
+    assert _written(home) == {"claude-code", "codex", "opencode"}
+    assert ["pi", "install", otari_setup.PI_OTARI] in pi.argvs
+
+
+@pytest.mark.parametrize("wrong", ["", "0", "5", "x", "1,9"])
+def test_an_empty_or_invalid_answer_asks_again(
+    home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch, wrong: str
+) -> None:
+    _at_a_terminal(monkeypatch)
+
+    result = CliRunner().invoke(
+        cli, ["setup", "--url", URL, "--no-test", "--no-browser", "--wait"], input=f"{wrong}\n2\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.output.count("Type numbers (1,3) or a:") == 2
+    assert _written(home) == {"codex"}
+
+
+def test_ctrl_c_at_the_question_changes_nothing(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--no-test", "--no-browser", "--wait"], input="")
+
+    assert result.exit_code == 130
+    assert "Nothing was changed." in result.output
+    assert _written(home) == set()
+
+
+def test_a_run_without_a_terminal_sets_up_every_tool_without_asking(home: Path, pi: _Pi) -> None:
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--no-test", "--no-browser", "--wait"])
+
+    assert result.exit_code == 0, result.output
+    assert "Which should use Otari?" not in result.output
+    assert _written(home) == {"claude-code", "codex", "opencode"}
+
+
+def test_naming_a_tool_skips_the_question(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+    monkeypatch.setattr(otari_setup, "_ask_tools", lambda: pytest.fail("a named tool needs no question"))
+    monkeypatch.setattr(otari_setup, "_interactive", lambda **k: not k["tools"])
+
+    result = CliRunner().invoke(cli, _setup("codex"))
+
+    assert result.exit_code == 0, result.output
+    assert _written(home) == {"codex"}
+
+
+def test_json_and_no_wait_runs_are_not_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Tty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdin", _Tty())
+    monkeypatch.setattr(sys, "stdout", _Tty())
+    assert not otari_setup._interactive(tools=("codex",), as_json=False, no_wait=False)  # noqa: SLF001
+    assert not otari_setup._interactive(tools=(), as_json=True, no_wait=False)  # noqa: SLF001
+    assert not otari_setup._interactive(tools=(), as_json=False, no_wait=True)  # noqa: SLF001
+
+
+def test_only_a_terminal_on_both_ends_is_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Stream(io.StringIO):
+        def __init__(self, tty: bool) -> None:
+            super().__init__()
+            self.tty = tty
+
+        def isatty(self) -> bool:
+            return self.tty
+
+    for stdin, stdout, asked in ((True, True, True), (False, True, False), (True, False, False)):
+        monkeypatch.setattr(sys, "stdin", _Stream(stdin))
+        monkeypatch.setattr(sys, "stdout", _Stream(stdout))
+        assert otari_setup._interactive(tools=(), as_json=False, no_wait=False) is asked  # noqa: SLF001
+
