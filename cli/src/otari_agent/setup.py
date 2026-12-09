@@ -27,6 +27,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import urllib.parse
@@ -370,6 +371,8 @@ class Approval:
     params: dict[str, str] = field(default_factory=dict)
     done: threading.Event = field(default_factory=threading.Event)
     page: str = ""
+    # Where `/approve` sends the browser: the short link printed in the terminal stands for this address.
+    authorize_url: str = ""
 
 
 _CALLBACK_PAGE = """<!doctype html>
@@ -399,6 +402,13 @@ def _serve_callback(approval: Approval, onward: str, *, choosing: bool = False) 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/approve" and approval.authorize_url:
+                self.send_response(302)
+                self.send_header("Location", approval.authorize_url)
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
             if parsed.path != "/callback":
                 self.send_error(404)
                 return
@@ -457,6 +467,64 @@ def _clock(seconds: float) -> str:
     return f"{whole // 60}m {whole % 60:02d}s"
 
 
+def _tty() -> bool:
+    return sys.stdout.isatty()
+
+
+def _polished(as_json: bool) -> bool:
+    """Whether output is for a person at a terminal: the shorter, redrawn form. JSON and pipes keep full detail."""
+    return not as_json and _tty()
+
+
+def _can_redraw() -> bool:
+    return os.environ.get("TERM") != "dumb"
+
+
+def _width() -> int:
+    return max(shutil.get_terminal_size().columns, 40)
+
+
+def _wrapped(text: str, *, indent: int, style: Callable[[str], str] = lambda line: line) -> str:
+    """`text` wrapped at word boundaries to the terminal, every line indented and styled."""
+    pad = " " * indent
+    lines = textwrap.wrap(text, width=_width(), initial_indent=pad, subsequent_indent=pad, break_long_words=False)
+    return "\n".join(style(line) for line in lines)
+
+
+_SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+_FRAME_SEC = 0.08
+_ERASE_LINE = "\r\x1b[2K"
+
+
+def _countdown(seconds: float) -> str:
+    whole = max(0, int(seconds + 0.999))
+    return f"{whole // 60}:{whole % 60:02d}"
+
+
+def _wait_in_place(approval: Approval, deadline: float) -> None:
+    """Wait on one line redrawn in place; the line is gone when this returns or raises."""
+    out = sys.stdout
+    out.write(_CURSOR_HIDE)
+    frame = 0
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise SetupError(
+                    f"Approval timed out after {_clock(APPROVAL_TIMEOUT_SEC)}. Nothing was created.",
+                    reason="timeout",
+                )
+            spinner = ui.accent(_SPINNER[frame % len(_SPINNER)])
+            out.write(f"{_ERASE_LINE}{spinner} {ui.dim(f'Waiting for your approval · {_countdown(left)} left')}")
+            out.flush()
+            if approval.done.wait(min(_FRAME_SEC, left)):
+                return
+            frame += 1
+    finally:
+        out.write(_ERASE_LINE + _CURSOR_SHOW)
+        out.flush()
+
+
 def _approve(
     client: httpx.Client,
     url: str,
@@ -468,12 +536,14 @@ def _approve(
     issued: dict[str, Any] | None = None,
     record_link: Any = None,
     choosing: bool = False,
+    polished: bool = False,
 ) -> tuple[str, list[str], str]:
     """Run the browser approval and return the key, its scopes and the page that manages it.
 
     `issued`, when given, receives the token response's `expires_in` (seconds) if the gateway sends one.
     `record_link`, when given, is called with the approval link and its expiry before the wait starts.
     `choosing` says a tool checklist follows in the terminal, which the callback page tells the person.
+    `polished` prints the short local link and one live waiting line instead of the full link and a line per 30s.
     """
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -494,27 +564,41 @@ def _approve(
             }
         )
         link = f"{url}{API_ROOT}/oauth/apps/authorize?{query}"
+        approval.authorize_url = link
         if record_link is not None:
             expiry = datetime.now(UTC) + timedelta(seconds=APPROVAL_TIMEOUT_SEC)
             record_link(link, expiry.isoformat(timespec="seconds"))
         say(ui.heading("Approve the key in your browser"))
-        say(f"  {ui.link(link)}")
+        if polished:
+            short = redirect_uri.removesuffix("/callback") + "/approve"
+            say(
+                ui.dim(
+                    f"  Opened your browser. If it didn't open: {short}"
+                    if open_browser
+                    else f"  Open this link to approve: {short}"
+                )
+            )
+        else:
+            say(f"  {ui.link(link)}")
         say("")
         if open_browser:
             with contextlib.suppress(Exception):
                 import webbrowser  # noqa: PLC0415 - only an approval opens a browser
 
                 webbrowser.open(link)
-        say(ui.dim(f"Waiting for your approval. {_clock(APPROVAL_TIMEOUT_SEC)} left."))
         deadline = time.monotonic() + APPROVAL_TIMEOUT_SEC
-        while not approval.done.wait(max(0.0, min(WAIT_TICK_SEC, deadline - time.monotonic()))):
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise SetupError(
-                    f"Approval timed out after {_clock(APPROVAL_TIMEOUT_SEC)}. Nothing was created.",
-                    reason="timeout",
-                )
-            say(ui.dim(f"  Still waiting for your approval. {_clock(left)} left."))
+        if polished and _can_redraw():
+            _wait_in_place(approval, deadline)
+        else:
+            say(ui.dim(f"Waiting for your approval. {_clock(APPROVAL_TIMEOUT_SEC)} left."))
+            while not approval.done.wait(max(0.0, min(WAIT_TICK_SEC, deadline - time.monotonic()))):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise SetupError(
+                        f"Approval timed out after {_clock(APPROVAL_TIMEOUT_SEC)}. Nothing was created.",
+                        reason="timeout",
+                    )
+                say(ui.dim(f"  Still waiting for your approval. {_clock(left)} left."))
     finally:
         # Let the page finish sending before the listener goes away.
         time.sleep(0.2)
@@ -1095,6 +1179,7 @@ def _write_manifest(
     expires_at: str | None = None,
     pi: dict[str, Any] | None = None,
     skills: list[dict[str, Any]] | None = None,
+    manage_url: str = "",
 ) -> None:
     """Record this run; `routing`, the pi record and untouched skills carry over from the last one.
 
@@ -1104,6 +1189,8 @@ def _write_manifest(
     earlier = [str(name) for name in previous.get("files") or [] if isinstance(name, str)]
     files = sorted({*earlier, *(str(path) for item in configured for path in item.files)})
     document: dict[str, Any] = {"url": url, "model": model, "files": files, "expires_at": expires_at}
+    if manage := manage_url or previous.get("manage_url"):
+        document["manage_url"] = manage
     if routing := previous.get("routing"):
         document["routing"] = routing
     if record := pi if pi is not None else previous.get("pi"):
@@ -1254,6 +1341,7 @@ def _read_adopted_key() -> str:
     help="Print the approval link and return; setup finishes in the background. Default when stdout is not a terminal.",
 )
 @click.option("--json", "as_json", is_flag=True, help="Print one JSON object when done. It never contains the key.")
+@click.option("--verbose", is_flag=True, help="Also list every file setup wrote.")
 def setup(
     url: str | None,
     tools: tuple[str, ...],
@@ -1268,6 +1356,7 @@ def setup(
     wait: bool,
     no_wait: bool,
     as_json: bool,
+    verbose: bool = False,
 ) -> None:
     """Connect this machine's coding tools to Otari with one browser approval.
 
@@ -1315,6 +1404,7 @@ def setup(
         "no_browser": no_browser,
         "no_test": no_test,
         "as_json": as_json,
+        "verbose": verbose,
     }
     # This process is the detached waiter: it records how it ended for `otari status`.
     waiter = wait and not sys.stdout.isatty()
@@ -1457,6 +1547,8 @@ def _checklist(found: list[Tool]) -> set[str]:
             elif key in ("\r", "\n"):
                 if on:
                     erase()
+                    answer = ", ".join(tool.label for tool in found if tool.id in on)
+                    click.echo(f"{ui.good(tick)} {ui.dim('Which coding tools should use Otari?')}  {answer}\n")
                     return on
                 warning = True
             elif not was_warning:
@@ -1970,6 +2062,7 @@ def _connect(
     no_browser: bool,
     no_test: bool,
     as_json: bool,
+    verbose: bool = False,
     record_link: Any = None,
     choose_tools: Callable[[], tuple[str, ...]] | None = None,
 ) -> str:
@@ -1978,6 +2071,7 @@ def _connect(
     base = _resolve_url(url)
     store = KeyStore(base)
     say = _say_for(as_json)
+    polished = _polished(as_json)
 
     # The title goes out before the first round trip, so the command answers at once on a slow connection.
     say(f"{ui.title('Otari setup')}  {ui.dim(base)}")
@@ -2062,12 +2156,20 @@ def _connect(
                     issued=issued,
                     record_link=record_link,
                     choosing=choose_tools is not None and len(_installed(TOOLS)) >= _CHECKLIST_MIN,
+                    polished=polished,
                 )
                 store.save(key)
                 claude_router_key(key)
                 expires_at = _expiry_for(expiration, issued)
-                say()
-                say(ui.done(f"Approved. The key ending in {ui.heading(key[-4:])} is stored in {store.where}."))
+                if polished:
+                    # The live waiting line is erased and its row, already blank, takes the approved line.
+                    if not _can_redraw():
+                        say()
+                    say(ui.done(f"Approved. The key ending in {ui.heading(key[-4:])}"))
+                    say(_wrapped(f"Stored in {store.where}", indent=2, style=ui.dim))
+                else:
+                    say()
+                    say(ui.done(f"Approved. The key ending in {ui.heading(key[-4:])} is stored in {store.where}."))
                 if (line := _expiry_line(expires_at)) is not None:
                     say(ui.dim(f"  {line}"))
                 if replaced:
@@ -2146,18 +2248,29 @@ def _connect(
             expires_at=expires_at,
             pi=pi_record,
             skills=skills,
+            manage_url=manage_url,
         )
         written = _written_files(store, configured)
-        say(ui.heading("Files rewritten" if reused else "Files written"))
-        for path in written:
-            say(ui.dim(f"  {path}"))
-        say()
+        if verbose or not polished:
+            say(ui.heading("Files rewritten" if reused else "Files written"))
+            for path in written:
+                say(ui.dim(f"  {_tilde(path) if polished else path}"))
+            say()
 
         result: TestResult | None = None
         if offered and not no_test:
             say(ui.heading("Test request ") + ui.dim(f"to {offered[0]}..."))
             result = _test_request(client, base, key, offered[0])
-            if result.ok:
+            if result.ok and polished:
+                say(ui.done("It worked. ") + "The model replied:")
+                say(_wrapped(f'"{result.reply[:200]}"', indent=4))
+                if result.cost_usd is not None:
+                    say(ui.dim(f"  Cost {_usd(result.cost_usd)}"))
+                # The approved block already said there is no limit.
+                after = _limit_line(client, base, key)
+                if after and after != NO_LIMIT_LINE:
+                    say(ui.dim(f"  {after}"))
+            elif result.ok:
                 say("  " + ui.done("It worked. ") + ui.dim("The model replied: ") + f'"{result.reply[:200]}"')
                 if result.cost_usd is not None:
                     say(ui.dim(f"  Cost {_usd(result.cost_usd)}"))
@@ -2166,7 +2279,10 @@ def _connect(
                     say(ui.dim(f"  {after}"))
             say()
 
-    if manage_url:
+    if polished and (result is None or result.ok):
+        otari = _invocation()
+        say(ui.dim("Next: ") + ui.command(f"{otari} {configured[0].binary}" if configured else f"{otari} status"))
+    elif manage_url and not polished:
         say(ui.dim("See and revoke this key at ") + ui.link(manage_url))
     if result is not None and not result.ok:
         if result.no_funds:
@@ -2424,7 +2540,7 @@ def logout(url: str | None) -> None:
     if removed:
         click.echo(ui.heading("Files removed"))
         for path in removed:
-            click.echo(ui.dim(f"  {path}"))
+            click.echo(ui.dim(f"  {_tilde(path) if _tty() else path}"))
     else:
         click.echo(ui.dim("No files from otari setup were found."))
     click.echo()
@@ -2582,6 +2698,8 @@ def status(url: str | None, as_json: bool) -> None:
         rows.append(
             ("Routing", ", ".join(routed.get(tool, tool) for tool in report["routing"]) or "off (otari routing on)")
         )
+        if manifest.get("manage_url"):
+            rows.append(("Manage", str(manifest["manage_url"])))
         lines = [ui.done(ui.heading("Connected"))] + [f"  {ui.dim(f'{label:<8}')} {value}" for label, value in rows]
         if no_funds:
             where = _funds_line(last)

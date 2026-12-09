@@ -2981,3 +2981,241 @@ def test_the_windows_key_reader_prints_the_key(home: Path, monkeypatch: pytest.M
 
     assert done.returncode == 0, done.stderr
     assert done.stdout == KEY
+
+
+# --------------------------------------------------------------------------- what a terminal sees
+
+
+def _terminal(monkeypatch: pytest.MonkeyPatch, columns: int = 80) -> None:
+    monkeypatch.setattr(otari_setup, "_tty", lambda: True)
+    monkeypatch.setattr(shutil, "get_terminal_size", lambda fallback=(80, 24): os.terminal_size((columns, 24)))  # noqa: ARG005
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+
+def _reused_setup(home: Path, monkeypatch: pytest.MonkeyPatch, *args: str, reply: str = "The setup worked.") -> str:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        otari_setup, "_test_request", lambda *a, **k: otari_setup.TestResult(ok=True, model="m", reply=reply)
+    )
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait", *args])
+    assert result.exit_code == 0, result.output
+    return click.unstyle(result.output)
+
+
+def test_the_approve_path_answers_with_a_redirect_to_the_full_link() -> None:
+    import http.client  # noqa: PLC0415
+
+    approval = otari_setup.Approval()
+    approval.authorize_url = f"{URL}/api/v1/oauth/apps/authorize?client_id=otari-cli&state=abc"
+    server, redirect = otari_setup._serve_callback(approval, "https://x.example/")  # noqa: SLF001
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1])
+        connection.request("GET", "/approve")
+        response = connection.getresponse()
+        assert response.status == 302
+        assert response.getheader("Location") == approval.authorize_url
+        assert not approval.done.is_set()
+        connection.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert redirect.endswith("/callback")
+
+
+def _wait_out(monkeypatch: pytest.MonkeyPatch, said: list[str], **options: Any) -> None:
+    monkeypatch.setattr(otari_setup, "APPROVAL_TIMEOUT_SEC", 0.3)
+    with pytest.raises(otari_setup.SetupError, match="timed out"):
+        otari_setup._approve(  # noqa: SLF001
+            _Gateway(),  # type: ignore[arg-type]
+            URL,
+            limit=None,
+            expiration="30-days",
+            say=said.append,
+            polished=True,
+            **options,
+        )
+
+
+def test_a_terminal_sees_the_short_link_while_the_browser_opens(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TERM", "dumb")
+    monkeypatch.setattr("webbrowser.open", lambda *_: True)
+    said: list[str] = []
+
+    _wait_out(monkeypatch, said, open_browser=True)
+
+    shown = [click.unstyle(line) for line in said]
+    assert shown[0] == "Approve the key in your browser"
+    assert shown[1].startswith("  Opened your browser. If it didn't open: http://127.0.0.1:")
+    assert shown[1].endswith("/approve")
+    assert not any("oauth/apps/authorize" in line for line in shown)
+
+
+def test_a_terminal_without_a_browser_is_told_to_open_the_short_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TERM", "dumb")
+    said: list[str] = []
+
+    _wait_out(monkeypatch, said, open_browser=False)
+
+    assert click.unstyle(said[1]).startswith("  Open this link to approve: http://127.0.0.1:")
+
+
+def test_the_waiting_line_is_one_line_that_is_gone_afterwards(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+    said: list[str] = []
+
+    _wait_out(monkeypatch, said, open_browser=False)
+
+    out = capsys.readouterr().out
+    plain = click.unstyle(out)
+    assert "Waiting for your approval · 0:0" in plain
+    assert any(frame in plain for frame in otari_setup._SPINNER)  # noqa: SLF001
+    assert "Still waiting" not in plain
+    assert out.startswith("\x1b[?25l")
+    assert out.endswith("\r\x1b[2K\x1b[?25h")
+    assert not any("Waiting" in line for line in said)
+
+
+def test_a_dumb_terminal_keeps_the_waiting_lines_and_no_cursor_movement(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TERM", "dumb")
+    said: list[str] = []
+
+    _wait_out(monkeypatch, said, open_browser=False)
+
+    assert capsys.readouterr().out == ""
+    assert any("Waiting for your approval. " in click.unstyle(line) for line in said)
+
+
+def test_the_waiting_line_is_erased_when_the_approval_arrives(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    approval = otari_setup.Approval()
+    approval.done.set()
+
+    otari_setup._wait_in_place(approval, time.monotonic() + 60)  # noqa: SLF001
+
+    assert capsys.readouterr().out.endswith("\r\x1b[2K\x1b[?25h")
+
+
+def test_a_terminal_setup_prints_files_only_when_asked(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _terminal(monkeypatch)
+    quiet = _reused_setup(home, monkeypatch)
+    assert "Files rewritten" not in quiet
+    assert "Files written" not in quiet
+    assert "otari.json" not in quiet
+
+    _terminal(monkeypatch)
+    verbose = _reused_setup(home, monkeypatch, "--verbose")
+    assert "Files rewritten" in verbose
+    assert "  ~/.claude/otari.json" in verbose
+    assert str(home) not in verbose
+
+
+def test_a_piped_setup_still_lists_its_files_with_absolute_paths(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    output = _reused_setup(home, monkeypatch)
+
+    assert "Files rewritten" in output
+    assert str(home) in output
+
+
+def test_a_terminal_setup_ends_on_the_next_step_and_says_the_limit_once(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _terminal(monkeypatch)
+
+    output = _reused_setup(home, monkeypatch)
+
+    last = output.strip().splitlines()[-1]
+    assert last.startswith("Next: ")
+    assert last.endswith(" claude")
+    assert "See and revoke" not in output
+    assert output.count("left on this key") == 2  # the approved block and the test block, each once
+
+
+def test_no_limit_is_not_repeated_in_the_test_request(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _terminal(monkeypatch)
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch, limit=None)
+    monkeypatch.setattr(
+        otari_setup, "_test_request", lambda *a, **k: otari_setup.TestResult(ok=True, model="m", reply="Fine.")
+    )
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait"])
+
+    assert click.unstyle(result.output).count("No spending limit on this key") == 1
+
+
+def test_a_terminal_setup_with_no_tool_ends_on_status(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _terminal(monkeypatch)
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch, models=())
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait"])
+
+    last = click.unstyle(result.output).strip().splitlines()[-1]
+    assert last.startswith("Next: ")
+    assert last.endswith(" status")
+
+
+def test_status_shows_where_to_manage_the_key(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch)
+    otari_setup.update_manifest(url=URL, manage_url=f"{URL}/keys")
+
+    result = CliRunner().invoke(cli, ["status", "--url", URL])
+
+    assert f"\n  Manage   {URL}/keys" in click.unstyle(result.output)
+    assert f"\n  Address  {URL}" in click.unstyle(result.output)
+
+
+def test_the_test_reply_wraps_at_word_boundaries_under_its_own_line(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _terminal(monkeypatch, columns=40)
+    reply = "A seal's whiskers can detect the tiny wake left by a fish swimming past, up to a minute later."
+
+    output = _reused_setup(home, monkeypatch, reply=reply)
+
+    lines = output.splitlines()
+    start = lines.index("✓ It worked. The model replied:")
+    block = []
+    for line in lines[start + 1 :]:
+        if not line.startswith("    "):
+            break
+        block.append(line)
+    assert len(block) > 1
+    assert all(len(line) <= 40 for line in block)
+    assert " ".join(line.strip() for line in block) == f'"{reply}"'
+
+
+def test_the_approved_line_keeps_the_stored_path_on_a_line_of_its_own(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _terminal(monkeypatch, columns=60)
+    monkeypatch.setenv("HOME", str(home))
+    _use_gateway(monkeypatch, key=NEW_KEY)
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: (NEW_KEY, [], f"{URL}/keys"))
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--no-test", "--wait"])
+
+    lines = click.unstyle(result.output).splitlines()
+    approved = lines.index("✓ Approved. The key ending in -key")
+    assert lines[approved + 1] == "  Stored in ~/.config/otari/keys/api.otari.example.key"
+    assert otari_setup._read_manifest()["manage_url"] == f"{URL}/keys"  # noqa: SLF001
+
+
+def test_the_checklist_collapses_to_its_answer(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, "\x1b[B", " ", "\r")
+
+    output = click.unstyle(_setup_run().output)
+
+    assert "✓ Which coding tools should use Otari?  Claude Code, OpenCode, Pi\n\nCoding tools" in output
