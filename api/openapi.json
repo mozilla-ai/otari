@@ -840,7 +840,7 @@
                 "maxProperties": 255,
                 "minProperties": 2,
                 "patternProperties": {
-                  "^[^:/\\s]+[:/]\\S+$": {
+                  "^(?:[^:/\\s]+[:/]\\S+|[^:/\\s]+)$": {
                     "anyOf": [
                       {
                         "maxLength": 1024,
@@ -861,7 +861,7 @@
                 "type": "null"
               }
             ],
-            "description": "The models the subagent may be sent to, each named as a request names it (a catalog id, `<vendor>/<model>`, or a pinned `<provider>:<model>`), with what it is for (or null when the name says enough). A bare name with neither separator is refused, also where the catalog lists a model under one. Required for `pi`, refused for `claude-code`.",
+            "description": "The models the subagent may be sent to, each named as a request names it (a catalog id, `<vendor>/<model>`, a bare name the catalog resolves, or a pinned `<provider>:<model>`), with what it is for (or null when the name says enough). A bare name is taken only where the caller's catalog resolves it as it would a request's model. Required for `pi`, refused for `claude-code`.",
             "title": "Candidates"
           },
           "description": {
@@ -1808,7 +1808,7 @@
                 "type": "null"
               }
             ],
-            "description": "Workspace this alias belongs to. Omit for the deployment's default workspace. The alias resolves only for requests in that workspace, so two workspaces can each point the same name at a different model.",
+            "description": "Workspace this alias belongs to, in your organization. Omit for your organization's default workspace. The alias resolves only for requests in that workspace, so two workspaces can each point the same name at a different model.",
             "title": "Workspace Id"
           }
         },
@@ -9585,7 +9585,7 @@
                 "type": "null"
               }
             ],
-            "description": "Resolve `name` and the policy's candidate selectors in this workspace. Omit for the deployment's default workspace.",
+            "description": "Resolve `name` and the policy's candidate selectors in this workspace. Omit for your organization's default workspace.",
             "title": "Workspace Id"
           }
         },
@@ -9820,7 +9820,7 @@
           "model": {
             "maxLength": 256,
             "minLength": 1,
-            "pattern": "^[A-Za-z0-9._:/\\-]+$",
+            "pattern": "^[A-Za-z0-9._:/\\-@]+$",
             "title": "Model",
             "type": "string"
           },
@@ -11770,6 +11770,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -11782,6 +11783,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -11794,6 +11796,7 @@
           "input_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -11812,6 +11815,7 @@
           "output_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -12116,6 +12120,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -12128,6 +12133,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -12151,6 +12157,7 @@
           "input_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -12163,6 +12170,7 @@
           "output_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -14556,6 +14564,7 @@
           "agents:write",
           "usage:read",
           "usage:write",
+          "metrics:read",
           "end-users:read",
           "end-users:write",
           "end-users:delete"
@@ -21046,6 +21055,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21059,6 +21069,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21097,6 +21108,7 @@
           },
           "input_price_per_million": {
             "description": "Price per 1M of the rate's unit: input tokens, requests, images or characters",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Input Price Per Million",
             "type": "number"
@@ -21127,6 +21139,7 @@
           },
           "output_price_per_million": {
             "description": "Price per 1M output tokens; unused by a rate per request or per image",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Output Price Per Million",
             "type": "number"
@@ -21256,7 +21269,7 @@
           },
           "pricing_tiers": {
             "items": {
-              "$ref": "#/components/schemas/PricingTier"
+              "$ref": "#/components/schemas/StoredPricingTier"
             },
             "title": "Pricing Tiers",
             "type": "array"
@@ -21301,6 +21314,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21314,6 +21328,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21345,12 +21360,14 @@
           },
           "input_price_per_million": {
             "description": "Price per 1M of the rate's unit: input tokens, requests, images or characters",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Input Price Per Million",
             "type": "number"
           },
           "output_price_per_million": {
             "description": "Price per 1M output tokens; unused by a rate per request or per image",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Output Price Per Million",
             "type": "number"
@@ -23283,7 +23300,7 @@
                 "type": "null"
               }
             ],
-            "description": "Workspace this policy belongs to. Omit for the deployment's default workspace. The policy resolves only for requests in that workspace, so two workspaces can each define their own 'fast'.",
+            "description": "Workspace this policy belongs to, in your organization. Omit for your organization's default workspace. The policy resolves only for requests in that workspace, so two workspaces can each define their own 'fast'.",
             "title": "Workspace Id"
           }
         },
@@ -23645,7 +23662,7 @@
           },
           "pricing_tiers": {
             "items": {
-              "$ref": "#/components/schemas/PricingTier"
+              "$ref": "#/components/schemas/StoredPricingTier"
             },
             "title": "Pricing Tiers",
             "type": "array"
@@ -23683,11 +23700,12 @@
         "type": "object"
       },
       "PricingTier": {
-        "description": "Whole-request price cliff selected by total billable input tokens.",
+        "description": "Whole-request price cliff selected by total billable input tokens, as a request writes it.",
         "properties": {
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -23700,6 +23718,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -23712,6 +23731,7 @@
           "input_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -23729,6 +23749,7 @@
           "output_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -27606,6 +27627,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -27619,6 +27641,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -27644,6 +27667,7 @@
           },
           "input_price_per_million": {
             "description": "Price per 1M of the rate's unit: input tokens, requests, images or characters",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Input Price Per Million",
             "type": "number"
@@ -27672,6 +27696,7 @@
           },
           "output_price_per_million": {
             "description": "Price per 1M output tokens; unused by a rate per request or per image",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Output Price Per Million",
             "type": "number"
@@ -28383,6 +28408,65 @@
           "uploaded_at"
         ],
         "title": "StoredCountryDatabasePublic",
+        "type": "object"
+      },
+      "StoredPricingTier": {
+        "description": "A tier read back from a price row, held to no bound its writer did not have.\n\nA read shape rather than ``PricingTier``, deliberately: a tier stored before\nits rates were bounded must still list, and validating it on read would turn\nan old row into a 500 on a listing nobody could then repair through it. The\nwrite shapes are ``PricingTier`` and ``PricingTierConfig``.",
+        "properties": {
+          "cache_read_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Read Price Per Million"
+          },
+          "cache_write_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write Price Per Million"
+          },
+          "input_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Price Per Million"
+          },
+          "min_input_tokens": {
+            "exclusiveMinimum": 0.0,
+            "title": "Min Input Tokens",
+            "type": "integer"
+          },
+          "output_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Price Per Million"
+          }
+        },
+        "required": [
+          "min_input_tokens"
+        ],
+        "title": "StoredPricingTier",
         "type": "object"
       },
       "StoredSearchToolSchema": {
@@ -36690,7 +36774,7 @@
   "info": {
     "description": "Otari, an OpenAI-compatible AI gateway with API key management",
     "title": "otari",
-    "version": "0.67.0"
+    "version": "0.68.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -37738,7 +37822,7 @@
         ]
       },
       "post": {
-        "description": "Create or update a stored alias in one workspace, optionally for one user.",
+        "description": "Create or update a stored alias in one workspace of your organization, optionally for one user.",
         "operationId": "aliases-set_alias",
         "requestBody": {
           "content": {
@@ -37819,7 +37903,7 @@
             }
           },
           {
-            "description": "Delete the alias in this workspace. Omit for the deployment's default workspace.",
+            "description": "Delete the alias in this workspace. Omit for your organization's default workspace.",
             "in": "query",
             "name": "workspace_id",
             "required": false,
@@ -37833,7 +37917,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Delete the alias in this workspace. Omit for the deployment's default workspace.",
+              "description": "Delete the alias in this workspace. Omit for your organization's default workspace.",
               "title": "Workspace Id"
             }
           }
@@ -60512,7 +60596,7 @@
         ]
       },
       "post": {
-        "description": "Create or update a stored policy in one workspace, optionally for one user.\n\nOmitting ``workspace_id`` means the deployment's default workspace, which is\nwhere an operator acting deployment-wide writes.",
+        "description": "Create or update a stored policy in one workspace of your organization, optionally for one user.\n\nOmitting ``workspace_id`` means your organization's default workspace, which\nis where an operator acting deployment-wide writes.",
         "operationId": "routing-set_policy",
         "requestBody": {
           "content": {
@@ -60643,7 +60727,7 @@
             }
           },
           {
-            "description": "Delete the policy in this workspace. Omit for the deployment's default workspace.",
+            "description": "Delete the policy in this workspace. Omit for your organization's default workspace.",
             "in": "query",
             "name": "workspace_id",
             "required": false,
@@ -60657,7 +60741,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Delete the policy in this workspace. Omit for the deployment's default workspace.",
+              "description": "Delete the policy in this workspace. Omit for your organization's default workspace.",
               "title": "Workspace Id"
             }
           }

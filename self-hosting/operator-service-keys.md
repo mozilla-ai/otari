@@ -56,6 +56,8 @@ POST /api/v1/keys
   uncapped.
 - Give each service its own user: end users belong to the key's user, so every
   service key of one user reaches the same end users.
+- A key cannot stop being a service key while its user has end users, since a
+  plain key names none and would bill them to its owner. Delete them first.
 
 To pool every end user under one cap, give the key its own budget (its
 ceiling).

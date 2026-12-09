@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.67.0/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.68.0/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -426,6 +426,14 @@ To tag a request with a free-form end-user ID, put it in `metadata`
 - The gateway still records and bills the tokens the provider reported
   before the stream ended (an Anthropic stream reports its input tokens in
   `message_start`). The request is not treated as free.
+- A successful answer the provider returned without usage data, streamed or
+  not, settles per `stream_missing_usage_policy`. A model priced per token is
+  charged the estimate of what the request itself used, priced from its prompt
+  and output limit, under `estimate` (the default) and under `fail`, whose row
+  is recorded as an error, and nothing under `allow_free`. The estimate is the
+  same whether or not the request held a budget, so an unbudgeted user is
+  billed too. A model priced per request is charged its flat rate whatever the
+  answer reports.
 - A stream the client abandoned before the provider reported any usage, and
   that ran no gateway tools, writes no usage row under the `fail` and
   `allow_free` policies. Under `estimate` (the default of
@@ -1159,7 +1167,7 @@ curl "$OTARI_URL/api/v1/routing/recommend" \
 | Field | Type | Meaning |
 |---|---|---|
 | `harness` | `claude-code` or `pi`, required | The harness asking. It decides the candidates (below). |
-| `candidates` | object | The models the subagent may be sent to, as Otari model ids (`<provider>:<model>`, up to 256 characters) mapped to what each is for (up to 1,024 characters, or `null` when the name says enough). Two to 255 entries. Required for `pi`, refused for `claude-code`. |
+| `candidates` | object | The models the subagent may be sent to, each named as a request names it: a catalog id (`<vendor>/<model>`), a bare slug the caller's catalog resolves to a model, or pinned to a provider (`<provider>:<model>`), up to 256 characters, mapped to what each is for (up to 1,024 characters, or `null` when the name says enough). Two to 255 entries. Required for `pi`, refused for `claude-code`. |
 | `session_id` | string, 1 to 256, required | The harness's own id for the session the spawn happens in. |
 | `tool_use_id` | string, 1 to 256, required | The harness's own id for the tool call that spawns the subagent. |
 | `agent_type` | string, 1 to 128, required | The subagent type: a built-in such as `Explore` or `Plan`, or a custom agent's name. |
@@ -1174,6 +1182,10 @@ curl "$OTARI_URL/api/v1/routing/recommend" \
 aliases by default, because Claude Code sends the subagent's requests to
 Anthropic itself and resolves the alias on its side; it may not send
 `candidates`. A `pi` request must send its own. Either mismatch is a `422`.
+A `pi` candidate named by a bare name is taken only where the caller's catalog
+resolves it the way it resolves a request's model: a model listed under a bare
+slug, or a vendored model's bare name such as `kimi-k3`. Claude Code's `sonnet`
+stays refused.
 
 **Response.**
 
