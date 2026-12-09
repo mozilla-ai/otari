@@ -39,7 +39,9 @@ Answer each of these, citing the SECURITY.md section by its heading:
    instance, and says what the attacker starts with (no credentials, an API key, a role). Anything
    that needs the master key, `OTARI_SECRET_KEY`, the config, the environment, the database or the
    host is operator access.
-4. **Duplicate.** Search for an existing report or fix:
+4. **Duplicate.** Run `git fetch origin main --tags` first, so `origin/main` and the release
+   tags are current. If the fetch fails, say so in the triage and make no claim about main
+   rather than compare against a stale ref. Then search for an existing report or fix:
    - published and draft advisories: `gh api repos/mozilla-ai/otari/security-advisories`;
    - merged PRs: `gh pr list --repo mozilla-ai/otari --state merged --search "<terms>"`, and
      `git log origin/main --oneline -S '<identifier>'` for the code path;
@@ -56,13 +58,31 @@ mock or test provider. Never against any Mozilla AI-operated host, never with pr
 credentials or a real customer's data, and never with a key from the maintainer's own
 environment.
 
-A red-team lab for this is planned under `scripts/`; when it is on main, use it. Until then,
-start a throwaway instance the way the README's Development section does, on a SQLite file in a
-scratch directory (`database_url: sqlite+aiosqlite:///<scratch>/otari.db`). A repo-root `.env`
-or `config.yml` changes what that instance runs with, so read both first. When a claim needs
-PostgreSQL, use a throwaway container, not an existing database. The OSS smoke
-(`scripts/oss_edition_smoke.py`) shows how to drive keys, budgets and a mock provider against a
-fresh instance.
+Prefer the red-team lab under `scripts/redteam/` (`lab.py up`, `seed`, `check`, `down`; see its
+README) once it is on main; it is proposed in #3905. Until then, or when it cannot express the
+claim, start a scratch instance that cannot read the maintainer's settings or database.
+Configuration loads a `.env` from the config file's directory and from the working directory,
+any `OTARI_*` variable (such as `OTARI_DATABASE_URL`) beats the config file, and startup runs
+migrations against whichever database wins. So:
+
+1. Make an empty scratch directory outside the repository and write `config.yml` there with a
+   throwaway `master_key` and `database_url: sqlite+aiosqlite:///<scratch>/otari.db`, plus only
+   the settings the claim needs.
+2. Run `uv sync` in the repository once, then start the server from the scratch directory with
+   an empty environment, so neither a `.env` nor a shell variable is read:
+
+   ```bash
+   cd <scratch> && env -i PATH=/usr/bin:/bin HOME=<scratch> \
+     <repo>/.venv/bin/otari serve --config <scratch>/config.yml
+   ```
+
+   Add a variable to that line only when the claim needs it, and only with a throwaway value.
+3. Check that the `Database:` line in the startup log names `<scratch>/otari.db` before sending
+   any request.
+
+When a claim needs PostgreSQL, point `database_url` at a throwaway container, never an existing
+database. The OSS smoke (`scripts/oss_edition_smoke.py`) shows how to drive keys, budgets and a
+mock provider against a fresh instance.
 
 Record the commands and the responses that show the outcome (or its absence). Redact keys.
 
