@@ -438,17 +438,22 @@ def _pages(variant: str, paths: dict[str, str], repeats: int = 3) -> dict[str, d
     latency, it does not move between runs. A statement run less than once a read
     is background work (the reservation sweeper, a usage flush) and is left out.
     Statements are not counted: the selector index rebuilds every minute, and a
-    rebuild inside a read's window adds dozens of them but almost no pages.
+    rebuild inside a read's window adds dozens of them but almost no pages. A read
+    with any request that failed is left uncounted rather than counted as the
+    nothing it read, which would pass as an improvement.
     """
     db = f"ab_{variant}"
     counted: dict[str, dict[str, int]] = {}
     with _reader() as client:
         for name, path in paths.items():
-            _get(client, path)
+            if _get(client, path).status != 200:
+                print(f"{variant} {name}: failed, pages not counted")
+                continue
             with psycopg.connect(dsn("otari"), autocommit=True) as conn:
                 conn.execute("SELECT pg_stat_statements_reset()")
-            for _ in range(repeats):
-                _get(client, path)
+            if any(_get(client, path).status != 200 for _ in range(repeats)):
+                print(f"{variant} {name}: failed, pages not counted")
+                continue
             with psycopg.connect(dsn("otari")) as conn:
                 (pages,) = conn.execute(
                     """
