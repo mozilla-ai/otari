@@ -30,8 +30,6 @@ export const apiKeyLabel = (entry: UsageEntry): string =>
     ? "—"
     : entry.api_key_name || `${entry.api_key_id.slice(0, 8)}…`
 
-export { TEE_MARKER_LABEL } from "./TeeMarker"
-
 export const TIME_COLUMN: RequestColumn = {
   id: "time",
   header: "Time",

@@ -289,6 +289,7 @@ export function EditKeyForm({
         value={keyScopes}
         onChange={setKeyScopes}
         isServiceKey={isServiceKey}
+        isOperator={isDeploymentWide}
       />
       <KeyMcpAccess workspaceId={apiKey.workspace_id} apiKeyId={apiKey.id} />
       {/* Operator-only: a member editing their own key must not be able to

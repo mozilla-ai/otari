@@ -180,6 +180,10 @@ _UNGATED_ROUTERS: dict[str, str] = {
     "bootstrap.router": "unauthenticated on purpose: read before a browser knows whether to sign in",
     "health.router": "unauthenticated liveness and readiness",
     "retired_root.router": "a 404 naming the API root that replaced /v1; serves nothing",
+    "metrics.router": (
+        "the Prometheus scrape: open by default, and checked per route for the master key or a metrics:read key "
+        "where metrics_require_api_key is set"
+    ),
 }
 
 

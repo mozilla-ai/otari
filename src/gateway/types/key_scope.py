@@ -9,6 +9,9 @@ Reads and writes are separate wherever a write can spend, change or destroy
 something, and ``end-users:delete`` is separate from ``end-users:write`` because
 deleting an end user erases its records. No scope lets a key manage keys:
 a key that could mint keys would outlive its own revocation.
+
+``metrics:read`` reads the deployment's Prometheus metrics, which count every
+tenant's traffic, so only an operator may grant it.
 """
 
 from collections.abc import Iterable, Iterator
@@ -39,6 +42,7 @@ class KeyScope(StrEnum):
     AGENTS_WRITE = "agents:write"
     USAGE_READ = "usage:read"
     USAGE_WRITE = "usage:write"
+    METRICS_READ = "metrics:read"
     END_USERS_READ = "end-users:read"
     END_USERS_WRITE = "end-users:write"
     END_USERS_DELETE = "end-users:delete"
@@ -61,6 +65,10 @@ DEFAULT_KEY_SCOPES: tuple[KeyScope, ...] = (
 END_USER_SCOPES: frozenset[KeyScope] = frozenset(
     {KeyScope.END_USERS_READ, KeyScope.END_USERS_WRITE, KeyScope.END_USERS_DELETE}
 )
+
+# What only an operator may grant: what these reach spans every tenant of the
+# deployment, so a key minted for one member must not hold them.
+OPERATOR_SCOPES: frozenset[KeyScope] = frozenset({KeyScope.METRICS_READ})
 
 # Every scope that existed when keys were first scoped, which is what a key that
 # predates scopes could reach, and what a config.yml key naming none still gets.
@@ -121,6 +129,22 @@ class KeyScopeSet:
             msg = f"Only a service key may hold {', '.join(misplaced)}: a key that is not one has no end users."
             raise ValueError(msg)
         return held
+
+    def member_grantable(self, held: Iterable[KeyScope] = ()) -> Self:
+        """This set, once checked that a member may grant what it adds to ``held``, the scopes the key holds now.
+
+        A scope an operator granted may be kept on a member's edit, so sending a key's scopes back unchanged
+        is never refused.
+
+        Raises:
+            ValueError: it adds a scope in ``OPERATOR_SCOPES``.
+        """
+        kept = frozenset(held)
+        reserved = [scope.value for scope in self if scope in OPERATOR_SCOPES and scope not in kept]
+        if reserved:
+            msg = f"Only a deployment operator may grant {', '.join(reserved)}: it reads every tenant's traffic."
+            raise ValueError(msg)
+        return self
 
     @classmethod
     def unscoped(cls, *, is_service_key: bool) -> Self:

@@ -291,13 +291,7 @@ def get_model_cache() -> ModelCache:
 
 
 def _supports_list_models(provider_name: str) -> bool:
-    """Check whether a provider supports model listing without instantiating it.
-
-    Tinfoil answers no: building its provider attests an enclave, blocking for
-    seconds, and its models are served only through the relay.
-    """
-    if provider_name == LLMProvider.TINFOIL.value:
-        return False
+    """Check whether a provider supports model listing without instantiating it."""
     try:
         provider_class = AnyLLM.get_provider_class(provider_name)
         metadata = provider_class.get_provider_metadata()
@@ -413,7 +407,7 @@ async def _discover_for_provider(
         # redaction to match. Tag the failure with what this call put on the
         # wire, and every reader below cuts it out the way the ad-hoc
         # credentials test does.
-        sent = _sent_values(api_key, client_args)
+        sent = listing_sent_values(api_key, client_args)
         exc._otari_sent_values = sent  # type: ignore[attr-defined]
         declared = _declared_models(config, provider_name)
         if declared:
@@ -445,7 +439,7 @@ async def _discover_for_provider(
     return list(models), await read_engine_settings(models, api_base=api_base, api_key=api_key)
 
 
-def _sent_values(api_key: str | None, client_args: Mapping[str, object] | None) -> tuple[str | None, ...]:
+def listing_sent_values(api_key: str | None, client_args: Mapping[str, object] | None) -> tuple[str | None, ...]:
     """The credential and configured header values a listing call puts on the wire.
 
     A header value is a credential as much as the key is: an upstream echoing
@@ -974,6 +968,26 @@ def background_discovery_enabled(config: GatewayConfig) -> bool:
     existed.
     """
     return config.model_discovery and config.model_cache_ttl_seconds > 0
+
+
+async def discovery_would_dial(config: GatewayConfig, *, hosted: HostedDiscovery | None, refresh: bool = False) -> bool:
+    """Whether a read that answers from the cache would still dial at least one provider.
+
+    ``serve_stale`` is on only while the background refresher keeps the cache warm,
+    and a read without it dials for itself: ``refresh`` asks for exactly that, and a
+    cache nothing refreshes (``model_cache_ttl_seconds`` 0, or discovery off) holds
+    no freshness to serve. A provider the cache has never held an entry for dials
+    even with the refresher on, so a worker that has just started is asked about
+    too. That is why this is more than ``not serve_stale``: the first read after a
+    start-up would otherwise pass the check and then dial.
+
+    Asked before the dial rather than after, so a caller that may not dial refuses
+    rather than paying for the call and discarding the answer.
+    """
+    if refresh or not background_discovery_enabled(config):
+        return True
+    cache = get_model_cache()
+    return any(cache.stale(name) is None for name in await discovery_sources(config, hosted))
 
 
 def _refresh_interval(config: GatewayConfig, *, had_failure: bool = False) -> float:

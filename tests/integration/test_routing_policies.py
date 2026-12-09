@@ -16,9 +16,11 @@ The invariants worth defending, and why:
 """
 
 import asyncio
+import concurrent.futures
 import json
 import uuid
 from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -40,6 +42,7 @@ from any_llm.types.completion import (
 from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
@@ -57,11 +60,13 @@ from gateway.core.config import (
     GatewayConfig,
 )
 from gateway.core.error_codes import (
+    BUDGET_EXCEEDED,
     ERROR_CODE_HEADER,
     ERROR_PROVIDER_HEADER,
     ERROR_RETRYABLE_HEADER,
     ERROR_STATUS_HEADER,
     ERROR_TAG_HEADER,
+    PRICING_REQUIRED,
     PROVIDER_ERROR,
     UPSTREAM_RATE_LIMITED,
 )
@@ -374,6 +379,170 @@ def test_failover_serves_the_next_candidate_and_bills_it_once(client: TestClient
     # Every attempt keeps the name the caller sent, the policy, beside what it ran.
     assert served[0]["requested_model"] == "fast"
     assert absorbed[0]["requested_model"] == "fast"
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["unstreamed", "streamed"])
+def test_an_unpriced_first_candidate_is_skipped_for_a_priced_fallback(
+    routing_config: GatewayConfig, stream: bool
+) -> None:
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    calls: list[str] = []
+
+    async def serve(**kwargs: Any) -> Any:
+        calls.append(kwargs["model"])
+        if not kwargs.get("stream"):
+            return _completion("claude-haiku-4-5")
+
+        async def chunks() -> Any:
+            from any_llm.types.completion import ChatCompletionChunk, ChoiceDelta, ChunkChoice
+
+            yield ChatCompletionChunk(
+                id="c1",
+                choices=[ChunkChoice(delta=ChoiceDelta(content="hi"), index=0, finish_reason="stop")],
+                created=0,
+                model="claude-haiku-4-5",
+                object="chat.completion.chunk",
+                usage=CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+            )
+
+        return chunks()
+
+    for client in build_test_client(config):
+        _create_user(client)
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={
+                "model_key": "anthropic:claude-haiku-4-5",
+                "input_price_per_million": 1.0,
+                "output_price_per_million": 2.0,
+            },
+            headers=HEADERS,
+        )
+        assert priced.status_code == 200, priced.text
+        with patch("gateway.api.routes.chat.acompletion", new=serve):
+            resp = _chat(client, "fast", stream=stream)
+            resp.read()
+
+        assert resp.status_code == 200, resp.text
+        assert calls == ["anthropic:claude-haiku-4-5"]
+        assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "1", "true", "false")
+        served = [r for r in _usage_rows(client) if r["status"] == "success"]
+        assert [(r["model"], r["cost"] is not None) for r in served] == [("claude-haiku-4-5", True)]
+
+
+def test_a_policy_none_of_whose_candidates_is_priced_is_refused(routing_config: GatewayConfig) -> None:
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    serve = AsyncMock(return_value=_completion("claude-haiku-4-5"))
+
+    for client in build_test_client(config):
+        _create_user(client)
+        with patch("gateway.api.routes.chat.acompletion", new=serve):
+            resp = _chat(client, "fast")
+
+        assert resp.status_code == 402, resp.text
+        assert resp.headers[ERROR_CODE_HEADER] == PRICING_REQUIRED
+        serve.assert_not_called()
+
+
+def test_an_unpriced_head_is_held_at_the_priced_fallbacks_rate(routing_config: GatewayConfig) -> None:
+    """A user who cannot afford the fallback is refused at admission, not mid-failover."""
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    serve = AsyncMock(return_value=_completion("claude-haiku-4-5"))
+
+    for client in build_test_client(config):
+        budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 0.000001}, headers=HEADERS)
+        assert budget.status_code == 200, budget.text
+        _create_user(client, budget_id=budget.json()["budget_id"])
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={
+                "model_key": "anthropic:claude-haiku-4-5",
+                "input_price_per_million": 1000.0,
+                "output_price_per_million": 1000.0,
+            },
+            headers=HEADERS,
+        )
+        assert priced.status_code == 200, priced.text
+        with patch("gateway.api.routes.chat.acompletion", new=serve):
+            resp = _chat(client, "fast")
+
+        assert resp.status_code == 403, resp.text
+        assert resp.headers[ERROR_CODE_HEADER] == BUDGET_EXCEEDED
+        assert "failing over" not in resp.json()["detail"]
+        serve.assert_not_called()
+
+
+def test_an_unpriced_heads_full_provider_cap_does_not_refuse_its_fallback(routing_config: GatewayConfig) -> None:
+    """The head is never sent the request, so only the fallback's provider's ceilings hold it."""
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    serve = AsyncMock(return_value=_completion("claude-haiku-4-5"))
+
+    for client in build_test_client(config):
+        _create_user(client)
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={
+                "model_key": "anthropic:claude-haiku-4-5",
+                "input_price_per_million": 1.0,
+                "output_price_per_million": 5.0,
+            },
+            headers=HEADERS,
+        )
+        assert priced.status_code == 200, priced.text
+        capped = client.post(
+            f"{API_ROOT}/scoped-budgets",
+            json={
+                "scope_type": "workspace",
+                "scope_id": _a_workspace_id(client, HEADERS),
+                "provider_key_id": "openai",
+                "budget_id": _a_budget_id(client, HEADERS, max_budget=0.000001),
+            },
+            headers=HEADERS,
+        )
+        assert capped.status_code == 200, capped.text
+        with patch("gateway.api.routes.chat.acompletion", new=serve):
+            resp = _chat(client, "fast")
+
+        assert resp.status_code == 200, resp.text
+        assert _awaited_model(serve) == "anthropic:claude-haiku-4-5"
+
+
+@pytest.mark.parametrize(
+    ("failure", "abandon_failure"),
+    [
+        (RuntimeError("lost"), None),
+        (OperationalError("SELECT", {}, Exception("connection lost")), None),
+        (asyncio.CancelledError(), None),
+        (asyncio.CancelledError(), asyncio.CancelledError()),
+    ],
+    ids=["error", "db", "cancelled", "cancelled during the rollback"],
+)
+def test_a_failed_lookup_of_the_later_candidates_prices_releases_the_hold(
+    routing_config: GatewayConfig, failure: BaseException, abandon_failure: BaseException | None
+) -> None:
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    refund = AsyncMock()
+    abandon = AsyncMock(side_effect=abandon_failure)
+    # The test client hands the server's cancellation back as concurrent.futures' own.
+    raised = (
+        (asyncio.CancelledError, concurrent.futures.CancelledError)
+        if isinstance(failure, asyncio.CancelledError)
+        else type(failure)
+    )
+
+    for client in build_test_client(config):
+        _create_user(client)
+        with (
+            patch("gateway.api.routes._pipeline._first_priced_later_candidate", side_effect=failure),
+            patch("gateway.api.routes._pipeline.refund_reservation", new=refund),
+            patch("gateway.core.unit_of_work.UnitOfWork.abandon", new=abandon),
+            pytest.raises(raised),
+        ):
+            _chat(client, "fast")
+
+    refund.assert_awaited_once()
+    # A failed or interrupted statement leaves the session unusable, so it is rolled back before the release.
+    assert abandon.await_count == (0 if isinstance(failure, RuntimeError) else 1)
 
 
 def test_a_local_adapter_fault_still_fails_over(client: TestClient) -> None:
@@ -3089,6 +3258,91 @@ def test_a_messages_prompt_cache_key_keeps_its_provider(catalog_client: TestClie
         _price_catalog(catalog_client, openai=20, anthropic=2)
         assert turn("second").status_code == 200
     assert [c.kwargs["model"] for c in mock.await_args_list] == ["openai:m1-a", "openai:m1-a"]
+
+
+def test_a_messages_opening_keeps_its_provider(catalog_client: TestClient) -> None:
+    """The Messages route digests its separate ``system`` with the first message, as chat completions does."""
+    _create_user(catalog_client)
+    _price_catalog(catalog_client, openai=1, anthropic=2)
+
+    def turn(system: str, messages: list[dict[str, Any]]) -> Any:
+        body = {
+            "model": _CATALOG_ID,
+            "max_tokens": 16,
+            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            "messages": messages,
+            "metadata": {"user_id": "test-user"},
+        }
+        return catalog_client.post(f"{API_ROOT}/messages", json=body, headers=HEADERS)
+
+    opening = {"role": "user", "content": "Fix the bug."}
+    later = [opening, {"role": "assistant", "content": "Done."}, {"role": "user", "content": "Now test it."}]
+    mock = AsyncMock(return_value=_message_response())
+    with patch("gateway.api.routes.messages.amessages", new=mock):
+        assert turn("You are a coding agent.", [opening]).status_code == 200
+        _price_catalog(catalog_client, openai=20, anthropic=2)
+        assert turn("You are a coding agent.", later).status_code == 200
+        # Other instructions open another conversation, which the new prices send elsewhere.
+        assert turn("You are a reviewer.", [opening]).status_code == 200
+    assert [c.kwargs["model"] for c in mock.await_args_list] == ["openai:m1-a", "openai:m1-a", "anthropic:m1-b"]
+
+
+@contextmanager
+def _answering_responses(calls: list[str]) -> Generator[None]:
+    """Answer every Responses call, native or bridged, recording the offering each went to."""
+
+    async def answer(**kwargs: Any) -> Any:
+        from any_llm.types.responses import Response as ProviderResponse
+
+        calls.append(f"{kwargs['provider'].value}:{kwargs['model']}")
+        return ProviderResponse.model_construct(
+            id="resp-1", object="response", created_at=0, model="m1", output=[], usage=None
+        )
+
+    with (
+        patch("gateway.api.routes.responses.aresponses", new=answer),
+        patch("gateway.services.inference._responses_bridge.aresponses_via_chat_completions", new=answer),
+    ):
+        yield
+
+
+def test_a_responses_opening_keeps_its_provider(catalog_client: TestClient) -> None:
+    """The Responses route digests ``instructions`` with the first input item."""
+    _create_user(catalog_client)
+    _price_catalog(catalog_client, openai=1, anthropic=2)
+    calls: list[str] = []
+
+    def turn(instructions: str, items: list[dict[str, Any]]) -> Any:
+        body = {"model": _CATALOG_ID, "instructions": instructions, "input": items, "user": "test-user"}
+        return catalog_client.post(f"{API_ROOT}/responses", json=body, headers=HEADERS)
+
+    opening = {"role": "user", "content": [{"type": "input_text", "text": "Fix the bug."}]}
+    later = [
+        opening,
+        {"role": "assistant", "content": [{"type": "output_text", "text": "Done."}]},
+        {"role": "user", "content": [{"type": "input_text", "text": "Now test it."}]},
+    ]
+    with _answering_responses(calls):
+        assert turn("You are a coding agent.", [opening]).status_code == 200
+        _price_catalog(catalog_client, openai=20, anthropic=2)
+        assert turn("You are a coding agent.", later).status_code == 200
+        assert turn("You are a reviewer.", [opening]).status_code == 200
+    assert calls == ["openai:m1-a", "openai:m1-a", "anthropic:m1-b"]
+
+
+@pytest.mark.parametrize("stored", [{"previous_response_id": "resp-0"}, {"conversation": "conv_0"}])
+def test_a_responses_turn_on_stored_state_joins_no_opening(catalog_client: TestClient, stored: dict[str, str]) -> None:
+    """A turn continuing stored state sends only its new input, which is no conversation's opening."""
+    _create_user(catalog_client)
+    _price_catalog(catalog_client, openai=1, anthropic=2)
+    calls: list[str] = []
+    body = {"model": _CATALOG_ID, "instructions": "You are a coding agent.", "input": "hi", "user": "test-user"}
+    with _answering_responses(calls):
+        assert catalog_client.post(f"{API_ROOT}/responses", json=body, headers=HEADERS).status_code == 200
+        _price_catalog(catalog_client, openai=20, anthropic=2)
+        continued = catalog_client.post(f"{API_ROOT}/responses", json={**body, **stored}, headers=HEADERS)
+        assert continued.status_code == 200, continued.text
+    assert calls == ["openai:m1-a", "anthropic:m1-b"]
 
 
 def test_sticky_session_changes_region(catalog_client: TestClient) -> None:

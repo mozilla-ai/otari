@@ -45,6 +45,7 @@ from gateway.api.routes import (
     mcp_connections,
     mcp_server_requests,
     messages,
+    metrics,
     model_overrides,
     models,
     moderations,
@@ -111,6 +112,9 @@ def register_routers(app: FastAPI, config: GatewayConfig) -> None:
     app.include_router(otlp.router, prefix=OTLP_ROOT)
     # The pre-/api root, refused with a pointer to its successor.
     app.include_router(retired_root.router)
+    # At the origin's root, where a scraper looks.
+    if config.enable_metrics:
+        app.include_router(metrics.router)
 
 
 def _register_contributed_routers(api: APIRouter, container: Container) -> None:

@@ -48,7 +48,7 @@ from gateway.api.deps import (
     verify_api_key_or_master_key,
 )
 from gateway.api.key_scopes import key_scope
-from gateway.api.routes._helpers import country_gate_for, database_error
+from gateway.api.routes._helpers import country_gate_for, database_error, hold_releaser
 from gateway.api.routes._passthrough import provider_call_failure, resolve_provider_by_name, run_passthrough
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
@@ -457,9 +457,7 @@ async def settle_job(
 
     """
 
-    async def release_hold(held: Decimal, hold_id: str) -> None:
-        if organization_id is not None:
-            await billing.release_hold(organization_id=organization_id, amount=held, hold_id=hold_id)
+    release_hold = hold_releaser(billing, organization_id)
 
     if job.status == "failed":
         if record.ended_at is None and record.accounted_at is None:

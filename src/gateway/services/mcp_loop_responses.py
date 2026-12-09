@@ -188,6 +188,7 @@ _USAGE_COUNTS = (
     "cache_write_tokens",
     "output_tokens",
     "reasoning_tokens",
+    "image_tokens",
     "total_tokens",
 )
 
@@ -202,6 +203,7 @@ def _round_usage(usage: Any) -> dict[str, int]:
         "cache_write_tokens": getattr(input_details, "cache_write_tokens", 0) or 0,
         "output_tokens": getattr(usage, "output_tokens", 0) or 0,
         "reasoning_tokens": getattr(output_details, "reasoning_tokens", 0) or 0,
+        "image_tokens": getattr(output_details, "image_tokens", 0) or 0,
         "total_tokens": getattr(usage, "total_tokens", 0) or 0,
     }
 
@@ -210,6 +212,14 @@ def _add_round_usage(acc: dict[str, Any], usage: Any) -> None:
     """Add one round's counts to the loop's running totals."""
     for name, count in _round_usage(usage).items():
         acc[name] += count
+
+
+def _output_detail_counts(counts: dict[str, Any]) -> dict[str, int]:
+    """The output token details ``counts`` reports, ``image_tokens`` only where a round drew an image."""
+    details = {"reasoning_tokens": counts["reasoning_tokens"]}
+    if counts["image_tokens"]:
+        details["image_tokens"] = counts["image_tokens"]
+    return details
 
 
 def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
@@ -236,7 +246,7 @@ def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
                 }
             ),
             "output_tokens": counts["output_tokens"],
-            "output_tokens_details": output_details.model_copy(update={"reasoning_tokens": counts["reasoning_tokens"]}),
+            "output_tokens_details": output_details.model_copy(update=_output_detail_counts(counts)),
             "total_tokens": counts["total_tokens"],
             **extras,
         }
@@ -251,7 +261,7 @@ def _usage_from_counts(counts: dict[str, Any]) -> Any:
             cached_tokens=counts["cached_tokens"], cache_write_tokens=counts["cache_write_tokens"]
         ),
         output_tokens=counts["output_tokens"],
-        output_tokens_details=OutputTokensDetails(reasoning_tokens=counts["reasoning_tokens"]),
+        output_tokens_details=OutputTokensDetails.model_validate(_output_detail_counts(counts)),
         total_tokens=counts["total_tokens"],
     )
 

@@ -296,11 +296,14 @@ the gateway refuses both. The signup form also needs [mail](configuration.md#mai
 to send a verification link; Google and GitHub sign-in do not. Setup for each
 sign-in method is in [Sign-in and accounts](sign-in.md).
 
-With `terms_url` set, the signup page asks the person to accept the terms
-first, and so does the invitation page before "Accept and sign in with a
-provider instead". With `privacy_url` set too, the box links the privacy policy
-beside the terms. A provider sign-in that would create an account without
-them stops on the return page, asks for the terms, and starts the sign-in again.
+With `terms_url` set, the signup page, the sign-in page's provider buttons and
+the invitation page carry a notice under the button that pressing it accepts
+the terms, with a link to them. On the invitation page it belongs to the form
+that sets a first password: an existing account accepting an invitation just
+signs in, so that page shows none. With `privacy_url` set too, the notice links
+the privacy policy beside the terms. A provider sign-in that would create an
+account without them stops on the return page, which shows the notice beside a
+button that starts the sign-in again.
 
 Mail is optional: when an invitation email does not go out, the inviter gets
 the accept link to share. See [Mail](configuration.md#mail).
@@ -310,6 +313,31 @@ the accept link to share. See [Mail](configuration.md#mail).
 With `enable_metrics` on, Prometheus metrics are served at `/metrics`. This
 needs the `metrics` extra (`pip install gateway[metrics]`). The Docker image
 has it; a source install without it refuses to start.
+
+The metrics count every organization's requests, tokens and cost, so a
+deployment reachable from outside should set `metrics_require_api_key`. Then
+`/metrics` answers only the master key or an API key holding the `metrics:read`
+scope. A key holding that scope alone reaches no endpoint that spends, writes or
+reads an organization's data; like every key, it can still read the model,
+pricing and tool catalogs. Only an operator may grant the scope, and a key's
+owner keeps it once granted (including through any federation rule they attach
+to the key). Create one with `POST /api/v1/keys` and the master key, or from the
+dashboard's API keys page:
+
+```json
+{"key_name": "prometheus", "scopes": ["metrics:read"]}
+```
+
+and give it to the scraper as a bearer token:
+
+```yaml
+scrape_configs:
+  - job_name: otari
+    authorization:
+      credentials: <the key>
+    static_configs:
+      - targets: ["otari.example.com:8000"]
+```
 
 ## Custom documentation
 

@@ -568,15 +568,6 @@ async def test_an_upload_cancelled_before_its_commit_takes_its_blob_with_it() ->
     assert store.blobs == {}
 
 
-def test_the_service_answers_which_providers_hold_a_copy_of_an_attachment() -> None:
-    """The copy table reached through the service, so a caller learns it before asking for copies."""
-    service = _service(_MemoryStore(), _StubFiles())
-
-    assert service.provider_holds_copies(LLMProvider.ANTHROPIC)
-    assert service.provider_holds_copies(LLMProvider.OPENAI)
-    assert not service.provider_holds_copies(LLMProvider.GEMINI)
-
-
 def test_the_service_answers_which_providers_take_an_attachment_upload() -> None:
     """The upload table reached through the service, so a caller learns it before asking for a URI."""
     service = _service(_MemoryStore(), _StubFiles())

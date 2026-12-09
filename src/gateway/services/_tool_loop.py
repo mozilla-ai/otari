@@ -340,11 +340,14 @@ def _prepare(
 
 
 def _tool_name(entry: Any) -> str | None:
-    """The function name a tool or ``tool_choice`` entry names, in any of the three wire shapes."""
+    """The name a tool or ``tool_choice`` entry names, in any of the three wire shapes.
+
+    Chat Completions nests it under ``function``, or ``custom`` for a custom tool.
+    """
     if not isinstance(entry, dict):
         return None
-    function = entry.get("function")
-    name = function.get("name") if isinstance(function, dict) else entry.get("name")
+    nested = entry.get("function") or entry.get("custom")
+    name = nested.get("name") if isinstance(nested, dict) else entry.get("name")
     return name if isinstance(name, str) else None
 
 
@@ -368,6 +371,23 @@ def _spent_tools(
     return spent, bool(spent) and spent == pool_names and not user_tools
 
 
+def _allowed_tools(choice: dict[str, Any]) -> dict[str, Any]:
+    """The mode and list of an ``allowed_tools`` choice.
+
+    Chat Completions nests them under ``allowed_tools``; Responses has them at the top level.
+    """
+    nested = choice.get("allowed_tools")
+    return nested if isinstance(nested, dict) else choice
+
+
+def _with_allowed_tools(choice: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    """``choice``, an ``allowed_tools`` choice, with ``changes`` made where its wire shape keeps them."""
+    nested = choice.get("allowed_tools")
+    if isinstance(nested, dict):
+        return {**choice, "allowed_tools": {**nested, **changes}}
+    return {**choice, **changes}
+
+
 def _without_withheld(choice: Any, withheld: Callable[[str], bool]) -> Any:
     """``choice`` without the tools its round withholds; ``None`` drops it.
 
@@ -381,10 +401,7 @@ def _without_withheld(choice: Any, withheld: Callable[[str], bool]) -> Any:
         return _released_tool_choice(choice) if withheld(name) else choice
     if not isinstance(choice, dict) or choice.get("type") != "allowed_tools":
         return choice
-    # Chat Completions nests the list; Responses has it at the top level.
-    nested = choice.get("allowed_tools")
-    holder = nested if isinstance(nested, dict) else choice
-    entries = holder.get("tools")
+    entries = _allowed_tools(choice).get("tools")
     if not isinstance(entries, list):
         return choice
     kept = [entry for entry in entries if (entry_name := _tool_name(entry)) is None or not withheld(entry_name)]
@@ -392,18 +409,16 @@ def _without_withheld(choice: Any, withheld: Callable[[str], bool]) -> Any:
         return None
     if len(kept) == len(entries):
         return choice
-    if isinstance(nested, dict):
-        return {**choice, "allowed_tools": {**nested, "tools": kept}}
-    return {**choice, "tools": kept}
+    return _with_allowed_tools(choice, tools=kept)
 
 
 def _released_tool_choice(choice: Any) -> Any:
     """``choice`` once its round has run, with any force lifted; ``None`` drops it.
 
     A forced choice (``required``, Messages' ``any``, a named tool) is met by the
-    round that ran it, and the loop only reaches another round after one did. Sent
-    again, it would make the model call a tool every round and only answer on the
-    last one. Messages keeps ``disable_parallel_tool_use`` and an ``allowed_tools``
+    round that ran it, unless the caller's own tools must meet it (see
+    :func:`_forces_caller_tool`). Sent again, it would make the model call a tool every
+    round. Messages keeps ``disable_parallel_tool_use`` and an ``allowed_tools``
     choice keeps its list, since neither is a force.
     """
     if choice == "required":
@@ -411,11 +426,7 @@ def _released_tool_choice(choice: Any) -> Any:
     if not isinstance(choice, dict) or choice.get("type") in {"auto", "none"}:
         return choice
     if choice.get("type") == "allowed_tools":
-        # Chat Completions nests the mode and the list; Responses has them at the top level.
-        nested = choice.get("allowed_tools")
-        if isinstance(nested, dict):
-            return {**choice, "allowed_tools": {**nested, "mode": "auto"}}
-        return {**choice, "mode": "auto"}
+        return _with_allowed_tools(choice, mode="auto")
     if "disable_parallel_tool_use" in choice:
         return {"type": "auto", "disable_parallel_tool_use": choice["disable_parallel_tool_use"]}
     return None
@@ -424,6 +435,10 @@ def _released_tool_choice(choice: Any) -> Any:
 # What the last round tells the model. Withholding the tools is not enough on its own:
 # Gemini 2.5, denied the call it wants mid-task, ends with no answer at all.
 FINAL_ROUND_NOTE = "No more tool calls are available for this request. Answer now from the results you already have."
+# What the last round tells the model when it must still call one of the caller's tools.
+FORCED_FINAL_ROUND_NOTE = (
+    "Only the tools offered now remain available. Call one of them, using the results you already have."
+)
 
 
 def spent_tools_note(spent: frozenset[str]) -> str:
@@ -512,8 +527,35 @@ def _round_request(
 ) -> dict[str, Any]:
     """What one round sends: its tool arguments and its transcript."""
     kwargs = _round_kwargs(base, merged_tools, user_tools, pool, first=first, final=final, spent=spent)
-    kwargs[transcript_key] = _round_transcript(transcript, final=final, spent=spent)
+    forced = final and _forces_caller_tool(kwargs.get("tool_choice"), user_tools, pool)
+    kwargs[transcript_key] = _round_transcript(transcript, final=final, spent=spent, forced=forced)
     return kwargs
+
+
+def _forces_caller_tool(choice: Any, user_tools: list[dict[str, Any]], pool: ToolBackend) -> bool:
+    """Whether ``choice`` still owes the caller a call of one of its own function tools.
+
+    ``required``, Messages' ``any``, an ``allowed_tools`` choice in ``required``
+    mode that lists one of them, or one of them by name: the response must end
+    in a call the caller can run, and a round that ran only the gateway's tools
+    has not made one. A force on the gateway's own tools, or on a provider's
+    built-in tool, is met by the round that ran it.
+    """
+    own = {
+        name
+        for tool in user_tools
+        if tool.get("type") in (None, "function", "custom")
+        and (name := _tool_name(tool)) is not None
+        and not pool.owns_tool(name)
+    }
+    if not own:
+        return False
+    if choice == "required" or (isinstance(choice, dict) and choice.get("type") == "any"):
+        return True
+    if isinstance(choice, dict) and choice.get("type") == "allowed_tools":
+        spec = _allowed_tools(choice)
+        return spec.get("mode") == "required" and any(_tool_name(tool) in own for tool in spec.get("tools") or [])
+    return _tool_name(choice) in own
 
 
 def _round_kwargs(
@@ -529,7 +571,8 @@ def _round_kwargs(
     """The tool arguments for one round.
 
     A forced ``tool_choice`` applies to the first round only (see
-    :func:`_released_tool_choice`). The last round the loop allows withholds the gateway's own tools, so the model
+    :func:`_released_tool_choice`), unless it is still owed to the caller (see
+    :func:`_forces_caller_tool`). The last round the loop allows withholds the gateway's own tools, so the model
     answers from what its earlier rounds gathered rather than calling a tool whose
     result could never reach it. The caller's tools stay, since a call of one ends
     the loop anyway. Every provider the loop serves accepts a transcript holding
@@ -547,7 +590,7 @@ def _round_kwargs(
     kwargs = dict(base)
     if tools:
         kwargs["tools"] = tools
-    if not first and "tool_choice" in kwargs:
+    if not first and "tool_choice" in kwargs and not _forces_caller_tool(kwargs["tool_choice"], user_tools, pool):
         released = _released_tool_choice(kwargs["tool_choice"])
         if released is None:
             kwargs.pop("tool_choice")
@@ -568,16 +611,19 @@ def _round_kwargs(
     return kwargs
 
 
-def _round_transcript(transcript: list[Any], *, final: bool, spent: frozenset[str] = frozenset()) -> list[Any]:
+def _round_transcript(
+    transcript: list[Any], *, final: bool, spent: frozenset[str] = frozenset(), forced: bool = False
+) -> list[Any]:
     """The transcript one round sends, ending with a note on the tools the round withholds.
 
-    The last round's note is :data:`FINAL_ROUND_NOTE`; an earlier round that withholds
+    The last round's note is :data:`FINAL_ROUND_NOTE`, or :data:`FORCED_FINAL_ROUND_NOTE`
+    when its choice still forces a call of the caller's tools; an earlier round that withholds
     ``spent`` tools names them (:func:`spent_tools_note`). A plain user message reads
     the same in all three formats. The note goes to the provider only, never into the
     transcript the loop keeps.
     """
     if final:
-        return [*transcript, {"role": "user", "content": FINAL_ROUND_NOTE}]
+        return [*transcript, {"role": "user", "content": FORCED_FINAL_ROUND_NOTE if forced else FINAL_ROUND_NOTE}]
     if spent:
         return [*transcript, {"role": "user", "content": spent_tools_note(spent)}]
     return transcript
