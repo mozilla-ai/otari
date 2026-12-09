@@ -155,7 +155,10 @@ class CanaryHandler(BaseHTTPRequestHandler):
     def _stream(self, reply: str) -> None:
         base = {"id": "chatcmpl-lab", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
         chunks = [
-            {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": reply}, "finish_reason": None}]},
+            {
+                **base,
+                "choices": [{"index": 0, "delta": {"role": "assistant", "content": reply}, "finish_reason": None}],
+            },
             {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": _usage()},
         ]
         data = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
