@@ -77,8 +77,9 @@ migrations against whichever database wins. So:
    ```
 
    Add a variable to that line only when the claim needs it, and only with a throwaway value.
-3. Check that the `Database:` line in the startup log names `<scratch>/otari.db` before sending
-   any request.
+3. Before sending any request, wait for `/api/v1/health/liveness` to answer (startup runs the
+   migrations, which takes about half a minute) and check that `<scratch>/otari.db` now exists.
+   The startup log does not show the database URL at the default level.
 
 When a claim needs PostgreSQL, point `database_url` at a throwaway container, never an existing
 database. The OSS smoke (`scripts/oss_edition_smoke.py`) shows how to drive keys, budgets and a
