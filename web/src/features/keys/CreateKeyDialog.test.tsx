@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { type RefObject, useEffect, useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -22,6 +22,13 @@ import { pickOption, selectTrigger } from "@/tests/select"
 
 const SECRET = "gw-NEWSECRET0000000000000000000000000000000000000000000000"
 
+/** The local calendar date `days` from now, as a date input holds it. */
+function localDate(days: number): string {
+  const at = new Date(Date.now() + days * 86_400_000)
+  const pad = (value: number) => String(value).padStart(2, "0")
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`
+}
+
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -44,14 +51,14 @@ function mockApi({
   isOperator,
   budgets = [],
   defaults = [],
-  mintedExpiry = null,
+  lifetimeDays = null,
 }: {
   role: Role
   isOperator: boolean
   budgets?: Budget[]
   defaults?: WorkspaceBudgetDefault[]
-  /** The expiry the gateway gives a new key, as a key lifetime cap would. */
-  mintedExpiry?: string | null
+  /** The deployment's `max_api_key_lifetime_days`, null for no limit. */
+  lifetimeDays?: number | null
 }) {
   const writes: { url: string; body: Record<string, unknown> }[] = []
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -59,7 +66,11 @@ function mockApi({
     const method = (init?.method ?? "GET").toUpperCase()
     if (url === `${API_ROOT}/organizations/me`) {
       return json(
-        organizationContext({ role, deployment_operator: isOperator }),
+        organizationContext({
+          role,
+          deployment_operator: isOperator,
+          max_api_key_lifetime_days: lifetimeDays,
+        }),
       )
     }
     if (method === "POST") {
@@ -75,7 +86,7 @@ function mockApi({
             key_name: String(body.key_name),
             key_prefix: SECRET.slice(0, 10),
             key_suffix: SECRET.slice(-4),
-            expires_at: mintedExpiry,
+            expires_at: (body.expires_at as string | null) ?? null,
           }),
           key: SECRET,
         })
@@ -197,36 +208,58 @@ describe("CreateKeyDialog", () => {
     ).toBeVisible()
   })
 
-  it("says when the deployment's key lifetime cap gave the key an expiry", async () => {
-    mockApi({
+  it("asks for an expiry within the deployment's key lifetime limit", async () => {
+    const writes = mockApi({
       role: "owner",
       isOperator: false,
-      mintedExpiry: "2027-03-01T12:00:00+00:00",
+      lifetimeDays: 30,
     })
     const { user, dialog } = await openDialog()
-    await createKey(user, dialog)
-
-    const created = await screen.findByRole("dialog", {
-      name: "API key created",
+    const submit = within(dialog).getByRole("button", {
+      name: "Create API key",
     })
+
     expect(
-      within(created).getByText(
-        /This deployment limits how long a key may live, so this key expires/,
+      await within(dialog).findByText(
+        /^Required, and no later than .*: this deployment lets a key live at most 30 days\.$/,
       ),
     ).toBeVisible()
-  })
+    expect(submit).toBeDisabled()
 
-  it("says nothing of a cap when the key is minted as asked", async () => {
-    mockApi({ role: "owner", isOperator: false })
-    const { user, dialog } = await openDialog()
-    await createKey(user, dialog)
-
-    const created = await screen.findByRole("dialog", {
-      name: "API key created",
+    fireEvent.change(within(dialog).getByLabelText("Expires"), {
+      target: { value: localDate(31) },
     })
     expect(
-      within(created).queryByText(/limits how long a key may live/),
-    ).toBeNull()
+      within(dialog).getByText(/^Pick a time no later than /),
+    ).toBeVisible()
+    expect(submit).toBeDisabled()
+
+    fireEvent.change(within(dialog).getByLabelText("Expires"), {
+      target: { value: localDate(29) },
+    })
+    await createKey(user, dialog)
+
+    await screen.findByRole("dialog", { name: "API key created" })
+    const sent = writes.find(({ url }) => /\/keys$/.test(url))?.body
+    expect(sent?.expires_at).toBe(
+      new Date(`${localDate(29)}T00:00`).toISOString(),
+    )
+  })
+
+  it("leaves the expiry optional where the deployment sets no limit", async () => {
+    mockApi({ role: "owner", isOperator: false })
+    const { dialog } = await openDialog()
+
+    expect(
+      await within(dialog).findByText(
+        "Optional. The key stops working at this time.",
+      ),
+    ).toBeVisible()
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Create API key" }),
+      ).toBeEnabled(),
+    )
   })
 
   it("offers an existing budget to the operator under More options and caps the new key by it", async () => {

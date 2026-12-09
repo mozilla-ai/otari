@@ -146,6 +146,9 @@ export function AgentSetupStep({
         API keys
       </a>{" "}
       page.
+      {commandKey.kind === "minted" && commandKey.expiryNote
+        ? ` ${commandKey.expiryNote}`
+        : ""}
     </p>
   )
   const keyLine =

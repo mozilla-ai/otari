@@ -12,6 +12,7 @@
 
 import { useNavigate } from "@tanstack/react-router"
 import { type ReactNode, useEffect, useRef, useState } from "react"
+import { keyExpirySentence } from "@/features/keys/expiryLimit"
 import { setupFailureCopy } from "@/features/onboarding/setupFailureCopy"
 import {
   useAcceptAnyUser,
@@ -174,6 +175,10 @@ export function useRequestFlow({
         key: mint.data.key,
         prefix: mint.data.key_prefix ?? undefined,
         suffix: mint.data.key_suffix ?? undefined,
+        expiryNote: keyExpirySentence(
+          mint.data.expires_at ?? "",
+          context?.max_api_key_lifetime_days ?? 0,
+        ),
       }
     : workingSuffix !== undefined
       ? {

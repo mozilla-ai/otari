@@ -11,13 +11,13 @@ import type {
   MembershipRole,
   ScopedBudget,
 } from "@/client"
+import { toDatetimeLocal } from "@/features/keys/ExpiryFields"
 import { KeysPage } from "@/features/keys/KeysPage"
 import {
   type CreateKeyEntryPoint,
   OpenCreateKeyContext,
 } from "@/features/keys/openCreateKey"
 import { API_ROOT } from "@/shared/api/client"
-import { formatDateTimeMinutes } from "@/shared/helpers/format"
 import {
   SelectedWorkspaceProvider,
   useSelectedWorkspace,
@@ -83,13 +83,8 @@ interface Api {
   refuseMembers?: boolean
   /** Holds the deployment's ceiling list until it settles. */
   holdCeilings?: Promise<void>
-  /**
-   * The expiry a deployment's key lifetime cap stores for an edit that would
-   * let a key live past it: a later expiry, or none on a key that has one.
-   */
-  expiryCap?: string
-  /** Lists the keys as they were before any write, as a list read that lags a save. */
-  staleList?: boolean
+  /** The deployment's `max_api_key_lifetime_days`; no limit by default. */
+  lifetimeDays?: number
 }
 
 /** The gateway as a caller sees it, with keys a write changes. */
@@ -114,6 +109,7 @@ function mockApi(opts: Api = {}) {
           organizationContext({
             role,
             deployment_operator: operator,
+            max_api_key_lifetime_days: opts.lifetimeDays ?? null,
             workspace_memberships: workspaces.map((one) => ({
               workspace_id: one.id,
               name: one.name,
@@ -142,19 +138,6 @@ function mockApi(opts: Api = {}) {
         }
         if (method === "PATCH") {
           const body = JSON.parse(String(init?.body)) as Partial<ApiKey>
-          const stored = list.find((k) => k.id === id)?.expires_at ?? null
-          const sent = body.expires_at ?? null
-          const lengthens =
-            stored !== null &&
-            (sent === null || Date.parse(sent) > Date.parse(stored))
-          if (
-            opts.expiryCap &&
-            "expires_at" in body &&
-            lengthens &&
-            (sent === null || Date.parse(sent) > Date.parse(opts.expiryCap))
-          ) {
-            body.expires_at = opts.expiryCap
-          }
           list = list.map((k) => (k.id === id ? { ...k, ...body } : k))
           return json(list.find((k) => k.id === id))
         }
@@ -166,7 +149,7 @@ function mockApi(opts: Api = {}) {
           "workspace_id",
         )
         return json(
-          (opts.staleList ? (opts.keys ?? []) : list).filter(
+          list.filter(
             (key) => !workspaceId || key.workspace_id === workspaceId,
           ),
         )
@@ -1299,138 +1282,123 @@ describe("KeysPage", () => {
       expect(within(bravo).getByLabelText("Name")).toHaveValue("bravo")
     })
 
-    describe("under the deployment's key lifetime cap", () => {
+    describe("under the deployment's key lifetime limit", () => {
       const DAY = 24 * 60 * 60 * 1000
       const inDays = (days: number) =>
         new Date(Date.now() + days * DAY).toISOString()
-      const capped = () =>
+      const limited = (overrides: Partial<ApiKey>) =>
         mockApi({
           keys: [
             ownedKey({
               id: "key-1",
               key_name: "ci-bot",
-              expires_at: inDays(30),
+              created_at: inDays(-10),
+              expires_at: inDays(5),
+              ...overrides,
             }),
           ],
-          expiryCap: inDays(60),
+          lifetimeDays: 30,
         })
+      const setDate = (dialog: HTMLElement, iso: string) =>
+        fireEvent.change(within(dialog).getByLabelText("Expires"), {
+          target: { value: iso.slice(0, 10) },
+        })
+      const save = (dialog: HTMLElement) =>
+        within(dialog).getByRole("button", { name: "Save" })
 
-      it("says on the page that a later expiry was moved back to the cap", async () => {
-        capped()
+      it("says the latest expiry the key may have, and why", async () => {
+        limited({})
         const user = userEvent.setup()
         await renderPage()
 
         const dialog = await editKey(user)
-        fireEvent.change(within(dialog).getByLabelText("Expires"), {
-          target: { value: inDays(365).slice(0, 10) },
-        })
-        await user.click(within(dialog).getByRole("button", { name: "Save" }))
+        expect(
+          within(dialog).getByText(
+            /^No later than .*: this deployment lets a key live at most 30 days from its creation on .*\.$/,
+          ),
+        ).toBeVisible()
+        expect(within(dialog).getByLabelText("Expires")).toBeRequired()
+      })
+
+      it("holds Save for an expiry past the limit, or none, and sends one within it", async () => {
+        const fetchMock = limited({})
+        const user = userEvent.setup()
+        await renderPage()
+
+        const dialog = await editKey(user)
+        setDate(dialog, inDays(25))
+        expect(
+          within(dialog).getByText(/^Pick a time no later than /),
+        ).toBeVisible()
+        expect(save(dialog)).toBeDisabled()
+
+        setDate(dialog, "")
+        expect(
+          within(dialog).getByText(/^This key needs an expiry no later than /),
+        ).toBeVisible()
+        expect(save(dialog)).toBeDisabled()
+
+        setDate(dialog, inDays(15))
+        await user.click(save(dialog))
+
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        const patches = calls(fetchMock, "PATCH", "/keys/key-1")
+        expect(patches).toHaveLength(1)
+        // The time field keeps the time the key's expiry held.
+        expect(
+          toDatetimeLocal(String(bodyOf(patches[0]).expires_at)).slice(0, 10),
+        ).toBe(inDays(15).slice(0, 10))
+      })
+
+      it("lets a key that expires past its limit move its expiry only earlier", async () => {
+        limited({ created_at: inDays(-100), expires_at: inDays(30) })
+        const user = userEvent.setup()
+        await renderPage()
+
+        const dialog = await editKey(user)
+        expect(
+          within(dialog).getByText(
+            /this key already expires later than this deployment’s 30-day limit allows, so its expiry can only move earlier\.$/,
+          ),
+        ).toBeVisible()
+        setDate(dialog, inDays(40))
+        expect(save(dialog)).toBeDisabled()
+        setDate(dialog, inDays(20))
+        expect(save(dialog)).toBeEnabled()
+      })
+
+      it("keeps a key with no expiry free to be given any", async () => {
+        const fetchMock = limited({ expires_at: null })
+        const user = userEvent.setup()
+        await renderPage()
+
+        const dialog = await editKey(user)
+        expect(
+          within(dialog).getByText(/^Blank keeps no expiry\./),
+        ).toBeVisible()
+        await user.type(within(dialog).getByLabelText("Name"), "-2")
+        await user.click(save(dialog))
 
         await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
         expect(
-          screen.getByText(/This deployment limits how long a key may live/),
-        ).toBeVisible()
+          bodyOf(calls(fetchMock, "PATCH", "/keys/key-1")[0]).expires_at,
+        ).toBeNull()
       })
 
-      it("drops the note once its key is deleted", async () => {
-        mockApi({
-          keys: [
-            ownedKey({
-              id: "key-1",
-              key_name: "ci-bot",
-              is_active: false,
-              expires_at: inDays(30),
-            }),
-          ],
-          expiryCap: inDays(60),
-        })
-        const user = userEvent.setup()
-        await renderPage({ url: "/?state=all" })
-
-        const dialog = await editKey(user)
-        fireEvent.change(within(dialog).getByLabelText("Expires"), {
-          target: { value: inDays(365).slice(0, 10) },
-        })
-        await user.click(within(dialog).getByRole("button", { name: "Save" }))
-        expect(
-          await screen.findByText(
-            /This deployment limits how long a key may live/,
-          ),
-        ).toBeVisible()
-
-        // The note names the key too, so the row is the match inside one.
-        const row = screen
-          .getAllByText("ci-bot")
-          .map((match) => match.closest("tr"))
-          .find((tr) => tr !== null) as HTMLElement
-        await choose(user, row, "Delete")
-        await user.click(
-          within(await screen.findByRole("alertdialog")).getByRole("button", {
-            name: "Delete permanently",
-          }),
-        )
-
-        await waitFor(() =>
-          expect(
-            screen.queryByText(
-              /This deployment limits how long a key may live/,
-            ),
-          ).toBeNull(),
-        )
-        expect(screen.queryAllByText("ci-bot")).toHaveLength(0)
-      })
-
-      it("names the expiry the save stored before the list reads it", async () => {
-        const cap = inDays(60)
-        mockApi({
-          keys: [
-            ownedKey({
-              id: "key-1",
-              key_name: "ci-bot",
-              expires_at: inDays(30),
-            }),
-          ],
-          expiryCap: cap,
-          staleList: true,
-        })
-        const user = userEvent.setup()
-        await renderPage()
-
-        const dialog = await editKey(user)
-        fireEvent.change(within(dialog).getByLabelText("Expires"), {
-          target: { value: inDays(365).slice(0, 10) },
-        })
-        await user.click(within(dialog).getByRole("button", { name: "Save" }))
-
-        expect(
-          await screen.findByText(
-            new RegExp(`expires ${formatDateTimeMinutes(cap)}`),
-          ),
-        ).toBeVisible()
-      })
-
-      it("sends a renamed key's expiry back as stored, and says nothing of it", async () => {
-        const expiry = inDays(30)
-        const fetchMock = mockApi({
-          keys: [
-            ownedKey({ id: "key-1", key_name: "ci-bot", expires_at: expiry }),
-          ],
-          expiryCap: inDays(60),
-        })
+      it("sends a renamed key's expiry back as stored", async () => {
+        const expiry = inDays(5)
+        const fetchMock = limited({ expires_at: expiry })
         const user = userEvent.setup()
         await renderPage()
 
         const dialog = await editKey(user)
         await user.type(within(dialog).getByLabelText("Name"), "-2")
-        await user.click(within(dialog).getByRole("button", { name: "Save" }))
+        await user.click(save(dialog))
 
         await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
         expect(
           bodyOf(calls(fetchMock, "PATCH", "/keys/key-1")[0]).expires_at,
         ).toBe(expiry)
-        expect(
-          screen.queryByText(/This deployment limits how long a key may live/),
-        ).toBeNull()
       })
     })
 

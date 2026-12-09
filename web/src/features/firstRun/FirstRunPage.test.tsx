@@ -386,6 +386,34 @@ describe("the fork and the send step", () => {
     ).toBeInTheDocument()
   })
 
+  it("says when the key it made expires, under the deployment's key lifetime limit", async () => {
+    const user = userEvent.setup()
+    await renderPage(
+      { hosted: ["openai"], keyLifetimeDays: 30 },
+      { hasProvider: true },
+    )
+
+    await user.click(await screen.findByText("Use Otari in my product"))
+
+    expect(
+      await screen.findByText(
+        /It expires on .+, as this deployment lets a key live at most 30 days\.$/,
+      ),
+    ).toBeVisible()
+  })
+
+  it("says nothing of an expiry for a key that never expires", async () => {
+    const user = userEvent.setup()
+    await renderPage({ hosted: ["openai"] }, { hasProvider: true })
+
+    await user.click(await screen.findByText("Use Otari in my product"))
+
+    expect(
+      await screen.findByText(/^The copy includes your key\./),
+    ).toBeVisible()
+    expect(screen.queryByText(/It expires on/)).toBeNull()
+  })
+
   it("has no way back from the fork once the provider is in", async () => {
     await renderPage({ hosted: ["openai"] }, { hasProvider: true })
 
