@@ -1,4 +1,4 @@
-import { Button, buttonVariants } from "@heroui/react"
+import { buttonVariants } from "@heroui/react"
 import { Link, useLocation, useNavigate } from "@tanstack/react-router"
 import type { ReactNode } from "react"
 import { useState } from "react"
@@ -6,6 +6,7 @@ import type { SortDescriptor } from "react-aria-components"
 import { FiCheck, FiEdit2, FiMinus, FiTag } from "react-icons/fi"
 
 import type { CatalogOffering } from "@/client"
+import { Button } from "@/design-system/actions/Button"
 import { CopyableValue } from "@/design-system/actions/CopyField"
 import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
@@ -489,14 +490,14 @@ export function ModelDetailView({
   // The model the viewer asked to see measured speed for; the page stays
   // mounted from one model to the next, and a click covers only the one it was on.
   const [speedFor, setSpeedFor] = useState<string | undefined>(undefined)
-  const showSpeed = speedFor === modelId
+  const isSpeedRequested = speedFor === modelId
   // The same model with how fast each offering answered the organization, read
   // only once asked for: it comes from the organization's usage rows, which a
   // busy organization takes seconds to read, so the page does not wait on it.
   const measured = useCatalogModel(
     modelId,
     workspace.selected?.workspace_id ?? "",
-    workspace.isSettled && showSpeed && !publicView,
+    workspace.isSettled && isSpeedRequested && !publicView,
     true,
   )
   const [quantization, setQuantization] = useState("all")
@@ -780,7 +781,9 @@ export function ModelDetailView({
                     variant="ghost"
                     isPending={measured.isFetching}
                     onPress={() =>
-                      showSpeed ? void measured.refetch() : setSpeedFor(modelId)
+                      isSpeedRequested
+                        ? void measured.refetch()
+                        : setSpeedFor(modelId)
                     }
                   >
                     Show measured speed
