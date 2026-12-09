@@ -1052,31 +1052,41 @@ describe("ModelDetailPage", () => {
       defaultOptions: { queries: { retry: false } },
     })
     // As the gateway answers: the detail the page renders reflects the save,
-    // and both reads the page makes see it.
+    // and both reads the page makes see it. A measured read sent after the save
+    // is held until released, so the cached one, taken before it, is what the
+    // page has while the refreshed detail lands.
     let contextWindow = 200_000
+    let releaseMeasured = () => {}
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input)
       if (url.includes(`${API_ROOT}/catalog/models/`)) {
         const measured = url.includes("include_speed=true")
-        return jsonResponse({
-          ...GLM_DETAIL,
-          context_window: contextWindow,
-          offerings: [
-            offering({
-              context_window: contextWindow,
-              speed_7d: measured
-                ? {
-                    ttft_samples: 40,
-                    ttft_ms_p50: 420,
-                    ttft_ms_p95: 1800,
-                    throughput_samples: 40,
-                    output_tokens_per_second_p50: 87.4,
-                    output_tokens_per_second_p95: 41,
-                  }
-                : null,
-            }),
-          ],
-        })
+        const answer = () =>
+          jsonResponse({
+            ...GLM_DETAIL,
+            context_window: contextWindow,
+            offerings: [
+              offering({
+                context_window: contextWindow,
+                speed_7d: measured
+                  ? {
+                      ttft_samples: 40,
+                      ttft_ms_p50: 420,
+                      ttft_ms_p95: 1800,
+                      throughput_samples: 40,
+                      output_tokens_per_second_p50: 87.4,
+                      output_tokens_per_second_p95: 41,
+                    }
+                  : null,
+              }),
+            ],
+          })
+        if (measured && contextWindow !== 200_000) {
+          return new Promise<Response>((resolve) => {
+            releaseMeasured = () => resolve(answer())
+          })
+        }
+        return answer()
       }
       if ((init as RequestInit | undefined)?.method === "PUT") {
         contextWindow = 1_000_000
@@ -1117,6 +1127,11 @@ describe("ModelDetailPage", () => {
     expect(
       within(returned).queryByRole("columnheader", { name: "Latency" }),
     ).toBeNull()
+    // Asked again, the cached read answers: a snapshot from before the save.
+    await user.click(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
+    await within(returned).findByRole("columnheader", { name: "Latency" })
 
     await pressRowAction(user, /^Edit details for /)
     const field = screen.getByLabelText("Context window")
@@ -1127,6 +1142,7 @@ describe("ModelDetailPage", () => {
     // The refreshed detail wins over the snapshot, rather than being replaced by it.
     expect(await screen.findByText("up to 1M")).toBeInTheDocument()
     expect(screen.queryByText("up to 200K")).toBeNull()
+    releaseMeasured()
   })
 
   it("shows how fast each offering answered the organization, at either percentile", async () => {
