@@ -1304,11 +1304,102 @@ def _expiration_given() -> bool:
     return source not in (None, click.core.ParameterSource.DEFAULT)
 
 
+_UP_KEYS = {"\x1b[A", "\x1bOA", "\xe0H", "\x00H", "k"}
+_DOWN_KEYS = {"\x1b[B", "\x1bOB", "\xe0P", "\x00P", "j"}
+_CANCEL_KEYS = {"\x1b", "q", "\x03"}
+_CURSOR_HIDE = "\x1b[?25l"
+_CURSOR_SHOW = "\x1b[?25h"
+
+
+def _cancelled() -> NoReturn:
+    click.echo("Nothing was changed.")
+    raise click.exceptions.Exit(130)
+
+
+def _fits(text: str) -> bool:
+    try:
+        text.encode(getattr(sys.stdout, "encoding", None) or "ascii")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _ask_tools() -> tuple[str, ...]:
-    """Ask which of the detected coding tools to set up; an empty answer or a typo asks again."""
+    """Ask which of the detected coding tools to set up, every one starting on."""
     found = _installed(TOOLS)
     if len(found) < 2:  # noqa: PLR2004
         return ()
+    if os.environ.get("TERM") == "dumb":
+        return _ask_tools_plain(found)
+    chosen = _checklist(found)
+    labels = ", ".join(tool.label for tool in found if tool.id in chosen)
+    click.echo(f"{ui.title('Tools')}  {ui.dim(labels)}")
+    return tuple(tool.id for tool in found if tool.id in chosen)
+
+
+def _checklist(found: list[Tool]) -> set[str]:
+    """A keyboard checklist drawn in place; returns the ids left on, or exits 130 on cancel."""
+    unicode_ok = _fits("✓›↑↓")
+    tick, pointer, arrows = ("✓", "›", "↑↓") if unicode_ok else ("x", ">", "up/down")
+    on = {tool.id for tool in found}
+    cursor = 0
+    warning = False
+    lines = len(found) + 2
+
+    def draw() -> str:
+        rows = [ui.heading("Which coding tools should use Otari?")]
+        for index, tool in enumerate(found):
+            box = f"[{tick if tool.id in on else ' '}]"
+            if index == cursor:
+                rows.append(ui.accent(f"{pointer} {box} {tool.label}"))
+            elif tool.id in on:
+                rows.append(f"  {box} {tool.label}")
+            else:
+                rows.append(ui.dim(f"  {box} {tool.label}"))
+        if warning:
+            rows.append(ui.warn("Pick at least one tool, or press esc to cancel."))
+        else:
+            rows.append(ui.dim(f"  {arrows} move   space toggle   a all   enter confirm"))
+        return "\n".join(rows) + "\n"
+
+    def erase() -> None:
+        click.echo(f"\x1b[{lines}A\r\x1b[J", nl=False)
+
+    click.echo(_CURSOR_HIDE, nl=False)
+    try:
+        click.echo(draw(), nl=False)
+        while True:
+            try:
+                key = click.getchar()
+            except (EOFError, KeyboardInterrupt):
+                key = "\x03"
+            if key in _CANCEL_KEYS:
+                erase()
+                _cancelled()
+            was_warning, warning = warning, False
+            if key in _UP_KEYS:
+                cursor = (cursor - 1) % len(found)
+            elif key in _DOWN_KEYS:
+                cursor = (cursor + 1) % len(found)
+            elif key == " ":
+                on ^= {found[cursor].id}
+            elif key.lower() == "a":
+                on = set() if len(on) == len(found) else {tool.id for tool in found}
+            elif key in ("\r", "\n"):
+                if on:
+                    erase()
+                    return on
+                warning = True
+            elif not was_warning:
+                continue
+            erase()
+            click.echo(draw(), nl=False)
+    finally:
+        click.echo(_CURSOR_SHOW, nl=False)
+
+
+def _ask_tools_plain(found: list[Tool]) -> tuple[str, ...]:
+    """The numbered question for a terminal that cannot redraw; an empty answer or a typo asks again."""
     click.echo(f"Found {len(found)} coding tools. Which should use Otari?")
     for number, tool in enumerate(found, 1):
         click.echo(f"  {number}  {tool.label}")
@@ -1318,8 +1409,7 @@ def _ask_tools() -> tuple[str, ...]:
             answer = input("Type numbers (1,3) or a: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             click.echo()
-            click.echo("Nothing was changed.")
-            raise click.exceptions.Exit(130) from None
+            _cancelled()
         if answer == "a":
             return tuple(tool.id for tool in found)
         picked = [part for part in re.split(r"[,\s]+", answer) if part]

@@ -2591,51 +2591,152 @@ def _written(home: Path) -> set[str]:
     }
 
 
-def test_a_terminal_is_asked_which_tools_to_set_up(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+def _keys(monkeypatch: pytest.MonkeyPatch, *keys: str) -> None:
+    sequence = iter(keys)
+    monkeypatch.setattr(click, "getchar", lambda echo=False: next(sequence))  # noqa: ARG005
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+
+def _setup_run() -> Any:
+    return CliRunner().invoke(cli, ["setup", "--url", URL, "--no-test", "--no-browser", "--wait"], color=True)
+
+
+def test_every_tool_starts_on_and_enter_keeps_them(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
     _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, "\r")
 
-    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--no-test", "--no-browser", "--wait"], input="1,3\n")
+    result = _setup_run()
 
-    assert result.exit_code == 0, result.output
-    assert "Found 4 coding tools. Which should use Otari?" in result.output
-    assert "a  All of them" in result.output
-    assert _written(home) == {"claude-code", "opencode"}
-    assert pi.argvs == []
-
-
-def test_all_is_an_answer_of_its_own(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
-    _at_a_terminal(monkeypatch)
-
-    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--no-test", "--no-browser", "--wait"], input="a\n")
-
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, click.unstyle(result.output)
+    assert "Which coding tools should use Otari?" in click.unstyle(result.output)
+    assert "Tools  Claude Code, Codex, OpenCode, Pi" in click.unstyle(result.output)
     assert _written(home) == {"claude-code", "codex", "opencode"}
     assert ["pi", "install", otari_setup.PI_OTARI] in pi.argvs
 
 
-@pytest.mark.parametrize("wrong", ["", "0", "5", "x", "1,9"])
-def test_an_empty_or_invalid_answer_asks_again(
-    home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch, wrong: str
+def test_space_turns_the_row_under_the_cursor_off(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, "\x1b[B", " ", "\r")
+
+    result = _setup_run()
+
+    assert result.exit_code == 0, click.unstyle(result.output)
+    assert "Tools  Claude Code, OpenCode, Pi" in click.unstyle(result.output)
+    assert _written(home) == {"claude-code", "opencode"}
+
+
+def test_vim_keys_and_wrapping_move_the_cursor(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, "k", " ", "j", "j", " ", "\r")  # wraps up to Pi, then down to Codex
+
+    result = _setup_run()
+
+    assert result.exit_code == 0, click.unstyle(result.output)
+    assert "Tools  Claude Code, OpenCode" in click.unstyle(result.output)
+    assert _written(home) == {"claude-code", "opencode"}
+
+
+@pytest.mark.parametrize(("down", "up"), [("\xe0P", "\xe0H"), ("\x00P", "\x00H")])
+def test_windows_arrow_codes_move_the_cursor(
+    home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch, down: str, up: str
 ) -> None:
     _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, down, down, up, " ", "\r")
 
-    result = CliRunner().invoke(
-        cli, ["setup", "--url", URL, "--no-test", "--no-browser", "--wait"], input=f"{wrong}\n2\n"
-    )
+    result = _setup_run()
 
-    assert result.exit_code == 0, result.output
-    assert result.output.count("Type numbers (1,3) or a:") == 2
-    assert _written(home) == {"codex"}
+    assert result.exit_code == 0, click.unstyle(result.output)
+    assert "Tools  Claude Code, OpenCode, Pi" in click.unstyle(result.output)
 
 
-def test_ctrl_c_at_the_question_changes_nothing(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_toggles_all_off_then_on(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
     _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, "a", "\r", "a", "\r")
 
-    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--no-test", "--no-browser", "--wait"], input="")
+    result = _setup_run()
+
+    assert result.exit_code == 0, click.unstyle(result.output)
+    assert click.unstyle(result.output).count("Pick at least one tool, or press esc to cancel.") == 1
+    assert "Tools  Claude Code, Codex, OpenCode, Pi" in click.unstyle(result.output)
+
+
+def test_enter_with_nothing_on_warns_in_place_and_does_not_continue(
+    home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, "a", "\r", "x", " ", "\r")
+
+    result = _setup_run()
+
+    assert result.exit_code == 0, click.unstyle(result.output)
+    assert click.unstyle(result.output).count("Pick at least one tool, or press esc to cancel.") == 1
+    assert "Tools  Claude Code" in click.unstyle(result.output)
+    assert _written(home) == {"claude-code"}
+
+
+@pytest.mark.parametrize("key", ["\x1b", "q", "\x03"])
+def test_esc_q_and_ctrl_c_change_nothing(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, key)
+
+    result = _setup_run()
 
     assert result.exit_code == 130
-    assert "Nothing was changed." in result.output
+    assert "Nothing was changed." in click.unstyle(result.output)
     assert _written(home) == set()
+    assert "\x1b[?25h" in result.output
+
+
+def test_the_cursor_is_shown_again_when_the_checklist_is_interrupted(
+    home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _at_a_terminal(monkeypatch)
+    monkeypatch.setenv("TERM", "xterm")
+
+    def boom(echo: bool = False) -> str:  # noqa: ARG001
+        raise RuntimeError("terminal went away")
+
+    monkeypatch.setattr(click, "getchar", boom)
+
+    result = _setup_run()
+
+    assert isinstance(result.exception, RuntimeError)
+    assert result.output.index("\x1b[?25l") < result.output.index("\x1b[?25h")
+
+
+def test_the_checklist_redraws_in_place(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, "\x1b[B", "\r")
+
+    result = _setup_run()
+
+    assert "\x1b[6A\r\x1b[J" in result.output  # four tools: heading, four rows, hint
+
+
+def test_an_ascii_terminal_gets_plain_marks(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, "\r")
+    monkeypatch.setattr(otari_setup, "_fits", lambda text: False)
+
+    result = _setup_run()
+
+    assert result.exit_code == 0, click.unstyle(result.output)
+    assert "> [x] Claude Code" in click.unstyle(result.output)
+    assert "up/down move" in click.unstyle(result.output)
+    assert "✓" not in click.unstyle(result.output).split("Otari setup")[0]
+
+
+def test_a_dumb_terminal_gets_the_numbered_question(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+    monkeypatch.setenv("TERM", "dumb")
+    monkeypatch.setattr(click, "getchar", lambda echo=False: pytest.fail("a dumb terminal cannot redraw"))  # noqa: ARG005
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--no-test", "--no-browser", "--wait"], input="1,3\n")
+
+    assert result.exit_code == 0, click.unstyle(result.output)
+    assert "Found 4 coding tools. Which should use Otari?" in click.unstyle(result.output)
+    assert _written(home) == {"claude-code", "opencode"}
 
 
 def test_a_run_without_a_terminal_sets_up_every_tool_without_asking(home: Path, pi: _Pi) -> None:
