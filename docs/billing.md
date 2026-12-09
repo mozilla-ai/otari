@@ -40,14 +40,13 @@ embeddings, reranking, and the image, audio and video endpoints. A request
 that continues a conversation stored at the provider (`previous_response_id`)
 needs other funds too, because Otari cannot see what it contains.
 
-Billing shows **Signup credit: text generation only** separately from your
-other funds. Eligible costs use signup credit first, then other promotional
-credit, then paid funds. Subscription coverage and requests using your own provider
+Eligible costs use signup credit first, then other promotional credit, then
+paid funds. Subscription coverage and requests using your own provider
 credentials keep their existing terms.
 
 A request that signup credit does not cover returns `402` even while signup
-credit remains. The message explains why and links to Billing, where you can
-add funds.
+credit remains, with the message "Signup credit covers text-to-text generation
+only." and a link to Billing, where you can add funds.
 
 ## Three ways to add funds
 
