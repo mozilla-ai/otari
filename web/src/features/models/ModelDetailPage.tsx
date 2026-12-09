@@ -5,7 +5,7 @@ import { useState } from "react"
 import type { SortDescriptor } from "react-aria-components"
 import { FiCheck, FiEdit2, FiMinus, FiTag } from "react-icons/fi"
 
-import type { CatalogOffering } from "@/client"
+import type { CatalogModelDetail, CatalogOffering } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { CopyableValue } from "@/design-system/actions/CopyField"
 import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
@@ -135,6 +135,38 @@ function RateCell({
 /** Whether any offering carries how fast it answered the organization lately. */
 function hasSpeed(offerings: readonly CatalogOffering[]): boolean {
   return offerings.some((offering) => offering.speed_7d != null)
+}
+
+/**
+ * `model` with the measured speed carried over from a read that asked for it.
+ *
+ * The speed comes from a second read of the same model, and the two invalidate
+ * and expire apart: that read can outlive its request, as it does when the page
+ * is left and returned to with the cache still warm, and it is stale for as
+ * long as a write takes to refresh the other. So it is never the model: every
+ * detail stays the one the page is rendering, and only `speed_7d` is taken,
+ * offering by offering. A detail change saved while measured speed is on show
+ * therefore lands at once, and the offerings here are the ones it just
+ * described, so an offering it dropped takes no speed with it.
+ */
+function withMeasuredSpeed(
+  model: CatalogModelDetail,
+  measured: CatalogModelDetail | undefined,
+): CatalogModelDetail {
+  if (!measured) return model
+  const speed = new Map(
+    measured.offerings.map((offering) => [
+      offering.selector,
+      offering.speed_7d,
+    ]),
+  )
+  return {
+    ...model,
+    offerings: model.offerings.map((offering) => ({
+      ...offering,
+      speed_7d: speed.get(offering.selector) ?? offering.speed_7d,
+    })),
+  }
 }
 
 /** The typical request, or the slow tail every 20th request falls into. */
@@ -511,7 +543,9 @@ export function ModelDetailView({
   }>({ column: "input", direction: "asc" })
   const [percentile, setPercentile] = useState<Percentile>("p50")
 
-  const model = measured.data ?? selected.data
+  const model = selected.data
+    ? withMeasuredSpeed(selected.data, measured.data)
+    : measured.data
   const recordUseModel = (id: string) =>
     recordEvent(TELEMETRY_EVENTS.USE_MODEL_CLICKED, {
       model: id,
@@ -775,7 +809,10 @@ export function ModelDetailView({
                     }
                   />
                 ) : null}
-                {publicView || measured.isSuccess ? null : (
+                {/* Asked for, not merely answered: a cached read stays successful
+                    while the query it belongs to is off again, and the button is
+                    what asks for it the next time. */}
+                {publicView || isSpeedRequested ? null : (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -789,7 +826,7 @@ export function ModelDetailView({
                     Show measured speed
                   </Button>
                 )}
-                {measured.isSuccess && !withSpeed ? (
+                {isSpeedRequested && measured.isSuccess && !withSpeed ? (
                   <span className="text-caption">
                     Not enough of your requests in the last 7 days to measure.
                   </span>

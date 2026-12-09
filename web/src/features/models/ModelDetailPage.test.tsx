@@ -996,6 +996,83 @@ describe("ModelDetailPage", () => {
     ).toBeNull()
   })
 
+  it("takes only the speed from a measured read, so a saved detail lands at once", async () => {
+    const user = userEvent.setup()
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    // As the gateway answers: the detail the page renders reflects the save,
+    // and both reads the page makes see it.
+    let contextWindow = 200_000
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.includes(`${API_ROOT}/catalog/models/`)) {
+        const measured = url.includes("include_speed=true")
+        return jsonResponse({
+          ...GLM_DETAIL,
+          context_window: contextWindow,
+          offerings: [
+            offering({
+              context_window: contextWindow,
+              speed_7d: measured
+                ? {
+                    ttft_samples: 40,
+                    ttft_ms_p50: 420,
+                    ttft_ms_p95: 1800,
+                    throughput_samples: 40,
+                    output_tokens_per_second_p50: 87.4,
+                    output_tokens_per_second_p95: 41,
+                  }
+                : null,
+            }),
+          ],
+        })
+      }
+      if ((init as RequestInit | undefined)?.method === "PUT") {
+        contextWindow = 1_000_000
+        return jsonResponse({})
+      }
+      if (url.includes(`${API_ROOT}/organizations/me`))
+        return jsonResponse(organizationContext())
+      return jsonResponse([])
+    })
+
+    const renderIt = () =>
+      renderPage(
+        <ModelDetailPage modelId="z-ai/glm-5.3" />,
+        "/models/z-ai/glm-5.3",
+        client,
+      )
+
+    const view = renderIt()
+    const grid = await screen.findByRole("grid", {
+      name: "Offerings of GLM-5.3",
+    })
+    await user.click(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
+    await within(grid).findByRole("columnheader", { name: "Latency" })
+
+    // Leaving and returning asks again: the measured read is still cached, but
+    // the snapshot it took is not what the page renders while it is off.
+    view.unmount()
+    renderIt()
+    await screen.findByRole("grid", { name: "Offerings of GLM-5.3" })
+    expect(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    ).toBeInTheDocument()
+
+    await pressRowAction(user, /^Edit details for /)
+    const field = screen.getByLabelText("Context window")
+    await user.clear(field)
+    await user.type(field, "1000000")
+    await user.click(screen.getByRole("button", { name: "Save details" }))
+
+    // The refreshed detail wins over the snapshot, rather than being replaced by it.
+    expect(await screen.findByText("up to 1M")).toBeInTheDocument()
+    expect(screen.queryByText("up to 200K")).toBeNull()
+  })
+
   it("shows how fast each offering answered the organization, at either percentile", async () => {
     const user = userEvent.setup()
     const speed = (
