@@ -407,7 +407,7 @@ async def _discover_for_provider(
         # redaction to match. Tag the failure with what this call put on the
         # wire, and every reader below cuts it out the way the ad-hoc
         # credentials test does.
-        sent = _sent_values(api_key, client_args)
+        sent = listing_sent_values(api_key, client_args)
         exc._otari_sent_values = sent  # type: ignore[attr-defined]
         declared = _declared_models(config, provider_name)
         if declared:
@@ -439,7 +439,7 @@ async def _discover_for_provider(
     return list(models), await read_engine_settings(models, api_base=api_base, api_key=api_key)
 
 
-def _sent_values(api_key: str | None, client_args: Mapping[str, object] | None) -> tuple[str | None, ...]:
+def listing_sent_values(api_key: str | None, client_args: Mapping[str, object] | None) -> tuple[str | None, ...]:
     """The credential and configured header values a listing call puts on the wire.
 
     A header value is a credential as much as the key is: an upstream echoing
