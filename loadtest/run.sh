@@ -58,14 +58,17 @@ for variant in base head; do
 done
 
 # Cold reads, last because they restart Postgres: with a buffer cache far smaller
-# than the seeded rows, and the page cache dropped before each read.
-LOADTEST_PG_SHARED_BUFFERS=16MB dc up -d --no-deps --force-recreate --wait postgres >/dev/null 2>&1
-for variant in base head; do
+# than the seeded rows, and the page cache dropped before each read. Reported, not
+# judged, so a failure here skips them rather than the checks below.
+cold_variants="base head"
+LOADTEST_PG_SHARED_BUFFERS=16MB dc up -d --no-deps --force-recreate --wait postgres >/dev/null 2>&1 \
+  || { echo "!!! restarting Postgres for the cold reads failed"; cold_variants=; }
+for variant in $cold_variants; do
   use "$variant" "$(image_of "$variant")" && tool -- python ab.py warm \
     || { echo "!!! cold reads for $variant failed"; continue; }
   for read in $(tool -- python ab.py cold-reads); do
     for rep in 1 2; do
-      drop_caches
+      drop_caches || { echo "!!! dropping the page cache failed, cold $read for $variant skipped"; continue; }
       tool -- python ab.py cold --dir "$dir" --variant "$variant" --read "$read" --rep "$rep" \
         || echo "!!! cold $read for $variant failed"
     done
