@@ -4,6 +4,35 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.69.0](https://github.com/mozilla-ai/otari/releases/tag/v0.69.0) - 2026-12-09
+
+
+
+### Bug Fixes
+
+- **loadtest:** Leave a failed read's pages uncounted, and keep the checks when a cold read cannot run in [#3888](https://github.com/mozilla-ai/otari/pull/3888) by [@daavoo](https://github.com/daavoo) ([`582aae5`](https://github.com/mozilla-ai/otari/commit/582aae5c75b79bc324487cac36b48755e4bd4f64))
+- **catalog:** Keep a refreshed model detail authoritative over measured speed by [@daavoo](https://github.com/daavoo) ([`079c800`](https://github.com/mozilla-ai/otari/commit/079c800976091483b9d83e6dc3f97abbe0f2c5dc))
+- **catalog:** Keep the speed request on the page when it fails in [#3887](https://github.com/mozilla-ai/otari/pull/3887) by [@daavoo](https://github.com/daavoo) ([`c8e7aeb`](https://github.com/mozilla-ai/otari/commit/c8e7aeb61726045941c59dbacd4dceb6a11ce82b))
+- **auth:** Refuse an access token that asks every provider to be re-dialed by [@daavoo](https://github.com/daavoo) ([`7b9ec2a`](https://github.com/mozilla-ai/otari/commit/7b9ec2ae6e9a11aaa65d789fa471412ca81899e7))
+- **auth:** Refuse a token on any read that would dial a provider by [@daavoo](https://github.com/daavoo) ([`79f8218`](https://github.com/mozilla-ai/otari/commit/79f8218f9cc261eaee5ea1ad79331259d1c33eee))
+- **web:** Show a model's measured speed only once this visit asked for it in [#3893](https://github.com/mozilla-ai/otari/pull/3893) by [@daavoo](https://github.com/daavoo) ([`9d18d3f`](https://github.com/mozilla-ai/otari/commit/9d18d3f963f3c29ab4b017299732536cbf6a858f))
+- **BREAKING:** **organizations:** Refuse making a membership active that nobody accepted in [#3880](https://github.com/mozilla-ai/otari/pull/3880) by [@peteski22](https://github.com/peteski22) ([`dfd5251`](https://github.com/mozilla-ai/otari/commit/dfd52515b542d8937f23e68af697ab1449fb45b1))
+
+
+### Features
+
+- **routing:** Keep a conversation on one provider in weighted pools in [#3879](https://github.com/mozilla-ai/otari/pull/3879) by [@hasangzl](https://github.com/hasangzl) ([`183614f`](https://github.com/mozilla-ai/otari/commit/183614f9dca06c336ae5ddfb8a52f5e7c9ebc0ef))
+
+
+### Performance
+
+- **BREAKING:** **catalog:** Read a model's measured speed only on request and drop its 30-day usage by [@daavoo](https://github.com/daavoo) ([`41e5358`](https://github.com/mozilla-ai/otari/commit/41e53580338f6aa83b4131e391d5d2278f2b8359))
+- **catalog:** Read an offering's measured speed from its newest requests alone by [@daavoo](https://github.com/daavoo) ([`d90b976`](https://github.com/mozilla-ai/otari/commit/d90b976de748922e293c955cf58e6d1cc0e73be6))
+- **catalog:** Rank an offering's speed samples in SQL, so a statement returns at most its cap in [#3892](https://github.com/mozilla-ai/otari/pull/3892) by [@daavoo](https://github.com/daavoo) ([`6fb0c09`](https://github.com/mozilla-ai/otari/commit/6fb0c09d8cce2723ddfcdb54a0629098cfc163f2))
+- **loadtest:** Fewer read repeats, parallel seeding, and no extra replica starts by [@daavoo](https://github.com/daavoo) ([`65b8a14`](https://github.com/mozilla-ai/otari/commit/65b8a1429209282feb9121ad6d3f784809667193))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.68.0...v0.69.0
 ## [0.68.0](https://github.com/mozilla-ai/otari/releases/tag/v0.68.0) - 2026-12-09
 
 
