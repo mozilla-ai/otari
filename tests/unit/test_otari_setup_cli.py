@@ -3184,7 +3184,7 @@ def test_the_test_reply_wraps_at_word_boundaries_under_its_own_line(
     output = _reused_setup(home, monkeypatch, reply=reply)
 
     lines = output.splitlines()
-    start = lines.index("✓ It worked. The model replied:")
+    start = lines.index("  ✓ It worked. The model replied:")
     block = []
     for line in lines[start + 1 :]:
         if not line.startswith("    "):

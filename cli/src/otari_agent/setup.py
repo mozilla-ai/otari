@@ -571,13 +571,8 @@ def _approve(
         say(ui.heading("Approve the key in your browser"))
         if polished:
             short = redirect_uri.removesuffix("/callback") + "/approve"
-            say(
-                ui.dim(
-                    f"  Opened your browser. If it didn't open: {short}"
-                    if open_browser
-                    else f"  Open this link to approve: {short}"
-                )
-            )
+            lead = "Opened your browser. If it didn't open: " if open_browser else "Open this link to approve: "
+            say(f"  {ui.dim(lead)}{ui.link(short)}")
         else:
             say(f"  {ui.link(link)}")
         say("")
@@ -2262,7 +2257,7 @@ def _connect(
             say(ui.heading("Test request ") + ui.dim(f"to {offered[0]}..."))
             result = _test_request(client, base, key, offered[0])
             if result.ok and polished:
-                say(ui.done("It worked. ") + "The model replied:")
+                say("  " + ui.done("It worked. ") + ui.dim("The model replied:"))
                 say(_wrapped(f'"{result.reply[:200]}"', indent=4))
                 if result.cost_usd is not None:
                     say(ui.dim(f"  Cost {_usd(result.cost_usd)}"))
