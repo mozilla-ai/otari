@@ -55,9 +55,9 @@ In each turn, each route gets 6 seconds at 1,000 requests a minute, open loop:
 Each turn then times the dashboard reads whose cost grows with an
 organization's traffic, over an organization seeded on its build's first turn
 with 400,000 usage rows across 30 days, about what the busiest organization on
-otari.ai sends, most of them to one model. A read is timed whole, five in a row
-one at a time after one discarded, since at that volume one takes long enough
-that load would only measure a queue:
+otari.ai sends, most of them to one model. A read is timed whole, three in a row
+one at a time, after one discarded read pays for the replica's catalog build,
+since at that volume one takes long enough that load would only measure a queue:
 
 | read | what it asks for |
 |---|---|
@@ -67,9 +67,9 @@ that load would only measure a queue:
 | `usage-summary` | the Overview's 30-day summary, `GET /api/v1/usage/summary` |
 | `fallbacks` | the routing page's traffic, `GET /api/v1/organizations/me/automatic-fallbacks` |
 
-Then each build's database statements per request are counted over 100
-identical requests, direct and spilled, and each read's buffer pages over
-three reads.
+After each build's last turn, on the same replica, its database statements per
+request are counted over 100 identical requests, direct and spilled, and each
+read's buffer pages over three reads.
 
 Last, `catalog-model`, `usage-summary` and `fallbacks` are each read twice per
 build cold: Postgres is restarted with a 16 MB buffer cache, far smaller than
