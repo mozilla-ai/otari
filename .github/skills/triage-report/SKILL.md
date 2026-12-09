@@ -66,8 +66,9 @@ reproduced in the lab and nowhere else.** If the lab is not available yet, stop 
 such a claim and say it is unreproduced.
 
 For any other claim (authorization, tenancy, budget logic), a scratch instance on this machine
-is acceptable when the lab cannot express it. It must not read the maintainer's settings or
-database, and nothing else may reach it. Configuration loads a `.env` from the config file's
+is acceptable when the lab cannot express it, on a machine no one else uses. It must not read
+the maintainer's settings or database. Binding to `127.0.0.1` keeps other machines out, not other
+local users or processes; on a shared machine, use the lab. Configuration loads a `.env` from the config file's
 directory and from the working directory, any `OTARI_*` variable (such as `OTARI_DATABASE_URL`)
 beats the config file, and startup runs migrations against whichever database wins. So:
 
@@ -86,7 +87,8 @@ beats the config file, and startup runs migrations against whichever database wi
    Add a variable to that line only when the claim needs it, and only with a throwaway value.
 3. Before sending any request, wait for `http://127.0.0.1:<port>/api/v1/health/liveness` to
    answer (startup runs the migrations, which takes about half a minute), check that
-   `<scratch>/otari.db` now exists, and check that `lsof -iTCP:<port> -sTCP:LISTEN` names this
+   `<scratch>/otari.db` now exists (for SQLite; for PostgreSQL, that the throwaway database now
+   has an `alembic_version` table), and check that `lsof -iTCP:<port> -sTCP:LISTEN` names this
    server's process and listens on `127.0.0.1` only. The startup log does not show the database
    URL at the default level.
 
