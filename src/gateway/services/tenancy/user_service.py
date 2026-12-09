@@ -61,11 +61,11 @@ from gateway.core.config import GatewayConfig
 from gateway.core.tokens import generate_token, hash_token, is_shared_token
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import (
-    AccountSignsInWithAProviderError,
     CurrentPasswordIncorrectError,
     DisposableEmailAddressError,
     EmailAlreadyInUseError,
     EmailNotVerifiedError,
+    FirstPasswordNotAcceptedError,
     InvalidCredentialsError,
     PasswordLinkUnavailableError,
     PasswordNotSetError,
@@ -206,7 +206,7 @@ async def set_password(
     (`gateway.api.routes.auth_password`); this function does not re-derive it.
 
     A first password is refused for an account a provider signs in, which raises
-    ``AccountSignsInWithAProviderError``. Replacing a password the account already
+    ``FirstPasswordNotAcceptedError``. Replacing a password the account already
     holds is not that case.
 
     NOTE: Holding no password is not evidence of deployment authority. An account
@@ -273,7 +273,7 @@ async def set_password(
     if identity.hashed_password is None and not await users.lock_for_a_first_password(identity.id):
         await db.refresh(identity)
         if identity.oauth_provider is not None:
-            raise AccountSignsInWithAProviderError(provider_label(identity.oauth_provider))
+            raise FirstPasswordNotAcceptedError(provider_label(identity.oauth_provider))
         # A password landed on the row between the read above and the hold, so this call is not a
         # first password any more and the one now on the account has to be proved.
         raise CurrentPasswordIncorrectError

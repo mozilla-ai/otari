@@ -38,9 +38,9 @@ from gateway.core.tokens import generate_token, hash_token
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.budget_exceptions import OrganizationScopeNotFoundError
 from gateway.exceptions.identity_exceptions import (
-    AccountSignsInWithAProviderError,
     CurrentPasswordIncorrectError,
     EmailAlreadyInUseError,
+    FirstPasswordNotAcceptedError,
     OAuthAccountSignsInAnotherWayError,
     ResetTokenInvalidError,
     VerificationTokenInvalidError,
@@ -2403,7 +2403,7 @@ async def test_a_provider_sign_in_and_a_first_password_leave_one_kind_either_way
         copy = await UserRepository(caller).get(account_id)
         assert copy is not None
 
-        with pytest.raises(AccountSignsInWithAProviderError):
+        with pytest.raises(FirstPasswordNotAcceptedError):
             await set_password(
                 caller,
                 copy,
