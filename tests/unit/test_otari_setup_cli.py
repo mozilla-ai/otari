@@ -238,26 +238,64 @@ def test_setup_defaults_to_the_hosted_otari(home: Path, monkeypatch: pytest.Monk
     assert otari_setup._resolve_url(None) == "https://api.otari.ai"  # noqa: SLF001
 
 
-def test_logout_removes_what_setup_wrote(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+class _RevokeClient:
+    """A stand-in for httpx.Client that answers the revoke call, or fails the way a dead network does."""
+
+    answer: int | None = 200
+    revoked: list[str] = []
+
+    def __init__(self, **_: object) -> None: ...
+    def __enter__(self) -> "_RevokeClient":
+        return self
+
+    def __exit__(self, *_: object) -> None: ...
+    def post(self, url: str, data: dict[str, str]) -> httpx.Response:
+        self.revoked.append(data["token"])
+        if self.answer is None:
+            raise httpx.ConnectError("offline")
+        return httpx.Response(self.answer)
+
+
+@pytest.fixture
+def revoking(monkeypatch: pytest.MonkeyPatch) -> type[_RevokeClient]:
+    monkeypatch.setattr(_RevokeClient, "answer", 200)
+    monkeypatch.setattr(_RevokeClient, "revoked", [])
+    monkeypatch.setattr(httpx, "Client", _RevokeClient)
+    return _RevokeClient
+
+
+def test_logout_removes_what_setup_wrote(home: Path, revoking: type[_RevokeClient]) -> None:
     store = KeyStore(URL)
     store.save(KEY)
     item = otari_setup._configure_codex(URL, store, ["vendor/model"])  # noqa: SLF001
     otari_setup._write_manifest(URL, [item], "vendor/model")  # noqa: SLF001
-    revoked: list[str] = []
 
-    class Client:
-        def __init__(self, **_: object) -> None: ...
-        def __enter__(self) -> "Client":
-            return self
-
-        def __exit__(self, *_: object) -> None: ...
-        def post(self, url: str, data: dict[str, str]) -> None:
-            revoked.append(data["token"])
-
-    monkeypatch.setattr(httpx, "Client", Client)
     result = CliRunner().invoke(cli, ["logout"])
+
     assert result.exit_code == 0
-    assert revoked == [KEY]
+    assert revoking.revoked == [KEY]
+    assert "The key is revoked and removed from this machine." in result.output
+    assert store.load() is None
+    assert not item.files[0].exists()
+
+
+@pytest.mark.parametrize("answer", [None, 500, 503])
+def test_logout_does_not_claim_a_revoke_that_did_not_happen(
+    home: Path, revoking: type[_RevokeClient], answer: int | None
+) -> None:
+    revoking.answer = answer
+    store = KeyStore(URL)
+    store.save(KEY)
+    item = otari_setup._configure_codex(URL, store, ["vendor/model"])  # noqa: SLF001
+    otari_setup._write_manifest(URL, [item], "vendor/model", manage_url=f"{URL}/keys")  # noqa: SLF001
+
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert result.exit_code == 0
+    assert "is revoked" not in result.output
+    assert "the revoke did not reach Otari" in result.output
+    assert f"{URL}/keys" in result.output
+    assert KEY not in result.output
     assert store.load() is None
     assert not item.files[0].exists()
 
@@ -267,7 +305,7 @@ def test_logout_keeps_a_working_key_when_routing_will_not_turn_off(home: Path, m
     store.save(KEY)
     otari_setup._write_manifest(URL, [], "vendor/model")  # noqa: SLF001
     revoked: list[object] = []
-    monkeypatch.setattr(otari_setup, "_revoke_quietly", lambda *args: revoked.append(args))
+    monkeypatch.setattr(otari_setup, "_revoke_into", lambda *args: revoked.append(args))
 
     def refuse(_say: object) -> list[str]:
         raise otari_setup.SetupError("Removing the otari-router plugin failed")

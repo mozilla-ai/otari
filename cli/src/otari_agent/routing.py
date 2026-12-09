@@ -36,6 +36,7 @@ from otari_agent.setup import (
     _read_manifest,
     _require_cli_app,
     _resolve_url,
+    _revoke,
     claude_router_key,
     update_manifest,
 )
@@ -215,8 +216,9 @@ def _key_that_may_ask(
             "The approved key still has no access to the subagent router. This Otari does not offer it to the CLI."
         )
     store.save(new_key)
-    client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key})
-    say(f"Approved. The new key ending in {new_key[-4:]} is stored in {store.where}. The old one was revoked.")
+    revoked = _revoke(client, base, key)
+    say(f"Approved. The new key ending in {new_key[-4:]} is stored in {store.where}.")
+    say("  The old one was revoked." if revoked else "  The old one is still valid: revoke it in the dashboard.")
     claude_router_key(new_key)
     return new_key
 

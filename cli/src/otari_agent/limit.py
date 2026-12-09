@@ -7,7 +7,6 @@ that goes through the same browser approval `otari setup` uses and ends with a n
 
 from __future__ import annotations
 
-import contextlib
 import json
 import sys
 from dataclasses import dataclass
@@ -28,6 +27,7 @@ from otari_agent.setup import (
     _auth,
     _require_cli_app,
     _resolve_url,
+    _revoke,
     _usd,
     claude_router_key,
 )
@@ -384,14 +384,6 @@ def _lower(client: httpx.Client, base: str, key: str, wanted: Decimal) -> Cap | 
     if response.status_code != httpx.codes.OK:
         raise SetupError(f"Otari did not change the limit (HTTP {response.status_code}). Nothing was changed.")
     return _own_cap(response.json())
-
-
-def _revoke(client: httpx.Client, base: str, key: str) -> bool:
-    """Revoke the key the new one replaced; the gateway answers success for a key it already forgot."""
-    with contextlib.suppress(httpx.HTTPError):
-        response = client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key})
-        return response.status_code == httpx.codes.OK
-    return False
 
 
 def _failure(reason: str, lead: str, next_command: str) -> dict[str, Any]:

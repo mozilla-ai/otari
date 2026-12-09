@@ -2454,9 +2454,18 @@ def pi(arguments: tuple[str, ...]) -> None:
         _exec("pi", ["pi", *arguments], env)
 
 
-def _revoke_quietly(base: str, key: str) -> None:
-    with contextlib.suppress(httpx.HTTPError), httpx.Client(timeout=30) as client:
-        client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key})
+def _revoke(client: httpx.Client, base: str, key: str) -> bool:
+    """Revoke a key, and say whether Otari answered success. It does for a key it already forgot."""
+    try:
+        return client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key}).is_success
+    except httpx.HTTPError:
+        return False
+
+
+def _revoke_into(answers: list[bool], base: str, key: str) -> None:
+    """Run `_revoke` on its own client, for a thread, and append what it answered."""
+    with httpx.Client(timeout=30) as client:
+        answers.append(_revoke(client, base, key))
 
 
 def _uninstall_hint() -> str:
@@ -2493,9 +2502,11 @@ def logout(url: str | None) -> None:
     # Can refuse (a plugin that will not uninstall), so it runs before the key is touched.
     routing_off_all(click.echo)
     # The revoke round trip runs while the pi removals below wait on their own commands, which never raise.
-    revoking = threading.Thread(target=_revoke_quietly, args=(base, key)) if key is not None else None
+    revoke_answers: list[bool] = []
+    revoking = threading.Thread(target=_revoke_into, args=(revoke_answers, base, key)) if key is not None else None
     if revoking is not None:
         revoking.start()
+    manage_url = str(_read_manifest().get("manage_url") or f"{base}/keys")
     # Only what setup installed: a pi-otari the user already had stays.
     pi_installed = (_read_manifest().get("pi") or {}).get("installed", [])
     if pi_installed and shutil.which("pi") is not None:
@@ -2511,7 +2522,11 @@ def logout(url: str | None) -> None:
         if not store.uses_keychain and store._file.exists():  # noqa: SLF001
             removed.append(store._file)  # noqa: SLF001
         store.forget()
-        click.echo(ui.done("The key is revoked and removed from this machine."))
+        if revoke_answers == [True]:
+            click.echo(ui.done("The key is revoked and removed from this machine."))
+        else:
+            click.echo(ui.warn("The key is removed from this machine, but the revoke did not reach Otari."))
+            click.echo(ui.dim("  It may still work. Revoke it at ") + ui.link(manage_url))
         if store.uses_keychain:
             click.echo(ui.dim(f"  Removed from {store.where}"))
     skill_records = _read_manifest().get("skills") or []

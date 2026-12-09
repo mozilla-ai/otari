@@ -27,9 +27,10 @@ MODELS = [("alibaba/qwen3.8-27b", 0.4), ("deepseek/deepseek-v4-pro", 3.0), ("ope
 class Gateway:
     """The routes `otari routing on` asks: a recommendation, the model list, the key's budget."""
 
-    def __init__(self, *, router: bool = True, scoped: bool = True) -> None:
+    def __init__(self, *, router: bool = True, scoped: bool = True, revokes: bool = True) -> None:
         self.router = router
         self.scoped = scoped
+        self.revokes = revokes
         self.asked: list[dict[str, Any]] = []
         self.revoked: list[str] = []
 
@@ -54,7 +55,7 @@ class Gateway:
             return httpx.Response(200, json={"limits": []})
         if path.endswith("/oauth/apps/revoke"):
             self.revoked.append(request.content.decode().removeprefix("token="))
-            return httpx.Response(200)
+            return httpx.Response(200 if self.revokes else 503)
         return httpx.Response(404)
 
 
@@ -504,3 +505,18 @@ def test_off_keeps_marketplaces_the_user_added_themselves(
 
     assert result.exit_code == 0, result.output
     assert json.loads(settings.read_text())["extraKnownMarketplaces"] == {"other": {"source": {}}}
+
+
+def test_a_replaced_key_that_would_not_revoke_is_not_reported_revoked(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve(Gateway(scoped=False, revokes=False))
+    monkeypatch.setattr(otari_routing, "_approve", lambda *_, **__: (NEW_KEY, ["agents:write"], ""))
+    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
+
+    assert result.exit_code == 0, result.output
+    assert KeyStore(URL).load() == NEW_KEY
+    assert "The old one was revoked" not in result.output
+    assert "The old one is still valid: revoke it in the dashboard." in result.output
