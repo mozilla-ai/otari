@@ -240,6 +240,12 @@ class User(UserBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True
     # which hash the session flow picks.
     hashed_password: str | None = Field(default=None)
     terms_accepted_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
+    # The address the signup form was submitted from, and the country the deployment's country
+    # source gave that request. Both null on an account made another way, and the country null
+    # where no source knew it. A header's answer cannot be found again from the address, so the
+    # country is stored beside it.
+    signup_ip: str | None = Field(default=None, max_length=45)
+    signup_country: str | None = Field(default=None, max_length=2)
     # ``str`` rather than the platform's native ``oauthprovider`` enum. The
     # vocabulary belongs to the OAuth flow that has not rehomed yet, and a
     # PostgreSQL enum would have to be created and dropped by hand around
