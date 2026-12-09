@@ -52,8 +52,29 @@ In each turn, each route gets 6 seconds at 1,000 requests a minute, open loop:
 | `spill` | non-streamed at the policy, with Model 1's minute already full |
 | `stream` | streamed, straight to Model 2; measured at the first token |
 
+Each turn then times the dashboard reads whose cost grows with an
+organization's traffic, over an organization seeded on its build's first turn
+with 400,000 usage rows across 30 days, about what the busiest organization on
+otari.ai sends, most of them to one model. A read is timed whole, five in a row
+one at a time after one discarded, since at that volume one takes long enough
+that load would only measure a queue:
+
+| read | what it asks for |
+|---|---|
+| `catalog-model` | a model's page, `GET /api/v1/catalog/models/{id}` |
+| `catalog-model-speed` | the same, with `include_speed=true` |
+| `catalog-list` | the Models list |
+| `usage-summary` | the Overview's 30-day summary, `GET /api/v1/usage/summary` |
+| `fallbacks` | the routing page's traffic, `GET /api/v1/organizations/me/automatic-fallbacks` |
+
 Then each build's database statements per request are counted over 100
-identical requests, direct and spilled.
+identical requests, direct and spilled, and each read's buffer pages over
+three reads.
+
+Last, `catalog-model`, `usage-summary` and `fallbacks` are each read twice per
+build cold: Postgres is restarted with a 16 MB buffer cache, far smaller than
+the seeded rows, and the kernel's page cache is dropped before every read, by a
+privileged container, so the read finds nothing cached at all.
 
 ## What the checks judge
 
@@ -85,6 +106,17 @@ posted as one comment, edited on each run, once a run has something to say: a
 route or a statement count changed, or a check failed. A PR where everything
 reads unchanged gets no comment.
 
+A read is judged by its latency as a route is, and also by the buffer pages
+it touches (8 KB each, from Postgres' cache or past it from disk), which is
+what it costs cold:
+
+- `test_no_extra_pages_read[READ]` fails when head touches more pages than base
+  by more than the larger of 100 pages and 10% of base. The count is the same
+  whatever the machine had cached and barely moves between runs, so it can be
+  judged where cold latency cannot.
+- Cold latency is reported, never judged: it is mostly the runner's disk, which
+  varies between CI runners far more than any change under test.
+
 ## Limits
 
 - Absolute latency here is not a production number, and another workload on
@@ -93,3 +125,7 @@ reads unchanged gets no comment.
   but tests none of a real provider's variance. The prompt is one fixed size.
 - One replica: what two replicas sharing Postgres and Redis do to each other
   is not measured.
+- The reads' warm latency is this machine's memory, where production's tables
+  outgrow its cache; their page count is what carries that difference. The seed
+  writes `usage_logs` columns directly, so a change that renames one breaks it
+  in head and owes the seed the same change.

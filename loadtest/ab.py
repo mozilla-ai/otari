@@ -5,6 +5,9 @@
     uv run ab.py prepare    --dir D     # records the plan, prints the turn order
     uv run ab.py turn       --dir D --variant base|head --turn N
     uv run ab.py statements --dir D --variant base|head
+    uv run ab.py warm                   # one request on a fresh replica, touching no usage rows
+    uv run ab.py cold-reads             # prints the reads timed cold
+    uv run ab.py cold       --dir D --variant base|head --read NAME --rep N
 
 ``comparison.py`` then calls ``analyze``, which writes ``perf.json`` and
 ``report.md`` and returns what the checks read. The method is in README.md.
@@ -62,6 +65,39 @@ SCENARIOS = {
     "spill": Scenario(model="summarize", fill_model1=True),
     "stream": Scenario(stream=True),
 }
+
+
+@dataclass(frozen=True)
+class Read:
+    """A dashboard read whose cost grows with an organization's usage rows.
+
+    ``path`` may name ``{model}``, the catalog id of the seeded model, which only a
+    running build can say.
+    """
+
+    path: str
+    params: tuple[tuple[str, str], ...] = ()
+    cold: bool = False  # also timed with every cache dropped
+
+
+READS = {
+    "catalog-model": Read("/api/v1/catalog/models/{model}", cold=True),
+    "catalog-model-speed": Read("/api/v1/catalog/models/{model}", (("include_speed", "true"),)),
+    "catalog-list": Read("/api/v1/catalog/models"),
+    "usage-summary": Read("/api/v1/usage/summary", cold=True),
+    "fallbacks": Read("/api/v1/organizations/me/automatic-fallbacks", cold=True),
+}
+ROUTES = [*SCENARIOS, *READS]
+# Requests per read per turn, sent one at a time after one discarded: a read
+# takes hundreds of milliseconds at this volume, so load would only measure a queue.
+READ_REPEATS = 5
+# The busy organization the reads aggregate over: about what the busiest one on
+# otari.ai sends in 30 days, so a read costs here what it costs there.
+SEED_ROWS = 400_000
+SEED_DAYS = 30
+SEED_MODEL = "llama-3.3-70b"
+# Smallest change in buffer pages per read reported.
+MIN_PAGES, MIN_PAGES_PCT = 100, 10.0
 
 
 # The stack
@@ -220,7 +256,16 @@ def prepare(directory: Path) -> None:
             variant: {"ref": os.environ.get(f"{variant.upper()}_REF"), "id": os.environ.get(f"{variant.upper()}_ID")}
             for variant in VARIANTS
         }
-        | {"config": {"rounds": ROUNDS, "scenarios": list(SCENARIOS), "seconds": SECONDS, "rpm": RPM}},
+        | {
+            "config": {
+                "rounds": ROUNDS,
+                "scenarios": ROUTES,
+                "seconds": SECONDS,
+                "rpm": RPM,
+                "read_repeats": READ_REPEATS,
+                "seed_rows": SEED_ROWS,
+            }
+        },
     )
     # base head head base ...: drift in the machine's speed over the run lands on both.
     print(" ".join(VARIANTS[:: 1 if r % 2 == 0 else -1][i] for r in range(ROUNDS) for i in range(2)))
@@ -269,11 +314,180 @@ def turn(directory: Path, variant: str, number: int) -> None:
             },
         )
         print(f"{label}: {len(samples)} samples, p50 {statistics.median(samples) if samples else 'n/a'}")
+    _seed(directory, variant, tenants[False])
+    paths = _read_paths(directory, variant)
+    with _reader() as client:
+        for name in READS:
+            _get(client, paths[name])  # discarded: the first read pays for the catalog build
+            before = cpu_seconds()
+            results = [_get(client, paths[name]) for _ in range(READ_REPEATS)]
+            cpu = cpu_seconds() - before
+            served = [r for r in results if r.status == 200]
+            label = f"{number:02d}-{variant}-{name}"
+            save(
+                directory / "runs" / f"{label}.json",
+                {
+                    "label": label,
+                    "turn": number,
+                    "variant": variant,
+                    "scenario": name,
+                    "samples": [round(r.latency_ms, 2) for r in served],
+                    "errors": len(results) - len(served),
+                    "cpu_ms_per_request": cpu * 1000 / len(served) if served else None,
+                },
+            )
+            p50 = statistics.median(r.latency_ms for r in served) if served else "n/a"
+            print(f"{label}: {len(served)} samples, p50 {p50}")
+
+
+# Reads
+
+
+def _seed(directory: Path, variant: str, tenant: Tenant) -> None:
+    """Give the tenant's organization a month of busy traffic, once per build.
+
+    Written straight to ``usage_logs`` in the tenant's workspace, in columns both
+    builds have. Mostly the seeded model on one provider, as a popular model's
+    traffic is, with the wide JSON columns about as full as served rows carry them,
+    so a page holds as few rows as it does in production. Vacuumed afterwards, as
+    autovacuum would have done to rows that old, so the visibility map is set.
+    """
+    marker = directory / f"seeded-{variant}"
+    if marker.exists():
+        return
+    started = time.perf_counter()
+    with psycopg.connect(dsn(f"ab_{variant}"), autocommit=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO usage_logs (
+                id, workspace_id, api_key_id, timestamp, model, provider, endpoint, status, source,
+                counts_toward_budget, deployment_paid, attempt_position, attempt_count,
+                prompt_tokens, completion_tokens, total_tokens, cache_read_tokens, cost,
+                latency_ms, ttft_ms, pricing_breakdown, routing_plan
+            )
+            SELECT
+                gen_random_uuid()::text, k.workspace_id, k.id,
+                now() - make_interval(secs => random() * %(days)s * 86400),
+                CASE WHEN n %% 10 < 7 THEN %(model)s WHEN n %% 10 < 9 THEN 'gemini-2.5-flash' ELSE 'mistral-small' END,
+                CASE WHEN n %% 10 < 7 THEN 'togethersim' WHEN n %% 10 < 9 THEN 'vertexsim' ELSE 'mistralsim' END,
+                '/v1/chat/completions',
+                CASE WHEN n %% 20 = 0 THEN 'error' ELSE 'success' END,
+                'gateway', true, false,
+                CASE WHEN n %% 25 = 0 THEN 2 ELSE 1 END, CASE WHEN n %% 25 = 0 THEN 2 ELSE 1 END,
+                1000 + n %% 4000, 50 + n %% 500, 1050 + n %% 4000 + n %% 500, (n %% 3) * 300,
+                0.0001 + (n %% 100) * 0.00001,
+                400 + n %% 3000, CASE WHEN n %% 2 = 0 THEN 80 + n %% 900 END,
+                json_build_array(
+                    json_build_object('meter', 'input', 'units', 1000 + n %% 4000, 'rate_per_million', 0.88,
+                                      'cost', 0.00088),
+                    json_build_object('meter', 'output', 'units', 50 + n %% 500, 'rate_per_million', 0.88,
+                                      'cost', 0.00044),
+                    json_build_object('meter', 'cache_read', 'units', (n %% 3) * 300, 'rate_per_million', 0.088,
+                                      'cost', 0.0)),
+                CASE WHEN n %% 3 = 0 THEN json_build_object(
+                    'policy', 'summarize', 'router', 'priority',
+                    'candidates', json_build_array('vertexsim:gemini-2.5-flash', 'togethersim:llama-3.3-70b'),
+                    'note', repeat('x', 120)) END
+            FROM generate_series(1, %(rows)s) AS n, (SELECT id, workspace_id FROM api_keys WHERE id = %(key)s) AS k
+            """,
+            {"days": SEED_DAYS, "model": SEED_MODEL, "rows": SEED_ROWS, "key": tenant.key_id},
+        )
+        conn.execute("VACUUM ANALYZE usage_logs")
+        size = conn.execute("SELECT pg_size_pretty(pg_total_relation_size('usage_logs'))").fetchone()[0]
+    marker.touch()
+    print(f"{variant}: seeded {SEED_ROWS} usage rows ({size}) in {time.perf_counter() - started:.0f}s")
+
+
+def _read_paths(directory: Path, variant: str) -> dict[str, str]:
+    """Each read's path and query, with the seeded model's catalog id filled in."""
+    path = directory / f"reads-{variant}.json"
+    if not path.exists():
+        with _reader() as client:
+            response = client.get("/api/v1/catalog/models", params={"search": SEED_MODEL})
+            response.raise_for_status()
+            model = response.json()["models"][0]["id"]
+        save(
+            path,
+            {
+                name: httpx.URL(read.path.format(model=model), params=dict(read.params)).raw_path.decode()
+                for name, read in READS.items()
+            },
+        )
+    return json.loads(path.read_text())
+
+
+def _reader() -> httpx.Client:
+    """The deployment's master key: the reads cover the organization its default workspace is in."""
+    return httpx.Client(base_url=GATEWAY, headers={"Authorization": f"Bearer {MASTER_KEY}"}, timeout=300)
+
+
+def _get(client: httpx.Client, path: str) -> Result:
+    started = time.perf_counter()
+    try:
+        status = client.get(path).status_code
+    except httpx.HTTPError:
+        status = 0
+    return Result(status, (time.perf_counter() - started) * 1000)
+
+
+def _pages(variant: str, paths: dict[str, str], repeats: int = 3) -> dict[str, dict[str, int]]:
+    """Buffer pages per read, from ``pg_stat_statements``.
+
+    A page is 8 KB read from Postgres' cache or, past it, from disk, so the count
+    is what the read costs cold, whatever this machine had cached: unlike its
+    latency, it does not move between runs. A statement run less than once a read
+    is background work (the reservation sweeper, a usage flush) and is left out.
+    Statements are not counted: the selector index rebuilds every minute, and a
+    rebuild inside a read's window adds dozens of them but almost no pages.
+    """
+    db = f"ab_{variant}"
+    counted: dict[str, dict[str, int]] = {}
+    with _reader() as client:
+        for name, path in paths.items():
+            _get(client, path)
+            with psycopg.connect(dsn("otari"), autocommit=True) as conn:
+                conn.execute("SELECT pg_stat_statements_reset()")
+            for _ in range(repeats):
+                _get(client, path)
+            with psycopg.connect(dsn("otari")) as conn:
+                (pages,) = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(shared_blks_hit + shared_blks_read), 0)
+                    FROM pg_stat_statements
+                    WHERE dbid = (SELECT oid FROM pg_database WHERE datname = %s)
+                      AND query NOT LIKE '%%pg_stat%%'
+                      AND upper(split_part(ltrim(query), ' ', 1)) <> ALL(%s)
+                      AND calls >= %s
+                    """,
+                    (db, sorted(TRANSACTION_CONTROL), repeats),
+                ).fetchone()
+            counted[name] = {"pages": round(int(pages) / repeats)}
+            print(f"{variant} {name}: {counted[name]['pages']} pages per read")
+    return counted
+
+
+def warm() -> None:
+    """Pay a fresh replica's first catalog build before any read is timed cold."""
+    with _reader() as client:
+        client.get("/api/v1/catalog/models").raise_for_status()
+
+
+def cold(directory: Path, variant: str, name: str, rep: int) -> None:
+    """One read on a database whose every cache run.sh has just dropped."""
+    path = _read_paths(directory, variant)[name]
+    with _reader() as client:
+        result = _get(client, path)
+    save(
+        directory / "cold" / f"{variant}-{name}-{rep}.json",
+        {"variant": variant, "read": name, "latency_ms": round(result.latency_ms, 1), "status": result.status},
+    )
+    print(f"cold {variant} {name} #{rep}: {result.latency_ms:.0f} ms ({result.status})")
 
 
 def statements(directory: Path, variant: str) -> None:
     """Statements per request over 100 identical requests on end users that already
-    exist, straight to Model 2 and spilled past a full Model 1."""
+    exist, straight to Model 2 and spilled past a full Model 1; then each read's
+    buffer pages."""
     tenant, db = _tenants(directory, variant)[False], f"ab_{variant}"
     store = redis.Redis(host="redis")
     for mode, scenario in (("direct", SCENARIOS["direct"]), ("spill", SCENARIOS["spill"])):
@@ -303,6 +517,7 @@ def statements(directory: Path, variant: str) -> None:
         counted = [(round(calls / 100, 2), query) for calls, query in rows]
         save(directory / f"statements-{variant}-{mode}.json", counted)
         print(f"{variant} {mode}: {sum(n for n, _ in counted):.1f} statements per request")
+    save(directory / f"pages-{variant}.json", _pages(variant, _read_paths(directory, variant)))
 
 
 # Analysis
@@ -385,6 +600,43 @@ def _statements(directory: Path, mode: str) -> dict | None:
     }
 
 
+def _read_pages(directory: Path) -> dict[str, dict] | None:
+    """Judge each read by the buffer pages it touches, which is what it costs cold.
+
+    A regression when head touches more than the larger of ``MIN_PAGES`` and
+    ``MIN_PAGES_PCT`` of base, an improvement in the mirror case.
+    """
+    paths = {v: directory / f"pages-{v}.json" for v in VARIANTS}
+    if not all(path.exists() for path in paths.values()):
+        return None
+    counted = {v: json.loads(paths[v].read_text()) for v in VARIANTS}
+    judged = {}
+    for name in READS:
+        base, head = counted["base"].get(name), counted["head"].get(name)
+        if base is None or head is None:
+            judged[name] = None
+            continue
+        threshold = max(MIN_PAGES, base["pages"] * MIN_PAGES_PCT / 100)
+        delta = head["pages"] - base["pages"]
+        verdict = "regression" if delta > threshold else "improvement" if -delta > threshold else "unchanged"
+        judged[name] = {"base": base, "head": head, "delta": delta, "verdict": verdict}
+    return judged
+
+
+def _cold(directory: Path) -> dict[str, dict]:
+    """Each cold-timed read's median latency per build. Reported, not judged: a cold
+    read's time is the machine's disk, which varies between CI runners."""
+    samples = [json.loads(path.read_text()) for path in sorted((directory / "cold").glob("*.json"))]
+    cold = {}
+    for name in (n for n, read in READS.items() if read.cold):
+        per = {
+            v: [s["latency_ms"] for s in samples if s["read"] == name and s["variant"] == v and s["status"] == 200]
+            for v in VARIANTS
+        }
+        cold[name] = {v: _r(statistics.median(per[v]), 0) if per[v] else None for v in VARIANTS}
+    return cold
+
+
 def analyze(directory: Path) -> dict:
     """Read a run's results; write perf.json and report.md; return the figures."""
     meta = json.loads((directory / "meta.json").read_text())
@@ -401,6 +653,8 @@ def analyze(directory: Path) -> dict:
         **meta,
         "scenarios": {s: _latency(runs, s) for s in plan["scenarios"]},
         "statements": {mode: _statements(directory, mode) for mode in ("direct", "spill")},
+        "pages": _read_pages(directory),
+        "cold": _cold(directory),
         # From every head run, not the compared ones: a run that served nothing has
         # no samples and drops out of the comparison, but its failures still count.
         "head_errors": sum(r["errors"] for r in runs if r["variant"] == "head"),
@@ -421,7 +675,9 @@ def render(perf: dict) -> str:
         f"base `{perf['base']['ref']}`, head `{perf['head']['ref']}`",
         "",
         "Gateway overhead in ms at 1,000 requests a minute: the client's latency minus the fake provider's "
-        "(time to first token when streamed), as the median of each build's per-turn p50s. A route regressed "
+        "(time to first token when streamed), as the median of each build's per-turn p50s. A dashboard read "
+        f"({', '.join(READS)}) is instead its whole latency, {READ_REPEATS} at a time one after another, over "
+        f"an organization seeded with {SEED_ROWS:,} usage rows. A route regressed "
         "or improved only when every turn of one build is beyond every turn of the other by more than "
         f"max({MIN_EFFECT_MS} ms, {MIN_EFFECT_PCT}% of base).",
         "",
@@ -444,6 +700,27 @@ def render(perf: dict) -> str:
             lines.append(f"| {mode} | | | | not counted |")
             continue
         lines.append(f"| {mode} | {s['base']:.1f} | {s['head']:.1f} | {s['delta']:+.1f} | {MARK[s['verdict']]} |")
+    lines += [
+        "",
+        "Buffer pages (8 KB) each read touches, cached or from disk: what it costs with a cold cache, which "
+        "warm latency on this machine cannot show. Judged at "
+        f"max({MIN_PAGES} pages, {MIN_PAGES_PCT}% of base). Cold is one read's latency after every cache was "
+        "dropped, the median of two; reported, not judged, since it is mostly the runner's disk.",
+        "",
+        "| read | pages base | pages head | change | cold base ms | cold head ms | verdict |",
+        "|---|---:|---:|---:|---:|---:|---|",
+    ]
+    pages = perf["pages"] or {}
+    for name in READS:
+        cell, cold = pages.get(name), perf["cold"].get(name, {})
+        cold_cells = " | ".join("" if cold.get(v) is None else f"{cold[v]:,.0f}" for v in VARIANTS) or " | "
+        if cell is None:
+            lines.append(f"| {name} | | | | {cold_cells} | not counted |")
+            continue
+        lines.append(
+            f"| {name} | {cell['base']['pages']:,} | {cell['head']['pages']:,} | {cell['delta']:+,} "
+            f"| {cold_cells} | {MARK[cell['verdict']]} |"
+        )
     changed = [(mode, c) for mode, s in perf["statements"].items() if s for c in s["changed"]]
     if changed:
         lines += ["", "<details><summary>Statements that changed, per request</summary>", ""]
@@ -455,17 +732,25 @@ def render(perf: dict) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=["prepare", "turn", "statements"])
-    parser.add_argument("--dir", required=True, type=Path)
+    parser.add_argument("step", choices=["prepare", "turn", "statements", "warm", "cold-reads", "cold"])
+    parser.add_argument("--dir", type=Path)
     parser.add_argument("--variant", choices=VARIANTS)
     parser.add_argument("--turn", type=int)
+    parser.add_argument("--read", choices=list(READS))
+    parser.add_argument("--rep", type=int)
     args = parser.parse_args()
     if args.step == "prepare":
         prepare(args.dir)
     elif args.step == "turn":
         turn(args.dir, args.variant, args.turn)
-    else:
+    elif args.step == "statements":
         statements(args.dir, args.variant)
+    elif args.step == "warm":
+        warm()
+    elif args.step == "cold-reads":
+        print(" ".join(name for name, read in READS.items() if read.cold))
+    else:
+        cold(args.dir, args.variant, args.read, args.rep)
 
 
 if __name__ == "__main__":

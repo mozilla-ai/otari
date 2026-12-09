@@ -24,7 +24,8 @@ services:
       - -c
       - max_connections=300
       - -c
-      - shared_buffers=256MB
+      # run.sh shrinks it for the cold reads.
+      - shared_buffers=${LOADTEST_PG_SHARED_BUFFERS:-256MB}
       # For counting statements per request.
       - -c
       - shared_preload_libraries=pg_stat_statements
