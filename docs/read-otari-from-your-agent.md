@@ -114,8 +114,10 @@ Some reads do more than read, because they make Otari dial a provider: asking a
 provider which models its credential serves, `refresh=true` on provider health
 and model discovery, which re-dials every provider, and those two reads on any
 deployment that dials on every read anyway (`model_cache_ttl_seconds` 0, or model
-discovery off). Those refuse any access token with `403`, so an agent holding one
-cannot drive live provider calls.
+discovery off). A read that only answers from a warm cache is not one of those,
+and a token may make it; such a read is refused the moment it would need a dial,
+including for a provider the cache holds nothing for yet, which is what a worker
+that has just started answers with.
 
 ## When a token stops working
 
