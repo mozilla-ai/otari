@@ -41,7 +41,6 @@ from gateway.exceptions.organizations_exceptions import (
     InvitationPasswordNotAcceptedError,
     InvitedMembershipNeedsAcceptanceError,
     LastOrganizationError,
-    MembershipNeverAcceptedError,
     MembershipUpdateError,
     NoActiveOrganizationError,
     NotAuthorizedError,
@@ -57,6 +56,7 @@ from gateway.exceptions.organizations_exceptions import (
     OrganizationNotFoundError,
     OrganizationSlugUnavailableError,
     SignupRegistrationUnresolvedError,
+    SuspendedMembershipNeedsInvitationError,
     WorkspaceNotFoundError,
 )
 from gateway.log_config import logger
@@ -2710,17 +2710,6 @@ class OrganizationService:
             share_link=_may_share_accept_link(operator=operator, open_signup=config.open_signup),
         )
 
-    async def _membership_was_accepted(self, membership: OrganizationMember) -> bool:
-        """Whether a membership's holder ever agreed to it.
-
-        An accepted invitation says they did. A membership never invited at all
-        came from the holder's own act, signing in, auto-joining a domain or
-        founding the organization, or from first-boot provisioning, so it counts
-        too.
-        """
-        statuses = await self.invitations.get_statuses_by_organization_member(membership.id)
-        return not statuses or "accepted" in statuses
-
     async def _suspend_membership(
         self,
         membership: OrganizationMember,
@@ -2878,9 +2867,10 @@ class OrganizationService:
 
         An invited membership becomes active when its holder accepts the invitation,
         which is also what grants the workspaces it offers, so no update sets one
-        active. A suspended membership is set active again only where its holder is
-        on record as having agreed to it. An invitation that was revoked or declined
-        is no such record, so inviting the address again is their way back.
+        active. A suspended membership is set active again only where an admin's
+        removal is what took it out of force. A refusal by the holder, or an offer
+        withdrawn before anybody answered it, is not an admin's to undo, so
+        inviting the address again is their way back.
 
         NOTE: A role or status this organization's own enforcement refuses also ends the member's
         live session, because no later request re-asks and the session was minted while it admitted
@@ -2910,8 +2900,8 @@ class OrganizationService:
         if update_data.get("status") == "active" and target.status != "active":
             if target.status == "invited":
                 raise InvitedMembershipNeedsAcceptanceError
-            if not await self._membership_was_accepted(target):
-                raise MembershipNeverAcceptedError
+            if target.suspension_cause != MEMBERSHIP_REMOVED_BY_ADMIN:
+                raise SuspendedMembershipNeedsInvitationError
 
         async with self._require_unit_of_work():
             # Suspension may move the identity's active-organization pointer.

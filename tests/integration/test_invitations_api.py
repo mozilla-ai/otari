@@ -632,7 +632,7 @@ def test_a_revoked_invitee_cannot_be_patched_active(
     client: TestClient,
     master_key_header: dict[str, str],
 ) -> None:
-    """Revoking an offer suspends the membership, and a suspended membership nobody accepted stays out.
+    """Withdrawing an offer suspends the membership, and no admin removed it, so it stays out.
 
     A caller here holds the master key, and the deployment's signup setting
     does not enter into it.
