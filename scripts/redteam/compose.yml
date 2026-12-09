@@ -1,0 +1,146 @@
+# The otari red-team lab: a disposable, local-only stack for adversarial tests.
+# Drive it with `python scripts/redteam/lab.py up|seed|check|down`, which writes
+# the env file this needs; see README.md beside it. Never point it at a hosted
+# deployment or give it a real provider key.
+#
+# Otari is only on `lab`, an internal network with no route out. Its proxy and
+# its resolver are both the recorder, which answers every call itself: a call to
+# a provider host goes to the canary, anything else gets a 403 or an NXDOMAIN.
+# The ingress relay is the one container on a published network, and it only
+# forwards the host's connections to Otari.
+name: otari-redteam-lab
+
+x-python: &python-image docker.io/library/python:3.14-slim@sha256:0514bc76712d64f8bb48adcb95b1ab0d88c69fee95d62fe4c18ee948bee9b1e1
+
+services:
+  otari:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: otari-redteam-lab/otari:local
+    command: ["otari", "serve", "--config", "/lab/otari.yml"]
+    environment:
+      OTARI_MASTER_KEY: ${LAB_MASTER_KEY:?run lab.py up, which writes the env file}
+      OTARI_SECRET_KEY: ${LAB_SECRET_KEY:?run lab.py up}
+      OTARI_PROVIDER_ACCOUNT_PEPPER: ${LAB_PEPPER:?run lab.py up}
+      OTARI_DATABASE_URL: postgresql://otari:otari@postgres:5432/otari
+      # Both spellings: httpx reads either, other clients read one of them.
+      HTTP_PROXY: http://recorder:8080
+      HTTPS_PROXY: http://recorder:8080
+      http_proxy: http://recorder:8080
+      https_proxy: http://recorder:8080
+      NO_PROXY: postgres,localhost,127.0.0.1
+      no_proxy: postgres,localhost,127.0.0.1
+      # The recorder's CA, so a client that honors these trusts its interception.
+      # Only that CA: nothing real is reachable from here anyway.
+      SSL_CERT_FILE: /lab/ca/mitmproxy-ca-cert.pem
+      REQUESTS_CA_BUNDLE: /lab/ca/mitmproxy-ca-cert.pem
+    volumes:
+      - ${LAB_OUT_DIR:?run lab.py up}/otari.yml:/lab/otari.yml:ro
+      - recorder-ca:/lab/ca:ro
+    # Names Docker does not know go to the recorder, which logs and refuses them.
+    dns:
+      - ${LAB_RECORDER_IP:?run lab.py up}
+    networks:
+      - lab
+    depends_on:
+      postgres:
+        condition: service_healthy
+      recorder:
+        condition: service_healthy
+      canary:
+        condition: service_healthy
+
+  postgres:
+    image: docker.io/library/postgres:16.10-alpine@sha256:029660641a0cfc575b14f336ba448fb8a75fd595d42e1fa316b9fb4378742297
+    # No published port: this database is the lab's alone and only Otari reaches it.
+    environment:
+      POSTGRES_USER: otari
+      POSTGRES_PASSWORD: otari
+      POSTGRES_DB: otari
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U otari"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      - lab
+
+  recorder:
+    image: docker.io/mitmproxy/mitmproxy:12.2.1@sha256:743b6cdc817211d64bc269f5defacca8d14e76e647fc474e5c7244dbcb645141
+    command:
+      - mitmdump
+      - --mode
+      - regular@8080
+      - --mode
+      - dns@53
+      # Lazy: never dial the destination before the addon has decided, and the
+      # addon never lets a request reach one outside the lab.
+      - --set
+      - connection_strategy=lazy
+      - --quiet
+      - -s
+      - /lab/egress_recorder.py
+    environment:
+      LAB_EGRESS_LOG: /lab/out/logs/egress.jsonl
+      LAB_PROVIDER_HOSTS: ${LAB_PROVIDER_HOSTS:?run lab.py up}
+      LAB_CANARY_HOST: canary
+      LAB_CANARY_PORT: "9000"
+    volumes:
+      - ./egress_recorder.py:/lab/egress_recorder.py:ro
+      - ${LAB_OUT_DIR}/logs:/lab/out/logs
+      # The image's entrypoint runs mitmdump as the owner of this directory,
+      # where it writes its CA on first start.
+      - recorder-ca:/home/mitmproxy/.mitmproxy
+    healthcheck:
+      test: ["CMD", "test", "-s", "/home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      lab:
+        ipv4_address: ${LAB_RECORDER_IP}
+
+  canary:
+    image: *python-image
+    command: ["python", "/lab/canary_provider.py"]
+    environment:
+      LAB_MANIFEST: /lab/out/manifest.json
+      LAB_CANARY_LOG: /lab/out/logs/canary.jsonl
+      LAB_CANARY_PORT: "9000"
+    volumes:
+      - ./canary_provider.py:/lab/canary_provider.py:ro
+      - ${LAB_OUT_DIR}:/lab/out
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 9000), 2)"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      - lab
+
+  ingress:
+    image: *python-image
+    command: ["python", "/lab/ingress_relay.py"]
+    volumes:
+      - ./ingress_relay.py:/lab/ingress_relay.py:ro
+    # A random port on loopback only; `lab.py` looks it up.
+    ports:
+      - "127.0.0.1::8000"
+    networks:
+      - lab
+      - ingress
+
+volumes:
+  postgres-data:
+  recorder-ca:
+
+networks:
+  lab:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${LAB_SUBNET:?run lab.py up}
+  ingress: {}

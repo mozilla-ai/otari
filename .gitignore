@@ -66,6 +66,9 @@ node_modules
 # GitBook site built by scripts/prepare_gitbook_site.py
 /site/
 
+# The red-team lab's secrets, manifest and logs (scripts/redteam/lab.py).
+/scripts/redteam/out/
+
 # What Claude Code lays into a plugin folder it loads in place (editor typings).
 plugins/*/.claude-plugin/types/
 

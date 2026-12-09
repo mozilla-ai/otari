@@ -393,6 +393,12 @@ module = ["boxd", "boxd.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
+# The red-team lab's egress recorder (scripts/redteam/) is a mitmproxy addon. It
+# runs in the pinned mitmproxy image, so mitmproxy is not a dependency here.
+module = ["mitmproxy", "mitmproxy.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 # Optional/untyped extraction deps imported at the root (e.g. `import pypdfium2`).
 # Bare root names are required — a `foo.*` pattern alone does not match the
 # top-level `foo` module these are imported as.
