@@ -543,9 +543,12 @@ export function ModelDetailView({
   }>({ column: "input", direction: "asc" })
   const [percentile, setPercentile] = useState<Percentile>("p50")
 
+  // A disabled query still hands back what it cached, so the speed is taken
+  // only once this visit asked for it.
+  const requestedSpeed = isSpeedRequested ? measured.data : undefined
   const model = selected.data
-    ? withMeasuredSpeed(selected.data, measured.data)
-    : measured.data
+    ? withMeasuredSpeed(selected.data, requestedSpeed)
+    : requestedSpeed
   const recordUseModel = (id: string) =>
     recordEvent(TELEMETRY_EVENTS.USE_MODEL_CLICKED, {
       model: id,
