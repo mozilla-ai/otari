@@ -811,8 +811,10 @@ export function ModelDetailView({
                 ) : null}
                 {/* Asked for, not merely answered: a cached read stays successful
                     while the query it belongs to is off again, and the button is
-                    what asks for it the next time. */}
-                {publicView || isSpeedRequested ? null : (
+                    what asks for it. It stays on show until the request this
+                    visit made lands, so a failed one can be asked again. */}
+                {publicView ||
+                (isSpeedRequested && measured.isSuccess) ? null : (
                   <Button
                     size="sm"
                     variant="ghost"
