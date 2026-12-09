@@ -703,14 +703,21 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
                 UsageLog.provider.is_(None) & (UsageLog.model == selector),
             )
         ]
-        rows: list[Any] = []
-        for start in range(0, len(reads), _SPEED_READS_PER_STATEMENT):
-            batch = [select(read) for read in reads[start : start + _SPEED_READS_PER_STATEMENT]]
-            rows.extend((await self.db.execute(batch[0] if len(batch) == 1 else union_all(*batch))).all())
-        # Every workspace and both spellings of one offering share its cap.
+        # Every workspace and both spellings of one offering share its cap, ranked
+        # in SQL so a statement returns at most the cap per offering however many
+        # workspaces it reads; only a second statement's rows are merged here.
         by_offering: dict[str, list[Any]] = {}
-        for row in rows:
-            by_offering.setdefault(row.selector, []).append(row)
+        for start in range(0, len(reads), _SPEED_READS_PER_STATEMENT):
+            batch = union_all(*(select(read) for read in reads[start : start + _SPEED_READS_PER_STATEMENT])).subquery()
+            ranked = select(
+                batch,
+                func.row_number()
+                .over(partition_by=batch.c.selector, order_by=(batch.c.timestamp.desc(), batch.c.id.desc()))
+                .label("rank"),
+            ).subquery()
+            stmt = select(ranked).where(ranked.c.rank <= per_offering)
+            for row in (await self.db.execute(stmt)).all():
+                by_offering.setdefault(row.selector, []).append(row)
         return [
             SpeedSample(
                 provider=row.provider,
