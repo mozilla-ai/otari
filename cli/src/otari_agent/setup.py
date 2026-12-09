@@ -30,7 +30,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -393,7 +393,7 @@ def _callback_page(title: str, detail: str, *, onward: str | None = None) -> str
     return _CALLBACK_PAGE.format(title=title, detail=detail, refresh=refresh)
 
 
-def _serve_callback(approval: Approval, onward: str) -> tuple[http.server.HTTPServer, str]:
+def _serve_callback(approval: Approval, onward: str, *, choosing: bool = False) -> tuple[http.server.HTTPServer, str]:
     import http.server  # noqa: PLC0415 - only an approval needs a server; every other command skips the import
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -406,7 +406,9 @@ def _serve_callback(approval: Approval, onward: str) -> tuple[http.server.HTTPSe
             if "code" in approval.params:
                 page = _callback_page(
                     "Otari CLI is connected",
-                    "Go back to your terminal. This tab returns to Otari in a moment.",
+                    "Go back to your terminal to choose which tools use Otari."
+                    if choosing
+                    else "Go back to your terminal. This tab returns to Otari in a moment.",
                     onward=onward,
                 )
             else:
@@ -465,17 +467,19 @@ def _approve(
     say: Any,
     issued: dict[str, Any] | None = None,
     record_link: Any = None,
+    choosing: bool = False,
 ) -> tuple[str, list[str], str]:
     """Run the browser approval and return the key, its scopes and the page that manages it.
 
     `issued`, when given, receives the token response's `expires_in` (seconds) if the gateway sends one.
     `record_link`, when given, is called with the approval link and its expiry before the wait starts.
+    `choosing` says a tool checklist follows in the terminal, which the callback page tells the person.
     """
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     state = secrets.token_urlsafe(24)
     approval = Approval()
-    server, redirect_uri = _serve_callback(approval, onward=_origin(url) + "/")
+    server, redirect_uri = _serve_callback(approval, onward=_origin(url) + "/", choosing=choosing)
     try:
         query = urllib.parse.urlencode(
             {
@@ -1298,8 +1302,8 @@ def setup(
         except SetupError as error:
             _fail(as_json, error)
         return
-    if not adopt and _interactive(tools=tools, as_json=as_json, no_wait=no_wait):
-        tools = _ask_tools()
+    # The checklist comes after the approval, so the browser step is the first thing a person is asked to do.
+    choose_tools = _ask_tools if not adopt and _interactive(tools=tools, as_json=as_json, no_wait=no_wait) else None
     arguments: dict[str, Any] = {
         "url": url,
         "tools": tools,
@@ -1325,12 +1329,15 @@ def setup(
             message = _connect(
                 **arguments,
                 record_link=_record_pending("setup", base) if waiter else None,
+                choose_tools=choose_tools,
             )
         except SetupError as error:
             _record_result(ok=False, reason=error.reason, message=error.format_message(), next=error.next)
             if waiter:
                 _clear_own_pending()
             _fail(as_json, error)
+        except click.exceptions.Exit:
+            raise
         except Exception as error:
             _record_result(ok=False, reason="failed", message=str(error))
             if waiter:
@@ -1359,8 +1366,12 @@ _CURSOR_HIDE = "\x1b[?25l"
 _CURSOR_SHOW = "\x1b[?25h"
 
 
+_CHECKLIST_MIN = 2  # fewer detected tools than this and there is nothing to choose between
+
+
 def _cancelled() -> NoReturn:
-    click.echo("Nothing was changed.")
+    # Only the checklist cancels, and it runs after the approval: the key is stored and is reused next time.
+    click.echo("Nothing was configured. Run otari setup again to choose tools.")
     raise click.exceptions.Exit(130)
 
 
@@ -1375,7 +1386,7 @@ def _fits(text: str) -> bool:
 def _ask_tools() -> tuple[str, ...]:
     """Ask which of the detected coding tools to set up, every one starting on."""
     found = _installed(TOOLS)
-    if len(found) < 2:  # noqa: PLR2004
+    if len(found) < _CHECKLIST_MIN:
         return ()
     if os.environ.get("TERM") == "dumb":
         return _ask_tools_plain(found)
@@ -1960,6 +1971,7 @@ def _connect(
     no_test: bool,
     as_json: bool,
     record_link: Any = None,
+    choose_tools: Callable[[], tuple[str, ...]] | None = None,
 ) -> str:
     """Do the setup: approve a key, store it, write each tool's files, and send one test request."""
     adopted = _read_adopted_key() if adopt else None
@@ -1970,7 +1982,7 @@ def _connect(
     # The title goes out before the first round trip, so the command answers at once on a slow connection.
     say(f"{ui.title('Otari setup')}  {ui.dim(base)}")
     if tools:
-        # Under the address, so a choice made in the checklist (or with --tool) stays on screen.
+        # Only for tools named with --tool: a checklist choice is listed as each tool is configured.
         say(f"{ui.dim('Tools'.ljust(len('Otari setup')))}  {', '.join(t.label for t in TOOLS if t.id in tools)}")
     say()
     with httpx.Client(timeout=30, follow_redirects=False) as client:
@@ -2049,6 +2061,7 @@ def _connect(
                     say=say,
                     issued=issued,
                     record_link=record_link,
+                    choosing=choose_tools is not None and len(_installed(TOOLS)) >= _CHECKLIST_MIN,
                 )
                 store.save(key)
                 claude_router_key(key)
@@ -2068,6 +2081,9 @@ def _connect(
         if limit_line:
             say(ui.dim(f"  {limit_line}"))
         say()
+
+        if choose_tools is not None:
+            tools = choose_tools()
 
         # A reused key already answered with its models; a new one asks.
         served = served_to_stored if reused and served_to_stored is not None else _models(client, base, key)

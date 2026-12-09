@@ -15,12 +15,14 @@ brew install mozilla-ai/tap/otari
 otari setup
 ```
 
-In a terminal it first shows a checklist of the coding tools it found, all on.
-Turn off the ones you do not want (arrows to move, space to toggle, enter to
-confirm); only the ones left on are changed. To skip the checklist, name them with `--tool`
-(for example `otari setup --tool claude-code --tool codex`). The command then
-opens your browser. Sign in or sign up, then approve the key. It
-waits up to 15 minutes for you. The key has no spending limit unless you set one,
+The command opens your browser. Sign in or sign up, then approve the key. It
+waits up to 15 minutes for you. In a terminal, it then shows a checklist of the
+coding tools it found, all on. Turn off the ones you do not want (arrows to move,
+space to toggle, enter to confirm); only the ones left on are changed. If you
+cancel the checklist, the key is already stored and nothing is configured; run
+`otari setup` again to choose tools without a new approval. To skip the checklist,
+name the tools with `--tool` (for example `otari setup --tool claude-code --tool codex`).
+The key has no spending limit unless you set one,
 and it expires in 30 days. To set a limit up front, run `otari setup --limit 20`
 (in USD). On a gateway you host yourself, add `--url https://your-gateway.example`.
 

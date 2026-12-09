@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import tomllib
+import urllib.request
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -35,6 +36,7 @@ cli.add_command(otari_setup.status)
 
 URL = "https://api.otari.example"
 KEY = "otk_v1_us_secret-value"
+NEW_KEY = "otk_v1_us_new-key"
 
 
 @pytest.fixture
@@ -385,7 +387,7 @@ def test_the_approval_asks_for_no_limit_unless_one_is_given(monkeypatch: pytest.
 
 
 def test_a_denied_approval_is_not_reported_as_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    def deny(approval: otari_setup.Approval, onward: str) -> tuple[object, str]:
+    def deny(approval: otari_setup.Approval, onward: str, **_: object) -> tuple[object, str]:
         approval.params = {"error": "access_denied", "state": ""}
         approval.done.set()
 
@@ -607,7 +609,7 @@ def test_an_approval_from_the_same_origin_spelled_another_way_is_accepted(issuer
 
 
 def test_the_approval_accepts_its_gateway_named_with_the_default_port(monkeypatch: pytest.MonkeyPatch) -> None:
-    def approve(approval: otari_setup.Approval, onward: str) -> tuple[object, str]:
+    def approve(approval: otari_setup.Approval, onward: str, **_: object) -> tuple[object, str]:
         approval.params = {"code": "c", "state": "", "iss": "https://api.otari.example"}
         approval.done.set()
 
@@ -1323,7 +1325,7 @@ def test_logout_removes_the_background_setup_state(home: Path, waiters: list[int
 
 
 def test_the_approval_hands_its_link_and_expiry_to_the_recorder(monkeypatch: pytest.MonkeyPatch) -> None:
-    def approve(approval: otari_setup.Approval, onward: str) -> tuple[object, str]:
+    def approve(approval: otari_setup.Approval, onward: str, **_: object) -> tuple[object, str]:
         approval.params = {"code": "c", "state": "", "iss": URL}
         approval.done.set()
 
@@ -2045,7 +2047,7 @@ def test_logout_stops_the_waiter_before_removing_state(
 
 
 def test_a_waiter_that_was_replaced_never_exchanges_its_code(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def approve(approval: otari_setup.Approval, onward: str) -> tuple[object, str]:
+    def approve(approval: otari_setup.Approval, onward: str, **_: object) -> tuple[object, str]:
         approval.params = {"code": "c", "state": "", "iss": URL}
         approval.done.set()
 
@@ -2620,7 +2622,7 @@ def test_every_tool_starts_on_and_enter_keeps_them(home: Path, pi: _Pi, monkeypa
 
     assert result.exit_code == 0, click.unstyle(result.output)
     assert "Which coding tools should use Otari?" in click.unstyle(result.output)
-    assert "Tools        Claude Code, Codex, OpenCode, Pi" in click.unstyle(result.output)
+    assert "Tools  " not in click.unstyle(result.output)
     assert _written(home) == {"claude-code", "codex", "opencode"}
     assert ["pi", "install", otari_setup.PI_OTARI] in pi.argvs
 
@@ -2632,7 +2634,7 @@ def test_space_turns_the_row_under_the_cursor_off(home: Path, pi: _Pi, monkeypat
     result = _setup_run()
 
     assert result.exit_code == 0, click.unstyle(result.output)
-    assert "Tools        Claude Code, OpenCode, Pi" in click.unstyle(result.output)
+    assert "Codex" not in click.unstyle(result.output).split("Coding tools")[1]
     assert _written(home) == {"claude-code", "opencode"}
 
 
@@ -2643,8 +2645,8 @@ def test_vim_keys_and_wrapping_move_the_cursor(home: Path, pi: _Pi, monkeypatch:
     result = _setup_run()
 
     assert result.exit_code == 0, click.unstyle(result.output)
-    assert "Tools        Claude Code, OpenCode" in click.unstyle(result.output)
     assert _written(home) == {"claude-code", "opencode"}
+    assert ["pi", "install", otari_setup.PI_OTARI] not in pi.argvs
 
 
 @pytest.mark.parametrize(("down", "up"), [("\xe0P", "\xe0H"), ("\x00P", "\x00H")])
@@ -2657,7 +2659,7 @@ def test_windows_arrow_codes_move_the_cursor(
     result = _setup_run()
 
     assert result.exit_code == 0, click.unstyle(result.output)
-    assert "Tools        Claude Code, OpenCode, Pi" in click.unstyle(result.output)
+    assert _written(home) == {"claude-code", "opencode"}
 
 
 def test_a_toggles_all_off_then_on(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2668,7 +2670,7 @@ def test_a_toggles_all_off_then_on(home: Path, pi: _Pi, monkeypatch: pytest.Monk
 
     assert result.exit_code == 0, click.unstyle(result.output)
     assert click.unstyle(result.output).count("Pick at least one tool, or press esc to cancel.") == 1
-    assert "Tools        Claude Code, Codex, OpenCode, Pi" in click.unstyle(result.output)
+    assert _written(home) == {"claude-code", "codex", "opencode"}
 
 
 def test_enter_with_nothing_on_warns_in_place_and_does_not_continue(
@@ -2681,19 +2683,103 @@ def test_enter_with_nothing_on_warns_in_place_and_does_not_continue(
 
     assert result.exit_code == 0, click.unstyle(result.output)
     assert click.unstyle(result.output).count("Pick at least one tool, or press esc to cancel.") == 1
-    assert "Tools        Claude Code" in click.unstyle(result.output)
     assert _written(home) == {"claude-code"}
 
 
-def test_the_chosen_tools_print_under_the_address(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_checklist_choice_has_no_tools_header_and_is_listed_as_configured(
+    home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _at_a_terminal(monkeypatch)
     _keys(monkeypatch, "\x1b[B", " ", "\r")
 
     output = click.unstyle(_setup_run().output)
 
-    title = output.index("Otari setup  ")
-    assert output.index("Tools        Claude Code, OpenCode, Pi") > title
-    assert output.count("Tools  ") == 1
+    assert "Tools  " not in output
+    configured = output.split("Coding tools")[1]
+    assert "Claude Code" in configured
+    assert "OpenCode" in configured
+    assert "Codex" not in configured
+
+
+def _new_key_run(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> Any:
+    def approve(*_: object, **kwargs: object) -> tuple[str, list[str], str]:
+        events.append(f"approve choosing={kwargs['choosing']}")
+        return NEW_KEY, [], ""
+
+    # The stored key is no longer accepted, so setup asks for a new one.
+    _use_gateway(monkeypatch, key=NEW_KEY, models=("alibaba/qwen3.6", "google/gemma4"))
+    monkeypatch.setattr(otari_setup, "_approve", approve)
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+    return CliRunner().invoke(cli, _setup(), color=True)
+
+
+def test_the_checklist_runs_after_the_key_is_obtained(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+    events: list[str] = []
+    sequence = iter(["\r"])
+
+    def getchar(echo: bool = False) -> str:  # noqa: ARG001
+        events.append("checklist")
+        return next(sequence)
+
+    _keys(monkeypatch)
+    monkeypatch.setattr(click, "getchar", getchar)
+
+    result = _new_key_run(monkeypatch, events)
+
+    output = click.unstyle(result.output)
+    assert result.exit_code == 0, output
+    assert events == ["approve choosing=True", "checklist"]
+    assert output.index("Otari setup") < output.index("Which coding tools") < output.index("Coding tools\n")
+    assert KeyStore(URL).load() == NEW_KEY
+    assert _written(home) == {"claude-code", "codex", "opencode"}
+
+
+def test_a_reused_key_still_gets_the_checklist(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, "\r")
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: pytest.fail("a working key needs no approval"))
+
+    output = click.unstyle(_setup_run().output)
+
+    assert output.index("Already connected") < output.index("Which coding tools")
+    assert _written(home) == {"claude-code", "codex", "opencode"}
+
+
+@pytest.mark.parametrize("key", ["\x1b", "q", "\x03"])
+def test_cancelling_after_the_approval_keeps_the_key_and_configures_nothing(
+    home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    _at_a_terminal(monkeypatch)
+    _keys(monkeypatch, key)
+    events: list[str] = []
+
+    result = _new_key_run(monkeypatch, events)
+
+    output = click.unstyle(result.output)
+    assert result.exit_code == 130
+    assert KeyStore(URL).load() == NEW_KEY
+    assert "Nothing was configured. Run otari setup again to choose tools." in output
+    assert _written(home) == set()
+    assert not otari_setup._manifest_path().exists()  # noqa: SLF001
+    assert "Coding tools" not in output
+
+
+def test_the_callback_page_points_back_to_the_checklist_only_when_one_follows() -> None:
+    seen: dict[bool, str] = {}
+    for choosing in (False, True):
+        approval = otari_setup.Approval()
+        server, redirect = otari_setup._serve_callback(approval, "https://x.example/", choosing=choosing)  # noqa: SLF001
+        try:
+            with urllib.request.urlopen(f"{redirect}?code=c&state=s") as response:  # noqa: S310
+                seen[choosing] = response.read().decode()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    assert "choose which tools use Otari" in seen[True]
+    assert "choose which tools" not in seen[False]
+    assert "Go back to your terminal. This tab returns to Otari in a moment." in seen[False]
 
 
 def test_the_warning_keeps_the_hint_indent(home: Path, pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2721,7 +2807,7 @@ def test_esc_q_and_ctrl_c_change_nothing(home: Path, pi: _Pi, monkeypatch: pytes
     result = _setup_run()
 
     assert result.exit_code == 130
-    assert "Nothing was changed." in click.unstyle(result.output)
+    assert "Nothing was configured. Run otari setup again to choose tools." in click.unstyle(result.output)
     assert _written(home) == set()
     assert "\x1b[?25h" in result.output
 
@@ -2793,6 +2879,7 @@ def test_naming_a_tool_skips_the_question(home: Path, pi: _Pi, monkeypatch: pyte
     result = CliRunner().invoke(cli, _setup("codex"))
 
     assert result.exit_code == 0, result.output
+    assert "Tools        Codex" in click.unstyle(result.output)
     assert _written(home) == {"codex"}
 
 
