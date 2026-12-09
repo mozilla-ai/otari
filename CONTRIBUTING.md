@@ -181,6 +181,17 @@ uv lock --upgrade-package httpx                # refresh one package
 uv lock --upgrade                              # refresh everything
 ```
 
+Neither ecosystem resolves a release younger than 7 days (`exclude-newer` in
+`pyproject.toml`, `minimumReleaseAge` in `web/pnpm-workspace.yaml`), and Dependabot
+waits as long before a version update. Dependabot's security updates skip that wait
+but uv and pnpm do not, so a fix published today fails to resolve. Exempt that one
+package for the bump, then remove the entry once the release is a week old:
+
+- Python: add `name = false` to `exclude-newer-package` in `pyproject.toml`, then
+  `uv lock --upgrade-package name`.
+- Dashboard: add the package to `minimumReleaseAgeExclude` in
+  `web/pnpm-workspace.yaml`, then update it.
+
 A change to dependency resolution also owes the OSS-edition smoke gate, which boots
 the packaged CLI with no dev dependencies:
 
