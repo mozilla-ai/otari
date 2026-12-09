@@ -1,5 +1,7 @@
 """Errors that the api-keys domain may raise."""
 
+from datetime import datetime
+
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyForbiddenError,
@@ -77,19 +79,17 @@ class FederationRuleNotFoundError(TenancyNotFoundError):
         super().__init__(f"Federation rule '{rule_id}' not found")
 
 
-class KeyLifetimeCapPassedError(TenancyConflictError):
-    """An update that lets a key live longer lands on a key older than the deployment's ``max_api_key_lifetime_days``.
+class KeyExpiryPastLimitError(TenancyValidationError):
+    """A key expiry later than the deployment's ``max_api_key_lifetime_days`` allows, or none where it needs one."""
 
-    Every expiry the cap allows for such a key is already past, so storing the cap would
-    end the key on what the caller sent as a renewal. The remedy is a new key, or a
-    raised cap.
-    """
-
-    def __init__(self, days: int) -> None:
-        super().__init__(
-            f"This key was created more than {days} days ago, so this deployment's max_api_key_lifetime_days "
-            "cap allows it no later expiry. Issue a new key."
+    def __init__(self, days: int, latest: datetime, *, outlives_limit: bool = False) -> None:
+        reason = (
+            f"it already expires later than this deployment's max_api_key_lifetime_days of {days} days allows, "
+            "so its expiry can only move earlier"
+            if outlives_limit
+            else f"this deployment's max_api_key_lifetime_days lets a key live at most {days} days from its creation"
         )
+        super().__init__(f"This key needs an expiry no later than {latest.isoformat(timespec='seconds')}: {reason}.")
 
 
 class KeyEnableRefusedError(TenancyForbiddenError):

@@ -257,6 +257,13 @@ class ActivationApiKeyPublic(BaseModel):
     key_prefix: str | None
     key_suffix: str | None
     key_name: str | None
+    expires_at: str | None = Field(
+        default=None,
+        description=(
+            "When the key stops working, in UTC ISO-8601, or null for never. Where the deployment sets "
+            "max_api_key_lifetime_days, a new key expires at that limit, the latest it allows."
+        ),
+    )
 
 
 class WorkspaceActivationService:
@@ -595,6 +602,7 @@ class WorkspaceActivationService:
             key_prefix=record.key_prefix,
             key_suffix=record.key_suffix,
             key_name=record.key_name,
+            expires_at=utc_iso(record.expires_at) if record.expires_at else None,
         )
 
     async def _is_eligible(self, *, user: User, workspace: Workspace, dismissed: bool) -> bool:
@@ -721,8 +729,9 @@ class WorkspaceActivationService:
         as it stands, except that one an earlier guide switched back on despite its
         ``disabled_reason`` is switched off again.
 
-        A new key expires at the deployment's ``max_api_key_lifetime_days`` cap. A
-        rotation changes only the secret, so the key keeps its creation and expiry.
+        A new key expires at the deployment's ``max_api_key_lifetime_days`` limit, the
+        latest it allows. A rotation changes only the secret, so the key keeps its
+        creation and expiry.
         """
         # Null after someone deleted it from the Keys page, which is a legitimate thing to do:
         # ``api_key_id`` is ``SET NULL``, so the next press mints a fresh row.
@@ -745,7 +754,7 @@ class WorkspaceActivationService:
             record.self_service = True
             return record, False
         now = datetime.now(UTC)
-        expires_at, _ceiling = ApiKeyService.cap_key_expiry(self.config, None, created_at=now, now=now)
+        expires_at = ApiKeyService.lifetime_limit(self.config, now)
         record = APIKey(
             id=str(uuid.uuid4()),
             workspace_id=workspace_id,

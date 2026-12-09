@@ -2839,9 +2839,8 @@ export interface paths {
          *     on first use. Keys without an explicit owner therefore share one identity, and so share budget,
          *     usage, and files.
          *
-         *     Where the deployment sets ``max_api_key_lifetime_days``, an expiry past the key's creation
-         *     plus that cap is clamped to it, a mint naming none gets one at the cap, and either answers
-         *     with ``Otari-Key-Lifetime-Capped``. An expiry within the cap is stored as sent, with no header.
+         *     Where the deployment sets ``max_api_key_lifetime_days``, the key needs an expiry no later
+         *     than its creation plus that many days, and a later one, or none, is refused with 400.
          *
          *     ``workspace_id`` names a workspace in the caller's organization, and omitting
          *     it mints into that organization's default workspace. A key resolves that
@@ -2884,10 +2883,10 @@ export interface paths {
          * Update Key
          * @description Update an API key in the caller's organization.
          *
-         *     Requires master key authentication. An ``expires_at`` that lets the key live longer is
-         *     capped by the deployment's ``max_api_key_lifetime_days``, measured from the key's
-         *     creation: a capped change answers with ``Otari-Key-Lifetime-Capped``, and one on a key
-         *     older than the cap with 409.
+         *     Requires master key authentication. Where the deployment sets
+         *     ``max_api_key_lifetime_days``, an ``expires_at`` later than the key's creation plus that
+         *     many days, and later than the expiry it holds, is refused with 400, as is clearing an
+         *     expiry the key has.
          */
         patch: operations["keys-update_key"];
         trace?: never;
@@ -4235,10 +4234,8 @@ export interface paths {
          *     workspace must be visible to the caller (a member of it, or an organization
          *     owner/admin, who see every workspace). A viewer of the workspace is refused
          *     with 403. The secret is returned once. Where the deployment sets
-         *     ``max_api_key_lifetime_days``, an expiry past the key's creation plus that cap is
-         *     clamped to it, a mint naming none gets one at the cap, and either answers with
-         *     ``Otari-Key-Lifetime-Capped``. An expiry within the cap is stored as sent, with no
-         *     header.
+         *     ``max_api_key_lifetime_days``, the key needs an expiry no later than its creation plus
+         *     that many days, and a later one, or none, is refused with 400.
          *
          *     A service key is the organization's rather than the caller's: only an
          *     organization owner or admin may create one, its end-user budgets must be
@@ -4272,10 +4269,9 @@ export interface paths {
          * Update Own Key
          * @description Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin.
          *
-         *     An ``expires_at`` that lets the key live longer is capped by the deployment's
-         *     ``max_api_key_lifetime_days``, measured from the key's creation: a capped change
-         *     answers with ``Otari-Key-Lifetime-Capped``, and one on a key older than the cap
-         *     with 409.
+         *     Where the deployment sets ``max_api_key_lifetime_days``, an ``expires_at`` later than
+         *     the key's creation plus that many days, and later than the expiry it holds, is refused
+         *     with 400, as is clearing an expiry the key has.
          */
         patch: operations["organization-keys-update_own_key"];
         trace?: never;
@@ -10191,6 +10187,11 @@ export interface components {
          *     plaintext, like every other key this gateway mints.
          */
         ActivationApiKeyPublic: {
+            /**
+             * Expires At
+             * @description When the key stops working, in UTC ISO-8601, or null for never. Where the deployment sets max_api_key_lifetime_days, a new key expires at that limit, the latest it allows.
+             */
+            expires_at?: string | null;
             /** Key */
             key: string;
             /** Key Id */
@@ -13228,7 +13229,7 @@ export interface components {
             exclude_from_budget: boolean;
             /**
              * Expires At
-             * @description Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry past the key's creation plus that cap is clamped to it, and a key minted without one gets an expiry at the cap; either answers with the Otari-Key-Lifetime-Capped header. An expiry within the cap is stored as sent, with no header.
+             * @description Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry is required and can be no later than the key's creation plus that many days; a later one, or none, is refused with 400.
              */
             expires_at?: string | null;
             /**
@@ -13365,7 +13366,7 @@ export interface components {
             end_user_budget_ids?: string[] | null;
             /**
              * Expires At
-             * @description Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry past the key's creation plus that cap is clamped to it, and a key minted without one gets an expiry at the cap; either answers with the Otari-Key-Lifetime-Capped header. An expiry within the cap is stored as sent, with no header.
+             * @description Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry is required and can be no later than the key's creation plus that many days; a later one, or none, is refused with 400.
              */
             expires_at?: string | null;
             /**
@@ -19991,6 +19992,8 @@ export interface components {
              * @default false
              */
             deployment_operator: boolean;
+            /** Max Api Key Lifetime Days */
+            max_api_key_lifetime_days?: number | null;
             organization: components["schemas"]["OrganizationPublic"];
             /**
              * Organization Member Id
@@ -24705,7 +24708,7 @@ export interface components {
             exclude_from_budget?: boolean | null;
             /**
              * Expires At
-             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, a change that lets the key live longer (a later expiry, or null on a key that has one) reaches at most the key's creation plus that cap: past it, the change is clamped to it and answers with the Otari-Key-Lifetime-Capped header, or 409 on a key older than the cap. Any other expiry is stored as sent, with no header.
+             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared: anything else is refused with 400. The stored expiry sent back is always accepted.
              */
             expires_at?: string | null;
             /** Is Active */
@@ -24763,7 +24766,7 @@ export interface components {
             end_user_budget_ids?: string[] | null;
             /**
              * Expires At
-             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, a change that lets the key live longer (a later expiry, or null on a key that has one) reaches at most the key's creation plus that cap: past it, the change is clamped to it and answers with the Otari-Key-Lifetime-Capped header, or 409 on a key older than the cap. Any other expiry is stored as sent, with no header.
+             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared: anything else is refused with 400. The stored expiry sent back is always accepted.
              */
             expires_at?: string | null;
             /** Is Active */
@@ -31389,8 +31392,6 @@ export interface operations {
             /** @description Successful Response */
             200: {
                 headers: {
-                    /** @description The expiry, in UTC ISO-8601, that the write was clamped to by max_api_key_lifetime_days; absent when no clamping happened */
-                    "Otari-Key-Lifetime-Capped"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -31486,20 +31487,11 @@ export interface operations {
             /** @description Successful Response */
             200: {
                 headers: {
-                    /** @description The expiry, in UTC ISO-8601, that the write was clamped to by max_api_key_lifetime_days; absent when no clamping happened */
-                    "Otari-Key-Lifetime-Capped"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["KeyInfo"];
                 };
-            };
-            /** @description The change would let a key older than max_api_key_lifetime_days live longer. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -34010,8 +34002,6 @@ export interface operations {
             /** @description Successful Response */
             200: {
                 headers: {
-                    /** @description The expiry, in UTC ISO-8601, that the write was clamped to by max_api_key_lifetime_days; absent when no clamping happened */
-                    "Otari-Key-Lifetime-Capped"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -34076,20 +34066,11 @@ export interface operations {
             /** @description Successful Response */
             200: {
                 headers: {
-                    /** @description The expiry, in UTC ISO-8601, that the write was clamped to by max_api_key_lifetime_days; absent when no clamping happened */
-                    "Otari-Key-Lifetime-Capped"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["KeyInfo"];
                 };
-            };
-            /** @description The change would let a key older than max_api_key_lifetime_days live longer. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
             /** @description Validation Error */
             422: {

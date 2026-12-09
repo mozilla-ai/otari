@@ -18,10 +18,10 @@ from gateway.api.deps import (
     get_db,
     require_deployment_operator,
 )
-from gateway.api.routes._helpers import KEY_LIFETIME_CAPPED_HEADERS, KEY_UPDATE_RESPONSES, database_error
+from gateway.api.routes._helpers import database_error
 from gateway.api.routes.users import TOTAL_COUNT_HEADER
 from gateway.auth.models import hash_key, key_suffix
-from gateway.core.config import KEY_LIFETIME_CAPPED_HEADER, GatewayConfig
+from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.core.sql import utc_iso
 from gateway.core.surface import Surface
@@ -133,9 +133,8 @@ class CreateKeyRequest(BaseModel):
         default=None,
         description=(
             "Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry "
-            "past the key's creation plus that cap is clamped to it, and a key minted without one gets an "
-            "expiry at the cap; either answers with the Otari-Key-Lifetime-Capped header. An expiry within "
-            "the cap is stored as sent, with no header."
+            "is required and can be no later than the key's creation plus that many days; a later one, or "
+            "none, is refused with 400."
         ),
     )
     allowed_models: list[str] | None = Field(
@@ -318,10 +317,9 @@ class UpdateKeyRequest(BaseModel):
         default=None,
         description=(
             "New expiration timestamp, or null to clear it. Where the deployment sets "
-            "max_api_key_lifetime_days, a change that lets the key live longer (a later expiry, or null "
-            "on a key that has one) reaches at most the key's creation plus that cap: past it, the change "
-            "is clamped to it and answers with the Otari-Key-Lifetime-Capped header, or 409 on a key older "
-            "than the cap. Any other expiry is stored as sent, with no header."
+            "max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, "
+            "or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared: "
+            "anything else is refused with 400. The stored expiry sent back is always accepted."
         ),
     )
     exclude_from_budget: bool | None = None
@@ -352,10 +350,9 @@ class UpdateKeyRequest(BaseModel):
     metadata: dict[str, Any] | None = None
 
 
-@router.post("", responses={200: {"headers": KEY_LIFETIME_CAPPED_HEADERS}})
+@router.post("")
 async def create_key(
     request: CreateKeyRequest,
-    response: Response,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     organization_id: CallerOrganization,
@@ -372,9 +369,8 @@ async def create_key(
     on first use. Keys without an explicit owner therefore share one identity, and so share budget,
     usage, and files.
 
-    Where the deployment sets ``max_api_key_lifetime_days``, an expiry past the key's creation
-    plus that cap is clamped to it, a mint naming none gets one at the cap, and either answers
-    with ``Otari-Key-Lifetime-Capped``. An expiry within the cap is stored as sent, with no header.
+    Where the deployment sets ``max_api_key_lifetime_days``, the key needs an expiry no later
+    than its creation plus that many days, and a later one, or none, is refused with 400.
 
     ``workspace_id`` names a workspace in the caller's organization, and omitting
     it mints into that organization's default workspace. A key resolves that
@@ -481,15 +477,9 @@ async def create_key(
             )
         workspace_id = resolved
 
-    # The deployment's lifetime cap, if set, binds what is stored: a mint past it, or naming
-    # no expiry, is clamped before insert, and the answer then says so in
-    # ``Otari-Key-Lifetime-Capped``.
+    # The deployment's key lifetime limit, if set, is measured from the ``created_at`` stored.
     created_at = datetime.now(UTC)
-    expires_at, capped_to = ApiKeyService.cap_key_expiry(
-        config, request.expires_at, created_at=created_at, now=created_at
-    )
-    if capped_to is not None:
-        response.headers[KEY_LIFETIME_CAPPED_HEADER] = utc_iso(capped_to)
+    expires_at = ApiKeyService.check_new_key_expiry(config, request.expires_at, created_at=created_at)
 
     db_key = APIKey(
         id=str(key_id),
@@ -572,11 +562,10 @@ async def get_key(
     return KeyInfo.from_model(key)
 
 
-@router.patch("/{key_id}", responses=KEY_UPDATE_RESPONSES)
+@router.patch("/{key_id}")
 async def update_key(
     key_id: str,
     request: UpdateKeyRequest,
-    response: Response,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     organization_id: CallerOrganization,
@@ -586,10 +575,10 @@ async def update_key(
 ) -> KeyInfo:
     """Update an API key in the caller's organization.
 
-    Requires master key authentication. An ``expires_at`` that lets the key live longer is
-    capped by the deployment's ``max_api_key_lifetime_days``, measured from the key's
-    creation: a capped change answers with ``Otari-Key-Lifetime-Capped``, and one on a key
-    older than the cap with 409.
+    Requires master key authentication. Where the deployment sets
+    ``max_api_key_lifetime_days``, an ``expires_at`` later than the key's creation plus that
+    many days, and later than the expiry it holds, is refused with 400, as is clearing an
+    expiry the key has.
     """
     key = await _load_key_in_organization(db, key_id, organization_id)
     refuse_service_key_flag_change(key, request.is_service_key)
@@ -647,11 +636,7 @@ async def update_key(
     if request.is_active is not None:
         operator_set_active(key, request.is_active)
     if "expires_at" in request.model_fields_set:
-        key.expires_at, capped_to = ApiKeyService.cap_expiry_update(
-            config, key, request.expires_at, now=datetime.now(UTC)
-        )
-        if capped_to is not None:
-            response.headers[KEY_LIFETIME_CAPPED_HEADER] = utc_iso(capped_to)
+        key.expires_at = ApiKeyService.check_expiry_update(config, key, request.expires_at)
     if request.exclude_from_budget is not None:
         key.exclude_from_budget = request.exclude_from_budget
     if "reject_user_mismatch" in request.model_fields_set:

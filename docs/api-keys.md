@@ -24,15 +24,15 @@ use an access token instead: see [Read Otari from your agent](read-otari-from-yo
 
 The key is made in the workspace selected in the top-left corner.
 
-A self-hosted deployment can cap how long a key may live: where the operator
-sets `max_api_key_lifetime_days` (see [Configuration](configuration.md)), a key
-made with no expiry, or with a later one, expires that many days after it was
-made. A later edit that extends a key's expiry follows the same limit, and a key
-already older than the cap cannot be extended: make a new key instead. An edit
-to other fields, or one that moves the expiry earlier, works on any key, and a
-key made before the cap keeps its expiry until someone extends it. When the cap
-changes the expiry asked for, the dashboard says so, and the API names the
-expiry applied in the `Otari-Key-Lifetime-Capped` header.
+A self-hosted deployment can limit how long a key may live. Where the operator
+sets `max_api_key_lifetime_days` (see [Configuration](configuration.md)), a new
+key needs an expiry no later than that many days after it is made, and the
+**Expires** field says which date that is. An edit may move a key's expiry up to
+the same date, measured from the key's creation, and cannot clear it. A key made
+before the limit with a later expiry may only move it earlier, and one with no
+expiry may be given any. Renaming a key, or any edit that leaves its expiry as
+it is, works on every key. The API refuses any other expiry with 400, naming the
+latest one allowed; it never picks a date itself.
 
 **Access**, under **More options**, sets what the key may call: one checkbox
 per scope, grouped by area. Models, Tools and MCP are shown; Files, Batches,

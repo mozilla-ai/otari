@@ -589,6 +589,12 @@ class OrganizationMembershipContextPublic(SQLModel):
     # (mozilla-ai/otari#839). Says whether a key is configured, never anything
     # about its value.
     provider_key_encryption_available: bool = False
+    # The longest lifetime an API key may be given, in days from its creation, or None
+    # for no limit. A deployment fact on the tenant's contract for the reason
+    # ``provider_key_encryption_available`` is: the key forms say what the latest
+    # expiry a key may have is, and ``GET /v1/settings``, the other endpoint that
+    # reports it, is operator-gated.
+    max_api_key_lifetime_days: int | None = None
 
 
 class ActiveOrganizationUpdateRequest(SQLModel):

@@ -939,9 +939,9 @@ async def test_a_setup_key_an_operator_made_a_service_key_is_left_as_it_is(async
     assert (record.is_active, record.is_service_key, record.self_service, record.key_hash, record.user_id) == before
 
 
-async def test_a_capped_deployment_mints_setup_keys_that_expire_at_the_cap(async_db: AsyncSession) -> None:
-    """The guide must not hand a manager or a member a key the deployment's lifetime cap forbids."""
-    owner, member, workspace = await _with_member(async_db, slug="acme-capped-setup")
+async def test_a_limited_deployment_mints_setup_keys_that_expire_at_the_limit(async_db: AsyncSession) -> None:
+    """The guide gives a manager or a member the longest expiry the deployment's lifetime limit allows, and says it."""
+    owner, member, workspace = await _with_member(async_db, slug="acme-limited-setup")
     config = _config().model_copy(update={"max_api_key_lifetime_days": 90})
     service = WorkspaceActivationService(async_db, config, KEY_FORMAT)
 
@@ -951,13 +951,25 @@ async def test_a_capped_deployment_mints_setup_keys_that_expire_at_the_cap(async
         assert record is not None and record.expires_at is not None
         assert record.expires_at == record.created_at + timedelta(days=90)
         assert abs(record.created_at - datetime.now(UTC)) < timedelta(minutes=1)
+        assert issued.expires_at is not None
+        assert datetime.fromisoformat(issued.expires_at) == record.expires_at.replace(tzinfo=UTC)
 
 
-@pytest.mark.parametrize("cap_days", [None, 90])
-async def test_rotating_a_setup_key_changes_only_its_secret(async_db: AsyncSession, cap_days: int | None) -> None:
-    """A rotation keeps the key's creation and expiry, an expiry its owner set sooner than the cap included."""
-    owner, workspace = await _setup(async_db, slug=f"acme-rotate-dates-{cap_days or 0}")
-    config = _config().model_copy(update={"max_api_key_lifetime_days": cap_days})
+async def test_a_setup_key_on_a_deployment_without_a_limit_never_expires(async_db: AsyncSession) -> None:
+    owner, workspace = await _setup(async_db, slug="acme-unlimited-setup")
+    issued = await WorkspaceActivationService(async_db, _config(), KEY_FORMAT).issue_api_key(
+        user=owner, workspace_id=workspace.id
+    )
+    record = await async_db.get(APIKey, issued.key_id)
+    assert record is not None
+    assert (record.expires_at, issued.expires_at) == (None, None)
+
+
+@pytest.mark.parametrize("limit_days", [None, 90])
+async def test_rotating_a_setup_key_changes_only_its_secret(async_db: AsyncSession, limit_days: int | None) -> None:
+    """A rotation keeps the key's creation and expiry, an expiry its owner set sooner than the limit included."""
+    owner, workspace = await _setup(async_db, slug=f"acme-rotate-dates-{limit_days or 0}")
+    config = _config().model_copy(update={"max_api_key_lifetime_days": limit_days})
     service = WorkspaceActivationService(async_db, config, KEY_FORMAT)
     issued = await service.issue_api_key(user=owner, workspace_id=workspace.id)
     record = await async_db.get(APIKey, issued.key_id)

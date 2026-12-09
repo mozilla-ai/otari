@@ -16,7 +16,7 @@ from gateway.exceptions.api_keys_exceptions import (
     FederationRuleLimitError,
     FederationRuleNotFoundError,
     KeyEnableRefusedError,
-    KeyLifetimeCapPassedError,
+    KeyExpiryPastLimitError,
 )
 from gateway.log_config import logger
 from gateway.models.api_keys import MAX_FEDERATION_RULES_PER_KEY, APIKey
@@ -51,11 +51,9 @@ def _at_utc(moment: datetime | None) -> datetime | None:
     return None if moment is None else _as_utc(moment).astimezone(UTC)
 
 
-def _lengthens_life(current: datetime | None, requested: datetime | None) -> bool:
-    """Whether moving a key's expiry from ``current`` to ``requested`` lets it live longer; None is no expiry."""
-    if current is None:
-        return False
-    return requested is None or _as_utc(requested) > _as_utc(current)
+def _lifetime_limit(created_at: datetime, days: int) -> datetime:
+    """``created_at`` plus ``days``, on the UTC clock."""
+    return _as_utc(created_at).astimezone(UTC) + timedelta(days=days)
 
 
 class KeySummary(NamedTuple):
@@ -91,64 +89,58 @@ class ApiKeyService:
         return await self._keys.get_workspace_id_for_key(key_id)
 
     @staticmethod
-    def cap_key_expiry(
-        config: GatewayConfig,
-        requested: datetime | None,
-        *,
-        created_at: datetime,
-        now: datetime,
-    ) -> tuple[datetime | None, datetime | None]:
-        """The ``expires_at`` to store on a key created at ``created_at``, and the cap that changed the ask.
+    def lifetime_limit(config: GatewayConfig, created_at: datetime) -> datetime | None:
+        """The latest expiry ``max_api_key_lifetime_days`` allows a key created at ``created_at``, or None.
 
-        ``max_api_key_lifetime_days`` bounds a minted API key's lifetime: the ceiling is
-        ``created_at`` plus that many days. An ask past the ceiling is clamped to it, an
-        ask naming no expiry gets the ceiling, and an ask within it is stored as asked,
-        with no ceiling reported back. Unset, the default, nothing moves. The cap governs
-        writes: lowering it leaves already-issued keys on the expiry they were given.
-        Whatever it returns is the instant asked or the ceiling, on the UTC clock.
+        The limit is ``created_at`` plus that many days, on the UTC clock. None is no limit.
+        """
+        days = config.max_api_key_lifetime_days
+        return None if days is None else _lifetime_limit(created_at, days)
 
-        The second element is the ceiling that was applied, or None: the caller echoes
-        it in the ``Otari-Key-Lifetime-Capped`` response header.
+    @staticmethod
+    def check_new_key_expiry(
+        config: GatewayConfig, requested: datetime | None, *, created_at: datetime
+    ) -> datetime | None:
+        """``requested`` on the UTC clock, once checked as the expiry of a key created at ``created_at``.
+
+        Where the deployment sets ``max_api_key_lifetime_days``, a new key needs an expiry
+        no later than :meth:`lifetime_limit`.
 
         Raises:
-            KeyLifetimeCapPassedError: the write would become the ceiling and the ceiling
-                is already past at ``now``, so storing it would end the key on what the
-                caller sent as a renewal. An ask already within the ceiling is the
-                caller's own expiry, stands as it arrived, and cannot raise this.
+            KeyExpiryPastLimitError: the deployment sets a limit, and ``requested`` is None or later than it.
         """
         requested = _at_utc(requested)
         days = config.max_api_key_lifetime_days
         if days is None:
-            return requested, None
-        ceiling = _as_utc(created_at) + timedelta(days=days)
-        if requested is not None and requested <= ceiling:
-            return requested, None
-        # The ask becomes the ceiling; storing a ceiling already past would kill the key
-        # on what reads as a renewal, so a cap the key has outlived refuses the write.
-        if ceiling <= _as_utc(now):
-            raise KeyLifetimeCapPassedError(days)
-        return ceiling, ceiling
+            return requested
+        limit = _lifetime_limit(created_at, days)
+        if requested is None or requested > limit:
+            raise KeyExpiryPastLimitError(days, limit)
+        return requested
 
     @staticmethod
-    def cap_expiry_update(
-        config: GatewayConfig, key: APIKey, requested: datetime | None, *, now: datetime
-    ) -> tuple[datetime | None, datetime | None]:
-        """The ``expires_at`` to store when an update moves ``key``'s expiry to ``requested``, and the cap applied.
+    def check_expiry_update(config: GatewayConfig, key: APIKey, requested: datetime | None) -> datetime | None:
+        """``requested`` on the UTC clock, once checked as ``key``'s new expiry.
 
-        Only an update that lets the key live longer meets the cap: an expiry later than
-        the stored one, or none on a key that has one. It is capped as
-        :meth:`cap_key_expiry` caps it, from the key's creation. An update that keeps or
-        shortens the key's life is stored as asked, on the UTC clock, so a client that
-        sends a key's stored expiry back with an edit to another field changes nothing,
-        even on a key older than the cap.
+        Where the deployment sets ``max_api_key_lifetime_days``, the latest expiry a key may
+        be given is the later of :meth:`lifetime_limit` and the expiry it holds. So a key
+        whose expiry is past its limit may only move it earlier, a key with no expiry may
+        be given any, and a key that has one cannot have it cleared. A key's stored expiry
+        sent back changes nothing, so it is always allowed.
 
         Raises:
-            KeyLifetimeCapPassedError: as :meth:`cap_key_expiry` does.
+            KeyExpiryPastLimitError: ``requested`` is None or later than the latest expiry allowed.
         """
         requested = _at_utc(requested)
-        if not _lengthens_life(key.expires_at, requested):
-            return requested, None
-        return ApiKeyService.cap_key_expiry(config, requested, created_at=key.created_at, now=now)
+        days = config.max_api_key_lifetime_days
+        current = _at_utc(key.expires_at)
+        if days is None or current is None:
+            return requested
+        limit = _lifetime_limit(key.created_at, days)
+        latest = max(limit, current)
+        if requested is None or requested > latest:
+            raise KeyExpiryPastLimitError(days, latest, outlives_limit=latest > limit)
+        return requested
 
     async def issue_app_key(
         self,
@@ -348,26 +340,22 @@ class ApiKeyService:
         owner_id: str,
         organization_id: uuid.UUID | None = None,
         key_slugs: Collection[str] = (),
-    ) -> datetime | None:
+    ) -> None:
         """Apply the owner's ``changes`` (column to new value; a column left out keeps its value) to their ``key``.
 
         Re-reads the key under its row lock first, so a switch-off or a narrowing an
         operator committed after the caller loaded it is decided on and kept rather
         than written over. A changed access list must fit the owner's own, new
         ``scopes`` may keep an operator-only scope only if the key still holds it, and a
-        changed expiry is capped by :meth:`cap_expiry_update` against the expiry the
+        changed expiry is checked by :meth:`check_expiry_update` against the expiry the
         locked row holds.
-
-        Returns the expiry the deployment's lifetime cap stored in place of the one
-        asked, or None.
 
         Raises:
             KeyEnableRefusedError: the changes enable a key disabled for a reason the owner cannot clear.
-            KeyLifetimeCapPassedError: the changed expiry would let a key older than the cap live longer.
+            KeyExpiryPastLimitError: the changed expiry is later than the deployment's key lifetime limit allows.
             ValueError: a changed access list names something unknown, or grants more than the owner's, or
                 ``scopes`` adds an operator-only scope.
         """
-        capped_to = None
         async with self._uow:
             await self._keys.reload_locked(key)
             if changes.get("is_active") is True and key.disabled_reason is not None:
@@ -375,10 +363,7 @@ class ApiKeyService:
             if "scopes" in changes:
                 changes["scopes"].member_grantable(key.scopes)
             if "expires_at" in changes:
-                expires_at, capped_to = self.cap_expiry_update(
-                    config, key, changes["expires_at"], now=datetime.now(UTC)
-                )
-                changes = {**changes, "expires_at": expires_at}
+                changes = {**changes, "expires_at": self.check_expiry_update(config, key, changes["expires_at"])}
             stored = AccessLists(key.allowed_models, key.allowed_tools)
             access = await self.check_access_lists(
                 config,
@@ -393,7 +378,6 @@ class ApiKeyService:
                 setattr(key, column, value)
             key.allowed_models = access.models
             key.allowed_tools = access.tools
-        return capped_to
 
     async def check_access_lists(
         self,

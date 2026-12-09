@@ -201,20 +201,21 @@ class FederationIssuer(BaseModel):
 class ApiKeySettings(BaseModel):
     """API keys a deployment declares rather than mints."""
 
-    # The bound keeps ``created_at + timedelta(days=...)`` in ``cap_key_expiry`` inside
-    # ``datetime.max``, so no capped key write overflows.
+    # The bound keeps ``created_at + timedelta(days=...)`` in ``ApiKeyService.lifetime_limit``
+    # inside ``datetime.max``, so no key write overflows.
     max_api_key_lifetime_days: Annotated[int | None, Shown(SettingsGroup.GENERAL)] = Field(
         default=None,
         ge=1,
         le=36500,
         description=(
-            "Longest lifetime a minted API key may be given, in days from the key's creation. A create that "
-            "asks for a later expiry, or an update that lets a key live longer, is clamped to it, and a mint "
-            "left without an expiry gets one at the cap. A key made before the cap keeps its expiry until an "
-            "update extends it. Null, the default, is no cap; a set value is between 1 and 36500 (a hundred "
-            "years). Keys a deployment mints at startup or through other flows (the bootstrap key, keys "
-            "declared in config.yml, OAuth app keys) are created without the cap, and an update that extends "
-            "one is capped like any other key."
+            "Longest lifetime an API key may be given, in days from the key's creation. A new key needs an "
+            "expiry within it, and a later expiry, or none, is refused. An update may move a key's expiry up "
+            "to the limit, or only earlier where the key already expires later; a key with no expiry may be "
+            "given any, and an expiry cannot be cleared. Null, the default, is no limit; a set value is "
+            "between 1 and 36500 (a hundred years). The "
+            "dashboard's setup guide gives its key the longest expiry allowed. Keys a deployment mints at "
+            "startup or through other flows (the bootstrap key, keys declared in config.yml, OAuth app keys) "
+            "are created without the limit."
         ),
     )
 
