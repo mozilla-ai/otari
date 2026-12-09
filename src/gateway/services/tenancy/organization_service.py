@@ -41,7 +41,7 @@ from gateway.exceptions.organizations_exceptions import (
     InvitationPasswordNotAcceptedError,
     InvitedMembershipNeedsAcceptanceError,
     LastOrganizationError,
-    MembershipActivationNeedsAcceptanceError,
+    MembershipNeverAcceptedError,
     MembershipUpdateError,
     NoActiveOrganizationError,
     NotAuthorizedError,
@@ -244,11 +244,10 @@ def _way_in_without_the_link(settings: "InvitationClaimSettings") -> str:
     return ", or ".join(ways)
 
 
-def _admits_without_acceptance(*, operator: bool, open_signup: bool) -> bool:
-    """Whether a caller may give an address an active membership that its holder has not accepted.
+def _may_share_accept_link(*, operator: bool, open_signup: bool) -> bool:
+    """Whether the response hands a caller the unsent accept link, which accepts for the invitee when opened.
 
     Where ``open_signup`` is on, anyone can create an organization, so only a deployment operator may.
-    Holding an unsent accept link counts, because opening the link accepts for the invitee.
     """
     return operator or not open_signup
 
@@ -1731,7 +1730,7 @@ class OrganizationService:
             raise MembershipUpdateError("Only organization owners can grant the owner role")
         # Before the commit, so a failed read cannot leave a committed invitation unmailed.
         operator = await self.is_deployment_operator(user)
-        share_link = _admits_without_acceptance(operator=operator, open_signup=config.open_signup)
+        share_link = _may_share_accept_link(operator=operator, open_signup=config.open_signup)
 
         try:
             async with self._require_unit_of_work():
@@ -1809,7 +1808,7 @@ class OrganizationService:
 
         # Before the commit, and once, since the emails go out concurrently on one session.
         operator = await self.is_deployment_operator(user)
-        share_link = _admits_without_acceptance(operator=operator, open_signup=config.open_signup)
+        share_link = _may_share_accept_link(operator=operator, open_signup=config.open_signup)
         staged: list[tuple[Invitation, OrganizationMember, str]] = []
         failed: list[BulkInvitationFailurePublic] = []
         seen: set[str] = set()
@@ -2680,7 +2679,7 @@ class OrganizationService:
             token=token,
             config=config,
             mail_limit=mail_limit,
-            share_link=_admits_without_acceptance(operator=operator, open_signup=config.open_signup),
+            share_link=_may_share_accept_link(operator=operator, open_signup=config.open_signup),
         )
 
     async def _update_membership(
@@ -2799,16 +2798,14 @@ class OrganizationService:
         organization_member_id: uuid.UUID,
         request: ActiveOrganizationMemberUpdateRequest,
         sso_enforcement: SsoEnforcement,
-        open_signup: bool,
     ) -> ActiveOrganizationMemberPublic:
         """Change a member's role or status.
 
         An invited membership becomes active when its holder accepts the invitation,
         which is also what grants the workspaces it offers, so no update sets one
-        active. Under ``open_signup``, only a deployment operator may make active a
-        membership whose holder never accepted it. Anyone can create an organization
-        there, so otherwise a stranger could put any address into one. Reactivating
-        someone who once accepted is anyone's.
+        active. A suspended membership is set active again only where its holder is
+        on record as having agreed to it. An invitation that was revoked or declined
+        is no such record, so inviting the address again is their way back.
 
         NOTE: A role or status this organization's own enforcement refuses also ends the member's
         live session, because no later request re-asks and the session was minted while it admitted
@@ -2835,17 +2832,11 @@ class OrganizationService:
             update_data=update_data,
             organization_id=organization.id,
         )
-        if update_data.get("status") == "active" and target.status == "invited":
-            raise InvitedMembershipNeedsAcceptanceError
-        if (
-            update_data.get("status") == "active"
-            and target.status != "active"
-            and not await self._membership_was_accepted(target)
-            and not _admits_without_acceptance(
-                operator=await self.is_deployment_operator(user), open_signup=open_signup
-            )
-        ):
-            raise MembershipActivationNeedsAcceptanceError
+        if update_data.get("status") == "active" and target.status != "active":
+            if target.status == "invited":
+                raise InvitedMembershipNeedsAcceptanceError
+            if not await self._membership_was_accepted(target):
+                raise MembershipNeverAcceptedError
 
         async with self._require_unit_of_work():
             # Suspension may move the identity's active-organization pointer.

@@ -139,16 +139,19 @@ invitation existed.
 
 **Accepting is what admits an invitee.** An owner or admin cannot set an invited
 membership to active, because accepting is also what grants the workspaces the
-invitation offered. A member whose invitation offered none cannot own an API key
-until a manager assigns one from
+invitation offered. A member whose invitation offered no workspace cannot own an
+API key until a manager gives them one from
 [Manage existing members](#manage-existing-members); an owner or admin reaches
 every workspace anyway, as
 [Who manages which keys](api-keys.md#who-manages-which-keys) describes.
 
-Where [signup is open](configuration.md#signup), anyone can create an
-organization, so only a deployment operator can set to active someone who never
-accepted an invitation, such as one whose invitation was revoked; anyone who
-accepted theirs can be reactivated as usual.
+Reactivating a suspended member asks the same question: does anything on record
+show them agreeing to the membership? An invitation they accepted shows it, and
+so does joining without one, by auto-join or by founding the organization.
+Somebody whose only invitation was revoked or declined has nothing on record, so
+another invitation they accept is their way back, whatever the deployment's
+[signup setting](configuration.md#signup) and whoever asks. While a new
+invitation to them is pending, accepting it is what makes them active.
 
 **Which organization you act in.** After signing in, it is the one you last used,
 or the oldest you still belong to if you were removed from it. Being removed,

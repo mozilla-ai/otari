@@ -3,14 +3,14 @@
 At the service layer, where the caller can be an ordinary owner rather than the
 deployment operator the API tests act as. Four rules:
 
-- an invited membership becomes active when its holder accepts, so no update may
-  set it active, whatever the caller and whatever the configuration;
-- under ``open_signup``, an accept link that was not emailed goes back to the
-  operator alone;
-- under ``open_signup``, a membership nobody accepted cannot be made active by
-  an update, which would admit somebody who never agreed;
+- an invited membership becomes active when its holder accepts, so an update
+  does not set it active;
+- a membership nobody is on record as accepting is not made active by an update
+  either;
+- neither of those two rules reads the caller or the signup setting;
 - an address at a domain another organization has proven is refused, whether
-  invited or reinvited.
+  invited or reinvited, and under ``open_signup`` an accept link that was not
+  emailed goes back to the operator alone.
 """
 
 from datetime import UTC, datetime
@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.organizations_exceptions import (
     InvitedMembershipNeedsAcceptanceError,
-    MembershipActivationNeedsAcceptanceError,
+    MembershipNeverAcceptedError,
     OrganizationMemberDomainClaimedError,
 )
 from gateway.models.tenancy import (
@@ -201,7 +201,6 @@ async def test_an_owner_cannot_activate_an_invited_member(async_db: AsyncSession
             organization_member_id=invited.organization_member_id,
             request=ActiveOrganizationMemberUpdateRequest(status="active"),
             sso_enforcement=NO_SSO_ENFORCEMENT,
-            open_signup=False,
         )
 
     membership = await OrganizationMemberRepository(async_db).get(invited.organization_member_id)
@@ -209,7 +208,7 @@ async def test_an_owner_cannot_activate_an_invited_member(async_db: AsyncSession
     assert membership.status == "invited"
 
 
-async def test_an_owner_cannot_activate_a_revoked_invitee_under_open_signup(async_db: AsyncSession) -> None:
+async def test_an_owner_cannot_activate_a_removed_invitee(async_db: AsyncSession) -> None:
     organization = await create_organization(async_db, slug="acme")
     owner = await create_member(async_db, organization, role="owner", full_name="Owner")
     service = OrganizationService(async_db, **membership_writes(async_db))
@@ -224,17 +223,43 @@ async def test_an_owner_cannot_activate_a_revoked_invitee_under_open_signup(asyn
         user=owner, organization_member_id=invited.organization_member_id
     )
 
-    with pytest.raises(MembershipActivationNeedsAcceptanceError):
+    with pytest.raises(MembershipNeverAcceptedError):
         await service.update_active_organization_member_for_user(
             user=owner,
             organization_member_id=invited.organization_member_id,
             request=ActiveOrganizationMemberUpdateRequest(status="active"),
             sso_enforcement=NO_SSO_ENFORCEMENT,
-            open_signup=True,
         )
 
 
-async def test_an_owner_can_reactivate_a_member_who_had_joined_under_open_signup(async_db: AsyncSession) -> None:
+async def test_an_owner_cannot_activate_a_revoked_invitee_with_signup_closed(async_db: AsyncSession) -> None:
+    """Revoking an offer writes ``suspended``, which must not become the way in that accepting is."""
+    organization = await create_organization(async_db, slug="acme")
+    owner = await create_member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationService(async_db, **membership_writes(async_db))
+    invited = await service.invite_active_organization_member_for_user(
+        user=owner,
+        request=InviteOrganizationMemberRequest(email="ada@example.com"),
+        config=_TEST_CONFIG,
+        mail_limit=NO_MAIL_LIMIT,
+        blocked_addresses=NO_BLOCKED_ADDRESSES,
+    )
+    await service.revoke_organization_member_invitation_for_user(user=owner, invitation_id=invited.invitation_id)
+
+    with pytest.raises(MembershipNeverAcceptedError):
+        await service.update_active_organization_member_for_user(
+            user=owner,
+            organization_member_id=invited.organization_member_id,
+            request=ActiveOrganizationMemberUpdateRequest(status="active"),
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+        )
+
+    membership = await OrganizationMemberRepository(async_db).get(invited.organization_member_id)
+    assert membership is not None
+    assert membership.status == "suspended"
+
+
+async def test_an_owner_can_reactivate_a_member_who_had_joined(async_db: AsyncSession) -> None:
     organization = await create_organization(async_db, slug="acme")
     owner = await create_member(async_db, organization, role="owner", full_name="Owner")
     member = await create_member(async_db, organization, role="member", full_name="Ada")
@@ -248,15 +273,12 @@ async def test_an_owner_can_reactivate_a_member_who_had_joined_under_open_signup
         organization_member_id=membership.id,
         request=ActiveOrganizationMemberUpdateRequest(status="active"),
         sso_enforcement=NO_SSO_ENFORCEMENT,
-        open_signup=True,
     )
 
     assert updated.status == "active"
 
 
-async def test_an_owner_can_reactivate_a_member_who_accepted_an_invitation_under_open_signup(
-    async_db: AsyncSession,
-) -> None:
+async def test_an_owner_can_reactivate_a_member_who_accepted_an_invitation(async_db: AsyncSession) -> None:
     organization = await create_organization(async_db, slug="acme")
     owner = await create_member(async_db, organization, role="owner", full_name="Owner")
     service = OrganizationService(async_db, **membership_writes(async_db))
@@ -281,7 +303,50 @@ async def test_an_owner_can_reactivate_a_member_who_accepted_an_invitation_under
         organization_member_id=invited.organization_member_id,
         request=ActiveOrganizationMemberUpdateRequest(status="active"),
         sso_enforcement=NO_SSO_ENFORCEMENT,
-        open_signup=True,
+    )
+
+    assert updated.status == "active"
+
+
+async def test_an_owner_can_activate_a_member_whose_second_invitation_was_revoked(async_db: AsyncSession) -> None:
+    """The record of agreeing is read over every invitation, so an earlier acceptance outlives a later revoke.
+
+    Revoking an offer is refused as a way in only where no invitation of the
+    membership was ever accepted. Here one was, so the revoke of the second
+    offer does not refuse this, and the rule is weaker than "the holder agreed
+    to the membership they now hold".
+    """
+    organization = await create_organization(async_db, slug="acme")
+    owner = await create_member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationService(async_db, **membership_writes(async_db))
+    invited = await service.invite_active_organization_member_for_user(
+        user=owner,
+        request=InviteOrganizationMemberRequest(email="ada@example.com"),
+        config=_TEST_CONFIG,
+        mail_limit=NO_MAIL_LIMIT,
+        blocked_addresses=NO_BLOCKED_ADDRESSES,
+    )
+    assert invited.accept_link is not None
+    await service.accept_invitation(
+        invited.accept_link.split("token=", 1)[1], claims=NO_TERMS, blocked_addresses=NO_BLOCKED_ADDRESSES
+    )
+    await service.remove_active_organization_member_for_user(
+        user=owner, organization_member_id=invited.organization_member_id
+    )
+    again = await service.invite_active_organization_member_for_user(
+        user=owner,
+        request=InviteOrganizationMemberRequest(email="ada@example.com"),
+        config=_TEST_CONFIG,
+        mail_limit=NO_MAIL_LIMIT,
+        blocked_addresses=NO_BLOCKED_ADDRESSES,
+    )
+    await service.revoke_organization_member_invitation_for_user(user=owner, invitation_id=again.invitation_id)
+
+    updated = await service.update_active_organization_member_for_user(
+        user=owner,
+        organization_member_id=invited.organization_member_id,
+        request=ActiveOrganizationMemberUpdateRequest(status="active"),
+        sso_enforcement=NO_SSO_ENFORCEMENT,
     )
 
     assert updated.status == "active"
@@ -356,12 +421,33 @@ async def test_a_deployment_operator_cannot_activate_an_invited_member(async_db:
             organization_member_id=invited.organization_member_id,
             request=ActiveOrganizationMemberUpdateRequest(status="active"),
             sso_enforcement=NO_SSO_ENFORCEMENT,
-            open_signup=True,
         )
 
     membership = await OrganizationMemberRepository(async_db).get(invited.organization_member_id)
     assert membership is not None
     assert membership.status == "invited"
+
+
+async def test_a_deployment_operator_cannot_activate_a_revoked_invitee(async_db: AsyncSession) -> None:
+    organization = await create_organization(async_db, slug="acme")
+    operator = await _operator(async_db, organization)
+    service = OrganizationService(async_db, **membership_writes(async_db))
+    invited = await service.invite_active_organization_member_for_user(
+        user=operator,
+        request=InviteOrganizationMemberRequest(email="ada@example.com"),
+        config=_OPEN_SIGNUP_CONFIG,
+        mail_limit=NO_MAIL_LIMIT,
+        blocked_addresses=NO_BLOCKED_ADDRESSES,
+    )
+    await service.revoke_organization_member_invitation_for_user(user=operator, invitation_id=invited.invitation_id)
+
+    with pytest.raises(MembershipNeverAcceptedError):
+        await service.update_active_organization_member_for_user(
+            user=operator,
+            organization_member_id=invited.organization_member_id,
+            request=ActiveOrganizationMemberUpdateRequest(status="active"),
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+        )
 
 
 async def _caller(db: AsyncSession, organization: Organization, *, operator: bool) -> User:
@@ -374,7 +460,7 @@ _LINK_CASES = [(_OPEN_SIGNUP_CONFIG, False, False), (_OPEN_SIGNUP_CONFIG, True, 
 
 
 @pytest.mark.parametrize(("config", "operator", "shared"), _LINK_CASES)
-async def test_an_invite_returns_an_unsent_accept_link_only_to_a_caller_who_may_admit_without_acceptance(
+async def test_an_invite_returns_an_unsent_accept_link_only_to_a_caller_who_may_hold_one(
     async_db: AsyncSession, config: GatewayConfig, operator: bool, shared: bool
 ) -> None:
     organization = await create_organization(async_db, slug="acme")
@@ -394,7 +480,7 @@ async def test_an_invite_returns_an_unsent_accept_link_only_to_a_caller_who_may_
 
 
 @pytest.mark.parametrize(("config", "operator", "shared"), _LINK_CASES)
-async def test_a_bulk_invite_returns_unsent_accept_links_only_to_a_caller_who_may_admit_without_acceptance(
+async def test_a_bulk_invite_returns_unsent_accept_links_only_to_a_caller_who_may_hold_them(
     async_db: AsyncSession, config: GatewayConfig, operator: bool, shared: bool
 ) -> None:
     organization = await create_organization(async_db, slug="acme")
@@ -415,7 +501,7 @@ async def test_a_bulk_invite_returns_unsent_accept_links_only_to_a_caller_who_ma
 
 
 @pytest.mark.parametrize(("config", "operator", "shared"), _LINK_CASES)
-async def test_a_reissue_returns_an_unsent_accept_link_only_to_a_caller_who_may_admit_without_acceptance(
+async def test_a_reissue_returns_an_unsent_accept_link_only_to_a_caller_who_may_hold_one(
     async_db: AsyncSession, config: GatewayConfig, operator: bool, shared: bool
 ) -> None:
     organization = await create_organization(async_db, slug="acme")

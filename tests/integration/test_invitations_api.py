@@ -628,6 +628,30 @@ def test_an_invited_member_cannot_be_patched_straight_to_active(
     assert accept.status_code == 200, accept.text
 
 
+def test_a_revoked_invitee_cannot_be_patched_active(
+    client: TestClient,
+    master_key_header: dict[str, str],
+) -> None:
+    """Revoking an offer suspends the membership, and a suspended membership nobody accepted stays out.
+
+    A caller here holds the master key, and the deployment's signup setting
+    does not enter into it.
+    """
+    result = _invite(client, master_key_header, email="iris@example.com")
+    revoked = client.delete(
+        f"{API_ROOT}/organizations/me/member-invitations/{result['invitation_id']}",
+        headers=master_key_header,
+    )
+    assert revoked.status_code == 200, revoked.text
+
+    patch = client.patch(
+        f"{API_ROOT}/organizations/me/members/{result['organization_member_id']}",
+        json={"status": "active"},
+        headers=master_key_header,
+    )
+    assert patch.status_code == 409, patch.text
+
+
 def test_reinviting_a_revoked_address_revives_the_membership(
     client: TestClient,
     master_key_header: dict[str, str],
