@@ -196,8 +196,9 @@ export interface paths {
          *     than proved. A new link replaces any earlier reset link for the account.
          *
          *     Refused with 409 for a deactivated account, one with no address, one with a verified address and no
-         *     password, whose owner sets one in Account settings once signed in, and, where open_signup is
-         *     disabled, an unverified address no organization still has as a member or invitee. The bootstrap
+         *     password, and, where open_signup is disabled, an unverified address no organization still has as a
+         *     member or invitee. The refusal for a missing password names Account settings for an account that can
+         *     set one, and says a password cannot be added to an account a provider signs in. The bootstrap
          *     operator's account is refused too unless the request carries the master key.
          */
         post: operations["admin-issue_password_link"];
