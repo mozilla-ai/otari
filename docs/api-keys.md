@@ -250,6 +250,7 @@ owner can do.
 | `agents:write` | Coding-agent hooks and subagent model recommendations |
 | `usage:read` | Read its own budget, usage and request records |
 | `usage:write` | Report usage it observed elsewhere |
+| `metrics:read` | Scrape `/metrics` where `metrics_require_api_key` is set. Only an operator may grant it, since the metrics cover every organization |
 | `end-users:read` | List its end users and their budgets (service keys only) |
 | `end-users:write` | Create, move and block its end users (service keys only) |
 | `end-users:delete` | Delete its end users and erase their records (service keys only) |

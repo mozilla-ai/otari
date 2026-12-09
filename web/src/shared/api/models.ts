@@ -97,28 +97,35 @@ export function useCatalogSearch(
 /**
  * One model, as the caller may use it. `workspaceId` narrows its offerings to
  * what a request billed to that workspace may call; empty is the caller's whole
- * reach. `enabled` holds the read until the workspace is known.
+ * reach. `enabled` holds the read until the workspace is known. `includeSpeed`
+ * also fills how fast each offering answered the organization over 7 days,
+ * which a busy organization takes seconds to read, so it is asked for only on
+ * demand.
  */
 export function useCatalogModel(
   modelId: string | undefined,
   workspaceId = "",
   enabled = true,
+  includeSpeed = false,
 ) {
   return useQuery({
     ...NO_RETRY,
-    queryKey: [CATALOG, "model", modelId, workspaceId],
+    queryKey: [CATALOG, "model", modelId, workspaceId, includeSpeed],
     meta: workspaceMeta(workspaceId),
-    queryFn: () =>
+    queryFn: () => {
+      const search = new URLSearchParams()
+      if (workspaceId) search.set("workspace_id", workspaceId)
+      if (includeSpeed) search.set("include_speed", "true")
+      const query = search.size > 0 ? `?${search}` : ""
       // Segment by segment: the id carries its vendor, `z-ai/glm-5.3`, and
       // the slash is the path's, not the id's to encode.
-      apiFetch<CatalogModelDetail>(
+      return apiFetch<CatalogModelDetail>(
         `/catalog/models/${(modelId ?? "")
           .split("/")
           .map(encodeURIComponent)
-          .join(
-            "/",
-          )}${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ""}`,
-      ),
+          .join("/")}${query}`,
+      )
+    },
     staleTime: 60_000,
     enabled: modelId !== undefined && enabled,
   })

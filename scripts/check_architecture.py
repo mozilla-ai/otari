@@ -2836,7 +2836,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/tenancy/workspace_repository.py",
         "baseline": (
             "gateway/api/routes/_helpers.py",
-            "gateway/api/routes/catalog.py",
             "gateway/api/routes/keys.py",
             "gateway/api/routes/organization_keys.py",
             "gateway/api/routes/organization_routing.py",
@@ -2984,7 +2983,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/api/routes/_pipeline.py",
             "gateway/api/routes/agent_telemetry.py",
             "gateway/api/routes/batches.py",
-            "gateway/api/routes/catalog.py",
             "gateway/api/routes/code_execution.py",
             "gateway/api/routes/users.py",
             "gateway/repositories/users_repository.py",

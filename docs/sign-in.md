@@ -149,8 +149,8 @@ the person, not by address:
 
 **First sign-in.** An address is not a way in, so a first sign-in reaches an
 existing account only where this provider is already how that account signs in.
-That is an account nobody has claimed, meaning one an owner or admin added or
-invited that holds no password and no verified address, or an account that names
+That is an account nobody has claimed, meaning one that holds no password and no
+verified address, as an invitee's does until they claim it, or an account that names
 this provider and holds no password, which is how a sign-in made before Otari
 stored the provider's ID left one. Any other account is refused, and the person
 is told which way that is, so most refusals need nobody else. See
@@ -196,9 +196,10 @@ warns the person before they continue.
 
 **Terms.** With `terms_url` set, a sign-in that creates an account, or is the
 first way in to one an organization still wants, needs the person to accept
-the terms. The dashboard asks before sending them to the provider and returns the
-acceptance with the callback (`terms_accepted`). Without it, the sign-in is
-refused with `terms_not_accepted` and nothing is kept (no account,
+the terms. The dashboard shows a notice under the provider buttons that
+continuing accepts them, and returns the acceptance with the callback
+(`terms_accepted`). Without it, the
+sign-in is refused with `terms_not_accepted` and nothing is kept (no account,
 organization, workspace, link or session). Sign-ins to an already claimed
 account, or through an already linked provider account, do not ask.
 
@@ -282,8 +283,9 @@ an invitee with a pending invitation, that nobody has signed in to yet.
 - With `open_signup` disabled, an unverified address gets a link, and the link
   completes, only while it is an active member or has an invitation it can
   accept.
-- Where terms are published and the account accepted none, the reset page asks
-  for them.
+- Where terms are published, the reset page says that setting the password
+  accepts them, and the gateway records that acceptance for an account that
+  accepted none.
 - An address that signs in only through a provider gets no link, but the same
   notice signup sends.
 

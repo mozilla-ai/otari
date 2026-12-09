@@ -158,6 +158,7 @@ the corresponding startup value after the database is available.
 | `tinfoil_read_timeout_seconds` | How long the Tinfoil relay waits for an enclave's next bytes before treating its answer as cut off. Defaults to 600; a model that thinks before answering sends nothing for a while. |
 | `tinfoil_usage_grace_seconds` | How long the Tinfoil relay keeps reading an answer its client stopped reading, so a usage report about to arrive settles the request on what it used rather than its whole hold. Defaults to 2. |
 | `enable_metrics` | Serve Prometheus metrics at `/metrics`. Needs the `metrics` extra (`pip install gateway[metrics]`), which the Docker image installs; setting this without it refuses to start. |
+| `metrics_require_api_key` | Serve `/metrics` only to the master key or an API key holding the `metrics:read` scope, sent as `Authorization: Bearer <key>`. Defaults to `false`, which answers anyone who can reach the port. See [Metrics](run-the-dashboard.md#metrics). |
 | `trace_content_enabled` | Keep what an agent session's spans were about: prompts, commands, file paths, tool call arguments. Defaults to `false`. See [Keeping what a span was about](sessions.md#keep-what-a-session-was-about). |
 | `trace_content_tool_output` | Also keep what each tool returned, on a request routed through Otari that keeps content. A workspace can still turn it off for itself. Defaults to `false`. |
 | `trace_platform_break_glass_enabled` | Let the deployment's operator open any organization's session content, recorded with a reason and a reference. Defaults to `false`. See [Who reads content](sessions-reference.md#who-reads-content). |
@@ -1438,7 +1439,15 @@ refuse the old names; see [Upgrading](#upgrading).
 The catalog prices each slot in its unit, so a catalog price reaches every
 endpoint: `whisper-1` is priced per minute of audio and `tts-1` per character
 of text, with no text token price at all, and a token-billed image or
-transcription model is priced on the tokens it reports.
+transcription model is priced on the tokens it reports. Where a token rate's
+block prices `image` output in tokens, as it does for Gemini's image models,
+the image tokens a provider reports bill at that price, on chat, Responses and
+image generation alike, and the rest of the output at the text price. A chat or
+Responses request to such a model holds its output at the image price, since
+the model may draw whether or not the request asks for an image, so a text-only
+request is held above what it settles at. Batches, OTLP ingest and external
+usage reports carry no image count yet, so their image tokens bill at the text
+price.
 
 Image generation reserves the images asked for, at the `size` asked for,
 before dispatch, and settles on the images returned. Speech reserves the
@@ -1996,9 +2005,10 @@ privacy_url: "https://example.com/privacy"
 ```
 
 Each is independent. Unset, the Terms of service row is absent and the Data &
-Privacy row stays disabled. Wherever a page asks for the terms (signup, an
-invitation, a first password, a provider sign-in), the box links the privacy
-policy beside them when `privacy_url` is set too.
+Privacy row stays disabled. Wherever a page carries the notice that pressing
+its button accepts the terms (signup, an invitation, a first password, a
+provider sign-in), the notice links the privacy policy beside them when
+`privacy_url` is set too.
 `GET /api/v1/bootstrap` publishes both addresses unauthenticated, so a URL
 carrying a credential is refused at startup; the same check covers `docs_url`
 and `site_url`.

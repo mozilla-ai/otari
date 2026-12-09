@@ -33,7 +33,7 @@ export const NO_PAGES_DESCRIPTION =
   "Reads no page: a result without page text keeps the provider's snippet, and no page is fetched or billed."
 
 /** Names no tool may take, matched in any case except `*`. */
-const RESERVED_NAMES = ["builtin_fetch", "none"]
+const RESERVED_NAMES = [BUILTIN_FETCH, NO_PAGES]
 const ALL_TOOLS = "*"
 
 /** One search or fetch tool, as a table row shows it. */

@@ -480,3 +480,15 @@ def test_a_folded_row_keeps_the_description_of_the_offering_it_is_named_after(
     (row,) = models_by_identity(config, None, [tried_first, other])
 
     assert (row.description, row.knowledge_cutoff) == ("Nebius's", "2025-04")
+
+
+def test_an_unpriced_private_offering_is_not_listed(no_index: None) -> None:
+    """The relay refuses an unpriced model, so listing one would offer a call that cannot succeed."""
+    config = GatewayConfig(master_key="k", providers={"tinfoil": {"api_key": "x"}})
+
+    listed = models_by_identity(
+        config, None, [_offering("tinfoil:gpt-oss-120b", 0.15), _offering("tinfoil:pii-filter", None)]
+    )
+
+    assert [row.id for row in listed] == ["openai/gpt-oss-120b"]
+    assert [offering.selector for offering in listed[0].private_inference or []] == ["tinfoil:gpt-oss-120b"]

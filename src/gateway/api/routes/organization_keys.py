@@ -357,7 +357,7 @@ async def create_own_key(
             config, request.allowed_models, organization_id=organization.id, key_slugs=key_slugs
         )
         allowed_tools = validate_allowed_tools(config, request.allowed_tools)
-        scopes = KeyScopeSet.checked(request.scopes, is_service_key=request.is_service_key)
+        scopes = KeyScopeSet.checked(request.scopes, is_service_key=request.is_service_key).member_grantable()
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -528,6 +528,7 @@ async def update_own_key(
         changes["is_active"] = request.is_active
     if request.scopes is not None:
         try:
+            # Which operator-only scopes it may keep is decided against the key as ``update_owned`` locks it.
             changes["scopes"] = KeyScopeSet.checked(request.scopes, is_service_key=key.is_service_key)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
