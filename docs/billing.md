@@ -27,13 +27,18 @@ dashboard, and a refused Playground message offers **Add funds** in place.
 
 When signup credit is offered, the organization created for you receives a
 one-time $2 credit for text generation: requests whose input is text and
-that ask for a text answer, on any model. Server tools (web search, web
-fetch, code execution) used during that generation are covered too. A file
-Otari converts to text before sending counts as text.
+that ask for a text answer, on any model. The tools used during that
+generation are covered too, whether Otari runs them or the provider does
+(web search, web fetch, code execution), as long as what they return is
+text. A file Otari converts to text before sending counts as text.
 
 Requests that send images, audio, video or files to the model, or that ask
-for image, audio or video output, need other funds. So do embeddings,
-reranking, and the image, audio and video endpoints.
+for image, audio or video output, need other funds. That includes a request
+whose earlier turns carry such content, such as a fetched PDF or a chart a
+code tool drew, and one that declares a tool producing images. So do
+embeddings, reranking, and the image, audio and video endpoints. A request
+that continues a conversation stored at the provider (`previous_response_id`)
+needs other funds too, because Otari cannot see what it contains.
 
 Billing shows **Signup credit: text generation only** separately from your
 other funds. Eligible costs use signup credit first, then other promotional
