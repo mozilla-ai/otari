@@ -5,8 +5,10 @@ from typing import Any
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from gateway.core.config import API_ROOT
+from gateway.models.pricing import ModelPricing
 
 pytestmark = pytest.mark.usefixtures("unpriced_builtin_fetch")
 
@@ -111,6 +113,49 @@ def test_a_block_the_api_cannot_take_is_refused(
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, response.text
     assert reason in response.text
+
+
+@pytest.mark.parametrize(
+    "rate", [pytest.param("1e309", id="infinity"), pytest.param("1e10", id="past-the-column-ceiling")]
+)
+def test_a_rate_the_column_cannot_hold_is_refused(client: TestClient, master_key_header: Headers, rate: str) -> None:
+    """A 422 at the body, rather than a numeric overflow answered as a 500 with nothing named.
+
+    Sent as raw JSON text: ``1e309`` is a number no float literal spells, and it is
+    what a client writing an out-of-range price puts on the wire.
+    """
+    response = client.post(
+        _ENDPOINT,
+        content=(
+            '{"model_key": "openai:gpt-4o", "input_price_per_million": ' + rate + ', "output_price_per_million": 0}'
+        ),
+        headers={**master_key_header, "Content-Type": "application/json"},
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, response.text
+    assert "input_price_per_million" in response.text
+
+
+def test_a_stored_tier_above_the_bound_still_lists(
+    client: TestClient, master_key_header: Headers, test_db: Session
+) -> None:
+    """A row written before tiers were bounded is readable, not a 500 on every listing.
+
+    The tier goes straight into the column, since no request can write one now.
+    Its rate is over the bound and must still come back as stored.
+    """
+    created = _set(client, master_key_header, input_price_per_million=1, output_price_per_million=2)
+    assert created.status_code == status.HTTP_200_OK, created.text
+    row = test_db.query(ModelPricing).filter(ModelPricing.model_key == "openai:gpt-image-1").one()
+    row.pricing_tiers = [{"min_input_tokens": 1000, "input_price_per_million": 1e10}]
+    test_db.commit()
+
+    listed = client.get(_ENDPOINT, headers=master_key_header)
+
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    tiers = next(item["pricing_tiers"] for item in listed.json() if item["model_key"] == "openai:gpt-image-1")
+    assert tiers[0]["min_input_tokens"] == 1000
+    assert tiers[0]["input_price_per_million"] == 1e10
 
 
 def test_a_search_price_given_as_rates_is_per_request(client: TestClient, master_key_header: Headers) -> None:

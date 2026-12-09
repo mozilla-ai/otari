@@ -41,7 +41,7 @@ from gateway.api.deps import (
     set_config,
 )
 from gateway.api.error_body import BodyHTTPException
-from gateway.api.main import register_routers
+from gateway.api.main import register_routers, run_job_settlement_sweeper
 from gateway.api.mcp_server import McpEndpoint, mount_mcp_server
 from gateway.api.request_id import with_request_id
 from gateway.api.trace_capture import TraceCaptureMiddleware
@@ -449,6 +449,11 @@ def _start_idempotency_sweeper(config: GatewayConfig, _container: Container) -> 
     )
 
 
+def _start_job_settlement_sweeper(config: GatewayConfig, container: Container) -> Coroutine[Any, Any, None]:
+    """Return the sweep that bills the video jobs and batches nobody reads back, which always runs."""
+    return run_job_settlement_sweeper(config.job_settlement_sweep_interval_sec, config, container)
+
+
 def _records_traces(enabled_features: tuple[CoreFeature, ...]) -> bool:
     """Whether this deployment records agent traces: where the traces feature is on."""
     return any(feature.name == "traces" for feature in enabled_features)
@@ -725,6 +730,8 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
     _LifespanWorker("sandbox container sweep", _start_container_sweeper),
     # Stored responses hold generated content, so they go once their retention passes.
     _LifespanWorker("idempotency sweep", _start_idempotency_sweeper),
+    # A provider bills a video or a batch whether or not anyone reads it back, so this bills the ones nobody does.
+    _LifespanWorker("job settlement sweep", _start_job_settlement_sweeper),
     _LifespanWorker(
         "invitation email",
         lambda config, _container: InvitationDelivery.poll(lambda uow: build_invitation_delivery(uow, config)),
@@ -985,6 +992,8 @@ def _validate_metrics_support(config: GatewayConfig) -> None:
     exporter rather than a missing install, so say which it is here instead.
     """
     if not config.enable_metrics:
+        if config.metrics_require_api_key:
+            logger.warning("metrics_require_api_key is set but enable_metrics is not, so /metrics is not served")
         return
 
     from gateway.metrics import PROMETHEUS_AVAILABLE
@@ -1362,7 +1371,9 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         # Work of its own. It builds each stored definition into a vendor
         # client here so the first request to need one does not wait for a
         # vendor handshake.
-        await load_guardrail_runner_at_startup()
+        await load_guardrail_runner_at_startup(
+            own_credentials_required=config.organization_guardrails_need_own_credentials
+        )
         await load_provider_endpoints_at_startup()
         await load_served_models_at_startup()
         await load_workspace_hosted_access_at_startup()
@@ -1847,10 +1858,5 @@ def create_app(config: GatewayConfig) -> FastAPI:
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
     app.add_exception_handler(TenancyError, _tenancy_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
-
-    if config.enable_metrics:
-        from gateway.metrics import metrics_endpoint
-
-        app.add_route("/metrics", metrics_endpoint, methods=["GET"])
 
     return app

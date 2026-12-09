@@ -31,10 +31,9 @@ Departures from the port, each for a reason that belongs to this edition:
   ``create_user_for_signup`` always inserts a new user into a brand-new
   organization; a deployment with no overlay is one tenant with several people in
   it (`organization_service`'s own docstring), so this edition's signup
-  completes an identity `organization_service.create_active_organization_member_for_user`
-  or ``invite_active_organization_member_for_user`` already added to an organization,
-  password-less. An address nobody has touched is refused rather than
-  onboarded from nothing.
+  completes an identity ``organization_service.invite_active_organization_member_for_user``
+  already recorded against an organization, password-less. An address nobody has
+  touched is refused rather than onboarded from nothing.
 - **Verification and reset tokens are opaque and hashed at rest, not JWTs.**
   ``gateway.core.tokens`` mirrors the shape
   ``organization_service`` already uses for an invitation token: a random
@@ -45,8 +44,8 @@ Departures from the port, each for a reason that belongs to this edition:
   until it expires; this port closes that gap rather than carrying it over.
 
 An identity with an address and no password is the normal state for someone an
-admin added to an organization (`organization_service`); ``create_user_for_signup``
-below is what gives it a way to sign in.
+organization invited (`organization_service`); ``create_user_for_signup`` below
+is what gives it a way to sign in.
 """
 
 import uuid
@@ -63,6 +62,7 @@ from gateway.core.tokens import generate_token, hash_token, is_shared_token
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import (
     CurrentPasswordIncorrectError,
+    DisposableEmailAddressError,
     EmailAlreadyInUseError,
     EmailNotVerifiedError,
     InvalidCredentialsError,
@@ -78,6 +78,7 @@ from gateway.exceptions.identity_exceptions import (
 from gateway.models.identity import AddressAuthority
 from gateway.models.tenancy import CallerIdentityPublic, SignInMeans, User
 from gateway.ports.growth_signal_port import GrowthSignalPort
+from gateway.ports.signup_address_port import SignupAddressPort
 from gateway.ports.signup_invite_port import SignupInvitePort
 from gateway.repositories.identity import WebAuthnCredentialRepository
 from gateway.repositories.tenancy import UserRepository
@@ -304,9 +305,9 @@ async def update_full_name(db: AsyncSession, identity: User, *, full_name: str |
     """Set the name an identity goes by, or clear it, and commit.
 
     Whitespace is collapsed to single spaces and a value that holds nothing else
-    becomes NULL, which is the same state an identity starts in: a member
-    added by address has no name until somebody supplies one, and going back to
-    that has to be reachable from the surface that supplies it. Every reader
+    becomes NULL, which is the same state an identity starts in: an invited
+    member has no name until somebody supplies one, and going back to that has
+    to be reachable from the surface that supplies it. Every reader
     already falls back to the address, so clearing is a choice rather than a
     broken row.
     """
@@ -439,20 +440,21 @@ async def create_user_for_signup(
     background_tasks: BackgroundTasks,
     blocked_addresses: BlockedAddresses,
     invites: SignupInvitePort,
+    signup_addresses: SignupAddressPort,
     organizations: OrganizationService,
     submission: SignupSubmission,
     uow: UnitOfWork,
 ) -> User | None:
-    """Claim an identity ``organization_service`` already added to an organization, create the one
-    an invitation allows, register a new one where the deployment allows it, or do nothing.
+    """Claim an identity ``organization_service`` already recorded against an organization, create
+    the one an invitation allows, register a new one where the deployment allows it, or do nothing.
 
     An invitation that allows an account answers ahead of the other three, which depend on
     ``open_signup`` (otari-ai#2100). Off, the
     default and the single-tenant posture, this only ever completes an identity
-    an admin already added or invited by address (password-less, per
-    ``organization_service``'s own docstrings) and creates nothing from nothing,
-    because on a deployment with one tenant anybody who can reach the dashboard
-    could otherwise join it. On, an address nobody has added is registered
+    an organization still wants, an active member or an invitee with a pending
+    invitation, and creates nothing from nothing, because on a deployment with
+    one tenant anybody who can reach the dashboard could otherwise join it. On,
+    an address no organization wants is registered
     instead, with an organization and workspace of its own
     (``OrganizationService.provision_signup_tenancy``), which is how a control
     plane serving many tenants takes its first member of each.
@@ -462,8 +464,8 @@ async def create_user_for_signup(
     An address that is already verified is mailed a notice that it has an account and how it signs in.
     An unknown address is registered where ``open_signup`` is on, and refused otherwise.
     An identity ``unverified_identity_is_claimable`` refuses is refused too.
-    So is an address the deployment's email blocklist matches, before its identity is looked up.
-    An invitation that allows an account for the address answers ahead of both of those rules.
+    The sign-up address policy is checked before any identity or invitation lookup, including
+    for invited addresses. An address the deployment's email blocklist matches is refused too.
     A verified address is refused because a password set on it would sign in with no proof of the mailbox.
     A deactivated identity is refused so that no password or verification token waits on it for a reactivation.
     ``password`` is validated before the lookup, so a policy violation answers the same for every address.
@@ -502,6 +504,8 @@ async def create_user_for_signup(
     full_name = _normalized_full_name(submission.full_name)
 
     address = validated_email(submission.email)
+    if not await signup_addresses.allows_address(address):
+        raise DisposableEmailAddressError
     if await blocked_addresses.blocked_among([address]):
         await verify_absent_password_async(password)
         return None
@@ -755,7 +759,7 @@ async def request_password_reset(
     a password predates ever verifying it, so gating this on
     ``email_verified_at`` would strand exactly the caller it exists to help.
 
-    Works on an identity an admin added or invited and nobody has claimed (no
+    Works on an identity an organization still wants and nobody has claimed (no
     password, unverified), since the link proves the mailbox and "forgot my
     password" is what that person tries. Completing it verifies the address.
     An unverified identity is held to ``unverified_identity_is_claimable``. A verified

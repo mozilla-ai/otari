@@ -8,10 +8,10 @@ their whole proof of anything here.
 What signup may do depends on the invitation the request names and on
 ``open_signup``. An invitation that allows an account creates one whatever that
 setting says. With no invitation and the setting off, the default, signup only
-ever claims an identity an admin already added or invited by address, and
-creates nothing from nothing. With it on, an address nobody has added is
-registered instead, with an organization of its own. See
-``user_service.create_user_for_signup``'s own docstring.
+ever claims an identity an organization still wants, an active member or an
+invitee with a pending invitation, and creates nothing from nothing. With it on,
+an address no organization wants is registered instead, with an organization of
+its own. See ``user_service.create_user_for_signup``'s own docstring.
 
 Either way it is enumeration-safe the same way resend and reset-request are: the
 response never says whether the address was unknown, already claimed, or
@@ -29,6 +29,8 @@ from gateway.api.deps import (
     IdentityServiceDep,
     MembershipOrganizationServiceDep,
     OrganizationServiceDep,
+    SignupAddressPortDep,
+    SignupChallengePortDep,
     SignupInvitePortDep,
     UnitOfWorkDep,
     get_config,
@@ -42,7 +44,7 @@ from gateway.api.routes._public_auth import (
 )
 from gateway.core.addresses import MAX_STORED_ADDRESS_LENGTH
 from gateway.core.config import GatewayConfig
-from gateway.exceptions.identity_exceptions import VerificationTokenInvalidError
+from gateway.exceptions.identity_exceptions import SignupChallengeFailedError, VerificationTokenInvalidError
 from gateway.models.tenancy import MAX_FULL_NAME_LENGTH
 from gateway.services.mail import MailNotConfiguredError
 from gateway.services.tenancy import report_new_account
@@ -63,6 +65,8 @@ _MAX_SUBMITTED_PASSWORD = 1024
 # sanity ceiling on the request body, not a format, matching the master key
 # bound in ``auth_session.CreateSessionRequest``.
 _MAX_SUBMITTED_TOKEN = 512
+# A CAPTCHA token runs to a few kilobytes (Cloudflare Turnstile documents 2048 characters at most).
+_MAX_SUBMITTED_CHALLENGE_TOKEN = 4096
 
 
 class SignupRequest(BaseModel):
@@ -71,8 +75,9 @@ class SignupRequest(BaseModel):
     email: str = Field(
         max_length=MAX_STORED_ADDRESS_LENGTH,
         description=(
-            "The address to sign in with. An address an admin added or invited where this "
-            "deployment keeps signup closed; any address where the bootstrap reports open_signup."
+            "The address to sign in with. Where this deployment keeps signup closed, an address an "
+            "organization still wants: an active member, or an invitee with a pending invitation. "
+            "Any address where the bootstrap reports open_signup."
         ),
     )
     password: str = Field(
@@ -95,6 +100,15 @@ class SignupRequest(BaseModel):
         description=(
             "An invitation token from a link emailed to this address. Where it names the same address, the "
             "account is verified at once and no verification email is sent."
+        ),
+    )
+    challenge_token: str | None = Field(
+        default=None,
+        max_length=_MAX_SUBMITTED_CHALLENGE_TOKEN,
+        description=(
+            "Proof from the deployment's signup challenge, such as a CAPTCHA token. Ignored where the "
+            "deployment asks for none. At most 4096 characters: a longer value is refused with 422 "
+            "whatever the deployment asks for."
         ),
     )
 
@@ -153,6 +167,8 @@ async def signup(
     config: Annotated[GatewayConfig, Depends(get_config)],
     growth: GrowthSignalPortDep,
     invites: SignupInvitePortDep,
+    signup_addresses: SignupAddressPortDep,
+    challenge: SignupChallengePortDep,
     uow: UnitOfWorkDep,
     organizations: MembershipOrganizationServiceDep,
     identities: IdentityServiceDep,
@@ -166,13 +182,20 @@ async def signup(
     from signing in until it verifies, so there is nothing yet to sign it into.
 
     Refused with a 400 where the deployment publishes terms and ``terms_accepted``
-    is not set, whatever the address.
+    is not set, whatever the address. Also refused with a 400 and code
+    ``disposable_email_address`` when the deployment's signup policy rejects a
+    disposable email domain, including for invited addresses. Refused with a 403
+    and code ``signup_verification_required`` when the deployment's signup
+    challenge (a CAPTCHA) does not admit ``challenge_token``, before any of that.
 
     With an ``invite`` that names this address, the account is verified as it is
     created and ``verified`` says so: the invitation reached the mailbox, so a
     verification email would prove nothing more. Only the token's holder learns that.
     """
     throttle_public_auth(request)
+    client_ip = request.client.host if request.client else None
+    if not await challenge.passes(body.challenge_token, client_ip=client_ip):
+        raise SignupChallengeFailedError
     try:
         claimed = await create_user_for_signup(
             db,
@@ -180,6 +203,7 @@ async def signup(
             background_tasks=background_tasks,
             blocked_addresses=identities,
             invites=invites,
+            signup_addresses=signup_addresses,
             organizations=organizations,
             submission=SignupSubmission(
                 email=body.email,

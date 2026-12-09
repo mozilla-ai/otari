@@ -399,7 +399,7 @@ describe("the keyboard focus ring on a text field", () => {
   // only pins where the rule lives.
   it("is drawn from the utilities layer, because HeroUI's `.input` is outline-none in the components layer", () => {
     const rule = CSS.match(
-      /@layer utilities\s*\{\s*\.input\[data-focus-visible="true"\],\s*\.textarea\[data-focus-visible="true"\]\s*\{([^}]*)\}/,
+      /@layer utilities\s*\{\s*\.input\[data-focus-visible="true"\],\s*\.textarea\[data-focus-visible="true"\],\s*\.search-field__group:has\(\.search-field__input\[data-focus-visible="true"\]\)\s*\{([^}]*)\}/,
     )
     expect(rule, "the field ring is not in `@layer utilities`").not.toBeNull()
     expect(rule?.[1]).toContain("outline: 2px solid")
@@ -1506,6 +1506,15 @@ describe("the phone viewport's touch-target floor", () => {
     // property through a rule of its own, scoped to the toolbar.
     expect(CSS).toMatch(
       /\.otari-toolbar input\[type="search"\] \{\s*min-height: var\(--field-height\);\s*height: var\(--field-height\);/,
+    )
+    // HeroUI's search box is a group that declares a height of its own.
+    expect(CSS).toMatch(
+      /\.search-field__group \{\s*min-height: var\(--field-height\);\s*height: var\(--field-height\);\s*box-shadow: none;/,
+    )
+    // The box's edge is the family's, its inset is not: the group spaces the
+    // icon and the clear button itself. An invalid box keeps the danger edge.
+    expect(CSS).toMatch(
+      /\.search-field__group:not\(\[data-invalid="true"\]\) \{\s*border-color: var\(--color-control-border\);/,
     )
   })
 })

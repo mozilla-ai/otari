@@ -69,7 +69,14 @@ from gateway.api.routes._schema_derive import SESSION_LABEL_DESC, SESSION_LABEL_
 from gateway.api.routes._tools import _strip_gateway_fields
 from gateway.api.routes._unavailable_files import report_unavailable_files
 from gateway.core.config import GatewayConfig
-from gateway.core.error_codes import INVALID_REQUEST, ErrorKind, body_fields_of, error_headers
+from gateway.core.error_codes import (
+    INVALID_REQUEST,
+    PRICING_REQUIRED,
+    ErrorKind,
+    body_fields_of,
+    error_code_of,
+    error_headers,
+)
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.core.usage import GatewayUsage
 from gateway.exceptions import TenancyError
@@ -96,7 +103,7 @@ from gateway.services.inference import (
     with_upstream_user,
 )
 from gateway.services.log_writer import LogWriter
-from gateway.services.mcp_loop import RoundGate, ToolBackend
+from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend
 from gateway.services.mcp_loop_messages import (
     MAX_TOOL_ITERATIONS_CAP,
     MCP_ACTIVITY_ID_PREFIX,
@@ -573,7 +580,13 @@ def _ensure_anthropic_error(exc: StarletteHTTPException) -> BodyHTTPException:
     """
     if isinstance(exc, BodyHTTPException):
         return exc
-    error_type = _ERROR_KIND_TO_ANTHROPIC_TYPE[ErrorKind.from_status(exc.status_code)]
+    # A walk that skipped every candidate as unpriced sends the pricing gate's 402, which declares its kind.
+    kind = (
+        ErrorKind.INVALID_REQUEST
+        if error_code_of(exc.headers) == PRICING_REQUIRED
+        else ErrorKind.from_status(exc.status_code)
+    )
+    error_type = _ERROR_KIND_TO_ANTHROPIC_TYPE[kind]
     detail = exc.detail
     if isinstance(detail, dict):
         details = {key: value for key, value in detail.items() if key != "message"}
@@ -782,6 +795,12 @@ class _MessagesAdapter:
                 mapping.status_code,
                 with_retry_hint(exc, mapping.status_code, failure.headers),
             )
+        # Anthropic's own answer to an overload, so its clients back off as they would from Anthropic.
+        # The status decides, so another 5xx whose body says overloaded keeps the generic answer.
+        if upstream_exception_shape(exc)[1] == 529:
+            return _anthropic_error(
+                _ERR_OVERLOADED, _STREAM_ERROR_MESSAGES[_ERR_OVERLOADED], 529, with_retry_hint(exc, 529, None)
+            )
         return _anthropic_error(
             _ERR_API,
             failure.unclassified_detail(_PROVIDER_ERROR),
@@ -897,10 +916,13 @@ class _MessagesAdapter:
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
         container: ContainerLease | None = None,
+        rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
     ) -> AsyncIterator[MessageStreamEvent]:
         provider_kwargs, emit_native_mcp = _split_client_betas(_with_upstream_user(kwargs))
         extra: dict[str, Any] = {}
+        if rounds is not None:
+            extra["rounds"] = rounds
         if on_first_response is not None:
             extra["on_first_response"] = on_first_response
         if emit_native_mcp:
@@ -1021,6 +1043,7 @@ async def create_message(
             hosted_credential=target.hosted_credential,
             upstream_user=target.upstream_user,
             country_gate=target.country_gate,
+            vision_spend=target.vision_spend,
             sandbox_requested=sandbox_requested(
                 request.tools,
                 config=config,

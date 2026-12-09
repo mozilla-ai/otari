@@ -271,6 +271,13 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         """
         set_committed_value(user, "active_organization_id", organization_id)
 
+    async def get_fresh(self, user_id: uuid.UUID) -> User | None:
+        """Return the identity read from its row, past this session's earlier copy, or None."""
+        result = await self.db.execute(
+            select(User).where(col(User.id) == user_id).execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
     async def get_locked(self, user_id: uuid.UUID) -> User | None:
         """Return the identity read fresh under a row lock, or None.
 

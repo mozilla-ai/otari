@@ -366,6 +366,41 @@ describe("sessionStats", () => {
     ])
   })
 
+  it("counts the requests served in a TEE, and only those the attribute marks", () => {
+    const tee = sessionStats(
+      traceSummary(),
+      traceDetail({
+        spans: [
+          traceSpan({
+            span_id: "a",
+            kind: "llm",
+            attributes: { "otari.private_inference": true },
+          }),
+          traceSpan({
+            span_id: "b",
+            kind: "llm",
+            attributes: { "otari.private_inference": true },
+          }),
+          traceSpan({ span_id: "c", kind: "llm" }),
+          // Only a true value marks one, and only a model request is counted.
+          traceSpan({
+            span_id: "d",
+            kind: "llm",
+            attributes: { "otari.private_inference": "true" },
+          }),
+          traceSpan({
+            span_id: "e",
+            kind: "tool",
+            attributes: { "otari.private_inference": true },
+          }),
+        ],
+      }),
+    )
+
+    expect(tee).toMatchObject({ requests: 4, privateRequests: 2 })
+    expect(stats.privateRequests).toBe(0)
+  })
+
   it("reads a session whose spans name each other as parents", () => {
     const looped = [
       traceSpan({

@@ -315,6 +315,28 @@ def test_usage_list_filters_by_tag(client: TestClient, master_key_header: dict[s
     assert count.json() == {"total": 2}
 
 
+def test_usage_filters_and_groups_by_a_tag_key_holding_a_quote(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    """A key is any string of 1 to 64 characters, so a quote in it is a real request."""
+    _seed(db_session, {'team"eu': "acme"}, 1.0)
+    _seed(db_session, {"team.eu": "acme"}, 2.0)
+    db_session.commit()
+
+    assert _costs(client, master_key_header, ['team"eu:acme']) == [1.0]
+    assert _costs(client, master_key_header, ["team.eu:acme"]) == [2.0]
+
+    response = client.get(
+        f"{API_ROOT}/usage/summary",
+        params={"group_by_tag": 'team"eu', "dimensions": "none"},
+        headers=master_key_header,
+    )
+    assert response.status_code == 200, response.text
+    by_tag = {row["key"]: row["cost"] for row in response.json()["by_tag"]}
+    # The rows without the key group under None, as they do for any key.
+    assert by_tag.pop("acme") == 1.0
+
+
 def test_a_tag_filter_without_a_value_separator_is_refused(
     client: TestClient, master_key_header: dict[str, str]
 ) -> None:

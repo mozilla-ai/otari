@@ -11,6 +11,7 @@ from gateway.core.settings.api_keys import ApiKeyConfig
 from gateway.core.settings.budgets import BudgetConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions import TenancyError
+from gateway.exceptions.api_keys_exceptions import ServiceKeyHasEndUsersError
 from gateway.exceptions.budget_exceptions import (
     DeclaredAccessError,
     DeploymentBudgetIsEndUserDefaultError,
@@ -63,9 +64,17 @@ from gateway.services.budgets._reservation_moves import (
     ReservationMove,
     _ReservationMoves,
 )
-from gateway.services.budgets._reservations import EstimateInputs, ReservationHandle, _normalize_strategy
+from gateway.services.budgets._reservations import (
+    EstimateInputs,
+    MissingUsageSettlement,
+    RequestSize,
+    ReservationHandle,
+    _normalize_strategy,
+    missing_usage_settlement,
+)
 from gateway.services.budgets._scopes import ScopeOwnership, lock_workspace_for_scope
 from gateway.services.organizations import UserAccess
+from gateway.services.pricing import NO_FACTS
 from gateway.services.tenancy.authorization import WorkspaceAccess
 from gateway.services.tenancy.organization_service import OrganizationService
 from gateway.types.attempt import Attempt
@@ -148,9 +157,7 @@ class BudgetService:
             ceiling = await self._ceiling_in_reach(ceiling_id, organization_id)
             if ceiling is None:
                 return None
-            budget = await self._budgets.get(ceiling.budget_id)
-            if budget is None:  # pragma: no cover - RESTRICT keeps the budget alive
-                raise OrganizationBudgetNotFoundError(ceiling.budget_id)
+            budget = await self._budget_of(ceiling)
             return ScopedBudgetResponse.from_model(ceiling, budget)
 
     async def create_deployment_ceiling(
@@ -201,9 +208,7 @@ class BudgetService:
             ceiling = await self._ceiling_in_reach(ceiling_id, organization_id)
             if ceiling is None:
                 return None
-            budget = await self._budgets.get(ceiling.budget_id)
-            if budget is None:  # pragma: no cover - RESTRICT keeps the budget alive
-                raise OrganizationBudgetNotFoundError(ceiling.budget_id)
+            budget = await self._budget_of(ceiling)
             if request.budget_id is not None and request.budget_id != ceiling.budget_id:
                 budget = await self._require_reachable_budget(request.budget_id, organization_id)
                 ceiling.budget_id = budget.budget_id
@@ -232,6 +237,13 @@ class BudgetService:
         """The ceiling with this ID when its scope sits in this organization."""
         scopes = await self._scopes.get_scope_ids_in(organization_id)
         return await self._repositories.ceilings.get_in_scopes(ceiling_id, scopes)
+
+    async def _budget_of(self, ceiling: ScopedBudget) -> Budget:
+        """The budget a ceiling names, which the foreign key's RESTRICT keeps alive."""
+        budget = await self._budgets.get(ceiling.budget_id)
+        if budget is None:  # pragma: no cover - RESTRICT keeps the budget alive
+            raise OrganizationBudgetNotFoundError(ceiling.budget_id)
+        return budget
 
     async def _require_reachable_budget(self, budget_id: str, organization_id: uuid.UUID) -> Budget:
         """The budget a ceiling names, refused as not found when it is out of the caller's reach.
@@ -282,6 +294,9 @@ class BudgetService:
 
         A new key lands in ``workspace_id``, which may be None only when no key is declared.
 
+        An entry that changes a stored service key into a plain one is refused while that stored key's user has a live
+        end user, as the key's own update is.
+
         Raises:
             DeclaredAccessError: an entry cannot be applied. Nothing is written.
         """
@@ -309,6 +324,8 @@ class BudgetService:
                         key.end_user_budget_ids, key.end_user_budget_id, check_default=True, check_list=True
                     )
                     await self._end_users.require_assignable_budgets(to_check, None)
+                    if not key.is_service_key:
+                        await self._refuse_live_end_users(await self._api_keys.declared_key_to_write(name, key))
                     key_id, written = await self._api_keys.apply_declared_key(
                         name,
                         key,
@@ -477,6 +494,43 @@ class BudgetService:
                 found = await self._key_limits.read(api_key)
         return found.model_copy(update={"end_users": end_users})
 
+    async def missing_usage_settlement(
+        self,
+        policy: str,
+        *,
+        instance: str,
+        model: str,
+        estimate_inputs: EstimateInputs | None,
+        price_of: PricingLookup,
+    ) -> MissingUsageSettlement:
+        """How a successful answer the provider returned without usage settles, per ``policy``.
+
+        The amount is the request's own estimate, priced from ``estimate_inputs`` here rather than read from
+        a budget hold: a request holds nothing for a user with no per-user budget, only scoped ceilings, an
+        exempt key, or a deployment that disables its budget strategy, and that zero is not what it cost.
+        ``price_of`` is the request's rate lookup, so the amount is priced at the rate the candidate serves
+        at, for the payer the request was admitted on. The output it prices is what ``estimate_inputs``
+        bounds, the same figure admission held, so a declared ``max_tokens`` beyond what the model serves
+        is not charged.
+        """
+        pricing = await price_of(instance, model) if estimate_inputs is not None else None
+        return missing_usage_settlement(
+            policy,
+            pricing=pricing,
+            size=(
+                RequestSize(
+                    prompt_chars=estimate_inputs.prompt_chars,
+                    max_output_tokens=estimate_inputs.max_output_tokens,
+                    default_output_tokens=estimate_inputs.default_output_tokens,
+                    model_output_limit=estimate_inputs.model_output_limit,
+                )
+                if estimate_inputs is not None
+                else None
+            ),
+            cache_write_ttl=estimate_inputs.cache_write_ttl if estimate_inputs is not None else None,
+            facts=estimate_inputs.facts if estimate_inputs is not None else NO_FACTS,
+        )
+
     async def minute_limits(self, user_id: str, *, strategy: str | None) -> BudgetMinuteLimits | None:
         """The user's own budget and its per-minute limits, or None when the user is on none or budgets are disabled."""
         if _normalize_strategy(strategy) == "disabled":
@@ -550,6 +604,21 @@ class BudgetService:
         """Refuse a service key whose own user is blocked or deleted, so it manages none of its end users."""
         async with self._uow:
             await self._end_users.require_owner(api_key)
+
+    async def refuse_demotion_with_live_end_users(self, key: APIKey) -> None:
+        """Refuse making ``key`` a plain key while its user owns a live end user.
+
+        Raises:
+            ServiceKeyHasEndUsersError: the key's user has a live end user.
+        """
+        async with self._uow:
+            await self._refuse_live_end_users(key)
+
+    async def _refuse_live_end_users(self, key: APIKey | None) -> None:
+        if key is None or not key.is_service_key or key.user_id is None:
+            return
+        if await self._repositories.end_users.has_live(str(key.user_id)):
+            raise ServiceKeyHasEndUsersError
 
     async def get_end_user(self, *, api_key: APIKey, external_id: str) -> EndUserPublic:
         """Return the end user of the key's owner that the service named ``external_id``."""

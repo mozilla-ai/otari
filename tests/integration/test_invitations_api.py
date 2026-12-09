@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail
+from _roster_support import SeedMember
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.tenancy import Invitation, Organization, OrganizationMember, User
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
@@ -169,7 +170,12 @@ def test_accepting_mints_the_attribution_user_so_the_member_can_own_a_key(
     client: TestClient,
     master_key_header: dict[str, str],
 ) -> None:
-    """A new invitee gets a spend identity on acceptance, just like a directly added member."""
+    """An accepted invitee must be offerable as a key owner.
+
+    Keys, budgets and usage hang off a request-plane row that nothing joins to
+    the identity, so an accepted invitee without one is listed but cannot be
+    given a key.
+    """
     result = _invite(client, master_key_header, email="nadia@example.com")
     accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": _token_from(result["accept_link"])})
     assert accept.status_code == 200, accept.text
@@ -448,19 +454,15 @@ def test_a_link_from_another_organization_cannot_claim_an_address_already_on_a_r
     client: TestClient,
     master_key_header: dict[str, str],
     db_session: Session,
+    seed_member: SeedMember,
 ) -> None:
     """Any session can create an organization and invite any address, so its link must not claim one.
 
-    Kay is added to the deployment's organization and has never signed in. A
+    Kay is a member of the deployment's organization and has never signed in. A
     second organization, created by the same caller as anyone could, invites her
     and holds the accept link it gets back: that link must not choose her password.
     """
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "kay@example.com", "role": "owner"},
-        headers=master_key_header,
-    )
-    assert added.status_code == 201, added.text
+    kay = seed_member(email="kay@example.com", role="owner")
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Mallory"}, headers=master_key_header)
     assert created.status_code == 201, created.text
     _switch(client, master_key_header, created.json()["id"])
@@ -471,7 +473,7 @@ def test_a_link_from_another_organization_cannot_claim_an_address_already_on_a_r
     refused = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "password": PASSWORD})
     assert refused.status_code == 400, refused.text
 
-    invitee = db_session.get(User, uuid.UUID(added.json()["user_id"]))
+    invitee = db_session.get(User, kay.user_id)
     assert invitee is not None
     db_session.refresh(invitee)
     assert invitee.hashed_password is None
@@ -483,16 +485,16 @@ def test_a_link_from_another_organization_cannot_claim_an_address_already_on_a_r
     assert accept.status_code == 200, accept.text
 
 
-def test_an_address_another_organization_only_recorded_cannot_be_added_until_it_is_proved(
+def test_an_address_another_organization_only_recorded_cannot_be_invited_until_it_is_proved(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session: Session,
 ) -> None:
-    """Pre-claiming: record an address nobody holds yet, then wait for a real organization to add it.
+    """Pre-claiming: record an address nobody holds yet, then wait for a real organization to invite it.
 
     Mallory invites a fresh address and chooses its password through her own
-    link. The deployment's organization adding or inviting that address later
-    would hand Mallory a seat in it, so both are refused until the address is
+    link. The deployment's organization inviting that address later would hand
+    Mallory a seat in it, so the invitation is refused until the address is
     proven.
     """
     home = client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).json()["organization"]["id"]
@@ -504,30 +506,24 @@ def test_an_address_another_organization_only_recorded_cannot_be_added_until_it_
     assert claimed.status_code == 200, claimed.text
     _switch(client, master_key_header, home)
 
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "lin@example.com", "role": "member"},
-        headers=master_key_header,
-    )
-    assert added.status_code == 409, added.text
-    invited = client.post(
+    refused = client.post(
         f"{API_ROOT}/organizations/me/member-invitations",
         json={"email": "lin@example.com", "role": "member"},
         headers=master_key_header,
     )
-    assert invited.status_code == 409, invited.text
+    assert refused.status_code == 409, refused.text
 
     # Once the address is proved (a reset by email, a provider sign-in), it is an ordinary identity.
     identity = db_session.query(User).filter(col(User.email) == "lin@example.com").one()
     identity.email_proven_at = identity.email_verified_at
     db_session.add(identity)
     db_session.commit()
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
+    accepted = client.post(
+        f"{API_ROOT}/organizations/me/member-invitations",
         json={"email": "lin@example.com", "role": "member"},
         headers=master_key_header,
     )
-    assert added.status_code == 201, added.text
+    assert accepted.status_code == 201, accepted.text
 
 
 def test_a_password_that_breaks_the_policy_is_refused_before_anything_is_accepted(
@@ -608,16 +604,14 @@ def test_patching_an_invited_member_to_suspended_also_cancels_the_invitation(
     assert accept.status_code == 400
 
 
-def test_patching_an_invited_member_straight_to_active_also_cancels_the_invitation(
+def test_an_invited_member_cannot_be_patched_straight_to_active(
     client: TestClient,
     master_key_header: dict[str, str],
 ) -> None:
-    """A different escape from ``invited`` than suspension, with the same stale-token risk.
+    """Accepting is what admits an invitee, so an update leaves the invitation standing.
 
-    ``PATCH`` can activate an invited member directly, bypassing
-    ``accept_invitation`` entirely. If the pending invitation survived that,
-    its token would still resolve; removing the member later (any path) would
-    then leave a token that could silently reactivate them.
+    A caller here holds the master key, which is the widest authority a
+    deployment has, and the refusal is the same.
     """
     result = _invite(client, master_key_header, email="leo@example.com")
     token = _token_from(result["accept_link"])
@@ -627,10 +621,35 @@ def test_patching_an_invited_member_straight_to_active_also_cancels_the_invitati
         json={"status": "active"},
         headers=master_key_header,
     )
-    assert patch.status_code == 200, patch.text
+    assert patch.status_code == 409, patch.text
 
+    assert _roster_row(client, master_key_header, "leo@example.com")["status"] == "invited"
     accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": token})
-    assert accept.status_code == 400, accept.text
+    assert accept.status_code == 200, accept.text
+
+
+def test_a_revoked_invitee_cannot_be_patched_active(
+    client: TestClient,
+    master_key_header: dict[str, str],
+) -> None:
+    """Revoking an offer suspends the membership, and a suspended membership nobody accepted stays out.
+
+    A caller here holds the master key, and the deployment's signup setting
+    does not enter into it.
+    """
+    result = _invite(client, master_key_header, email="iris@example.com")
+    revoked = client.delete(
+        f"{API_ROOT}/organizations/me/member-invitations/{result['invitation_id']}",
+        headers=master_key_header,
+    )
+    assert revoked.status_code == 200, revoked.text
+
+    patch = client.patch(
+        f"{API_ROOT}/organizations/me/members/{result['organization_member_id']}",
+        json={"status": "active"},
+        headers=master_key_header,
+    )
+    assert patch.status_code == 409, patch.text
 
 
 def test_reinviting_a_revoked_address_revives_the_membership(
@@ -667,13 +686,9 @@ def test_inviting_an_address_with_a_live_membership_conflicts(
 def test_inviting_an_address_who_is_already_an_active_member_conflicts(
     client: TestClient,
     master_key_header: dict[str, str],
+    seed_member: SeedMember,
 ) -> None:
-    add = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "iris@example.com", "role": "member"},
-        headers=master_key_header,
-    )
-    assert add.status_code == 201, add.text
+    seed_member(email="iris@example.com")
 
     conflict = _invite_raw(client, master_key_header, email="iris@example.com")
     assert conflict.status_code == 409
@@ -1041,12 +1056,6 @@ def test_bulk_invite_refuses_an_empty_list(client: TestClient, master_key_header
 # ---------- the lifecycle of a link once its membership moves on ----------
 
 
-def _add_directly(client: TestClient, headers: dict[str, str], *, email: str, role: str = "member") -> str:
-    added = client.post(f"{API_ROOT}/organizations/me/members", json={"email": email, "role": role}, headers=headers)
-    assert added.status_code == 201, added.text
-    return str(added.json()["organization_member_id"])
-
-
 def _members(client: TestClient, headers: dict[str, str]) -> list[dict[str, Any]]:
     members: list[dict[str, Any]] = client.get(f"{API_ROOT}/organizations/me/members", headers=headers).json()["data"]
     return members
@@ -1064,21 +1073,6 @@ def _admin_session(client: TestClient, headers: dict[str, str], db_session: Sess
     cookie = signed_in.cookies[SESSION_COOKIE_NAME]
     client.cookies.clear()
     return cookie
-
-
-def test_a_stale_link_cannot_readmit_a_member_who_was_removed(
-    client: TestClient, master_key_header: dict[str, str]
-) -> None:
-    """Invite, add directly, remove: the first link must not bring the member back."""
-    result = _invite(client, master_key_header, email="sam@example.com")
-    member_id = _add_directly(client, master_key_header, email="sam@example.com")
-    removed = client.delete(f"{API_ROOT}/organizations/me/members/{member_id}", headers=master_key_header)
-    assert removed.status_code in (200, 204), removed.text
-
-    accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": _token_from(result["accept_link"])})
-
-    assert accept.status_code == 400, accept.text
-    assert all(row["email"] != "sam@example.com" for row in _members(client, master_key_header))
 
 
 def test_a_pending_link_on_a_membership_that_left_invited_is_refused(
@@ -1141,9 +1135,9 @@ def test_a_revoked_invitation_elsewhere_does_not_stop_a_link_setting_a_first_pas
 
 
 def test_a_refused_first_password_names_the_way_in_this_deployment_offers(
-    client: TestClient, master_key_header: dict[str, str]
+    client: TestClient, master_key_header: dict[str, str], seed_member: SeedMember
 ) -> None:
-    _add_directly(client, master_key_header, email="kay@example.com")
+    seed_member(email="kay@example.com")
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Mallory"}, headers=master_key_header)
     _switch(client, master_key_header, created.json()["id"])
     token = _token_from(_invite(client, master_key_header, email="kay@example.com")["accept_link"])
@@ -1158,9 +1152,13 @@ def test_a_refused_first_password_names_the_way_in_this_deployment_offers(
 
 
 def test_a_refused_first_password_offers_the_provider_and_the_reset_this_deployment_has(
-    client: TestClient, master_key_header: dict[str, str], test_config: GatewayConfig, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    seed_member: SeedMember,
 ) -> None:
-    _add_directly(client, master_key_header, email="kay@example.com")
+    seed_member(email="kay@example.com")
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Mallory"}, headers=master_key_header)
     _switch(client, master_key_header, created.json()["id"])
     # Invited while no mail goes out, so the link comes back to share; the ways in are switched on afterwards.
@@ -1226,10 +1224,13 @@ def test_an_unknown_link_answers_in_a_sentence_with_a_next_step(client: TestClie
     assert "Ask whoever invited you" in response.json()["detail"]
 
 
-def test_a_deactivated_account_cannot_be_invited_or_added(
-    client: TestClient, master_key_header: dict[str, str], db_session: Session
+def test_a_deactivated_account_cannot_be_invited(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+    seed_member: SeedMember,
 ) -> None:
-    _add_directly(client, master_key_header, email="dee@example.com")
+    seed_member(email="dee@example.com")
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Second"}, headers=master_key_header)
     _switch(client, master_key_header, created.json()["id"])
     identity = db_session.execute(select(User).where(col(User.email) == "dee@example.com")).scalar_one()
@@ -1241,16 +1242,10 @@ def test_a_deactivated_account_cannot_be_invited_or_added(
         json={"email": "dee@example.com", "role": "member"},
         headers=master_key_header,
     )
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "dee@example.com", "role": "member"},
-        headers=master_key_header,
-    )
 
-    assert invited.status_code == added.status_code == 409
+    assert invited.status_code == 409
     # Refused without the reason: the admin asking may be another tenant's.
-    assert invited.json()["detail"] == "dee@example.com cannot be added to or invited into this organization"
-    assert "deactivated" not in added.json()["detail"]
+    assert invited.json()["detail"] == "dee@example.com cannot be invited into this organization"
 
 
 @pytest.mark.parametrize("name", ["Acme\r\nBcc: x@example.com", "Acme\x07", "Acme\u2028Bcc: x@example.com"])

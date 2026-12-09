@@ -61,9 +61,14 @@ export async function login(page: Page): Promise<void> {
   if (await useMasterKey.isVisible()) await useMasterKey.click()
   await field.fill(MASTER_KEY)
   await field.press("Enter")
-  // The sidebar appears once authenticated, regardless of the index landing
-  // page.
-  await expect(nav(page).getByRole("link", { name: "Activity" })).toBeVisible()
+  // Signed in is the sidebar or, where the first-run page is offered, that page:
+  // it replaces the whole shell once its reads settle, so the sidebar may be
+  // gone before the first poll sees it.
+  await expect(
+    nav(page)
+      .getByRole("link", { name: "Activity" })
+      .or(page.locator(".first-run")),
+  ).toBeVisible()
 }
 
 // The dashboard authenticates with a session cookie, but the seeding and

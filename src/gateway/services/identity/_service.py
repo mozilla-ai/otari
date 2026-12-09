@@ -563,8 +563,7 @@ class IdentityService:
             )
         if not await unverified_identity_is_claimable(self._organizations, account, open_signup=self._open_signup):
             raise PasswordLinkUnavailableError(
-                "No organization still has this unverified address as a member or invitee. "
-                "Add or invite it again first."
+                "No organization still has this unverified address as a member or invitee. Invite it again first."
             )
         if await sso_enforcement_refuses_every_membership(
             account, organizations=self._organizations, connections=self._connections, links=self._links

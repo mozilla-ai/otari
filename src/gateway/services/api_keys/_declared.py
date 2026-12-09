@@ -7,6 +7,7 @@ from typing import Any
 from gateway.auth.models import hash_key, key_suffix
 from gateway.core.settings.api_keys import ApiKeyConfig
 from gateway.exceptions.api_keys_exceptions import DeclaredKeySecretInUseError
+from gateway.models.api_keys import APIKey
 from gateway.repositories.api_keys import ApiKeyRepository
 
 
@@ -85,3 +86,15 @@ async def apply_declared_key(
         }
     key = await keys.update(key, changes)
     return key.id, True
+
+
+async def declared_key_to_write(keys: ApiKeyRepository, config_name: str, spec: ApiKeyConfig) -> APIKey | None:
+    """The stored key ``apply_declared_key`` would write this entry over, or None when it writes over no stored row.
+
+    Found as that function finds it: under its config name, where an unchanged entry writes nothing, or else by its
+    secret.
+    """
+    key = await keys.get_by_config_name(config_name)
+    if key is not None:
+        return None if key.declared_digest == spec.declaration_digest() else key
+    return await keys.get_by_hash(hash_key(spec.secret.get_secret_value()))

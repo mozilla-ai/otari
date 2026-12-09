@@ -30,7 +30,7 @@ from any_llm.exceptions import (
     UnsupportedParameterError,
 )
 from any_llm.utils.exception_handler import convert_exception
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EventStreamError
 from cohere.errors import BadRequestError as CohereBadRequestError
 from fastapi import HTTPException
 from mcp.shared.exceptions import MCPError
@@ -48,6 +48,7 @@ from gateway.exceptions.guardrails_exceptions import AnswerRefused
 from gateway.services.inference import (
     UpstreamFailure,
     is_provider_credential_rejection,
+    is_provider_cut,
     is_retry_futile,
     is_upstream_request_fault,
     provider_failure,
@@ -1976,6 +1977,49 @@ def test_a_400_with_another_provider_code_carries_no_structured_output_code() ->
 )
 def test_a_failure_from_outside_the_gateway_is_external(exc: BaseException) -> None:
     assert UpstreamFailure(exc).is_external
+
+
+def _reported_mid_stream() -> list[BaseException]:
+    """A provider's error event, raised the way each SDK raises one from a stream that opened with a 200."""
+    anthropic_response = httpx2.Response(200, request=httpx2.Request("POST", "https://provider.test/v1/messages"))
+    return [
+        openai.APIError(
+            "Internal server error",
+            request=httpx2.Request("POST", "https://provider.test/v1/chat/completions"),
+            body={"message": "Internal server error"},
+        ),
+        anthropic.APIStatusError(
+            "Overloaded",
+            response=anthropic_response,
+            body={"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}},
+        ),
+        EventStreamError(
+            {"Error": {"Code": "serviceUnavailableException", "Message": "Bedrock is unable to process your request."}},
+            "ConverseStream",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("exc", _reported_mid_stream(), ids=["openai", "anthropic", "bedrock"])
+def test_an_error_the_provider_reports_mid_stream_is_the_providers(exc: BaseException) -> None:
+    """Logged as a warning, coded as the provider's for the client, and billed for the output already sent."""
+    failure = UpstreamFailure(exc)
+
+    assert failure.is_external
+    assert failure.stream_code == "provider_error"
+    assert is_provider_cut(exc)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        httpx.RemoteProtocolError("peer closed connection without sending complete message body"),
+        httpx2.RemoteProtocolError("peer closed connection without sending complete message body"),
+    ],
+)
+def test_a_stream_the_provider_cut_is_external(exc: BaseException) -> None:
+    assert UpstreamFailure(exc).is_external
+    assert UpstreamFailure(exc).stream_code == "provider_stream_interrupted"
 
 
 @pytest.mark.parametrize(

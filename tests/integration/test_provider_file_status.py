@@ -285,9 +285,11 @@ def test_copy_setup_failure_still_reports_references(
     failure: str,
 ) -> None:
     if failure == "provider":
-        monkeypatch.setattr("gateway.api.routes._pipeline._implementation_for", Mock(return_value=None))
+        monkeypatch.setattr("gateway.api.routes._pipeline._single_candidate_implementation", Mock(return_value=None))
     elif failure == "credential":
-        monkeypatch.setattr("gateway.services.files._sandbox_bridge.get_provider_kwargs", Mock(side_effect=LookupError))
+        monkeypatch.setattr(
+            "gateway.services.files._sandbox_bridge.effective_credential", Mock(side_effect=LookupError)
+        )
     else:
         monkeypatch.setattr(
             FileRepository, "existing_ids", AsyncMock(side_effect=OperationalError(None, None, OSError()))

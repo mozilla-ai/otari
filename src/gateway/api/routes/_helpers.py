@@ -36,11 +36,18 @@ from gateway.services.routing import RoutingSignal
 from gateway.services.tenancy import OrganizationService
 from gateway.services.tools import DirectCaller
 from gateway.services.traces import TraceService, TraceWriter
-from gateway.services.workspace_scope import default_workspace_id, organization_for_workspace_id, resolve_workspace_id
+from gateway.services.workspace_scope import (
+    organization_default_workspace_id,
+    organization_for_workspace_id,
+    resolve_workspace_id,
+)
 
 if TYPE_CHECKING:
+    from decimal import Decimal
+
     from gateway.core.config import GatewayConfig
     from gateway.models.api_keys import APIKey
+    from gateway.ports.billing_port import BillingPort
     from gateway.services.provider_kwargs import MissingCredential
     from gateway.services.providers import CountryGate
     from gateway.services.tools import DirectToolOutcome
@@ -71,6 +78,16 @@ DIRECT_TOOL_COST_HEADERS: dict[str, Any] = {
         "schema": {"type": "string"},
     },
 }
+
+
+def hold_releaser(billing: BillingPort, organization_id: uuid.UUID | None) -> Callable[[Decimal, str], Awaitable[None]]:
+    """Release a deferred job's hold on ``organization_id``'s funds; a no-op where no organization is charged."""
+
+    async def release_hold(held: Decimal, hold_id: str) -> None:
+        if organization_id is not None:
+            await billing.release_hold(organization_id=organization_id, amount=held, hold_id=hold_id)
+
+    return release_hold
 
 
 def bounded_body(request: Request, max_bytes: int, too_large: str) -> Request:
@@ -206,21 +223,41 @@ def routing_opted_out(raw_request: Request) -> bool:
     )
 
 
-async def resolve_managed_workspace_id(db: AsyncSession, workspace_id: uuid.UUID | None) -> uuid.UUID:
+async def resolve_managed_workspace_id(
+    db: AsyncSession, organization_id: uuid.UUID, workspace_id: uuid.UUID | None
+) -> uuid.UUID:
     """The workspace a master-key management write lands in, validated.
 
-    ``None`` means the deployment's default workspace, which is what an operator
-    acting deployment-wide gets everywhere else (``services/workspace_scope``),
-    and is where every row predating workspace scoping was backfilled.
+    ``None`` means the operator's own organization's default workspace, which is
+    the one ``POST /api/v1/keys`` mints into when no workspace is named
+    (``services/workspace_scope.organization_default_workspace_id``).
 
     A named workspace is checked rather than left to the foreign key, matching
-    ``POST /api/v1/keys``: an id naming no workspace is a bad request, and letting it
-    reach the constraint answers 500 "Database error" for a value the caller
+    ``POST /api/v1/keys``: it has to belong to ``organization_id``, so a write
+    cannot reach another tenant's rows through a bare id, and an id naming no
+    such workspace answers the same 404 as one naming nothing, so the refusal
+    reports no more than the scoped list does. Letting a foreign id reach the
+    constraint instead answered 500 "Database error" for a value the caller
     supplied and can fix.
     """
     if workspace_id is None:
-        return await default_workspace_id(db)
-    named = (await db.execute(select(col(Workspace.id)).where(col(Workspace.id) == workspace_id))).scalar_one_or_none()
+        resolved = await organization_default_workspace_id(db, organization_id)
+        if resolved is None:
+            # Refused rather than provisioned, as the key mint refuses it: no
+            # path that creates an organization here leaves it without one.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This organization has no workspace to write into; create one first.",
+            )
+        return resolved
+    named = (
+        await db.execute(
+            select(col(Workspace.id)).where(
+                col(Workspace.id) == workspace_id,
+                col(Workspace.organization_id) == organization_id,
+            )
+        )
+    ).scalar_one_or_none()
     if named is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

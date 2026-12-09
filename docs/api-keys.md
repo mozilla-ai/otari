@@ -88,10 +88,18 @@ Through the API, this is the key's `reject_user_mismatch` field (`null`,
 The **API keys** page lists the keys you can manage in the selected workspace,
 with each key’s state, when it was last used, when it expires, and what it spent
 this month. Switch workspaces in the top-left corner to see another workspace’s
-keys. The page opens on active keys; the **State** filter above the list shows
-disabled or expired keys, or every key. A deployment operator sees every key
-in the selected workspace, with an **Owner** column. If no workspace is selected,
-the page lists all keys available to you.
+keys. If no workspace is selected, the page lists all keys available to you.
+
+The page opens on your own active keys. Above the list:
+
+- **My keys** and **All keys** switch between your own keys and every key you
+  can read. A deployment operator's **All keys** holds every key in the
+  workspace, with an **Owner** column; an organization owner's or admin's adds
+  the organization's service keys. A member sees only their own keys, so the
+  switch is not shown to them.
+- **Search API keys** narrows the list to the keys whose name holds what you
+  type.
+- The **State** filter shows disabled or expired keys, or every key.
 
 Each key's row has an actions menu, the three dots at its end. The menu first
 names the key: its whole fingerprint, where it was made, and the models it may
@@ -242,6 +250,7 @@ owner can do.
 | `agents:write` | Coding-agent hooks and subagent model recommendations |
 | `usage:read` | Read its own budget, usage and request records |
 | `usage:write` | Report usage it observed elsewhere |
+| `metrics:read` | Scrape `/metrics` where `metrics_require_api_key` is set. Only an operator may grant it, since the metrics cover every organization |
 | `end-users:read` | List its end users and their budgets (service keys only) |
 | `end-users:write` | Create, move and block its end users (service keys only) |
 | `end-users:delete` | Delete its end users and erase their records (service keys only) |

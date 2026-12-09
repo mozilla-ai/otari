@@ -54,7 +54,13 @@ from gateway.api.routes._tools import _strip_gateway_fields
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import ErrorKind
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.core.usage import GatewayUsage, cache_write_1h_tokens_of, provider_web_searches_of, reasoning_tokens_of
+from gateway.core.usage import (
+    GatewayUsage,
+    cache_write_1h_tokens_of,
+    image_output_tokens_of,
+    provider_web_searches_of,
+    reasoning_tokens_of,
+)
 from gateway.log_config import logger
 from gateway.models.guardrails import RequestedGuardrails
 from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
@@ -76,6 +82,7 @@ from gateway.services.inference import (
 from gateway.services.log_writer import LogWriter
 from gateway.services.mcp_loop import (
     MAX_TOOL_ITERATIONS_CAP,
+    LoopRounds,
     RoundGate,
     ToolBackend,
     inject_purpose_hints,
@@ -108,6 +115,8 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 # The label written to a usage-log row. An identifier, not a URL: it stays as
 # it is so new rows compare with old ones.
 USAGE_ENDPOINT = "/v1/chat/completions"
+
+_ROLES_WITH_CONTENT = frozenset({"system", "developer", "user"})
 
 __all__ = [
     "ChatCompletionRequest",
@@ -159,9 +168,24 @@ class ChatCompletionRequest(derive_request_base(CompletionParams)):  # type: ign
     @field_validator("messages")
     @classmethod
     def validate_message_structure(cls, v: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Refuse a message no provider would accept, as the caller's 422 rather than a provider failure.
+
+        A system, developer or user message needs ``content``, a string or a
+        list of parts, as OpenAI's contract says. Mistral's SDK checks that
+        before it sends anything, so without this a malformed message surfaced
+        as a 502 and an error log.
+        """
         for i, message in enumerate(v):
             if "role" not in message:
                 msg = f"messages[{i}]: 'role' is required"
+                raise ValueError(msg)
+            if not isinstance(message["role"], str) or message["role"] not in _ROLES_WITH_CONTENT:
+                continue
+            content = message.get("content")
+            if not isinstance(content, str) and not (
+                isinstance(content, list) and all(isinstance(part, dict) for part in content)
+            ):
+                msg = f"messages[{i}]: 'content' must be a string or a list of content parts"
                 raise ValueError(msg)
         return v
 
@@ -335,6 +359,7 @@ class _ChatAdapter:
             cache_write_tokens=(details.cache_write_tokens or 0) if details is not None else 0,
             cache_write_1h_tokens=cache_write_1h_tokens_of(chunk.usage),
             reasoning_tokens=reasoning_tokens_of(chunk.usage),
+            image_output_tokens=image_output_tokens_of(chunk.usage),
             provider_web_searches=provider_web_searches_of(chunk.usage),
             service_tier=chunk.service_tier,
             inference_geo=chunk.usage.inference_geo,
@@ -410,9 +435,12 @@ class _ChatAdapter:
         native_tools: frozenset[str] = frozenset(),
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
+        rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
     ) -> AsyncIterator[ChatCompletionChunk]:
         extra: dict[str, Any] = {}
+        if rounds is not None:
+            extra["rounds"] = rounds
         if on_first_response is not None:
             extra["on_first_response"] = on_first_response
         if use_budget is not None:
@@ -621,6 +649,7 @@ async def run_chat_completion(
             hosted_credential=target.hosted_credential,
             upstream_user=target.upstream_user,
             country_gate=target.country_gate,
+            vision_spend=target.vision_spend,
             sandbox_requested=sandbox_requested(
                 request.tools,
                 config=config,

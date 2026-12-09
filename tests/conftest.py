@@ -207,6 +207,10 @@ def _no_background_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("gateway.main.run_discovery_refresher", _noop)
     monkeypatch.setattr("gateway.main.run_catalog_refresher", _noop)
+    # The job settlement sweep asks providers about unsettled video jobs and batches, so it dials too. It keeps
+    # running after the test that booted it returns, which let a dial land in whichever test ran next. The
+    # lifespan worker holds the function itself, so the module's own name is what has to be replaced.
+    monkeypatch.setattr("gateway.main.run_job_settlement_sweeper", _noop)
     monkeypatch.setattr("gateway.api.routes.health_checks.run_health_check_worker", _noop)
     monkeypatch.setattr("gateway.services.mcp_catalog.McpCatalogService.poll", _noop)
     monkeypatch.setattr("gateway.services.update_check.UpdateCheckService.poll", _noop)

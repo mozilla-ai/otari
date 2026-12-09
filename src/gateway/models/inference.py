@@ -11,17 +11,33 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     String,
     Text,
     Uuid,
+    text,
     true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
 from gateway.models.base import Base, UtcDateTime
 from gateway.models.money import UsdCost
+
+# The settlement sweeps' order, never tried first. SQLite sorts NULLs first and
+# refuses NULLS FIRST in an index; PostgreSQL sorts them last unless told.
+SWEEP_ORDER_OPS = {"settle_attempted_at": "NULLS FIRST"}
+# The jobs the sweeps settle: the deployment paid for them, or a row from before
+# that was kept holds funds or an estimate only a deployment-paid job has. A
+# locally funded job is accounted when it is read, as before.
+SWEPT_BATCHES = (
+    "results_accounted_at IS NULL AND ended_at IS NULL"
+    " AND (deployment_paid IS TRUE OR (deployment_paid IS NULL AND (held > 0 OR estimate IS NOT NULL)))"
+)
+SWEPT_VIDEO_JOBS = (
+    "accounted_at IS NULL AND ended_at IS NULL AND (deployment_paid IS TRUE OR (deployment_paid IS NULL AND held > 0))"
+)
 
 
 class BatchRecord(Base):
@@ -70,10 +86,44 @@ class BatchRecord(Base):
     # not a later declaration. NULL for a batch not served by the deployment,
     # one served where nothing was declared, and one submitted before this column.
     data_location: Mapped[str | None] = mapped_column(String(16), default=None)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
-    # NULL until the first completed results retrieval accounts the batch; the
-    # atomic NULL -> now transition is the idempotency gate for billing/logging.
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=lambda: datetime.now(UTC))
+    # NULL until the first completed results retrieval, or the settlement sweep,
+    # accounts the batch; the atomic NULL -> now transition is the idempotency
+    # gate for billing/logging.
     results_accounted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The hold a deployment-paid batch claims on its organization's funds from its
+    # creation, ended when its results are charged or it ends without them; NULL
+    # once ended, and for a batch nobody holds for.
+    held: Mapped[Decimal | None] = mapped_column(UsdCost())
+    # The name the billing port holds ``held`` under, which ends it.
+    hold_id: Mapped[str | None] = mapped_column(String(64))
+    # What a deployment-paid batch's lines were estimated to cost, kept apart
+    # from the hold, which a plan-funded batch never places: a batch the
+    # provider stops part way is charged its finished share of this.
+    estimate: Mapped[Decimal | None] = mapped_column(UsdCost())
+    # Whether the deployment paid for the credential that took the batch, so its
+    # settlement charges as its creation was funded whatever the provider's
+    # config says later. NULL for a batch recorded before this column, which
+    # settles by the current config.
+    deployment_paid: Mapped[bool | None] = mapped_column(Boolean)
+    # When the batch ended without results to account (failed, cancelled or
+    # expired), so the sweep stops asking.
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the settlement sweep last picked the batch, so it asks about the
+    # least recently tried first and one that keeps failing holds back no other.
+    settle_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index(
+            "ix_batches_unsettled",
+            "settle_attempted_at",
+            "created_at",
+            "id",
+            postgresql_ops=SWEEP_ORDER_OPS,
+            postgresql_where=text(SWEPT_BATCHES),
+            sqlite_where=text(SWEPT_BATCHES),
+        ),
+    )
 
 
 VIDEO_JOBS_TABLE = "video_jobs"
@@ -115,7 +165,12 @@ class VideoJobRecord(Base):
     # Whether the job's cost folds into the owner's spend: false for a key exempt
     # from budgets, decided when the job starts, so a key revoked since cannot change it.
     counts_toward_budget: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    # Whether the job ran on a credential an organization supplied (its key, or an
+    # endpoint it named), decided when the job starts, so its output is held to
+    # public addresses however that provider is keyed when the output is read.
+    # NULL for a job started before this was recorded.
+    on_tenant_credential: Mapped[bool | None] = mapped_column(Boolean, default=None)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=lambda: datetime.now(UTC))
     accounted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # What a completed job reported, kept because a provider that renders inside
     # the start call has no job to look up later: its length, what the provider
@@ -125,6 +180,34 @@ class VideoJobRecord(Base):
     completed_cost: Mapped[Decimal | None] = mapped_column(UsdCost())
     output_url: Mapped[str | None] = mapped_column(Text)
     output_mime_type: Mapped[str | None] = mapped_column(String(255))
+    # The hold a deployment-paid job claims on its organization's funds from its
+    # start, ended when the job is charged or ends uncharged; NULL once ended,
+    # and for a job nobody holds for.
+    held: Mapped[Decimal | None] = mapped_column(UsdCost())
+    # The name the billing port holds ``held`` under, which ends it.
+    hold_id: Mapped[str | None] = mapped_column(String(64))
+    # Whether the deployment paid for the credential that started the job, so
+    # its settlement charges as its start was funded whatever the provider's
+    # config says later. NULL for a job recorded before this column, which
+    # settles by the current config.
+    deployment_paid: Mapped[bool | None] = mapped_column(Boolean)
+    # When the job ended without a charge (it failed, or the sweep gave up on it), so the sweep stops asking.
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the settlement sweep last picked the job, so it asks about the least
+    # recently tried first and one that keeps failing holds back no other.
+    settle_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index(
+            "ix_video_jobs_unsettled",
+            "settle_attempted_at",
+            "created_at",
+            "id",
+            postgresql_ops=SWEEP_ORDER_OPS,
+            postgresql_where=text(SWEPT_VIDEO_JOBS),
+            sqlite_where=text(SWEPT_VIDEO_JOBS),
+        ),
+    )
 
 
 IDEMPOTENCY_TABLE = "idempotency_keys"

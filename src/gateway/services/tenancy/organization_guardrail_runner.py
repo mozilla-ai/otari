@@ -75,10 +75,11 @@ from gateway.core.env import otari_env
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
 from gateway.log_config import logger
 from gateway.repositories.tenancy import OrganizationGuardrailDefinitionRepository
-from gateway.services.guardrails import GuardrailsNotReachableError
+from gateway.services.guardrails import GuardrailsNotReachableError, readable_score
 from gateway.services.providers import OwnedEndpointSyncTransport
 from gateway.services.tenancy.organization_guardrail_definition_service import (
     build_arguments,
+    require_own_credentials,
     stored_arguments_problem,
 )
 from gateway.services.url_safety import UnresolvableHostError
@@ -232,7 +233,7 @@ class OrganizationGuardrailHandle:
         return GuardrailCheck(
             valid=output.valid,
             explanation=output.explanation,
-            score=output.score,
+            score=readable_score(output.score),
             categories=tuple(category.name for category in output.categories if category.triggered is True),
         )
 
@@ -310,14 +311,18 @@ def reset_guardrail_runner() -> None:
         _threads = None
 
 
-async def load_guardrail_runner_at_startup() -> None:
+async def load_guardrail_runner_at_startup(*, own_credentials_required: bool = False) -> None:
     """Build what this worker will serve, before it serves anything.
+
+    ``own_credentials_required`` is ``organization_guardrails_need_own_credentials``,
+    which every definition is judged by from here on, whether written or built.
 
     A failure is logged rather than raised, the posture
     `load_org_provider_keys_at_startup` takes: an organization's guardrails are
     additive to the deployment's own, and a gateway that boots holding none is
     better than one that refuses to boot because a vendor's constructor did.
     """
+    require_own_credentials(own_credentials_required)
     reset_guardrail_runner()
     try:
         await _refresh_on_a_session_of_its_own()

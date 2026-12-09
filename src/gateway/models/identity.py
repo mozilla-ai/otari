@@ -197,7 +197,7 @@ class BlockedEmail(Base):
     """An address or a domain the deployment's operator has blocked from holding an account.
 
     ``pattern`` is a whole address or a domain, normalized by ``core.email_domains.blocklist_entry``; a
-    domain also blocks its subdomains. A blocked address cannot sign up, be added or invited, or sign in.
+    domain also blocks its subdomains. A blocked address cannot sign up, be invited, or sign in.
     """
 
     __tablename__ = "blocked_email"

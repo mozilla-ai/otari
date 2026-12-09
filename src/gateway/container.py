@@ -44,6 +44,8 @@ from gateway.adapters.identity_provider_adapter import DeploymentIdentityProvide
 from gateway.adapters.model_provider_adapter import HostedProviderModelProviderAdapter
 from gateway.adapters.provider_file_adapter import AnyLlmProviderFiles
 from gateway.adapters.rate_limit_store_adapter import build_rate_limit_store
+from gateway.adapters.signup_address_adapter import NullSignupAddressAdapter
+from gateway.adapters.signup_challenge_adapter import NullSignupChallengeAdapter
 from gateway.adapters.signup_invite_adapter import NullSignupInviteAdapter
 from gateway.adapters.telemetry_storage_adapter import DatabaseTelemetryStorageAdapter
 from gateway.adapters.usage_signal_adapter import NullUsageSignalAdapter
@@ -64,6 +66,8 @@ from gateway.ports.identity_provider_port import IdentityProviderPort
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.ports.provider_file_port import ProviderFilePort
 from gateway.ports.rate_limit_store_port import RateLimitStorePort
+from gateway.ports.signup_address_port import SignupAddressPort
+from gateway.ports.signup_challenge_port import SignupChallengePort
 from gateway.ports.signup_invite_port import SignupInvitePort
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
 from gateway.ports.usage_signal_port import UsageSignalPort
@@ -298,6 +302,18 @@ def _feedback_delivery_adapter(session: AsyncSession | None) -> FeedbackDelivery
 def _growth_signal_adapter(session: AsyncSession | None) -> GrowthSignalPort:
     """Build the core ``GrowthSignalPort`` adapter for one request."""
     return NullGrowthSignalAdapter(session)
+
+
+def _signup_address_adapter(session: AsyncSession | None) -> SignupAddressPort:
+    """Build the core address policy, which allows every address."""
+    del session
+    return NullSignupAddressAdapter()
+
+
+def _signup_challenge_adapter(session: AsyncSession | None) -> SignupChallengePort:
+    """Build the core signup challenge, which asks for no proof."""
+    del session
+    return NullSignupChallengeAdapter()
 
 
 def _signup_invite_adapter(session: AsyncSession | None) -> SignupInvitePort:
@@ -545,6 +561,9 @@ def build_container(
     # Growth and support-messenger notifications: the base has no vendor of its
     # own, so every lifecycle event is a no-op.
     container.bind(GrowthSignalPort, _growth_signal_adapter)
+    container.bind(SignupAddressPort, _signup_address_adapter)
+    # Proof a signup came from a person (a CAPTCHA): the base asks for none.
+    container.bind(SignupChallengePort, _signup_challenge_adapter)
     # Invitations that prove an address at sign-up: the base sends none.
     container.bind(SignupInvitePort, _signup_invite_adapter)
     # Settled usage rows: the base reports them to nobody, its usage table
@@ -635,6 +654,8 @@ def build_container(
     _verify_port_shape(container, UsageSignalPort)
     _verify_port_shape(container, FeedbackDeliveryPort)
     _verify_port_shape(container, GrowthSignalPort)
+    _verify_port_shape(container, SignupAddressPort)
+    _verify_port_shape(container, SignupChallengePort)
     _verify_port_shape(container, SignupInvitePort)
     container.summary = f"{bootstrap_selector} rebound {', '.join(rebound) or 'no ports'}"
     contributed = ", ".join(contribution.capability for contribution in container.router_contributions())

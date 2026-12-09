@@ -89,7 +89,8 @@ A `403` lists each guardrail that refused:
             "guardrails": [{"profile": "lakera", "explanation": null, "score": 1.0, "categories": ["prompt_attack"]}]}}
 ```
 
-`explanation` and `score` are the guardrail's own. `categories` names what the
+`explanation` and `score` are the guardrail's own. A score that is not a finite
+number is null rather than echoed. `categories` names what the
 guardrail says fired, such as `prompt_attack` or `pii/phone_number`, and is an
 empty list when it names nothing. The Messages endpoint puts the same fields in
 its `error` object. The `Otari-Guardrails` header carries the same names. The
@@ -314,9 +315,13 @@ definition is refused when:
 - an argument is a live object rather than configuration (Bedrock's
   `boto3_session` and watsonx's `api_client`; the message names the arguments
   to use instead);
-- a required argument that no environment variable can supply is missing.
-  Whether the variable is *set* is never consulted, because the process that
-  writes the row is not always the one that builds the guardrail.
+- a required argument that no environment variable can supply is missing;
+- a credential an environment variable could supply is missing (`api_key`, and
+  for watsonx a `project_id` or `space_id`) and the definition names its own
+  address, or the deployment sets `organization_guardrails_need_own_credentials`.
+
+Whether a variable is *set* is never consulted, because the process that
+writes the row is not always the one that builds the guardrail.
 
 Any argument whose value carries a scheme (an `endpoint`, `base_url` or `url`,
 including inside a nested argument such as Alinia's `detection_config`) is
@@ -337,12 +342,22 @@ vendor's own hosts:
 | `azure_content_safety`, `azure_prompt_shields` | a subdomain of `cognitiveservices.azure.com` (your resource's endpoint) |
 | `alinia` | none: Alinia publishes no API host, so leave the endpoint out to use the operator's `ALINIA_ENDPOINT` |
 
-A definition that names its own address must carry its own credentials too
-(`api_key`, and for watsonx a `project_id` or `space_id`), each as non-empty
-text. Otherwise the guardrail would read the operator's environment variable
-and send the operator's key to that address, so such a definition is refused.
-A credential sent as anything but text (`false`, `0`, a list) is refused on any
-definition.
+A definition that names its own address must carry its own credentials, each
+as text with at least one non-whitespace character: an `api_key` for the
+guardrails that take one, and a `project_id` or `space_id` too for watsonx.
+Otherwise the guardrail would read the operator's environment variable and send
+the operator's key to that address. A `bedrock_guardrails` definition always
+needs its `aws_access_key_id` and `aws_secret_access_key` pair, so it never runs
+on the host's own AWS identity. A credential sent as anything but text (`false`,
+`0`, a list) is refused on any definition.
+
+A definition that names no address may leave its credentials to the
+deployment's environment, so its checks run on the operator's vendor accounts.
+A deployment that bills organizations for what they use and does not want that
+sets `organization_guardrails_need_own_credentials: true`: every definition then
+needs its own credentials, whether or not it names an address. A definition
+stored before the setting was turned on is refused when it is next built, and
+stops running until it is given them.
 
 An address's host must be an IP address or plain letters, digits, dots and
 hyphens, and the URL may hold no user information, backslash, whitespace or

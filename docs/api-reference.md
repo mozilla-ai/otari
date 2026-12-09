@@ -122,6 +122,14 @@ request that sets `input_type` for any other provider is refused with a `400`
 rather than embedded as if the field were absent. With the OpenAI SDK, send it
 through `extra_body={"input_type": "search_query"}`.
 
+### Background responses
+
+`/api/v1/responses` refuses `background: true` with a `400`, on every provider.
+A background response comes back queued, with no usage, and the provider bills
+the run later; Otari has no way to read it back, so neither a budget nor an
+organization's funds would ever see its cost. Send the request without
+`background`, and stream it if it runs long.
+
 ### Responses on providers without a Responses API
 
 `/api/v1/responses` also serves providers that only implement Chat Completions
@@ -144,8 +152,8 @@ through `text.format`, and reasoning text a provider returns. Gateway-run tools
 Some requests have no chat equivalent and are refused with a `400` that names
 the field:
 
-- `previous_response_id`, `conversation`, `background`, `context_management`
-  and `prompt`, which need the provider to keep state. Send the full
+- `previous_response_id`, `conversation`, `context_management` and `prompt`,
+  which need the provider to keep state. Send the full
   conversation in `input` instead.
 - Hosted tools such as `file_search` or `computer_use`, and any tool type other
   than `function`.
@@ -418,6 +426,14 @@ To tag a request with a free-form end-user ID, put it in `metadata`
 - The gateway still records and bills the tokens the provider reported
   before the stream ended (an Anthropic stream reports its input tokens in
   `message_start`). The request is not treated as free.
+- A successful answer the provider returned without usage data, streamed or
+  not, settles per `stream_missing_usage_policy`. A model priced per token is
+  charged the estimate of what the request itself used, priced from its prompt
+  and output limit, under `estimate` (the default) and under `fail`, whose row
+  is recorded as an error, and nothing under `allow_free`. The estimate is the
+  same whether or not the request held a budget, so an unbudgeted user is
+  billed too. A model priced per request is charged its flat rate whatever the
+  answer reports.
 - A stream the client abandoned before the provider reported any usage, and
   that ran no gateway tools, writes no usage row under the `fail` and
   `allow_free` policies. Under `estimate` (the default of
@@ -665,7 +681,15 @@ How a video is billed:
 - A provider that renders inside the start call, as DeepInfra does, returns
   the job already `completed`: it is billed then, and what it reported is
   kept on Otari's record, so a later read of the job or its content answers
-  from the record without asking the provider.
+  from the record without asking the provider. A provider may return the
+  video inline, as base64 with no address, and Otari keeps no video bytes.
+  A completion with no video address is recorded with its length and charge
+  but not served from the record: each read asks the provider again, which
+  keeps the bytes it returned inline. A provider that keeps no job to look up
+  may forget one before it is read, and then the read answers from the record
+  with the completion, its length and its charge. Either way, a completion
+  with no downloadable output answers `409` on the content endpoint, whether
+  the provider still holds the job or has forgotten it.
 - The first `GET` that finds the job `completed`, on the job or on its content,
   prices the seconds the provider reports, else the seconds asked for, and
   writes one usage row under the `/v1/videos/completed` label with the cost,
@@ -949,7 +973,7 @@ fetch carries what it settled at in `Otari-Cost-USD` and `Otari-Pricing-Source`
 | No credentials, or a key that is not valid | 401 | |
 | `web_fetch_enabled` is off | 400 | |
 | The tool named is not configured, or cannot run as configured | 400 | |
-| The URL is not a valid public `http` or `https` URL or names a private address, asked for or reported by a provider after a redirect | 400 | |
+| The URL is not a valid public `http` or `https` URL or names a private address, asked for or reported by a provider after a redirect; on the built-in fetcher, a host that cannot be resolved or resolves to a private address | 400 | |
 | A `provider_options` key the provider does not take from a request | 400 | |
 | The master key without a `user` | 400 | |
 | The body fails schema validation, such as a `max_chars` below 1 | 422 | `invalid_request` |
@@ -963,7 +987,7 @@ fetch carries what it settled at in `Otari-Cost-USD` and `Otari-Pricing-Source`
 | The tool runs on the deployment's account and the organization has no funds paid in | 402 | `insufficient_funds` |
 | A rate limit is full | 429 | `rate_limited` |
 | The workspace's organization fetch key cannot be used as it is | 502 | |
-| The provider, or the built-in fetcher, failed the fetch: the page answered an error status, timed out, could not be reached, has a content type the fetcher does not read, or could not be extracted; on the built-in fetcher, a host that cannot be resolved or resolves to a private address (`url_invalid`) | 502 | |
+| The provider, or the built-in fetcher, failed the fetch: the page answered an error status, timed out, could not be reached, has a content type the fetcher does not read, or could not be extracted | 502 | |
 | The workspace's stored web-access policy cannot be read | 503 | |
 
 A failed fetch is a 502 whose `detail` names no upstream detail; the failure's
@@ -971,7 +995,7 @@ safe fields ride as the same headers a [search](#search)'s 502 carries:
 `Otari-Error-Provider` (`builtin` for the gateway's own fetcher),
 `Otari-Error-Status` (the page's own HTTP status, when the fetcher reports one),
 `Otari-Error-Tag` (the provider's own tag, or the built-in fetcher's: `timeout`,
-`network`, `http_status`, `redirect`, `url_invalid`, `content_type`,
+`network`, `http_status`, `redirect`, `content_type`,
 `extraction`, `content_decoding`) and `Otari-Error-Retryable`. A fetch
 provider whose own API answers with a redirect fails with `http_error` and no
 `Otari-Error-Status`, since Otari's calls to a provider's API follow none; the
@@ -1143,7 +1167,7 @@ curl "$OTARI_URL/api/v1/routing/recommend" \
 | Field | Type | Meaning |
 |---|---|---|
 | `harness` | `claude-code` or `pi`, required | The harness asking. It decides the candidates (below). |
-| `candidates` | object | The models the subagent may be sent to, as Otari model ids (`<provider>:<model>`, up to 256 characters) mapped to what each is for (up to 1,024 characters, or `null` when the name says enough). Two to 255 entries. Required for `pi`, refused for `claude-code`. |
+| `candidates` | object | The models the subagent may be sent to, each named as a request names it: a catalog id (`<vendor>/<model>`), a bare slug the caller's catalog resolves to a model, or pinned to a provider (`<provider>:<model>`), up to 256 characters, mapped to what each is for (up to 1,024 characters, or `null` when the name says enough). Two to 255 entries. Required for `pi`, refused for `claude-code`. |
 | `session_id` | string, 1 to 256, required | The harness's own id for the session the spawn happens in. |
 | `tool_use_id` | string, 1 to 256, required | The harness's own id for the tool call that spawns the subagent. |
 | `agent_type` | string, 1 to 128, required | The subagent type: a built-in such as `Explore` or `Plan`, or a custom agent's name. |
@@ -1158,6 +1182,10 @@ curl "$OTARI_URL/api/v1/routing/recommend" \
 aliases by default, because Claude Code sends the subagent's requests to
 Anthropic itself and resolves the alias on its side; it may not send
 `candidates`. A `pi` request must send its own. Either mismatch is a `422`.
+A `pi` candidate named by a bare name is taken only where the caller's catalog
+resolves it the way it resolves a request's model: a model listed under a bare
+slug, or a vendored model's bare name such as `kimi-k3`. Claude Code's `sonnet`
+stays refused.
 
 **Response.**
 
@@ -1261,8 +1289,14 @@ moderations, rerank) classify a provider failure the same way:
 | Rate limit | 429 | `upstream_rate_limited`; the provider's `Retry-After` when it sent one | | After waiting |
 | Refuses the gateway's own credential (its 401, or a 403 that is not a rejection of the request) | 424 | `provider_credential_rejected` | | No |
 | Timeout | 504 | | | Yes |
+| Overloaded (Anthropic's 529 `overloaded_error`), on Messages | 529 `overloaded_error` | | `The upstream provider is overloaded. Retry the request.` | Yes |
 | A non-streamed Chat Completions response with no choices | 502 | `provider_error` | `The provider returned a completion with no choices` | |
 | Any other failure | 502 (500 on Messages) | | What happened upstream and nothing more: `The provider failed the request with HTTP 500` (the provider's own status), `The provider closed the connection before answering`, or `The gateway could not connect to the provider`. A failure Otari cannot place keeps the fixed `LLM provider error` | Yes, unless `x-should-retry: false` (below) |
+
+Anthropic can also open a stream and fail it with an `error` event before any
+output. That counts as the status its `error.type` stands for (an
+`overloaded_error` is a 529), so it is classified like the same failure
+answered as an HTTP error.
 
 An OpenAI-compatible client does not retry a 400 or a 404 on its own. On Chat
 Completions, Messages and Responses, a timeout, a dropped connection or a
@@ -1346,6 +1380,7 @@ at the top level of the body.
 | `end_user_limit_reached` | 403 | A service key already has as many end users as its `max_end_users` allows, so a request that would create a new end user or revive a deleted one is refused. End users it already has are unaffected | |
 | `guardrail_violation` | 403, or 200 in a stream's error event | A guardrail in `block` mode refused the request before it reached the model, or refused the model's answer, such as a call to a tool your client runs. `detail` keeps `code` beside `message` and lists the `guardrails` behind the refusal, each with `profile`, `score` and `explanation`; on the Messages routes, `error` holds those fields instead. A streamed answer is held until its guardrails finish, after the `200` has gone out, so a refused one ends in the stream's error event, with no `Otari-Error-Code` header. `score` and `explanation` are null for a guardrail on the answer that could not be reached when its **If unreachable** setting refuses; a guardrail on the request in that state answers `502` instead. See [Configure guardrails](configure-guardrails.md) | |
 | `terms_not_accepted` | 400 | The deployment publishes terms (`terms_url`), and creating or first claiming the account needs them accepted: send `terms_accepted` with the signup, the invitation's first password, the password reset, or the OAuth callback | |
+| `member_address_unproven` | 409 | An owner or admin added or invited an address that only another organization recorded and that nobody has proved yet, so this organization cannot take it as a member. The caller's own account needs no change: the person who holds the address proves it by signing in with a provider or by choosing a password through the emailed reset link, and is then invited again. A bulk invite carries the code as `code` on that address's entry in `failed` | |
 | `invalid_request` | 422, or 400 on the Messages routes | The request body or a parameter failed schema validation. `detail` lists the failing fields, each with `loc`, `msg` and `type`; on the Messages routes, `error.message` names them instead | |
 | `provider_error` | 502, or 200 in a stream's error event | As a 502, the provider answered a non-streamed chat completion with no choices. In a stream's error event, the provider failed after the stream started, for a reason no other code names | |
 | `provider_stream_interrupted` | 200, in a stream's error event only | The provider's stream ended before it finished: it closed without reporting a `finish_reason` (Chat Completions, and Responses translated from a chat completion) or without the event that ends a response (Responses, from a provider with its own Responses API), or the connection carrying it was cut. The output received so far is truncated | |

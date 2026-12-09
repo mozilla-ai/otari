@@ -422,6 +422,51 @@ def test_a_dry_run_names_what_a_reset_would_change_and_writes_nothing(
     assert rows[QWEN]["price_source"] == "deployment"
 
 
+@pytest.mark.usefixtures("together")
+def test_a_dry_run_does_not_call_a_price_that_differs_only_in_its_block_a_match(
+    client: TestClient, master_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every token rate agrees, so only the block tells the operator's search price from the default's."""
+    table: dict[str, dict[str, Any]] = {
+        QWEN: {"text": {"input": {"price": 0.15}, "output": {"price": 0.2}}, "web_search": {"price": 10}},
+        CODER: {"text": {"input": {"price": 2.0}, "output": {"price": 2.0}}, "web_search": {"price": 10}},
+    }
+
+    async def _defaults_for(
+        self: HostedOffers, provider: str, models: Any, *, implementation: str | None = None
+    ) -> dict[str, ModelPricing]:
+        return {
+            model: ModelPricing(
+                model_key=f"{provider}:{model}",
+                input_price_per_million=block["text"]["input"]["price"],
+                output_price_per_million=block["text"]["output"]["price"],
+                origin=SEED_ORIGIN,
+                rates=block,
+            )
+            for model, block in table.items()
+            if model in models
+        }
+
+    monkeypatch.setattr(HostedOffers, "defaults_for", _defaults_for)
+    for model in (QWEN, CODER):
+        response = client.post(
+            f"{API_ROOT}/pricing",
+            json={"model_key": f"together:{model}", "rates": table[model]},
+            headers=master_key_header,
+        )
+        assert response.status_code == 200, response.text
+    response = client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": f"together:{QWEN}", "rates": {**table[QWEN], "web_search": {"price": 4}}},
+        headers=master_key_header,
+    )
+    assert response.status_code == 200, response.text
+
+    body = client.post(f"{PATH}/models/reset-prices", json={"dry_run": True}, headers=master_key_header).json()
+
+    assert {change["model"]: change["matches"] for change in body["changes"]} == {CODER: True, QWEN: False}
+
+
 @pytest.mark.usefixtures("together", "defaults")
 def test_a_reset_puts_the_named_model_back_on_the_default_price(
     client: TestClient, master_key_header: dict[str, str]

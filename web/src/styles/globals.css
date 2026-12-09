@@ -1479,6 +1479,22 @@ body {
   height: var(--field-height);
   padding-block: var(--field-padding-block);
 }
+/* HeroUI's search box is a group around the icon, the input and the clear
+   button, and it declares a height of its own (2.25rem) instead of reading
+   this family's. The group takes the height, and the edge its siblings draw;
+   an invalid group keeps HeroUI's. Its focus ring is the text field's, below.
+
+   The inline padding the family applies above is left off here: the group
+   places its own icon and clear button, so the family's inset would double it.
+   The input inside keeps its own rule below. */
+.search-field__group {
+  min-height: var(--field-height);
+  height: var(--field-height);
+  box-shadow: none;
+}
+.search-field__group:not([data-invalid="true"]) {
+  border-color: var(--color-control-border);
+}
 /* A textarea keeps the floor and takes no height, since it is the one field
    that should grow with what somebody typed.
    
@@ -1597,7 +1613,8 @@ body {
    a click should not ring the field. */
 @layer utilities {
   .input[data-focus-visible="true"],
-  .textarea[data-focus-visible="true"] {
+  .textarea[data-focus-visible="true"],
+  .search-field__group:has(.search-field__input[data-focus-visible="true"]) {
     outline: 2px solid var(--focus-ring-ink, var(--color-focus));
     outline-offset: 2px;
   }

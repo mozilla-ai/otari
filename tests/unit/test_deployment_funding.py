@@ -157,7 +157,7 @@ async def test_an_unpriced_settlement_is_warned_about_without_its_provider(
 async def test_a_charge_is_attributed_to_the_request() -> None:
     billing = _Billing()
     charge = await _admit(billing)
-    await charge.charge(Decimal("0.25"), tools=NO_TOOLS, description="openai:gpt-4o")
+    await charge.charge(Decimal("0.25"), tools=NO_TOOLS, description="openai:gpt-4o", key="req-1")
     assert billing.calls[-1] == (
         "charge",
         {
@@ -168,6 +168,7 @@ async def test_a_charge_is_attributed_to_the_request() -> None:
             "description": "openai:gpt-4o",
             "actor_user_id": IDENTITY_ID,
             "api_key_id": "key-1",
+            "idempotency_key": "req-1",
         },
     )
 

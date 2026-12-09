@@ -11,13 +11,14 @@ from unittest.mock import AsyncMock
 import pytest
 from any_llm.types.video import VideoJob, VideoOutput
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.log_config import logger as gateway_logger
 from gateway.models.pricing import ModelPricing
 from gateway.models.users import User
 from gateway.repositories.inference import InferenceRepositories
+from gateway.repositories.inference.video_job_repository import VideoJobRepository
 from gateway.services.inference import CompletedVideoUsage, VideoJobService
 from gateway.services.pricing import UsageCharge
 from gateway.services.pricing_service import ResolvedPricing
@@ -78,6 +79,7 @@ async def _record(service: VideoJobService, video_id: str, **overrides: Any) -> 
         "input_video": None,
         "generate_audio": None,
         "created_at": datetime.now(UTC),
+        "deployment_paid": False,
     }
     fields.update(overrides)
     await service.record(video_id=video_id, **fields)
@@ -190,6 +192,41 @@ async def test_a_settlement_that_fails_leaves_the_job_for_a_later_caller(async_d
 
     assert unclaimed is not None and unclaimed.accounted_at is None
     service._usage.recorded.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_job_a_read_already_charged_is_not_ended_uncharged(async_db: AsyncSession) -> None:
+    service = await _service(async_db)
+    workspace_id = await default_workspace_id(async_db)
+    await _record(service, "video_done", seconds=4)
+    await service.settle_once("video_done", _usage(workspace_id, charge=UsageCharge(Decimal("0.4"), {}, [])))
+
+    ended = await service.end_uncharged("video_done", release_hold=None)
+    record = await service.find("video_done")
+
+    assert ended is False
+    assert record is not None and record.ended_at is None
+
+
+@pytest.mark.asyncio
+async def test_a_job_ended_uncharged_is_never_charged_by_a_later_read(async_db: AsyncSession) -> None:
+    service = await _service(async_db)
+    workspace_id = await default_workspace_id(async_db)
+    await _record(service, "video_done", seconds=4)
+    charge_deployment = AsyncMock()
+
+    first_end = await service.end_uncharged("video_done", release_hold=None)
+    second_end = await service.end_uncharged("video_done", release_hold=None)
+    settled = await service.settle_once(
+        "video_done",
+        _usage(workspace_id, charge=UsageCharge(Decimal("0.4"), {}, [])),
+        charge_deployment=charge_deployment,
+    )
+    record = await service.find("video_done")
+
+    assert (first_end, second_end, settled) == (True, False, False)
+    charge_deployment.assert_not_awaited()
+    assert record is not None and record.accounted_at is None
 
 
 @pytest.mark.asyncio
@@ -478,7 +515,14 @@ async def test_a_providers_charge_past_what_a_cost_holds_is_not_remembered(async
     assert record is not None
 
     await service.remember_completed(
-        record, VideoJob(id="video_done", model="veo", status="completed", outputs=[], cost=1e13)
+        record,
+        VideoJob(
+            id="video_done",
+            model="veo",
+            status="completed",
+            outputs=[VideoOutput(url="https://cdn.example/v.mp4")],
+            cost=1e13,
+        ),
     )
     remembered = service.remembered(await service.find("video_done"))  # type: ignore[arg-type]
 
@@ -486,14 +530,158 @@ async def test_a_providers_charge_past_what_a_cost_holds_is_not_remembered(async
 
 
 @pytest.mark.asyncio
-async def test_a_completed_job_with_only_inline_data_is_remembered_without_an_output(async_db: AsyncSession) -> None:
+async def test_a_completed_job_with_only_inline_data_is_not_remembered_as_final(async_db: AsyncSession) -> None:
     service = await _service(async_db)
     await _record(service, "video_done")
     record = await service.find("video_done")
     assert record is not None
 
     await service.remember_completed(record, VideoJob(id="video_done", model="veo", status="completed", outputs=[]))
+    without_output = await service.find("video_done")
+    assert without_output is not None
+    assert without_output.completed_at is not None
+    assert service.remembered(without_output) is None
+
+
+@pytest.mark.asyncio
+async def test_a_new_address_for_a_remembered_video_replaces_the_one_kept(async_db: AsyncSession) -> None:
+    service = await _service(async_db)
+    await _record(service, "video_done")
+    record = await service.find("video_done")
+    assert record is not None
+    stale = VideoJob(id="video_done", model="m", status="completed", outputs=[VideoOutput(url="https://cdn.example/a")])
+    await service.remember_completed(record, stale)
+    record = await service.find("video_done")
+    assert record is not None
+    fresh = VideoOutput(url="https://cdn.example/b", mime_type="video/webm")
+
+    unchanged = await service.remember_output(record, stale)
+    replaced = await service.remember_output(record, stale.model_copy(update={"outputs": [fresh]}))
     remembered = service.remembered(await service.find("video_done"))  # type: ignore[arg-type]
 
-    assert remembered is not None and remembered.outputs == [] and remembered.seconds is None
-    assert remembered.cost is None
+    assert unchanged is None
+    assert replaced == fresh
+    assert remembered is not None
+    assert [(o.url, o.mime_type) for o in remembered.outputs] == [("https://cdn.example/b", "video/webm")]
+
+
+@pytest.mark.asyncio
+async def test_a_new_address_that_cannot_be_kept_still_serves_the_download(async_db: AsyncSession) -> None:
+    service = await _service(async_db)
+    await _record(service, "video_done")
+    record = await service.find("video_done")
+    assert record is not None
+    fresh = VideoOutput(url="https://cdn.example/b")
+    job = VideoJob(id="video_done", model="m", status="completed", outputs=[fresh])
+    service._jobs.remember_output = AsyncMock(side_effect=SQLAlchemyError("down"))  # type: ignore[method-assign]
+
+    assert await service.remember_output(record, job) == fresh
+
+
+@pytest.mark.asyncio
+async def test_a_completed_job_with_only_inline_data_keeps_its_length_and_charge(async_db: AsyncSession) -> None:
+    service = await _service(async_db)
+    await _record(service, "video_done")
+    record = await service.find("video_done")
+    assert record is not None
+
+    await service.remember_completed(
+        record,
+        VideoJob(
+            id="video_done",
+            model="veo",
+            status="completed",
+            seconds=5,
+            cost=0.25,
+            outputs=[VideoOutput(b64_data="AAAA", mime_type="video/webm")],
+        ),
+    )
+    completed = await service.find("video_done")
+    assert completed is not None
+    assert (completed.completed_seconds, completed.completed_cost) == (5, Decimal("0.25"))
+    assert (completed.output_url, completed.output_mime_type) == (None, None)
+    assert service.remembered(completed) is None
+
+
+@pytest.mark.asyncio
+async def test_a_job_asked_for_again_is_remembered_with_the_first_completion_time(async_db: AsyncSession) -> None:
+    service = await _service(async_db)
+    await _record(service, "video_done")
+    record = await service.find("video_done")
+    assert record is not None
+    await service.remember_completed(
+        record,
+        VideoJob(
+            id="video_done",
+            model="veo",
+            status="completed",
+            seconds=5,
+            outputs=[VideoOutput(b64_data="AAAA")],
+        ),
+    )
+    first = await service.find("video_done")
+    assert first is not None and first.completed_at is not None
+    # A later request opens its own session, so a second one reads the record as a
+    # fresh row: what it was first given is not what this session already had.
+    other = async_sessionmaker(async_db.bind, expire_on_commit=False)()
+    later = UnitOfWork(other)
+    try:
+        jobs = VideoJobRepository(later)
+        async with later:
+            again = await jobs.find("video_done")
+        assert again is not None and again is not first
+
+        await service.remember_completed(
+            again,
+            VideoJob(
+                id="video_done",
+                model="veo",
+                status="completed",
+                seconds=6,
+                cost=0.5,
+                outputs=[VideoOutput(url="https://cdn.example/v.mp4")],
+            ),
+        )
+
+        # That session still holds the row as it first read it, so the stored one is read once more.
+        async with later:
+            reread = await jobs.find("video_done")
+    finally:
+        await other.close()
+
+    assert reread is not None
+    assert reread.completed_at == first.completed_at
+    assert (reread.completed_seconds, reread.completed_cost) == (6, Decimal("0.5"))
+    assert reread.output_url == "https://cdn.example/v.mp4"
+
+
+@pytest.mark.asyncio
+async def test_a_record_of_a_job_the_provider_forgot_states_its_completion_without_a_video(
+    async_db: AsyncSession,
+) -> None:
+    service = await _service(async_db)
+    await _record(service, "video_done")
+    record = await service.find("video_done")
+    assert record is not None
+    assert service.as_recorded(record) is None
+    await service.remember_completed(
+        record,
+        VideoJob(
+            id="video_done",
+            model="veo",
+            status="completed",
+            seconds=5,
+            cost=0.25,
+            outputs=[VideoOutput(b64_data="AAAA")],
+        ),
+    )
+    completed = await service.find("video_done")
+    assert completed is not None
+
+    recorded = service.as_recorded(completed)
+
+    assert recorded is not None
+    assert (recorded.id, recorded.status, recorded.seconds) == ("video_done", "completed", 5)
+    assert recorded.cost == pytest.approx(0.25)
+    assert recorded.outputs == []
+    assert recorded.completed_at is not None

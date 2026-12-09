@@ -14,9 +14,11 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx2 import Response
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
+from _roster_support import SeedMember
 from gateway.core.config import API_ROOT
 from gateway.models.platform import RuntimeSetting
 from gateway.models.tenancy import (
@@ -93,6 +95,23 @@ def _other_tenant(session_factory: Callable[[], Session]) -> tuple[uuid.UUID, uu
         return organization.id, workspace.id
     finally:
         session.close()
+
+
+def _invite(
+    client: TestClient,
+    headers: dict[str, str],
+    *,
+    email: str,
+    workspace_assignments: list[dict[str, Any]] | None = None,
+) -> Response:
+    """Issue an invitation, and answer with the response rather than its body.
+
+    Several callers here assert a refusal, so the status is what they read.
+    """
+    body: dict[str, Any] = {"email": email, "role": "member"}
+    if workspace_assignments is not None:
+        body["workspace_assignments"] = workspace_assignments
+    return client.post(f"{API_ROOT}/organizations/me/member-invitations", json=body, headers=headers)
 
 
 # =============================================================================
@@ -518,125 +537,23 @@ def test_the_roster_joins_identities(
     assert rows["Operator"]["email"] is None
 
 
-def test_adding_a_member_creates_a_claimable_identity(
-    client: TestClient,
-    master_key_header: dict[str, str],
-) -> None:
-    """An address nobody holds yet becomes an identity carrying it.
-
-    The platform would email an invitation here and answer "invited". This
-    edition has neither an invitation to send nor a way to accept one, so it
-    answers on the other arm of the same result union.
-    """
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "Ada@Example.com", "role": "admin"},
-        headers=master_key_header,
-    )
-
-    assert added.status_code == 201, added.text
-    body = added.json()
-    assert body["status"] == "active"
-    assert body["email"] == "ada@example.com"
-    assert body["role"] == "admin"
-    assert body["invitation_id"] is None
-
-    roster = client.get(f"{API_ROOT}/organizations/me/members", headers=master_key_header).json()
-    assert roster["count"] == 2
-    assert {row["email"] for row in roster["data"]} == {None, "ada@example.com"}
-
-
-def test_adding_an_existing_identity_reuses_it(
+def test_an_assignment_naming_another_organizations_workspace_invites_nobody(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
 ) -> None:
-    """An address that already has an identity joins as that identity."""
-    organization_id = uuid.UUID(_context(client, master_key_header)["organization"]["id"])
-    existing = _add_identity(
-        db_session_factory,
-        organization_id=organization_id,
-        full_name="Ada Lovelace",
-        email="ada@example.com",
-    )
-    # Remove them, so the address exists but the membership does not.
-    roster = client.get(f"{API_ROOT}/organizations/me/members", headers=master_key_header).json()
-    member_id = next(row["organization_member_id"] for row in roster["data"] if row["full_name"] == "Ada Lovelace")
-    client.delete(f"{API_ROOT}/organizations/me/members/{member_id}", headers=master_key_header)
-
-    re_added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com", "role": "viewer"},
-        headers=master_key_header,
-    )
-
-    assert re_added.status_code == 201, re_added.text
-    body = re_added.json()
-    assert body["user_id"] == str(existing)
-    assert body["full_name"] == "Ada Lovelace"
-    assert body["role"] == "viewer"
-    # The suspended membership is revived rather than duplicated, so the history
-    # attached to it survives.
-    assert body["organization_member_id"] == member_id
-
-
-def test_adding_an_active_member_twice_conflicts(client: TestClient, master_key_header: dict[str, str]) -> None:
-    client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com"},
-        headers=master_key_header,
-    )
-
-    again = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com"},
-        headers=master_key_header,
-    )
-
-    assert again.status_code == 409
-
-
-def test_workspace_assignments_are_applied_with_the_member(
-    client: TestClient,
-    master_key_header: dict[str, str],
-) -> None:
-    """No acceptance step exists to park them until, so they are granted now."""
-    workspace = client.post(f"{API_ROOT}/workspaces", json={"name": "Research"}, headers=master_key_header).json()
-
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={
-            "email": "ada@example.com",
-            "workspace_assignments": [{"workspace_id": workspace["id"], "role": "admin"}],
-        },
-        headers=master_key_header,
-    )
-
-    assert added.status_code == 201, added.text
-    members = client.get(f"{API_ROOT}/workspaces/{workspace['id']}/members", headers=master_key_header).json()
-    assigned = next(row for row in members["data"] if row["user_id"] == added.json()["user_id"])
-    assert assigned["role"] == "admin"
-
-
-def test_an_assignment_naming_another_organizations_workspace_adds_nobody(
-    client: TestClient,
-    master_key_header: dict[str, str],
-    db_session_factory: Callable[[], Session],
-) -> None:
-    """The whole add fails, rather than silently dropping one grant."""
+    """The whole invitation fails, rather than silently dropping one grant."""
     _context(client, master_key_header)
     _, elsewhere = _other_tenant(db_session_factory)
 
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={
-            "email": "ada@example.com",
-            "workspace_assignments": [{"workspace_id": str(elsewhere), "role": "member"}],
-        },
-        headers=master_key_header,
+    invited = _invite(
+        client,
+        master_key_header,
+        email="ada@example.com",
+        workspace_assignments=[{"workspace_id": str(elsewhere), "role": "member"}],
     )
 
-    assert added.status_code == 404
+    assert invited.status_code == 404
     roster = client.get(f"{API_ROOT}/organizations/me/members", headers=master_key_header).json()
     assert roster["count"] == 1
 
@@ -661,17 +578,13 @@ def test_an_address_resolves_to_one_identity_however_it_is_cased(
         status="suspended",
     )
 
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com"},
-        headers=master_key_header,
-    )
+    invited = _invite(client, master_key_header, email="ada@example.com")
 
-    assert added.status_code == 201, added.text
-    assert added.json()["user_id"] == str(existing)
+    assert invited.status_code == 201, invited.text
     session = db_session_factory()
     try:
-        assert session.query(User).filter(col(User.email).ilike("ada@example.com")).count() == 1
+        held = session.query(User).filter(col(User.email).ilike("ada@example.com")).all()
+        assert [row.id for row in held] == [existing]
     finally:
         session.close()
 
@@ -681,7 +594,7 @@ def test_a_workspace_assignment_revives_a_suspended_membership(
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
 ) -> None:
-    """Re-adding a removed member with a grant must not leave them listed but refused.
+    """Readmitting a removed member with a grant must not leave them listed but refused.
 
     A suspended workspace membership reads as membership and grants nothing, so
     skipping the row because it exists would hand back access that is not there.
@@ -706,14 +619,18 @@ def test_a_workspace_assignment_revives_a_suspended_membership(
     member_id = next(row["organization_member_id"] for row in roster["data"] if row["email"] == "ada@example.com")
     client.delete(f"{API_ROOT}/organizations/me/members/{member_id}", headers=master_key_header)
 
-    client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={
-            "email": "ada@example.com",
-            "workspace_assignments": [{"workspace_id": workspace["id"], "role": "admin"}],
-        },
-        headers=master_key_header,
+    invited = _invite(
+        client,
+        master_key_header,
+        email="ada@example.com",
+        workspace_assignments=[{"workspace_id": workspace["id"], "role": "admin"}],
     )
+    assert invited.status_code == 201, invited.text
+    accepted = client.post(
+        f"{API_ROOT}/invitations/accept",
+        json={"token": invited.json()["accept_link"].split("token=")[1]},
+    )
+    assert accepted.status_code == 200, accepted.text
 
     session = db_session_factory()
     try:
@@ -727,15 +644,13 @@ def test_an_assignment_list_is_bounded(client: TestClient, master_key_header: di
     """An unbounded list would be an unbounded write inside one transaction."""
     workspace = client.post(f"{API_ROOT}/workspaces", json={"name": "Research"}, headers=master_key_header).json()
 
-    response = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={
-            "email": "ada@example.com",
-            "workspace_assignments": [
-                {"workspace_id": workspace["id"], "role": "member"} for _ in range(MAX_WORKSPACE_ASSIGNMENTS + 1)
-            ],
-        },
-        headers=master_key_header,
+    response = _invite(
+        client,
+        master_key_header,
+        email="ada@example.com",
+        workspace_assignments=[
+            {"workspace_id": workspace["id"], "role": "member"} for _ in range(MAX_WORKSPACE_ASSIGNMENTS + 1)
+        ],
     )
 
     assert response.status_code == 422
@@ -747,11 +662,7 @@ def test_an_address_that_could_not_be_a_handle_is_refused(
     master_key_header: dict[str, str],
     email: str,
 ) -> None:
-    response = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": email},
-        headers=master_key_header,
-    )
+    response = _invite(client, master_key_header, email=email)
 
     assert response.status_code == 400
     assert "not a valid email address" in response.json()["detail"]
@@ -773,6 +684,7 @@ def test_the_last_workspace_cannot_be_deleted(client: TestClient, master_key_hea
 def test_a_member_cannot_be_parked_in_a_status_by_patch(
     client: TestClient,
     master_key_header: dict[str, str],
+    seed_member: SeedMember,
 ) -> None:
     """``invited`` is a real stored status, but ``PATCH`` is not how it is produced.
 
@@ -781,14 +693,10 @@ def test_a_member_cannot_be_parked_in_a_status_by_patch(
     let an admin park a member in that state with no invitation behind it to
     accept, which is a state with no way to leave.
     """
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com"},
-        headers=master_key_header,
-    ).json()
+    seeded = seed_member(email="ada@example.com")
 
     response = client.patch(
-        f"{API_ROOT}/organizations/me/members/{added['organization_member_id']}",
+        f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}",
         json={"status": "invited"},
         headers=master_key_header,
     )
@@ -799,6 +707,7 @@ def test_a_member_cannot_be_parked_in_a_status_by_patch(
 def test_a_null_role_or_status_leaves_the_membership_alone(
     client: TestClient,
     master_key_header: dict[str, str],
+    seed_member: SeedMember,
 ) -> None:
     """Both columns are NOT NULL, and the generated client types both as nullable.
 
@@ -806,14 +715,10 @@ def test_a_null_role_or_status_leaves_the_membership_alone(
     ``{"role": null}`` patch reached the column as an integrity error and
     answered 500 rather than leaving the field alone.
     """
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com", "role": "admin"},
-        headers=master_key_header,
-    ).json()
+    seeded = seed_member(email="ada@example.com", role="admin")
 
     response = client.patch(
-        f"{API_ROOT}/organizations/me/members/{added['organization_member_id']}",
+        f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}",
         json={"role": None, "status": None},
         headers=master_key_header,
     )

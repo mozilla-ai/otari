@@ -432,11 +432,16 @@ the round after every one of Otari's tools in the request has used up its
 calls only Otari's tools in that round, Otari does not run them: the round ends as
 the answer ([MCP](mcp.md) says how).
 
-A `tool_choice` that forces a tool (`required`, or one tool by name, such as
-`code_execution` for Otari's sandbox) applies to the first round only. Once that
-round has run the tool, the model is free to answer, so forcing the sandbox no
-longer makes it run on every round. A later round may still call the sandbox or
-another tool if the model chooses to.
+A `tool_choice` that forces a tool applies to the first round only, unless the
+request's own function tools must meet it. Once that round has run the tool, the
+model is free to answer, so forcing Otari's sandbox (`code_execution`) does not
+make it run on every round, though a later round may still call it. A force the
+request's own function tools must meet (`required`, Messages' `any`, an
+`allowed_tools` choice in `required` mode that lists one of them, or one of them
+by name) is kept on every round, and the last round asks the model to call one of
+them rather than to answer, so the response ends in a call of one of them. A
+provider's own tool declared beside them (such as OpenAI's `file_search`) can meet
+`required` within the provider's response, so such a request can still end without one.
 
 A tool declared in a provider's own words is still [decided per
 attempt](#who-runs-a-tool), so on a fallback chain one attempt may run the
@@ -1546,7 +1551,7 @@ at, as [Fetch providers](#fetch-providers) says.
 | --- | --- |
 | A URL the domain lists disallow | `403`, before anything is held |
 | Not a public `http` or `https` URL, or a URL naming a private address | `400`, before anything is held |
-| A host the built-in fetcher cannot resolve, or that resolves to a private address | `502` (a provider tool resolves hosts on its own network, unchecked) |
+| A host the built-in fetcher cannot resolve, or that resolves to a private address | `400`, after the fetcher looks the host up; the hold is refunded (a provider tool resolves hosts on its own network, unchecked) |
 
 The request, the response and the errors are in the
 [API reference](api-reference.md#fetch).

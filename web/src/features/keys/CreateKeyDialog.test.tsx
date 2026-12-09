@@ -433,6 +433,41 @@ describe("what a new key carries", () => {
     ])
   })
 
+  it("lets the operator grant the metrics scope and sends it", async () => {
+    const writes = mockApi({ role: "owner", isOperator: true })
+    const { user, dialog } = await openDialog()
+    await moreOptions(user, dialog)
+    await user.click(
+      within(dialog).getByRole("button", { name: /Advanced scopes/ }),
+    )
+    await user.click(
+      within(dialog).getByRole("checkbox", {
+        name: /Scrape Prometheus metrics/,
+      }),
+    )
+    await createKey(user, dialog)
+
+    await screen.findByRole("dialog", { name: "API key created" })
+    expect(posted(writes).body.scopes).toContain("metrics:read")
+  })
+
+  it("offers a member no metrics scope", async () => {
+    mockApi({ role: "owner", isOperator: false })
+    const { user, dialog } = await openDialog()
+    await moreOptions(user, dialog)
+    await user.click(
+      within(dialog).getByRole("button", { name: /Advanced scopes/ }),
+    )
+    expect(
+      within(dialog).getByRole("checkbox", { name: /Read its own budget/ }),
+    ).toBeVisible()
+    expect(
+      within(dialog).queryByRole("checkbox", {
+        name: /Scrape Prometheus metrics/,
+      }),
+    ).toBeNull()
+  })
+
   it("pins a key to accept a mismatched user field", async () => {
     const writes = mockApi({ role: "owner", isOperator: false })
     const { user, dialog } = await openDialog()

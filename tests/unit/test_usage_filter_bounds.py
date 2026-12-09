@@ -37,7 +37,7 @@ def _bound_values(conditions: list[Any]) -> list[datetime]:
 
 def test_list_and_count_filters_pin_a_naive_bound_to_utc() -> None:
     conditions = usage_conditions(
-        UsageFilters(start_date=_NAIVE_START, end_date=_NAIVE_END), UsageScope(workspaces=None)
+        UsageFilters(start_date=_NAIVE_START, end_date=_NAIVE_END), UsageScope(workspaces=None), "postgresql"
     )
     assert _bound_values(conditions) == [
         _NAIVE_START.replace(tzinfo=UTC),
@@ -49,7 +49,7 @@ def test_list_and_count_filters_leave_an_offset_bound_alone() -> None:
     """A caller that sent an offset meant that instant, so it passes through."""
     offset = timezone(timedelta(hours=-4))
     aware_start = _NAIVE_START.replace(tzinfo=offset)
-    conditions = usage_conditions(UsageFilters(start_date=aware_start), UsageScope(workspaces=None))
+    conditions = usage_conditions(UsageFilters(start_date=aware_start), UsageScope(workspaces=None), "postgresql")
     assert _bound_values(conditions) == [aware_start]
 
 

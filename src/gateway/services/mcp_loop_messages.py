@@ -32,6 +32,7 @@ from any_llm.types.messages import (
 from gateway.log_config import logger
 from gateway.services._tool_loop import (
     INVALID_ARGUMENTS_ERROR,
+    LoopRounds,
     RoundGate,
     StreamAction,
     log_tool_failure,
@@ -234,7 +235,9 @@ class _MessagesUsageAccumulator(TypedDict):
     # The provider's own server-tool calls over every round, which a round's usage counts for that round only.
     web_search_requests: int
     web_fetch_requests: int
+    # Every round's iterated usage, in order, as ``_settled_iterations`` takes it.
     iterations: list[Any]
+    rounds: list[tuple[list[Any] | None, tuple[int, int, int, int, int]]]
     # Native server-tool blocks for the searches this loop ran, prepended to the
     # final content by ``fold_usage``. Always present, only filled when the
     # strategy was built with native emission on.
@@ -272,44 +275,188 @@ def _server_tool_requests(usage: Any) -> tuple[int, int]:
 
 class _MessagesStreamAccumulator(TypedDict):
     output_tokens: int
-    # Input counted on hidden rounds' ``message_delta`` usage. Anthropic reports a
-    # round's input on its ``message_start``, which a hidden round never forwards; the
-    # Responses bridge reports it only on the delta.
+    # Every round's input and cache tokens, each at the figure its delta reports where
+    # that reports one and its start's otherwise, carried by the delta that ends the stream.
     input_tokens: int
     cache_read_input_tokens: int
     cache_creation_input_tokens: int
-    # The provider's own server-tool calls on hidden rounds, added to the final delta's.
+    # The one-hour slice of those cache writes, which bills at its own, dearer rate.
+    cache_creation_1h_input_tokens: int
+    # The provider's own server-tool calls over every round.
     web_search_requests: int
     web_fetch_requests: int
     started: int
     next_index: int
     iterations: list[Any]
+    # What each round contributes to the delta settlement prices, in order: its own
+    # iterations where it sent some, else its own tokens and one-hour cache writes,
+    # written out only when settlement cannot price those from the delta itself.
+    rounds: list[tuple[list[Any] | None, tuple[int, int, int, int, int]]]
     applied_edits: list[Any]
 
 
-def _maybe_fold_message_delta(event: Any, acc: _MessagesStreamAccumulator) -> Any:
-    """Fold usage and context-management telemetry from hidden iterations."""
+def _cache_creation_1h_input_tokens(usage: Any) -> int:
+    """Read the one-hour slice of a round's cache writes, ``0`` where it breaks them out none."""
+    cache_creation = getattr(usage, "cache_creation", None)
+    if isinstance(cache_creation, dict):
+        return cache_creation.get("ephemeral_1h_input_tokens", 0) or 0
+    return getattr(cache_creation, "ephemeral_1h_input_tokens", 0) or 0
+
+
+def _fold_message_start_usage(event: Any, state: _MessagesStreamState) -> None:
+    """Hold a round's ``message_start`` usage until its ``message_delta`` settles the round.
+
+    Anthropic reports a round's input and cache tokens there and leaves them
+    unset on its delta, while the Responses bridge reports them only on the delta.
+    """
+    state.start_usage = getattr(getattr(event, "message", None), "usage", None)
+
+
+def _round_figures(usage: Any, start: Any) -> tuple[int, int, int, int]:
+    """A round's input, cache-read and cache-write tokens, and its one-hour cache writes.
+
+    A field's figure is the delta's where it is non-zero, else the start's, which
+    includes the one-hour split. A delta's figures are cumulative within its round,
+    so a round whose delta grew past its start, which a native server tool run
+    mid-round can do, is counted at the delta's figure.
+    """
+    fields = [
+        (getattr(usage, field, 0) or 0) or (getattr(start, field, 0) or 0)
+        for field in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    ]
+    one_hour = _cache_creation_1h_input_tokens(usage) or _cache_creation_1h_input_tokens(start)
+    return fields[0], fields[1], fields[2], one_hour
+
+
+def _fold_round_usage(event: Any, state: _MessagesStreamState, acc: _MessagesStreamAccumulator) -> None:
+    """Add the round that ``event`` ends to ``acc``, once, at the latest figure the round reports.
+
+    Its server-tool calls and iterations are its own once too, which settlement
+    never prices. The forwarded start settles the round's input and cache figures
+    on its own, and the total on the last delta replaces them.
+    """
+    earlier: dict[str, int] = {}
+    earlier_sent: list[Any] = []
+    if state.round_settled:
+        earlier, earlier_count = state.round_contribution
+        earlier_sent = acc["iterations"][len(acc["iterations"]) - earlier_count :]
+        _unfold_round(state, acc)
+        start = state.round_start
+    else:
+        state.round_settled = True
+        start, state.start_usage = state.start_usage, None
+        state.round_start = start
+    usage = getattr(event, "usage", None)
+    input_tokens, cache_read, cache_write, one_hour = _round_figures(usage, start)
+    searches, fetches = _server_tool_requests(usage)
+    start_searches, start_fetches = _server_tool_requests(start)
+    sent = list(getattr(usage, "iterations", None) or earlier_sent or getattr(start, "iterations", None) or [])
+    round_output = getattr(usage, "output_tokens", 0) or 0
+    # A later delta's figures are cumulative, so one it leaves out keeps the
+    # figure an earlier delta of the round reported.
+    contribution = {
+        field: max(value, earlier.get(field, 0))
+        for field, value in (
+            ("input_tokens", input_tokens),
+            ("cache_read_input_tokens", cache_read),
+            ("cache_creation_input_tokens", cache_write),
+            ("cache_creation_1h_input_tokens", one_hour),
+            ("web_search_requests", searches or start_searches),
+            ("web_fetch_requests", fetches or start_fetches),
+        )
+    }
+    for field, value in contribution.items():
+        acc[field] += value  # type: ignore[literal-required]
+    acc["iterations"].extend(sent)
+    figures = (
+        contribution["input_tokens"],
+        round_output,
+        contribution["cache_read_input_tokens"],
+        contribution["cache_creation_input_tokens"],
+        contribution["cache_creation_1h_input_tokens"],
+    )
+    acc["rounds"].append((sent or None, figures))
+    state.round_contribution = (contribution, len(sent))
+
+
+def _unfold_round(state: _MessagesStreamState, acc: _MessagesStreamAccumulator) -> None:
+    """Take back the contribution an earlier ``message_delta`` of this round added.
+
+    A round may send more than one ``message_delta``, each cumulative within the
+    round, so the latest one replaces what the earlier one counted.
+    """
+    contribution, sent_count = state.round_contribution
+    for field, value in contribution.items():
+        acc[field] -= value  # type: ignore[literal-required]
+    if sent_count:
+        del acc["iterations"][-sent_count:]
+    acc["rounds"].pop()
+
+
+def _settled_iterations(rounds: list[tuple[list[Any] | None, tuple[int, int, int, int, int]]]) -> list[Any]:
+    """The iterations settlement prices usage from, one contribution per round.
+
+    Settlement prices a usage's iterations in place of its totals, so the list has
+    to add up to what the rounds spent. A round that sent iterations of its own is
+    priced from those, at its own output. Every other round is written out at its
+    own figures, which the usage cannot carry for it once an earlier round sent
+    iterations, or once a round writes one-hour cache that the usage aggregates.
+    When no round sends any and none writes one-hour cache, the list is empty and
+    settlement prices the usage's totals, as without the loop.
+    """
+    if all(sent is None and not one_hour for sent, (_, _, _, _, one_hour) in rounds):
+        return []
+    entries: list[Any] = []
+    for sent, (input_tokens, output_tokens, cache_read, cache_write, one_hour) in rounds:
+        if sent is not None:
+            entries.extend(sent)
+            continue
+        entries.append(
+            {
+                "type": "message",
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cache_read_input_tokens": cache_read,
+                "cache_creation_input_tokens": cache_write,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": cache_write - one_hour,
+                    "ephemeral_1h_input_tokens": one_hour,
+                },
+            }
+        )
+    return entries
+
+
+def _maybe_fold_message_delta(event: Any, state: _MessagesStreamState, acc: _MessagesStreamAccumulator) -> Any:
+    """Fold the loop's usage and context-management telemetry onto the delta that ends the stream."""
     if getattr(event, "type", None) != "message_delta":
         return event
     usage = getattr(event, "usage", None)
     if usage is None or not hasattr(usage, "model_copy"):
         return event
 
-    usage_update: dict[str, Any] = {}
-    for field in ("output_tokens", "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
-        if acc[field] > 0:
-            usage_update[field] = (getattr(usage, field, 0) or 0) + acc[field]
+    # Settlement keeps the last non-zero figure per field, so the delta that ends
+    # the stream carries every round's total, and the iterations that settle it.
+    output_tokens = (usage.output_tokens or 0) + acc["output_tokens"]
+    usage_update: dict[str, Any] = {"output_tokens": output_tokens}
+    for field in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+        if acc[field]:
+            usage_update[field] = acc[field]
     if acc["web_search_requests"] or acc["web_fetch_requests"]:
-        searches, fetches = _server_tool_requests(usage)
         usage_update["server_tool_use"] = ServerToolUsage(
-            web_search_requests=searches + acc["web_search_requests"],
-            web_fetch_requests=fetches + acc["web_fetch_requests"],
+            web_search_requests=acc["web_search_requests"],
+            web_fetch_requests=acc["web_fetch_requests"],
         )
-    if acc["iterations"]:
-        usage_update["iterations"] = [*acc["iterations"], *(getattr(usage, "iterations", None) or [])]
-
+    iterations = _settled_iterations(acc["rounds"])
     event_update: dict[str, Any] = {}
-    if usage_update:
+    if iterations:
+        usage_update["iterations"] = iterations
+        # Validated, so the iterations reach settlement as the model it prices them
+        # from, and the delta's own breakdown, which it cannot read, is dropped.
+        event_update["usage"] = type(usage).model_validate(
+            {**usage.model_dump(), **usage_update, "cache_creation": None}
+        )
+    else:
         event_update["usage"] = usage.model_copy(update=usage_update)
     if acc["applied_edits"]:
         context_management = getattr(event, "context_management", None)
@@ -365,6 +512,13 @@ class _MessagesStreamState:
         # blocks start again at 0 upstream, but the client is being shown one
         # single message, so forwarded blocks are renumbered.
         self.visible_index: dict[int, int] = {}
+        # The usage this iteration's ``message_start`` reported, held until its
+        # ``message_delta`` settles the round.
+        self.start_usage: Any = None
+        # Whether the round was added to the totals, which happens once.
+        self.round_settled = False
+        self.round_start: Any = None
+        self.round_contribution: tuple[dict[str, int], int] = ({}, 0)
 
 
 def _parsed_stream_input(state: _MessagesStreamState, spec: dict[str, Any]) -> dict[str, Any]:
@@ -548,6 +702,7 @@ class _MessagesToolLoopStrategy:
             "web_search_requests": 0,
             "web_fetch_requests": 0,
             "iterations": [],
+            "rounds": [],
             "native_blocks": [],
         }
 
@@ -556,19 +711,29 @@ class _MessagesToolLoopStrategy:
 
     def accumulate_usage(self, acc: _MessagesUsageAccumulator, result: MessageResponse) -> None:
         if result.usage:
-            acc["input"] += result.usage.input_tokens or 0
-            acc["output"] += result.usage.output_tokens or 0
-            acc["cache_read"] += result.usage.cache_read_input_tokens or 0
-            acc["cache_creation"] += result.usage.cache_creation_input_tokens or 0
+            input_tokens = result.usage.input_tokens or 0
+            output_tokens = result.usage.output_tokens or 0
+            cache_read = result.usage.cache_read_input_tokens or 0
+            cache_creation = result.usage.cache_creation_input_tokens or 0
+            one_hour = _cache_creation_1h_input_tokens(result.usage)
+            acc["input"] += input_tokens
+            acc["output"] += output_tokens
+            acc["cache_read"] += cache_read
+            acc["cache_creation"] += cache_creation
             searches, fetches = _server_tool_requests(result.usage)
             acc["web_search_requests"] += searches
             acc["web_fetch_requests"] += fetches
-            acc["iterations"].extend(result.usage.iterations or [])
+            sent = list(result.usage.iterations or [])
+            acc["iterations"].extend(sent)
+            acc["rounds"].append((sent or None, (input_tokens, output_tokens, cache_read, cache_creation, one_hour)))
 
     def fold_usage(self, result: MessageResponse, acc: _MessagesUsageAccumulator) -> None:
         _fold_usage(result, acc)
-        if result.usage is not None and acc["iterations"]:
-            result.usage.iterations = acc["iterations"]
+        iterations = _settled_iterations(acc["rounds"])
+        if result.usage is not None and iterations:
+            # Validated, so each written-out round is the usage model settlement
+            # reads its figures from rather than a dict it sees no tokens on.
+            result.usage = type(result.usage).model_validate({**result.usage.model_dump(), "iterations": iterations})
         if self._container is not None:
             result.container = _beta_container(self._container)
         # Prepend the native blocks for the searches this loop ran. The loop consumed
@@ -675,11 +840,13 @@ class _MessagesToolLoopStrategy:
             "input_tokens": 0,
             "cache_read_input_tokens": 0,
             "cache_creation_input_tokens": 0,
+            "cache_creation_1h_input_tokens": 0,
             "web_search_requests": 0,
             "web_fetch_requests": 0,
             "started": 0,
             "next_index": 0,
             "iterations": [],
+            "rounds": [],
             "applied_edits": [],
         }
 
@@ -693,10 +860,16 @@ class _MessagesToolLoopStrategy:
         event_type = getattr(event, "type", None)
 
         if event_type == "message_start":
+            # Held, not counted: the round's own figure is settled when its delta
+            # arrives, so a delta that grew past its start is not lost.
+            _fold_message_start_usage(event, state)
+            state.round_settled = False
+            if acc["started"]:
+                # A hidden round: the client saw the first envelope, so this round's
+                # usage is folded onto the final delta rather than dropped.
+                return StreamAction.DEFER, event
             # One envelope per response, no matter how many upstream messages the
             # tool loop consumed to produce it.
-            if acc["started"]:
-                return StreamAction.DEFER, event
             acc["started"] = 1
             if self._container is not None:
                 _attach_container(event, self._container)
@@ -740,6 +913,9 @@ class _MessagesToolLoopStrategy:
         elif event_type == "message_delta":
             state.stop_reason = getattr(event.delta, "stop_reason", None) or state.stop_reason  # type: ignore[union-attr]
             state.deferred_terminal.append(event)
+            # The round is whole now, whichever event reported each of its figures,
+            # whether or not the loop continues.
+            _fold_round_usage(event, state, acc)
             return StreamAction.DEFER, event
 
         elif event_type == "message_stop":
@@ -826,29 +1002,21 @@ class _MessagesToolLoopStrategy:
         blocks, state.native_blocks = state.native_blocks, []
         return [
             *self._native_block_events(blocks, acc),
-            *(_maybe_fold_message_delta(term, acc) for term in state.deferred_terminal),
+            *(_maybe_fold_message_delta(term, state, acc) for term in state.deferred_terminal),
         ]
 
     def stream_output_tokens(self, acc: _MessagesStreamAccumulator) -> int:
         return acc["output_tokens"]
 
     def accumulate_stream_usage(self, acc: _MessagesStreamAccumulator, state: _MessagesStreamState) -> None:
-        for term in state.deferred_terminal:
-            if getattr(term, "type", None) != "message_delta":
-                continue
-            usage = getattr(term, "usage", None)
-            if usage is not None:
-                for field in (
-                    "output_tokens",
-                    "input_tokens",
-                    "cache_read_input_tokens",
-                    "cache_creation_input_tokens",
-                ):
-                    acc[field] += getattr(usage, field, 0) or 0
-                searches, fetches = _server_tool_requests(usage)
-                acc["web_search_requests"] += searches
-                acc["web_fetch_requests"] += fetches
-                acc["iterations"].extend(getattr(usage, "iterations", None) or [])
+        deltas = [term for term in state.deferred_terminal if getattr(term, "type", None) == "message_delta"]
+        # The round's usage was settled at its delta; this adds the output and the
+        # context-management telemetry only the delta carries. A round's deltas are
+        # cumulative, so its output is the latest one's.
+        usage = getattr(deltas[-1], "usage", None) if deltas else None
+        if usage is not None:
+            acc["output_tokens"] += getattr(usage, "output_tokens", 0) or 0
+        for term in deltas:
             context_management = getattr(term, "context_management", None)
             if context_management is not None:
                 acc["applied_edits"].extend(getattr(context_management, "applied_edits", None) or [])
@@ -1011,6 +1179,7 @@ async def anthropic_tool_loop_stream(
     container: ContainerLease | None = None,
     on_first_response: Callable[[], None] | None = None,
     round_gate: RoundGate | None = None,
+    rounds: LoopRounds | None = None,
 ) -> AsyncGenerator[MessageStreamEvent, None]:
     """Streaming Anthropic Messages tool-use loop.
 
@@ -1055,6 +1224,7 @@ async def anthropic_tool_loop_stream(
             on_first_response=on_first_response,
             round_gate=round_gate,
             use_budget=use_budget,
+            rounds=rounds,
         )
     ) as inner:
         async for event in inner:

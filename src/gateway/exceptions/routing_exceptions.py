@@ -35,6 +35,10 @@ class UnreadableRecommendationError(ValueError):
     """The recommender answered, but named no candidate."""
 
 
+class UnresolvedModelKeyError(LookupError):
+    """A model key names no offering, so no rate could ever be set for it."""
+
+
 class InvalidAgentRecommenderError(TenancyValidationError):
     """A stored recommender could not work as configured. The message names what is wrong."""
 

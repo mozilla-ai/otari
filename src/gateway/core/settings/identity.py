@@ -35,7 +35,7 @@ class OAuthAppConfig(BaseModel):
     @field_validator("scopes")
     @classmethod
     def validate_scopes(cls, values: list[KeyScope]) -> list[KeyScope]:
-        return list(KeyScopeSet.checked(values, is_service_key=False))
+        return list(KeyScopeSet.checked(values, is_service_key=False).member_grantable())
 
 
 class IdentitySettings(BaseModel):

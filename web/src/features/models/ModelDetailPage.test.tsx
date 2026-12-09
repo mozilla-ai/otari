@@ -181,7 +181,19 @@ function mockApi(
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input)
     if (url.includes(`${API_ROOT}/catalog/models/z-ai/glm-5.3`)) {
-      return jsonResponse(options.detail ?? GLM_DETAIL)
+      const detail = options.detail ?? GLM_DETAIL
+      // As the gateway answers: measured speed only when asked for.
+      return jsonResponse(
+        url.includes("include_speed=true")
+          ? detail
+          : {
+              ...detail,
+              offerings: detail.offerings.map((offering) => ({
+                ...offering,
+                speed_7d: null,
+              })),
+            },
+      )
     }
     if (url.includes(`${API_ROOT}/catalog/models/`)) {
       return jsonResponse({ detail: "Model 'nope' not found" }, 404)
@@ -956,39 +968,181 @@ describe("ModelDetailPage", () => {
     )
   })
 
-  it("shows what the organization was charged for an offering", async () => {
-    mockApi()
-    GLM_DETAIL.offerings[0] = offering({
-      usage_30d: {
-        requests: 42,
-        total_tokens: 1_000_000,
-        cache_read_tokens: 250_000,
-        spend_usd: 0.4,
-        cache_hit_rate: 0.25,
-        effective_price_per_million: 0.4,
-      },
-    })
-    try {
-      renderPage(<ModelDetailPage modelId="z-ai/glm-5.3" />)
+  it("reads no speed until the viewer asks for it", async () => {
+    const user = userEvent.setup()
+    const fetchSpy = mockApi()
+    renderPage(<ModelDetailPage modelId="z-ai/glm-5.3" />)
 
-      const grid = await screen.findByRole("grid", {
-        name: "Offerings of GLM-5.3",
-      })
-      expect(
-        within(grid).getByRole("columnheader", { name: "Yours, 30d" }),
-      ).toBeInTheDocument()
-      expect(
-        within(grid).getByText("42 requests · cache 25%"),
-      ).toBeInTheDocument()
-      // Spend over every token, so the rate names its unit and what it is.
-      expect(within(grid).getByText("$0.40 / 1M effective")).toBeInTheDocument()
-      // Said on the page too, since a tooltip never opens on a phone.
-      expect(
-        screen.getByText(/Yours, 30d is the blended input and output price/),
-      ).toBeInTheDocument()
-    } finally {
-      GLM_DETAIL.offerings[0] = offering({})
-    }
+    await screen.findByRole("grid", { name: "Offerings of GLM-5.3" })
+    const askedForSpeed = () =>
+      fetchSpy.mock.calls.some(([url]) =>
+        String(url).includes("include_speed=true"),
+      )
+    expect(askedForSpeed()).toBe(false)
+
+    await user.click(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
+
+    await waitFor(() => expect(askedForSpeed()).toBe(true))
+    // The fixture's offering has none, so the click says so rather than doing nothing.
+    expect(
+      await screen.findByText(
+        "Not enough of your requests in the last 7 days to measure.",
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Show measured speed" }),
+    ).toBeNull()
+  })
+
+  it("keeps a way to ask for speed again after the request fails", async () => {
+    const user = userEvent.setup()
+    // A refusal for the first ask and the answer for the second. Each call
+    // builds its own Response: a body can only be read once, so handing back
+    // the same object has the retry read the body the failure already consumed.
+    let speedAnswer: () => Response = () =>
+      jsonResponse({ detail: "usage is unreadable" }, 500)
+    let speedCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes(`${API_ROOT}/catalog/models/`)) {
+        if (url.includes("include_speed=true")) {
+          speedCalls += 1
+          return speedAnswer()
+        }
+        return jsonResponse(GLM_DETAIL)
+      }
+      if (url.includes(`${API_ROOT}/organizations/me`))
+        return jsonResponse(organizationContext())
+      return jsonResponse([])
+    })
+
+    renderPage(<ModelDetailPage modelId="z-ai/glm-5.3" />)
+    await screen.findByRole("grid", { name: "Offerings of GLM-5.3" })
+    await user.click(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    // A failed read is worth asking again: nothing else on the page can.
+    expect(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    ).toBeInTheDocument()
+
+    // The button is what asks again, so it has to survive the failure.
+    expect(speedCalls).toBe(1)
+    speedAnswer = () => jsonResponse(GLM_DETAIL)
+    await user.click(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
+    expect(
+      await screen.findByText(
+        "Not enough of your requests in the last 7 days to measure.",
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Show measured speed" }),
+    ).toBeNull()
+  })
+
+  it("takes only the speed from a measured read, so a saved detail lands at once", async () => {
+    const user = userEvent.setup()
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    // As the gateway answers: the detail the page renders reflects the save,
+    // and both reads the page makes see it. A measured read sent after the save
+    // is held until released, so the cached one, taken before it, is what the
+    // page has while the refreshed detail lands.
+    let contextWindow = 200_000
+    let releaseMeasured = () => {}
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.includes(`${API_ROOT}/catalog/models/`)) {
+        const measured = url.includes("include_speed=true")
+        const answer = () =>
+          jsonResponse({
+            ...GLM_DETAIL,
+            context_window: contextWindow,
+            offerings: [
+              offering({
+                context_window: contextWindow,
+                speed_7d: measured
+                  ? {
+                      ttft_samples: 40,
+                      ttft_ms_p50: 420,
+                      ttft_ms_p95: 1800,
+                      throughput_samples: 40,
+                      output_tokens_per_second_p50: 87.4,
+                      output_tokens_per_second_p95: 41,
+                    }
+                  : null,
+              }),
+            ],
+          })
+        if (measured && contextWindow !== 200_000) {
+          return new Promise<Response>((resolve) => {
+            releaseMeasured = () => resolve(answer())
+          })
+        }
+        return answer()
+      }
+      if ((init as RequestInit | undefined)?.method === "PUT") {
+        contextWindow = 1_000_000
+        return jsonResponse({})
+      }
+      if (url.includes(`${API_ROOT}/organizations/me`))
+        return jsonResponse(organizationContext())
+      return jsonResponse([])
+    })
+
+    const renderIt = () =>
+      renderPage(
+        <ModelDetailPage modelId="z-ai/glm-5.3" />,
+        "/models/z-ai/glm-5.3",
+        client,
+      )
+
+    const view = renderIt()
+    const grid = await screen.findByRole("grid", {
+      name: "Offerings of GLM-5.3",
+    })
+    await user.click(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
+    await within(grid).findByRole("columnheader", { name: "Latency" })
+
+    // Leaving and returning asks again: the measured read is still cached, but
+    // the snapshot it took is not what the page renders while it is off.
+    view.unmount()
+    renderIt()
+    const returned = await screen.findByRole("grid", {
+      name: "Offerings of GLM-5.3",
+    })
+    expect(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    ).toBeInTheDocument()
+    // Nor does its speed show until asked for again.
+    expect(
+      within(returned).queryByRole("columnheader", { name: "Latency" }),
+    ).toBeNull()
+    // Asked again, the cached read answers: a snapshot from before the save.
+    await user.click(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
+    await within(returned).findByRole("columnheader", { name: "Latency" })
+
+    await pressRowAction(user, /^Edit details for /)
+    const field = screen.getByLabelText("Context window")
+    await user.clear(field)
+    await user.type(field, "1000000")
+    await user.click(screen.getByRole("button", { name: "Save details" }))
+
+    // The refreshed detail wins over the snapshot, rather than being replaced by it.
+    expect(await screen.findByText("up to 1M")).toBeInTheDocument()
+    expect(screen.queryByText("up to 200K")).toBeNull()
+    releaseMeasured()
   })
 
   it("shows how fast each offering answered the organization, at either percentile", async () => {
@@ -1023,8 +1177,11 @@ describe("ModelDetailPage", () => {
     const grid = await screen.findByRole("grid", {
       name: "Offerings of GLM-5.3",
     })
+    await user.click(
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
     expect(
-      within(grid).getByRole("columnheader", { name: "Latency" }),
+      await within(grid).findByRole("columnheader", { name: "Latency" }),
     ).toBeInTheDocument()
     expect(within(grid).getByText("420 ms")).toBeInTheDocument()
     expect(within(grid).getByText("87 tok/s")).toBeInTheDocument()
@@ -1071,7 +1228,10 @@ describe("ModelDetailPage", () => {
     const firstRow = () =>
       within(grid).getAllByRole("row").slice(1)[0] as HTMLElement
     await user.click(
-      within(grid).getByRole("columnheader", { name: "Throughput" }),
+      screen.getByRole("button", { name: "Show measured speed" }),
+    )
+    await user.click(
+      await within(grid).findByRole("columnheader", { name: "Throughput" }),
     )
     expect(firstRow()).toHaveTextContent(/^Together AI/)
 

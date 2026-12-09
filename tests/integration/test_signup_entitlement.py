@@ -7,6 +7,7 @@ from fastapi import BackgroundTasks
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gateway.adapters.signup_address_adapter import NullSignupAddressAdapter
 from gateway.adapters.signup_invite_adapter import NullSignupInviteAdapter
 from gateway.core.config import GatewayConfig
 from gateway.core.tokens import hash_token
@@ -65,7 +66,7 @@ def _config(*, sends_links: bool = True, open_signup: bool = False) -> GatewayCo
 
 
 async def _seed_unclaimed_identity(session: AsyncSession, *, still_wanted: bool = True) -> None:
-    """An identity an admin added by address: password-less and unclaimed.
+    """A password-less, unclaimed identity holding an active membership rather than an invitation.
 
     An unverified identity is claimable on a closed deployment only while somebody still wants
     it, which ``still_wanted`` is.
@@ -99,6 +100,7 @@ async def _signup(
         background_tasks=BackgroundTasks(),
         blocked_addresses=NO_BLOCKED_ADDRESSES,
         invites=invites(uow),
+        signup_addresses=NullSignupAddressAdapter(),
         organizations=OrganizationService(session, membership_listener=membership_listener_on(uow), uow=uow),
         submission=SignupSubmission(email=_EMAIL, password=_PASSWORD, invite_token=_TOKEN),
         uow=uow,

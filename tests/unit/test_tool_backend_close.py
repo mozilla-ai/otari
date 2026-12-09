@@ -17,6 +17,7 @@ from gateway.api.routes._pipeline import (
     _ToolBackendKind,
     open_stream,
 )
+from gateway.services.mcp_loop import LoopRounds
 
 
 async def _raise(exc: BaseException) -> None:
@@ -122,6 +123,7 @@ def _eager_stream(stack: AsyncExitStack, failure: BaseException | None = None) -
         use_budget=None,
         round_gate=None,
         native_tools=lambda _name: frozenset(),
+        rounds=LoopRounds(),
     )
     opened = _OpenedTools(pool=cast(Any, SimpleNamespace(purpose_hints=lambda: [])), sandbox=None)
     return _eager_backend_stream(cast(Any, _TwoChunkAdapter(failure)), {}, opened, stack, cast(Any, tool_ctx))
@@ -180,6 +182,7 @@ def _held_tool_ctx(hold_ms: int) -> Any:
         use_budget=None,
         round_gate=None,
         native_tools=lambda _name: frozenset(),
+        rounds=LoopRounds(),
         guardrails=None,
     )
 

@@ -595,6 +595,10 @@ async def update_key(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    # A plain key names no end user, so its user's end users would be billed to that user instead.
+    if request.is_service_key is False:
+        await budgets.refuse_demotion_with_live_end_users(key)
+
     # Tri-state via model_fields_set, like the lists above: both columns
     # are nullable and the dashboard's edit form sends null to clear them
     # ("Blank clears the expiry"), which an ``is not None`` guard silently

@@ -27,6 +27,40 @@ default_pricing: true
 Providers are added as [hosted providers](hosted-providers.md), on the Hosted
 providers page or under `hosted_providers:`.
 
+### Database URL
+
+`database_url` takes a SQLAlchemy URL. A PostgreSQL URL is read in libpq's
+vocabulary, because that is what a managed database's connection panel prints.
+`sslmode` and `application_name` mean what libpq means by them:
+
+- `sslmode` accepts `disable`, `allow`, `prefer`, `require`, `verify-ca` and
+  `verify-full`. Each is passed to the driver unchanged, so it keeps libpq's
+  meaning: `verify-ca` checks the chain and `verify-full` the chain and the host
+  name, both against `~/.postgresql/root.crt`. `require` does not check the
+  certificate unless that file exists, in which case the driver verifies the
+  chain against it. A URL with no `sslmode` keeps the driver's default.
+- `sslrootcert` loads that file as the CA the server is checked against, so the
+  file must be readable. It is used beside `require`, `verify-ca` or
+  `verify-full`, which verify the chain, and only `verify-full` also checks the
+  host name. Beside `disable`, `allow`, `prefer` or no `sslmode` at all it is
+  ignored, as libpq and the driver ignore it, because those modes do not check
+  the certificate.
+- `application_name` is sent to the server, so the deployment's connections show
+  up under that name in `pg_stat_activity`.
+
+Every other parameter asyncpg itself accepts is passed through to the driver
+unchanged, `prepared_statement_cache_size`, `target_session_attrs` and the rest
+included. A parameter that is libpq's alone, such as `sslcert`, `sslkey` or
+`options`, is refused at startup by name, rather than failing on the first query
+with a `TypeError` from the driver. A URL with no query string connects exactly
+as before.
+
+Two timeouts do not come from the URL. `db_connect_timeout` and
+`db_command_timeout` are supplied to the driver as `connect_args`, which take
+precedence over a `timeout` or `command_timeout` written in `database_url`, so
+set those settings rather than the URL parameters. `db_statement_timeout_ms` sets
+a server-side backstop that fires after the client-side timeout.
+
 String values support `${ENV_VAR}` interpolation; keep credentials in the
 environment or a secret store, not in YAML. A reference to an unset variable
 fails the load. A set but empty variable leaves a `providers` entry with no
@@ -124,6 +158,7 @@ the corresponding startup value after the database is available.
 | `tinfoil_read_timeout_seconds` | How long the Tinfoil relay waits for an enclave's next bytes before treating its answer as cut off. Defaults to 600; a model that thinks before answering sends nothing for a while. |
 | `tinfoil_usage_grace_seconds` | How long the Tinfoil relay keeps reading an answer its client stopped reading, so a usage report about to arrive settles the request on what it used rather than its whole hold. Defaults to 2. |
 | `enable_metrics` | Serve Prometheus metrics at `/metrics`. Needs the `metrics` extra (`pip install gateway[metrics]`), which the Docker image installs; setting this without it refuses to start. |
+| `metrics_require_api_key` | Serve `/metrics` only to the master key or an API key holding the `metrics:read` scope, sent as `Authorization: Bearer <key>`. Defaults to `false`, which answers anyone who can reach the port. See [Metrics](run-the-dashboard.md#metrics). |
 | `trace_content_enabled` | Keep what an agent session's spans were about: prompts, commands, file paths, tool call arguments. Defaults to `false`. See [Keeping what a span was about](sessions.md#keep-what-a-session-was-about). |
 | `trace_content_tool_output` | Also keep what each tool returned, on a request routed through Otari that keeps content. A workspace can still turn it off for itself. Defaults to `false`. |
 | `trace_platform_break_glass_enabled` | Let the deployment's operator open any organization's session content, recorded with a reason and a reference. Defaults to `false`. See [Who reads content](sessions-reference.md#who-reads-content). |
@@ -496,6 +531,7 @@ These settings govern how [budgets](budgets.md) are enforced:
 | `budget_strategy` | `for_update` (the default), `cas` (lock-free), or `disabled`, which bypasses budget enforcement for the whole deployment. |
 | `budget_reservation_ttl_sec` | How long a request's budget hold may stay in flight before it is treated as leaked and returned, as for a crashed request. Defaults to 900 (15 minutes); it must comfortably exceed the slowest request the deployment serves. |
 | `budget_estimate_default_output_tokens` | The output tokens a hold assumes for a request that sets no output limit. Defaults to 1024. |
+| `stream_missing_usage_policy` | How a token-priced model is billed for a successful answer, streamed or not, that the provider returned without usage data: `estimate` (the default) charges an estimate of the request's own prompt and output limit, `fail` charges it and records the request as an error, and `allow_free` charges nothing for the model. The output limit is the request's `max_tokens`, or `budget_estimate_default_output_tokens` when it sets none, capped at the model's output limit where models.dev knows it. A model priced per request is unaffected. |
 
 A budget's per-minute limits, `rpm_limit` and `tpm_limit`, are counted in
 `rate_limit_store`, so with Redis they hold across replicas; see
@@ -1403,7 +1439,15 @@ refuse the old names; see [Upgrading](#upgrading).
 The catalog prices each slot in its unit, so a catalog price reaches every
 endpoint: `whisper-1` is priced per minute of audio and `tts-1` per character
 of text, with no text token price at all, and a token-billed image or
-transcription model is priced on the tokens it reports.
+transcription model is priced on the tokens it reports. Where a token rate's
+block prices `image` output in tokens, as it does for Gemini's image models,
+the image tokens a provider reports bill at that price, on chat, Responses and
+image generation alike, and the rest of the output at the text price. A chat or
+Responses request to such a model holds its output at the image price, since
+the model may draw whether or not the request asks for an image, so a text-only
+request is held above what it settles at. Batches, OTLP ingest and external
+usage reports carry no image count yet, so their image tokens bill at the text
+price.
 
 Image generation reserves the images asked for, at the `size` asked for,
 before dispatch, and settles on the images returned. Speech reserves the
@@ -1512,8 +1556,8 @@ Such a model is charged its price for each successful call, streamed or not:
 - A failed call (including a stream that errors or is abandoned) costs
   nothing.
 - The budget reservation holds the flat amount, not a token estimate.
-- A stream that ends without usage is charged the flat amount, so
-  `stream_missing_usage_policy` does not apply.
+- An answer that completes without usage, streamed or not, is charged the
+  flat amount, so `stream_missing_usage_policy` does not apply.
 - Default pricing never supplies a per-request rate, so the model needs its
   own pricing row.
 
@@ -1863,15 +1907,15 @@ An invitation over a limit is still created, and its link is returned to share
 by hand, as when mail is off: the link costs the deployment nothing, and
 refusing would stop a legitimate admin partway through a bulk invite.
 
-A member added directly through `POST /api/v1/organizations/me/members` gets
-no invitation link, so on a deployment with no mail and no provider sign-in a
-new address waits for an operator's password link. Invite it instead, since the
-invitation link can set its first password.
+An invitation link can set its invitee's first password, which is what lets
+somebody in on a deployment with no mail and no provider sign-in: the link is
+shared by hand. Without one, a new address waits for an operator's password
+link.
 
 ## Signup
 
 `open_signup` (default `false`) decides what signup and a first Google or GitHub
-sign-in do with an address nobody has added or invited. `true` gives each new
+sign-in do with an address no organization still wants. `true` gives each new
 address an organization of its own. The signup form needs [mail](#mail)
 configured either way, because it sends a verification link; a provider sign-in
 does not. See [Signup](sign-in.md#signup).
@@ -1893,6 +1937,7 @@ settings, and the deployment's Web search page shows the web-search ones. Common
   (see [Search tools](#search-tools))
 - `guardrails_url`
 - `guardrail_thread_pool_size`
+- `organization_guardrails_need_own_credentials` (see [Guardrails reference](guardrails-reference.md))
 - `mcp_private_hosts` (see [Connect an MCP server on a private network](connect-a-private-mcp-server.md#route-2-list-the-host-on-your-own-gateway))
 - `web_search_allow_private_hosts`
 - `provider_allow_private_hosts`
@@ -1960,9 +2005,10 @@ privacy_url: "https://example.com/privacy"
 ```
 
 Each is independent. Unset, the Terms of service row is absent and the Data &
-Privacy row stays disabled. Wherever a page asks for the terms (signup, an
-invitation, a first password, a provider sign-in), the box links the privacy
-policy beside them when `privacy_url` is set too.
+Privacy row stays disabled. Wherever a page carries the notice that pressing
+its button accepts the terms (signup, an invitation, a first password, a
+provider sign-in), the notice links the privacy policy beside them when
+`privacy_url` is set too.
 `GET /api/v1/bootstrap` publishes both addresses unauthenticated, so a URL
 carrying a credential is refused at startup; the same check covers `docs_url`
 and `site_url`.

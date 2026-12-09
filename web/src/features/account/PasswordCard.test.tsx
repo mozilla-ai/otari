@@ -20,7 +20,7 @@ const OPERATOR_UNCLAIMED: CallerIdentity = {
   has_password: false,
   claims_deployment: true,
 }
-// Signed in through GitHub or Google, or added to the roster and never given a
+// Signed in through GitHub or Google, or invited by address and never given a
 // password: an address, and nothing to prove (mozilla-ai/otari-ai#2099).
 const PASSWORDLESS: CallerIdentity = {
   user_id: "44444444-4444-4444-4444-444444444444",

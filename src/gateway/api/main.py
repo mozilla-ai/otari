@@ -44,6 +44,7 @@ from gateway.api.routes import (
     mcp_connections,
     mcp_server_requests,
     messages,
+    metrics,
     model_overrides,
     models,
     moderations,
@@ -87,6 +88,9 @@ from gateway.api.routes import (
     workspace_web_search,
     workspaces,
 )
+
+# Re-exported for the entrypoint, which starts it as a lifespan worker and may not import a route module.
+from gateway.api.routes._job_settlement import run_job_settlement_sweeper
 from gateway.container import Container
 from gateway.core.config import API_ROOT, OTLP_ROOT, GatewayConfig
 from gateway.core.feature import CoreFeature
@@ -107,6 +111,9 @@ def register_routers(app: FastAPI, config: GatewayConfig) -> None:
     app.include_router(otlp.router, prefix=OTLP_ROOT)
     # The pre-/api root, refused with a pointer to its successor.
     app.include_router(retired_root.router)
+    # At the origin's root, where a scraper looks.
+    if config.enable_metrics:
+        app.include_router(metrics.router)
 
 
 def _register_contributed_routers(api: APIRouter, container: Container) -> None:
@@ -287,3 +294,6 @@ def _register_core_routers(api: APIRouter, config: GatewayConfig, enabled_featur
     for feature in enabled_features:
         for feature_router in feature.routers(config):
             api.include_router(feature_router)
+
+
+__all__ = ["register_routers", "run_job_settlement_sweeper"]

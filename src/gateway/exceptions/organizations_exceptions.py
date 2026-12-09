@@ -132,18 +132,18 @@ class OrganizationMemberDeactivatedError(TenancyConflictError):
     """
 
     def __init__(self, identifier: object):
-        super().__init__(f"{identifier} cannot be added to or invited into this organization")
+        super().__init__(f"{identifier} cannot be invited into this organization")
 
 
 class OrganizationMemberAddressUnresolvedError(TenancyConflictError):
-    """Another write took and then released an address while it was being added or invited."""
+    """Another write took and then released an address while it was being invited."""
 
     def __init__(self, identifier: object):
-        super().__init__(f"{identifier} changed while it was being added. Try again.")
+        super().__init__(f"{identifier} changed while it was being invited. Try again.")
 
 
 class OrganizationMemberAddressUnprovenError(TenancyConflictError):
-    """An address only another organization recorded, added or invited by a different one.
+    """An address only another organization recorded, invited by a different one.
 
     A password chosen through an invitation link is the inviting organization's
     word for the address, and that organization's admins held the link. Letting a
@@ -160,14 +160,14 @@ class OrganizationMemberAddressUnprovenError(TenancyConflictError):
     def __init__(self, identifier: object):
         super().__init__(
             f"{identifier} has an account here whose address nobody has proved yet, so this organization "
-            "cannot add or invite it. Nothing about your own account needs to change: ask the person who "
+            "cannot invite it. Nothing about your own account needs to change: ask the person who "
             f'holds {identifier} to sign in with a provider, or to choose a password through "Forgot your '
             'password?", and then invite them again.'
         )
 
 
 class OrganizationMemberDomainClaimedError(TenancyConflictError):
-    """An address at an email domain another organization has proven, added or invited by a different one.
+    """An address at an email domain another organization has proven, invited by a different one.
 
     The message names neither the other organization nor how to reach it, which
     is another tenant's business.
@@ -176,24 +176,27 @@ class OrganizationMemberDomainClaimedError(TenancyConflictError):
     def __init__(self, identifier: object):
         super().__init__(
             f"{identifier} is at an email domain another organization has verified, so only that "
-            "organization can add or invite it"
+            "organization can invite it"
         )
 
 
-class DirectMemberAddUnavailableError(TenancyForbiddenError):
-    """Adding a member without an invitation, on a deployment where anyone may create an organization."""
-
-    def __init__(self) -> None:
-        super().__init__("Members join an organization on this deployment by invitation. Invite the address instead.")
-
-
-class MembershipActivationNeedsAcceptanceError(TenancyForbiddenError):
-    """Making active a membership its holder never accepted, on a deployment where anyone may create an organization."""
+class InvitedMembershipNeedsAcceptanceError(TenancyConflictError):
+    """Making active a membership whose holder has an invitation still to accept."""
 
     def __init__(self) -> None:
         super().__init__(
-            "This member never accepted an invitation, and members join an organization on this deployment "
-            "by accepting one. Invite the address again instead."
+            "This member has an invitation to accept, and accepting it is what makes the membership active, "
+            "together with the workspaces it offers. Reissue the invitation first if it has expired."
+        )
+
+
+class MembershipNeverAcceptedError(TenancyConflictError):
+    """Making active a membership whose holder is not on record as agreeing to it."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Nothing records this member agreeing to join, and accepting an invitation is what records it. "
+            "Invite the address again instead."
         )
 
 
@@ -591,7 +594,6 @@ __all__ = [
     "AccountDeletionMembershipsChangedError",
     "AddressAlreadyInvitedError",
     "DefaultOrganizationDeletionError",
-    "DirectMemberAddUnavailableError",
     "DuplicateInvitationAddressError",
     "ForeignTenancyError",
     "InvalidRoleError",
@@ -610,9 +612,10 @@ __all__ = [
     "InvitationResendLimitError",
     "InvitationResendTooSoonError",
     "InvitationsNeedSsoError",
+    "InvitedMembershipNeedsAcceptanceError",
     "LastOrganizationError",
     "LastWorkspaceError",
-    "MembershipActivationNeedsAcceptanceError",
+    "MembershipNeverAcceptedError",
     "MembershipUpdateError",
     "NoActiveOrganizationError",
     "NotAnOrganizationMemberError",

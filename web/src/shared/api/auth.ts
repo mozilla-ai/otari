@@ -148,7 +148,7 @@ export function useSessionCaller(): CallerIdentity | undefined {
  * Change the name the signed-in identity goes by (`PATCH /v1/auth/profile`).
  *
  * Always the caller's own identity: the endpoint takes no id. `null` clears the
- * name, which is the state a roster entry added by address starts in, and every
+ * name, which is the state an invited member's entry starts in, and every
  * surface that draws a person falls back to the address from there.
  *
  * Three caches carry that name. The membership context is where the sidebar

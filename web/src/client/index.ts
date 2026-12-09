@@ -622,8 +622,7 @@ export type WorkspaceAssignment = Schemas["WorkspaceAssignmentRequest"]
 // matter are that "invited" is a status a membership may hold and not one it may
 // be given, and that a workspace role travels as a query parameter, so its
 // vocabulary is pinned to the operation rather than to a body schema.
-export type MembershipRole =
-  Schemas["ActiveOrganizationMemberCreateRequest"]["role"]
+export type MembershipRole = Schemas["InviteOrganizationMemberRequest"]["role"]
 export type SettableMemberStatus = NonNullable<
   Schemas["ActiveOrganizationMemberUpdateRequest"]["status"]
 >
@@ -661,7 +660,7 @@ export type CreateWorkspaceRequest = Schemas["WorkspaceCreate"]
 export type UpdateWorkspaceRequest = Schemas["WorkspaceUpdate"]
 export type WorkspaceMember = Schemas["WorkspaceMemberPublic"]
 
-// Invitations: the emailed half of adding a member. `role` carries a schema
+// Invitations: how an organization admits a member. `role` carries a schema
 // default the form may leave to the server, so the requests are `Defaulted` on it.
 export type InviteOrganizationMemberRequest = Defaulted<
   Schemas["InviteOrganizationMemberRequest"],

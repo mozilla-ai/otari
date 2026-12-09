@@ -223,6 +223,7 @@ async def create_user(
     request: CreateUserRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    organization_id: CallerOrganization,
     api_keys: ApiKeyServiceDep,
 ) -> UserResponse:
     """Create a new user."""
@@ -232,20 +233,27 @@ async def create_user(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    result = await db.execute(select(User).where(User.user_id == request.user_id))
-    existing_user = result.scalar_one_or_none()
-    if existing_user and existing_user.deleted_at is None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"User with id '{request.user_id}' already exists",
-        )
+    # The id is looked up in the caller's organization, deleted rows included, so
+    # a recreate restores this organization's user or answers the same 404 an
+    # unknown id does. Looking it up by primary key alone let an operator acting
+    # in one organization revive another's deleted user with its spend zeroed.
+    existing = (await db.execute(select(User).where(User.user_id == request.user_id))).scalar_one_or_none()
+    if existing is not None:
+        existing_user = await _load_user_in_organization(db, request.user_id, organization_id, include_deleted=True)
+        if existing_user.deleted_at is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"User with id '{request.user_id}' already exists",
+            )
+    else:
+        existing_user = None
 
     budget: Budget | None = None
     if request.budget_id:
         budget_result = await db.execute(select(Budget).where(Budget.budget_id == request.budget_id))
         budget = _require_assignable_budget(budget_result.scalar_one_or_none(), request.budget_id)
 
-    if existing_user and existing_user.deleted_at is not None:
+    if existing_user is not None:
         # The deleted user's keys come back with it, so they are pinned as in
         # update_user, before anything is staged.
         try:

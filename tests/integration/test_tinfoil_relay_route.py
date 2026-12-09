@@ -332,6 +332,56 @@ def test_the_hold_bounds_the_prompt_at_a_token_per_encrypted_byte(
     assert held["estimate"] == (Decimal(len(CIPHERTEXT)) * 1 + 1 * 2) / Decimal(1_000_000)
 
 
+def test_an_embeddings_request_holds_no_output_tokens(
+    client: TestClient,
+    relay: FakeRelay,
+    api_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held: dict[str, Any] = {}
+    reserve = budgets.reserve_budget
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        held.update(kwargs, estimate=args[2])
+        return await reserve(*args, **kwargs)
+
+    monkeypatch.setattr(tinfoil, "reserve_budget", spy)
+
+    client.post(f"{API_ROOT}/tinfoil/embeddings", content=CIPHERTEXT, headers=_headers(api_key_header))
+
+    # The enclave generates no output for an embedding, so only the encrypted prompt is held.
+    assert held["estimated_tokens"] == len(CIPHERTEXT)
+    assert held["reserved_output_tokens"] == 0
+    assert held["estimate"] == Decimal(len(CIPHERTEXT)) / Decimal(1_000_000)
+
+
+def test_a_rate_limited_refusal_relays_tinfoils_retry_after(
+    client: TestClient,
+    relay: FakeRelay,
+    api_key_header: dict[str, str],
+) -> None:
+    relay.status_code, relay.sealed, relay.extra_headers = 429, False, [("retry-after", "30")]
+
+    response = client.post(f"{API_ROOT}/tinfoil/chat/completions", content=CIPHERTEXT, headers=_headers(api_key_header))
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "30"
+
+
+def test_a_rate_limited_refusal_drops_a_retry_after_that_is_not_a_delay(
+    client: TestClient,
+    relay: FakeRelay,
+    api_key_header: dict[str, str],
+) -> None:
+    relay.status_code, relay.sealed = 429, False
+    relay.extra_headers = [("retry-after", "Wed, 21 Oct 2026 07:28:00 GMT")]
+
+    response = client.post(f"{API_ROOT}/tinfoil/chat/completions", content=CIPHERTEXT, headers=_headers(api_key_header))
+
+    assert response.status_code == 429
+    assert "Retry-After" not in response.headers
+
+
 @pytest.mark.parametrize("outcome", ["no usage", "lost answer"])
 def test_a_charged_hold_charges_its_tokens_too(
     client: TestClient,

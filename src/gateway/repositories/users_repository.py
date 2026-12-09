@@ -214,15 +214,21 @@ def _keyed_in(organization_id: uuid.UUID | None) -> ColumnElement[bool]:
 
 
 def _end_user_in(organization_id: uuid.UUID) -> ColumnElement[bool]:
-    """Whether this user is an end user of an owner holding a key in ``organization_id``.
+    """Whether this user is an end user of a service key's owner holding a key in ``organization_id``.
 
     What puts an end user in scope before its first request settles, when it has
-    no usage of its own yet.
+    no usage of its own yet. Only a service key names end users, so only its
+    owner's key is membership: the shared ``default`` owner holds a plain key in
+    every organization that minted one, and those put no end user anywhere.
     """
     return (
         select(APIKey.user_id)
         .join(Workspace, col(Workspace.id) == APIKey.workspace_id)
-        .where(APIKey.user_id == User.parent_user_id, col(Workspace.organization_id) == organization_id)
+        .where(
+            APIKey.user_id == User.parent_user_id,
+            col(APIKey.is_service_key).is_(True),
+            col(Workspace.organization_id) == organization_id,
+        )
         .exists()
     )
 
@@ -275,7 +281,7 @@ def in_organization(organization_id: uuid.UUID) -> ColumnElement[bool]:
 
     So the scope is derived from the joins that do exist, any of which puts a
     user in reach: a key, usage, a roster row, or, for a service key's end user,
-    a key of its owner.
+    a service key of its owner.
 
     A user reached by none of them, in any organization at all, is shared rather
     than hidden. That is the shared ``default`` owner by construction, and a user
@@ -451,10 +457,15 @@ class UserAccessRepository(BaseRepository[User, Never, Never]):
         return {user_id: alias for user_id, alias in rows}
 
 
-def live_end_user_ids_of(owner_user_id: str) -> Select[str]:
-    """A select of the ids of ``owner_user_id``'s live end users, for a statement that filters on them."""
-    return select(User.user_id).where(
+def live_end_user_conditions(owner_user_id: str) -> list[ColumnElement[bool]]:
+    """The predicate that keeps ``owner_user_id``'s live end users: named by an external id and not deleted."""
+    return [
         User.parent_user_id == owner_user_id,
         User.external_id.is_not(None),
         User.deleted_at.is_(None),
-    )
+    ]
+
+
+def live_end_user_ids_of(owner_user_id: str) -> Select[str]:
+    """A select of the ids of ``owner_user_id``'s live end users, for a statement that filters on them."""
+    return select(User.user_id).where(*live_end_user_conditions(owner_user_id))

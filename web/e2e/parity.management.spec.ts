@@ -57,6 +57,16 @@ async function showEveryState(page: Page): Promise<void> {
   await page.getByRole("option", { name: "Every state" }).click()
 }
 
+// It opens on the operator's own keys as well, and a key issued to someone else
+// through More options is one segment away. The radio itself is visually hidden
+// behind its label, which is what a person presses.
+async function showAllKeys(page: Page): Promise<void> {
+  await page
+    .getByRole("radiogroup", { name: "Whose keys" })
+    .getByText("All keys", { exact: true })
+    .click()
+}
+
 // A routing form's model pickers take any selector, so the value is typed rather
 // than chosen. Their popover has to be put away afterwards or it aria-hides the
 // controls below it, including the form's own submit.
@@ -283,6 +293,7 @@ test.describe("api keys", () => {
     // region the announcement covers.
     await dialog.getByRole("button", { name: /saved this key/i }).click()
 
+    await showAllKeys(page)
     const key = row(page, "API keys", KEY_NAME)
     await expect(key).toContainText("Active")
     await expect(key).toContainText(PARITY.users.heavy)
@@ -327,6 +338,7 @@ test.describe("api keys", () => {
     await dialog.getByRole("button", { name: "Create API key" }).click()
     await dialog.getByRole("button", { name: /saved this key/i }).click()
 
+    await showAllKeys(page)
     const key = row(page, "API keys", SERVICE_KEY_NAME)
     await expect(key).toContainText("Service key")
     await pressRowAction(key, /^Edit/)

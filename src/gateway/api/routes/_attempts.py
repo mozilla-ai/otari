@@ -341,6 +341,13 @@ def classify_local_attempt_error(exc: BaseException) -> tuple[bool, str]:
             return True, f"http_{status_code}_billing"
         return True, f"http_{status_code}"
 
+    # A refusal any-llm raises before the provider assigns a status (a parameter the
+    # provider cannot express, a request shape it rejects) is the provider's answer,
+    # not an unplaced fault, so it does not raise the exhaustion log to an error.
+    failure = UpstreamFailure(exc)
+    if failure.mapping is not None:
+        return True, error_code_of(failure.headers) or "invalid_request"
+
     return True, "unknown"
 
 
@@ -393,9 +400,9 @@ async def walk_attempts(
     ``on_terminal`` is called with the candidate the walk actually stopped on,
     before the terminal error is raised. The caller cannot infer it: exhaustion
     reaches the last candidate, while a tool-loop lock-in, a gateway-side refusal
-    for one candidate (a refused reservation top-up, an unpriced fallback), or the
-    tool-iteration cap can stop the walk early. In those cases, attributing the
-    failure to the end of the plan would name a provider that was never called.
+    for one candidate (a refused reservation top-up), or the tool-iteration cap
+    can stop the walk early. In those cases, attributing the failure to the end
+    of the plan would name a provider that was never called.
 
     ``on_absorbed`` is awaited for each provider failure the walk *recovers* from,
     once the next candidate is about to be sent the request. It exists so the
@@ -516,11 +523,10 @@ async def walk_attempts(
                 await drop_admission(False)
             continue
         except HTTPException:
-            # A gateway-side refusal for this candidate (a refused reservation
-            # top-up, an unpriced fallback under `require_pricing`), not a provider
-            # failure to try the next one for. Report the candidate it happened on:
-            # the caller cannot infer it, and defaulting to the end of the plan
-            # would name a provider that was never called.
+            # A gateway-side refusal for this candidate (a refused reservation top-up),
+            # not a provider failure to try the next one for. Report the candidate it
+            # happened on: the caller cannot infer it, and defaulting to the end of the
+            # plan would name a provider that was never called.
             if drop_admission is not None and not locked_in:
                 # Refused before the provider answered, so its request is not counted against the model.
                 await drop_admission(False)

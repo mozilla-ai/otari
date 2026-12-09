@@ -2,7 +2,7 @@
 
 from fastapi import status
 
-from gateway.core.error_codes import TERMS_NOT_ACCEPTED
+from gateway.core.error_codes import DISPOSABLE_EMAIL_ADDRESS, SIGNUP_VERIFICATION_REQUIRED, TERMS_NOT_ACCEPTED
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyError,
@@ -378,7 +378,7 @@ class OAuthIdentityUnknownError(TenancyError):
     still on file.
 
     This is the base build's roster policy speaking, not a property of OAuth.
-    Otari's signup claims an identity an operator already added and never
+    Otari's signup claims an identity an organization still wants and never
     creates one from nothing (``user_service.create_user_for_signup``), and
     social sign-in does not get to be the exception that lets any holder of a
     Google account in. An overlay that provisions on first sight binds its own
@@ -418,8 +418,8 @@ class OAuthAccountSignsInAnotherWayError(TenancyError):
 class SsoIdentityNotAdmittedError(TenancyError):
     """No organization both proves the address's email domain and holds a connection to its issuer.
 
-    Distinct from ``OAuthIdentityUnknownError``, whose advice is to have an address added: nothing
-    here is waiting to be added to, because what admits an address is an organization's proof of its
+    Distinct from ``OAuthIdentityUnknownError``, whose advice is to be invited: nothing here is
+    waiting to be invited to, because what admits an address is an organization's proof of its
     domain. Naming neither the issuer nor the organization, because a refusal is answered to whoever
     presented the identity and would otherwise say which domains this deployment holds proofs for.
     """
@@ -725,6 +725,24 @@ class ResetTokenInvalidError(TenancyValidationError):
         super().__init__("This password reset link is invalid, expired, or already used")
 
 
+class DisposableEmailAddressError(TenancyValidationError):
+    """The deployment's signup policy identified the address as disposable."""
+
+    error_code = DISPOSABLE_EMAIL_ADDRESS
+
+    def __init__(self) -> None:
+        super().__init__("Try a different email address. This one appears to be temporary.")
+
+
+class SignupChallengeFailedError(TenancyForbiddenError):
+    """The deployment's signup challenge did not admit this signup."""
+
+    error_code = SIGNUP_VERIFICATION_REQUIRED
+
+    def __init__(self) -> None:
+        super().__init__("We could not verify this sign-up. Reload the page and try again.")
+
+
 class TermsNotAcceptedError(TenancyValidationError):
     """An account was about to become usable without accepting the terms this deployment publishes."""
 
@@ -772,10 +790,10 @@ class SsoSignInRequiredError(TenancyForbiddenError):
 
 
 class BlockedEmailError(TenancyValidationError):
-    """An address the deployment's operator has blocked, given to a surface that would add or invite it."""
+    """An address the deployment's operator has blocked, given to a surface that would admit it."""
 
     def __init__(self, email: str) -> None:
-        super().__init__(f"'{email}' is blocked on this deployment and cannot be added or invited")
+        super().__init__(f"'{email}' is blocked on this deployment")
 
 
 class InvalidBlockedEmailEntryError(TenancyValidationError):
@@ -810,6 +828,7 @@ __all__ = [
     "DeploymentAdministrationUnavailableError",
     "DeploymentUserNotFoundError",
     "DeploymentUserSelfChangeError",
+    "DisposableEmailAddressError",
     "EmailAlreadyInUseError",
     "EmailChangeNotSupportedError",
     "EmailNotVerifiedError",
@@ -853,6 +872,7 @@ __all__ = [
     "InvalidBlockedEmailEntryError",
     "SignInAddressRequiredError",
     "SignInBlockedError",
+    "SignupChallengeFailedError",
     "SsoBreakGlassRequiredError",
     "SsoBreakGlassRouteRequiredError",
     "SsoNotAddressableError",

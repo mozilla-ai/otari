@@ -34,6 +34,7 @@ from gateway.exceptions.providers_exceptions import (
     HostedProviderNotFoundError,
     HostedProviderUnknownOrganizationError,
     HostedProviderUnknownProviderError,
+    HostedProviderUnsafeApiBaseError,
 )
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.models.pricing import API_ORIGIN, SEED_ORIGIN, ModelPricing, OrganizationModelPricing
@@ -51,6 +52,7 @@ from gateway.schemas.providers import (
     HostedModelUpdateRequest,
     HostedProviderCreateRequest,
     HostedProviderRegionCreateRequest,
+    HostedProviderRegionUpdateRequest,
     HostedProviderUpdateRequest,
 )
 from gateway.services.model_discovery_service import ProviderDiscovery, get_model_cache
@@ -118,6 +120,29 @@ def _defaults(monkeypatch: pytest.MonkeyPatch, rates: dict[str, tuple[str, str]]
             output_price_per_million=Decimal(output_rate),
             pricing_tiers=[],
             unit="token",
+        )
+
+    monkeypatch.setattr(DATASET, _stub)
+
+
+def _defaults_carrying_a_search_price(monkeypatch: pytest.MonkeyPatch, search_price: float) -> None:
+    """Make the community dataset price gpt-4o at a search rate no column holds."""
+
+    def _stub(
+        provider: str | None, model: str, as_of: object, *, implementation: str | None = None
+    ) -> ModelPricing | None:
+        if model != "gpt-4o":
+            return None
+        return ModelPricing(
+            model_key=f"{provider}:{model}",
+            input_price_per_million=Decimal("2.5"),
+            output_price_per_million=Decimal("10"),
+            pricing_tiers=[],
+            unit="token",
+            rates={
+                "text": {"input": {"price": Decimal("2.5")}, "output": {"price": Decimal("10")}},
+                "web_search": {"price": Decimal(search_price)},
+            },
         )
 
     monkeypatch.setattr(DATASET, _stub)
@@ -360,6 +385,55 @@ async def test_repointing_the_base_at_another_origin_needs_the_key_again(
         "openai", HostedProviderUpdateRequest(api_base="https://b/v1", api_key="sk-live-moved-4321")
     )
     assert (moved.api_base, moved.api_key_last4) == ("https://b/v1", "4321")
+
+
+@pytest.mark.parametrize(
+    "api_base",
+    ["https://a:99999/v1", "https://a:not-a-port/v1", "https://a:/v1", "https://[2001:db8::1]:/v1"],
+)
+async def test_a_base_whose_port_will_not_parse_is_refused(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, api_base: str
+) -> None:
+    """The port is parsed lazily, so reading it is what a typo trips, and every write taking one refuses it."""
+    _discovery(monkeypatch)
+    service = _service(async_db)
+    with pytest.raises(HostedProviderUnsafeApiBaseError):
+        await service.create_provider(HostedProviderCreateRequest(provider="openai", api_key=KEY, api_base=api_base))
+
+    await service.create_provider(HostedProviderCreateRequest(provider="openai", api_key=KEY, api_base="https://a/v1"))
+    assert (await service.update_provider("openai", HostedProviderUpdateRequest(api_base="https://a/v2"))).api_base
+    with pytest.raises(HostedProviderUnsafeApiBaseError):
+        await service.update_provider("openai", HostedProviderUpdateRequest(api_base=api_base))
+
+    # A region is held to the same gate, so the typo is refused before it is stored there too.
+    await service.add_region("openai", HostedProviderRegionCreateRequest(slug="eu", label="EU", primary_slug="de"))
+    with pytest.raises(HostedProviderUnsafeApiBaseError):
+        await service.add_region("openai", HostedProviderRegionCreateRequest(slug="us", label="US", api_base=api_base))
+    with pytest.raises(HostedProviderUnsafeApiBaseError):
+        await service.update_region("openai", "eu", HostedProviderRegionUpdateRequest(api_base=api_base))
+    assert await service.update_region(
+        "openai", "eu", HostedProviderRegionUpdateRequest(api_base="https://b/v1", api_key=KEY)
+    )
+
+
+async def test_a_stored_base_the_api_cannot_read_is_kept_when_a_write_does_not_touch_it(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An address urlsplit cannot read is stored and shown as None, so a toggle or a move off it must still land."""
+    _discovery(monkeypatch)
+    service = _service(async_db)
+    unreadable = "https://proxy-user:proxy-pass@[proxy.example.com/v1?token=t0ken"
+    created = await service.create_provider(
+        HostedProviderCreateRequest(provider="openai", api_key=KEY, api_base=unreadable)
+    )
+    assert created.api_base is None
+
+    toggled = await service.update_provider("openai", HostedProviderUpdateRequest(enabled=False))
+    assert (toggled.api_base, toggled.enabled) == (None, False)
+    moved = await service.update_provider(
+        "openai", HostedProviderUpdateRequest(api_base="https://a/v1", api_key="sk-live-moved-4321")
+    )
+    assert moved.api_base == "https://a/v1"
 
 
 async def test_echoing_the_mask_back_keeps_the_stored_secret_and_null_clears_it(
@@ -751,6 +825,40 @@ async def test_refresh_leaves_a_price_an_operator_chose(
 
     assert outcome.repriced == []
     assert (await _versions(async_db, "openai:gpt-4o"))[-1].input_price_per_million == Decimal("5")
+
+
+async def test_refresh_leaves_an_operator_s_rate_alone_though_it_now_agrees_with_the_default(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The origin decides on a write path, as before: equal rates do not take a chosen price away."""
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10")})
+    service = _service(async_db)
+    await _provider(service, monkeypatch, "gpt-4o")
+    [model] = (await service.list_models("openai")).data
+    await service.update_model(
+        "openai", model.id, HostedModelUpdateRequest(input_price_per_million=2.5, output_price_per_million=10)
+    )
+
+    outcome = await service.refresh_models("openai")
+
+    assert outcome.repriced == []
+    assert [version.origin for version in await _versions(async_db, "openai:gpt-4o")] == [SEED_ORIGIN, API_ORIGIN]
+
+
+async def test_refresh_moves_a_seeded_rate_whose_only_changed_price_is_in_the_block(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search rate sits in the block alone, so the columns alone would call two prices one."""
+    _defaults_carrying_a_search_price(monkeypatch, 10)
+    service = _service(async_db)
+    await _provider(service, monkeypatch, "gpt-4o")
+    _defaults_carrying_a_search_price(monkeypatch, 20)
+
+    outcome = await service.refresh_models("openai")
+
+    assert outcome.repriced == ["gpt-4o"]
+    latest = (await _versions(async_db, "openai:gpt-4o"))[-1]
+    assert latest.rates["web_search"]["price"] == Decimal(20)
 
 
 async def test_refresh_prices_a_model_whose_rates_were_deleted_or_switches_it_off(

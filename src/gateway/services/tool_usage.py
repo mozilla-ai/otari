@@ -25,7 +25,7 @@ return the sentinel as a normal value. A failed call is counted and never billed
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Protocol
 
@@ -69,12 +69,15 @@ class ToolSpendGate(Protocol):
         ...
 
 
-def _rate_keys_for(tool: str, rate_keys: tuple[RateKey, ...] | None) -> tuple[RateKey, ...] | None:
-    """The rate keys a call prices under: a name past the cap keeps its full ``otari:<tool>`` row.
+def _rate_keys_for(
+    tool: str, rate_keys: tuple[RateKey, ...] | None, *, folded_in: bool = False
+) -> tuple[RateKey, ...] | None:
+    """The rate keys a call prices under, keeping its full ``otari:<tool>`` row when its name is not its meter.
 
-    The meter name is capped, but an operator prices the tool under its whole name, so a capped name would never match.
+    The meter name is capped and the excess folds into ``_other``, but an
+    operator prices the tool under its whole name, so neither would match a row.
     """
-    if rate_keys is None and len(tool) > MAX_TOOL_NAME_CHARS:
+    if rate_keys is None and (folded_in or len(tool) > MAX_TOOL_NAME_CHARS):
         return (gateway_tool_pricing_key(tool),)
     return rate_keys
 
@@ -178,7 +181,8 @@ class ToolUsageTally:
         whether the organization's funds pay for it; ``None`` reads it off the label.
         """
         key = self._record(tool, failed=False)
-        totals = self._labels.setdefault((key, label, _rate_keys_for(tool, rate_keys), deployment_paid), _LabelTotals())
+        rate_keys = _rate_keys_for(tool, rate_keys, folded_in=self._folded_in(tool))
+        totals = self._labels.setdefault((key, label, rate_keys, deployment_paid), _LabelTotals())
         totals.calls += 1
         reported = _usable_cost(cost)
         if reported is None:
@@ -204,6 +208,15 @@ class ToolUsageTally:
         totals.calls += searches
         totals.unreported_calls += searches
 
+    def copy(self) -> ToolUsageTally:
+        """An independent tally holding the same calls, under the same spend gate."""
+        clone = ToolUsageTally()
+        clone._counts = {tool: dict(entry) for tool, entry in self._counts.items()}
+        clone._labels = {key: replace(totals) for key, totals in self._labels.items()}
+        clone._overflowed = self._overflowed
+        clone.spend_gate = self.spend_gate
+        return clone
+
     def record_failure(self, tool: str) -> None:
         """Record a call that raised. Counted, never billed."""
         self._record(tool, failed=True)
@@ -222,6 +235,11 @@ class ToolUsageTally:
             self._overflowed = True
             return OVERFLOW_TOOL_NAME
         return name
+
+    def _folded_in(self, tool: str) -> bool:
+        """True when ``tool`` has no meter of its own, and so counts under ``_other``."""
+        name = (tool or OVERFLOW_TOOL_NAME)[:MAX_TOOL_NAME_CHARS]
+        return name != OVERFLOW_TOOL_NAME and name not in self._counts
 
     @property
     def overflowed(self) -> bool:

@@ -148,15 +148,36 @@ async def test_many_reconciles_leave_no_residue(async_db: AsyncSession) -> None:
     await async_db.commit()
 
     amount = Decimal("0.000001")
-    handle = ReservationHandle(
-        user_id="residue-user", estimate=Decimal(0), reserved=False, strategy="disabled", scope_ceilings=()
-    )
     for _ in range(1_000):
-        await reconcile_reservation(async_db, handle, amount)
+        # A fresh handle per settle, as every request has its own: one handle settled twice is a
+        # retry of one request, which records once (``test_passthrough_settle.py``).
+        await reconcile_reservation(async_db, _unheld_handle("residue-user"), amount)
 
     async_db.expire_all()
     user = (await async_db.execute(select(User).where(User.user_id == "residue-user"))).scalar_one()
     assert user.spend == Decimal("0.001000")
+
+
+def _unheld_handle(user_id: str) -> ReservationHandle:
+    """A handle for a request that holds nothing, as admission builds one for a user with no budget."""
+    return ReservationHandle(
+        user_id=user_id, estimate=Decimal(0), reserved=False, strategy="disabled", scope_ceilings=()
+    )
+
+
+@pytest.mark.asyncio
+async def test_resettling_one_unheld_handle_records_once(async_db: AsyncSession) -> None:
+    """Settling one request's handle twice is its retry, and the retry records nothing."""
+    async_db.add(User(user_id="retried-user"))
+    await async_db.commit()
+
+    handle = _unheld_handle("retried-user")
+    await reconcile_reservation(async_db, handle, Decimal("0.25"))
+    await reconcile_reservation(async_db, handle, Decimal("0.25"))
+
+    async_db.expire_all()
+    user = (await async_db.execute(select(User).where(User.user_id == "retried-user"))).scalar_one()
+    assert user.spend == Decimal("0.25")
 
 
 @pytest.mark.asyncio
