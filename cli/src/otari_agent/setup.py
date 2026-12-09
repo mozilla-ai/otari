@@ -71,7 +71,9 @@ NO_LIMIT_LINE = "No spending limit on this key"
 TEST_TIMEOUT_SEC = 180
 # Less than this left on a key cannot pay for any request, so a tool is not started on it.
 MIN_REQUEST_USD = 0.01
-TEST_MESSAGE = "Reply with one short sentence that says the setup worked."
+TEST_MESSAGE = "Tell me one surprising fact about seals, in one sentence."
+# A one-sentence fact fits well inside this.
+TEST_MAX_TOKENS = 100
 # How many models a tool with a picker of its own is given to choose from.
 OFFERED_MODELS = 7
 # Open-weight models that code well, best first, as the hosted catalog names them.
@@ -691,6 +693,7 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
     body: dict[str, Any] = {
         "model": model,
         "messages": [{"role": "user", "content": TEST_MESSAGE}],
+        "max_tokens": TEST_MAX_TOKENS,
         # A one-line reply needs no thinking: a reasoning model otherwise spends seconds and tokens on it.
         "reasoning_effort": "none",
     }

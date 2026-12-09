@@ -2683,3 +2683,14 @@ def test_only_a_terminal_on_both_ends_is_asked(monkeypatch: pytest.MonkeyPatch) 
         monkeypatch.setattr(sys, "stdout", _Stream(stdout))
         assert otari_setup._interactive(tools=(), as_json=False, no_wait=False) is asked  # noqa: SLF001
 
+
+def test_the_test_request_asks_for_a_seal_fact_with_a_small_cap() -> None:
+    client = _ChatClient()
+
+    otari_setup._test_request(client, URL, KEY, "alibaba/qwen3.6")  # type: ignore[arg-type]  # noqa: SLF001
+
+    body = client.bodies[0]
+    assert body["messages"] == [
+        {"role": "user", "content": "Tell me one surprising fact about seals, in one sentence."}
+    ]
+    assert body["max_tokens"] == 100
