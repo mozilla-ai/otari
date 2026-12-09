@@ -604,16 +604,14 @@ def test_patching_an_invited_member_to_suspended_also_cancels_the_invitation(
     assert accept.status_code == 400
 
 
-def test_patching_an_invited_member_straight_to_active_also_cancels_the_invitation(
+def test_an_invited_member_cannot_be_patched_straight_to_active(
     client: TestClient,
     master_key_header: dict[str, str],
 ) -> None:
-    """A different escape from ``invited`` than suspension, with the same stale-token risk.
+    """Accepting is what admits an invitee, so an update leaves the invitation standing.
 
-    ``PATCH`` can activate an invited member directly, bypassing
-    ``accept_invitation`` entirely. If the pending invitation survived that,
-    its token would still resolve; removing the member later (any path) would
-    then leave a token that could silently reactivate them.
+    A caller here holds the master key, which is the widest authority a
+    deployment has, and the refusal is the same.
     """
     result = _invite(client, master_key_header, email="leo@example.com")
     token = _token_from(result["accept_link"])
@@ -623,10 +621,35 @@ def test_patching_an_invited_member_straight_to_active_also_cancels_the_invitati
         json={"status": "active"},
         headers=master_key_header,
     )
-    assert patch.status_code == 200, patch.text
+    assert patch.status_code == 409, patch.text
 
+    assert _roster_row(client, master_key_header, "leo@example.com")["status"] == "invited"
     accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": token})
-    assert accept.status_code == 400, accept.text
+    assert accept.status_code == 200, accept.text
+
+
+def test_a_revoked_invitee_cannot_be_patched_active(
+    client: TestClient,
+    master_key_header: dict[str, str],
+) -> None:
+    """Revoking an offer suspends the membership, and a suspended membership nobody accepted stays out.
+
+    A caller here holds the master key, and the deployment's signup setting
+    does not enter into it.
+    """
+    result = _invite(client, master_key_header, email="iris@example.com")
+    revoked = client.delete(
+        f"{API_ROOT}/organizations/me/member-invitations/{result['invitation_id']}",
+        headers=master_key_header,
+    )
+    assert revoked.status_code == 200, revoked.text
+
+    patch = client.patch(
+        f"{API_ROOT}/organizations/me/members/{result['organization_member_id']}",
+        json={"status": "active"},
+        headers=master_key_header,
+    )
+    assert patch.status_code == 409, patch.text
 
 
 def test_reinviting_a_revoked_address_revives_the_membership(

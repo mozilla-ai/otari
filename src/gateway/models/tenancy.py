@@ -92,14 +92,7 @@ WorkspaceActivationClassification = Literal["eligible", "internal", "automated",
 OrganizationMemberRole = Literal["owner", "admin", "member", "viewer"]
 WorkspaceMemberRole = Literal["owner", "admin", "member", "viewer"]
 # What a member's status may be *set* to, which is narrower than what one may
-# hold. "invited" stays a valid stored status because the invitation flow
-# produces it and will rehome, but nothing in this edition can create or accept
-# an invitation, so offering it here would advertise a state with no producer
-# and no exit. (A convergence backfill would not produce it either: the mapping
-# it describes sends a blocked gateway user to "suspended" and every other one
-# to "active".)
-# Widening this back when invitations rehome is additive; narrowing later would
-# not be.
+# hold: "invited" arrives beside an invitation rather than from an update.
 OrganizationMemberSettableStatus = Literal["active", "suspended"]
 
 # One request may not carry an unbounded assignment list, matching the ceiling

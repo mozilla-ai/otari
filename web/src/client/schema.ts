@@ -4798,8 +4798,10 @@ export interface paths {
          * Update Active Organization Member
          * @description Change a member's role or status. Organization owners and admins only.
          *
-         *     On a deployment with ``open_signup`` on, only a deployment operator may make
-         *     active a member who never accepted an invitation (403 for anyone else).
+         *     Setting ``status`` to ``active`` is refused with 409 for an invited
+         *     membership, whose holder accepts the invitation themselves, and for a
+         *     suspended membership that was invited and never accepted, such as one
+         *     whose offer was revoked.
          */
         patch: operations["organizations-update_active_organization_member"];
         trace?: never;

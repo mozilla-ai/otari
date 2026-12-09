@@ -180,13 +180,23 @@ class OrganizationMemberDomainClaimedError(TenancyConflictError):
         )
 
 
-class MembershipActivationNeedsAcceptanceError(TenancyForbiddenError):
-    """Making active a membership its holder never accepted, on a deployment where anyone may create an organization."""
+class InvitedMembershipNeedsAcceptanceError(TenancyConflictError):
+    """Making active a membership whose holder has an invitation still to accept."""
 
     def __init__(self) -> None:
         super().__init__(
-            "This member never accepted an invitation, and members join an organization on this deployment "
-            "by accepting one. Invite the address again instead."
+            "This member has an invitation to accept, and accepting it is what makes the membership active, "
+            "together with the workspaces it offers. Reissue the invitation first if it has expired."
+        )
+
+
+class MembershipNeverAcceptedError(TenancyConflictError):
+    """Making active a membership whose holder is not on record as agreeing to it."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Nothing records this member agreeing to join, and accepting an invitation is what records it. "
+            "Invite the address again instead."
         )
 
 
@@ -602,9 +612,10 @@ __all__ = [
     "InvitationResendLimitError",
     "InvitationResendTooSoonError",
     "InvitationsNeedSsoError",
+    "InvitedMembershipNeedsAcceptanceError",
     "LastOrganizationError",
     "LastWorkspaceError",
-    "MembershipActivationNeedsAcceptanceError",
+    "MembershipNeverAcceptedError",
     "MembershipUpdateError",
     "NoActiveOrganizationError",
     "NotAnOrganizationMemberError",
