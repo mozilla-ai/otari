@@ -98,8 +98,8 @@ from gateway.services.model_catalog_service import cached_models_dev_catalog
 from gateway.services.model_discovery_service import (
     DiscoveryDial,
     ProviderDiscovery,
-    _default_headers,
     get_model_cache,
+    listing_sent_values,
     test_provider_credentials,
 )
 from gateway.services.pricing import DeploymentPricingService
@@ -1332,7 +1332,7 @@ class HostedProviderService:
             timeout=self.config.model_discovery_timeout_seconds,
             # What this call puts on the wire, so an upstream echoing its own
             # refusal cannot send the key or a header value back in the text.
-            sent_values=[credential.api_key, *(_default_headers(credential.client_args) or {}).values()],
+            sent_values=listing_sent_values(credential.api_key, credential.client_args),
         )
         if declared and discovery.discovery_unsupported:
             models = [Model(id=model, created=0, object="model", owned_by=name) for model in declared]
