@@ -2711,7 +2711,11 @@ def test_a_nested_definition_does_not_count(tmp_path: Path, monkeypatch: pytest.
 def _writers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str, *, allowed: str = "gateway/own.py"
 ) -> list[str]:
-    monkeypatch.setattr(check, "COLUMN_WRITERS", {"email_proven_at": (allowed,)})
+    monkeypatch.setattr(
+        check,
+        "COLUMN_WRITERS",
+        {"email_proven_at": check.ColumnOwners((allowed,), "so that this is decided in one place")},
+    )
     _write(tmp_path, "gateway/own.py", "x.email_proven_at = 1\n")
     _write(tmp_path, "gateway/other.py", content)
     violations: list[str] = check.check_column_writers(tmp_path)
@@ -2755,11 +2759,34 @@ def test_naming_the_column_without_writing_it_is_allowed(
     assert _writers(tmp_path, monkeypatch, not_a_write) == []
 
 
+def test_the_violation_names_the_reason_the_column_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each column keeps its own reason, so a violation cannot state another column's rule."""
+    monkeypatch.setattr(
+        check,
+        "COLUMN_WRITERS",
+        {"suspension_cause": check.ColumnOwners(("gateway/own.py",), "so that the reason is decided once")},
+    )
+    _write(tmp_path, "gateway/own.py", "x.suspension_cause = 1\n")
+    _write(tmp_path, "gateway/other.py", "x.suspension_cause = 1\n")
+    violations = check.check_column_writers(tmp_path)
+    assert violations == [
+        "gateway/other.py:1 assigns suspension_cause; only gateway/own.py may, so that the reason is decided once"
+    ]
+
+
 def test_a_listed_module_that_stopped_writing_must_leave_the_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The list only shrinks, so a consolidation is proved rather than asserted."""
-    monkeypatch.setattr(check, "COLUMN_WRITERS", {"email_proven_at": ("gateway/own.py", "gateway/stale.py")})
+    monkeypatch.setattr(
+        check,
+        "COLUMN_WRITERS",
+        {
+            "email_proven_at": check.ColumnOwners(
+                ("gateway/own.py", "gateway/stale.py"), "so that this is decided in one place"
+            )
+        },
+    )
     _write(tmp_path, "gateway/own.py", "x.email_proven_at = 1\n")
     _write(tmp_path, "gateway/stale.py", "pass\n")
     assert check.check_column_writers(tmp_path) == [
