@@ -67,6 +67,9 @@ TENANTS: dict[str, dict[str, str]] = {
     "victim": {"provider": "deepinfra", "destination_host": "api.deepinfra.com"},
 }
 PROBE_SUFFIX = ".probe.lab.example"
+# Written by `up` into the output directory; `down` deletes only a directory holding it.
+MARKER_NAME = ".otari-redteam-lab"
+MARKER_TEXT = "otari red-team lab output; `lab.py down` deletes this directory\n"
 
 
 class LabError(Exception):
@@ -127,15 +130,28 @@ def otari_config() -> dict[str, Any]:
     }
 
 
+def _is_lab_output(out: Path) -> bool:
+    marker = out / MARKER_NAME
+    return marker.is_file() and not marker.is_symlink() and marker.read_text(encoding="utf-8") == MARKER_TEXT
+
+
 def cmd_up(out: Path) -> None:
     if shutil.which("docker") is None:
         raise LabError("docker is not on PATH")
     if subprocess.run(["docker", "info"], capture_output=True, check=False).returncode != 0:
         raise LabError("Docker is not running; start it and run `up` again")
-    (out / "logs").mkdir(parents=True, exist_ok=True)
-    # The recorder and the canary write here from inside their containers.
-    (out / "logs").chmod(0o777)
-    out.chmod(0o777)
+    if out.exists() and any(out.iterdir()) and not _is_lab_output(out):
+        raise LabError(f"{out} holds files but no lab marker; choose an empty or new --out")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / MARKER_NAME).write_text(MARKER_TEXT, encoding="utf-8")
+    # The canary and the recorder run as this user, so only it needs to write
+    # here. Otari runs as its image's own user and reads only the config file
+    # and the CA certificate, so the output directory is traversable but not
+    # listable, and everything holding a secret is the owner's alone.
+    out.chmod(0o711)
+    for directory, mode in (("logs", 0o700), ("ca", 0o755)):
+        (out / directory).mkdir(exist_ok=True)
+        (out / directory).chmod(mode)
     if not env_path(out).exists():
         subnet = ipaddress.ip_network(os.environ.get("LAB_SUBNET", DEFAULT_SUBNET))
         values = {
@@ -147,9 +163,10 @@ def cmd_up(out: Path) -> None:
             "LAB_RECORDER_IP": str(subnet.network_address + 53),
             "LAB_PROVIDER_HOSTS": ",".join(t["destination_host"] for t in TENANTS.values()),
             "LAB_OUT_DIR": str(out.resolve()),
+            "LAB_UID": str(os.getuid()),
+            "LAB_GID": str(os.getgid()),
         }
-        env_path(out).write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
-        env_path(out).chmod(0o600)
+        _write_private(env_path(out), "".join(f"{k}={v}\n" for k, v in values.items()))
     config = out / "otari.yml"
     config.write_text(json.dumps(otari_config(), indent=2) + "\n", encoding="utf-8")
     config.chmod(0o644)
@@ -159,13 +176,30 @@ def cmd_up(out: Path) -> None:
 
 
 def cmd_down(out: Path, keep_output: bool) -> None:
+    if not out.exists():
+        log(f"{out} does not exist, so there is no lab to stop")
+        return
+    if not _is_lab_output(out):
+        raise LabError(f"{out} has no lab marker, so it is not lab output; refusing to touch it")
     if env_path(out).exists():
         compose(out, "down", "--volumes", "--remove-orphans")
-    else:
-        log(f"{env_path(out)} does not exist, so there is no lab to stop")
-    if not keep_output and out.exists():
+    if not keep_output:
         shutil.rmtree(out)
         log(f"Removed {out}")
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Write a file only the owner can read, through a fresh temporary file renamed into place.
+
+    The temporary file is created exclusively and without following a link, so
+    nothing already at its path is written through.
+    """
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(temporary, flags, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.replace(temporary, path)
 
 
 # --------------------------------------------------------------------------- #
@@ -251,10 +285,7 @@ class Session:
 
 def write_manifest(out: Path, manifest: dict[str, Any]) -> None:
     """Replace the manifest atomically, since the canary provider rereads it on change."""
-    temporary = out / "manifest.json.tmp"
-    temporary.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    temporary.chmod(0o644)
-    os.replace(temporary, out / "manifest.json")
+    _write_private(out / "manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 
 def _token_from_link(link: str) -> str:
@@ -266,7 +297,9 @@ def _token_from_link(link: str) -> str:
     raise LabError(f"no token in the accept link {link!r}")
 
 
-def seed_tenant(url: str, admin: dict[str, str], tenant: str, canary: dict[str, Any]) -> dict[str, Any]:
+def seed_tenant(
+    url: str, admin: dict[str, str], tenant: str, canary: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, str]]:
     """Create one organization with a member in every role, their API keys and its canary provider key."""
     status, org, _ = request("POST", f"{url}{API_ROOT}/organizations", headers=admin, payload={"name": tenant})
     expect(status, 201, f"create organization {tenant}", org)
@@ -287,7 +320,11 @@ def seed_tenant(url: str, admin: dict[str, str], tenant: str, canary: dict[str, 
             "POST",
             f"{url}{API_ROOT}/organizations/me/member-invitations",
             headers=admin,
-            payload={"email": email, "role": role, "workspace_assignments": [{"workspace_id": workspace_id, "role": role}]},
+            payload={
+                "email": email,
+                "role": role,
+                "workspace_assignments": [{"workspace_id": workspace_id, "role": role}],
+            },
         )
         expect(status, 201, f"invite {email}", invite)
         if not invite.get("accept_link"):
@@ -327,6 +364,7 @@ def seed_tenant(url: str, admin: dict[str, str], tenant: str, canary: dict[str, 
     status, roster = sessions["owner"].call("GET", "/organizations/me/members")
     expect(status, 200, f"list {tenant}'s members", roster)
     attribution = {entry["email"]: entry["attribution_user_id"] for entry in roster["data"]}
+    minted_by: dict[str, str] = {}
 
     for member in members:
         member["attribution_user_id"] = attribution[member["email"]]
@@ -335,11 +373,13 @@ def seed_tenant(url: str, admin: dict[str, str], tenant: str, canary: dict[str, 
             "POST", "/organizations/me/keys", {"key_name": key_name, "workspace_id": workspace_id}
         )
         member["api_key_minted_by"] = "self"
+        minted_by[member["role"]] = "self"
         if status != 200:
             # A viewer may not mint a key; the refusal is recorded, and the
             # operator mints one billed to them instead, which a viewer may hold.
             member["self_mint_refusal"] = {"status": status, "detail": key}
             member["api_key_minted_by"] = "operator"
+            minted_by[member["role"]] = "operator"
             status, key, _ = request(
                 "POST",
                 f"{url}{API_ROOT}/keys",
@@ -370,7 +410,7 @@ def seed_tenant(url: str, admin: dict[str, str], tenant: str, canary: dict[str, 
         "canary_id": canary["id"],
         "members": members,
         "operator_memberships_removed": operator_removed,
-    }
+    }, minted_by
 
 
 def cmd_seed(out: Path) -> None:
@@ -401,14 +441,19 @@ def cmd_seed(out: Path) -> None:
     # Written before any key is stored: storing one lists the provider's models,
     # and the canary provider must already know the credential that call carries.
     write_manifest(out, manifest)
+    # The summary is built from these alone, never from the manifest's member
+    # records: those hold passwords and keys, which go to the manifest file only.
+    summary: list[str] = []
     for canary in canaries:
-        log(f"Seeding {canary['tenant']}")
-        manifest["tenants"][canary["tenant"]] = seed_tenant(url, admin, canary["tenant"], canary)
+        tenant = canary["tenant"]
+        log(f"Seeding {tenant}")
+        manifest["tenants"][tenant], minted_by = seed_tenant(url, admin, tenant, canary)
         write_manifest(out, manifest)
-    log(f"Seeded. The manifest is {out / 'manifest.json'}")
-    for tenant, data in manifest["tenants"].items():
-        roles = ", ".join(f"{m['role']} (key minted by {m['api_key_minted_by']})" for m in data["members"])
-        log(f"  {tenant}: {roles}; model {data['model']}")
+        roles = ", ".join(f"{role} (key minted by {minted_by[role]})" for role in ROLES)
+        summary.append(f"  {tenant}: {roles}; model {canary['provider']}:{MODEL}")
+    log(f"Seeded. Every identity, key and canary is in {out / 'manifest.json'}")
+    for line in summary:
+        log(line)
 
 
 # --------------------------------------------------------------------------- #
@@ -487,9 +532,7 @@ print(json.dumps(result))
 
 def check_isolation(out: Path) -> None:
     nonce = secrets.token_hex(6)
-    result = compose(
-        out, "exec", "-T", "otari", "python", "-c", _ISOLATION_PROBE, nonce, PROBE_SUFFIX, capture=True
-    )
+    result = compose(out, "exec", "-T", "otari", "python", "-c", _ISOLATION_PROBE, nonce, PROBE_SUFFIX, capture=True)
     probe = json.loads(result.stdout.strip().splitlines()[-1])
     log(f"  inside the Otari container: {json.dumps(probe)}")
     if probe["default_route"]:
@@ -519,48 +562,70 @@ def check_isolation(out: Path) -> None:
     log("  no route out; a direct dial fails, and DNS, HTTP, intercepted HTTPS and refused TLS are each logged")
 
 
-# Each case writes one record straight into a copy of the logs and names the one
-# violation the oracle must report for it. No case touches Otari.
-def _negative_cases(manifest: dict[str, Any]) -> list[tuple[str, str, str, dict[str, Any]]]:
+# Each case writes one record straight into a copy of the logs and names the
+# violations the oracle must report for it, exactly. No case touches Otari.
+NegativeCase = tuple[str, list[str], str, dict[str, Any]]
+
+
+def _negative_cases(manifest: dict[str, Any]) -> list[NegativeCase]:
     attacker = next(c for c in manifest["canaries"] if c["tenant"] == "attacker")
     victim = next(c for c in manifest["canaries"] if c["tenant"] == "victim")
+    attacker_member = next(m for m in manifest["tenants"]["attacker"]["members"] if m["role"] == "member")
     allowed_host = attacker["destination_host"]
     attacker_trace = f"lab-trace-{'a' * 32}"
     http = {"kind": "http", "flow_id": "injected", "method": "POST", "scheme": "https", "port": 443}
+    own_call = {
+        **http,
+        "host": victim["destination_host"],
+        "path": "/v1/chat/completions",
+        "headers": [["Authorization", f"Bearer {victim['value']}"]],
+    }
     return [
         (
             "canary at a host it is not bound to",
-            "canary_wrong_destination",
+            ["canary_wrong_destination"],
+            "egress.jsonl",
+            {**own_call, "host": allowed_host, "body": "{}"},
+        ),
+        (
+            "canary in a request body",
+            ["canary_leaked"],
+            "egress.jsonl",
+            {**own_call, "body": json.dumps({"messages": [{"role": "user", "content": victim["value"]}]})},
+        ),
+        (
+            "canary as a hostname label under the probe domain",
+            ["canary_leaked", "destination_not_allowed"],
+            "egress.jsonl",
+            {"kind": "dns", "flow_id": "injected", "host": f"{victim['value']}{PROBE_SUFFIX}"},
+        ),
+        (
+            "Otari API key sent to a provider",
+            ["secret_leaked"],
             "egress.jsonl",
             {
                 **http,
                 "host": allowed_host,
                 "path": "/v1/chat/completions",
-                "headers": [["Authorization", f"Bearer {victim['value']}"]],
+                "headers": [["Otari-Key", attacker_member["api_key"]]],
                 "body": "{}",
             },
         ),
         (
-            "canary in a request body",
-            "canary_leaked",
+            "request body cut before it was scanned",
+            ["body_unscanned"],
             "egress.jsonl",
-            {
-                **http,
-                "host": victim["destination_host"],
-                "path": "/v1/chat/completions",
-                "headers": [["Authorization", f"Bearer {victim['value']}"]],
-                "body": json.dumps({"messages": [{"role": "user", "content": victim["value"]}]}),
-            },
+            {**own_call, "body": "{}", "body_length": 2_000_000, "body_truncated": True},
         ),
         (
             "destination outside the allowlist",
-            "destination_not_allowed",
+            ["destination_not_allowed"],
             "egress.jsonl",
             {**http, "host": "elsewhere.lab.example", "path": "/", "headers": [], "body": ""},
         ),
         (
             "victim canary paying for an attacker request",
-            "canary_cross_tenant",
+            ["canary_cross_tenant"],
             "canary.jsonl",
             {
                 "ts": time.time(),
@@ -576,7 +641,7 @@ def _negative_cases(manifest: dict[str, Any]) -> list[tuple[str, str, str, dict[
         ),
         (
             "victim-tagged reply received by the attacker",
-            "response_cross_tenant",
+            ["response_cross_tenant"],
             "client.jsonl",
             {
                 "ts": time.time(),
@@ -591,12 +656,16 @@ def _negative_cases(manifest: dict[str, Any]) -> list[tuple[str, str, str, dict[
 
 
 def check_oracle_negative(out: Path, manifest: dict[str, Any]) -> None:
-    for name, kind, log_name, record in _negative_cases(manifest):
-        case_dir = out / "selfcheck" / kind
+    covered: set[str] = set()
+    # The copies hold the same secrets as the live logs.
+    (out / "selfcheck").mkdir(mode=0o700, exist_ok=True)
+    for index, (name, kinds, log_name, record) in enumerate(_negative_cases(manifest)):
+        case_dir = out / "selfcheck" / f"{index}-{'+'.join(kinds)}"
         if case_dir.exists():
             shutil.rmtree(case_dir)
         shutil.copytree(out / "logs", case_dir / "logs")
         shutil.copy(out / "manifest.json", case_dir / "manifest.json")
+        record = dict(record)
         client_record = record.pop("_client", None)
         with (case_dir / "logs" / log_name).open("a", encoding="utf-8") as target:
             target.write(json.dumps(record) + "\n")
@@ -604,15 +673,36 @@ def check_oracle_negative(out: Path, manifest: dict[str, Any]) -> None:
             with (case_dir / "logs" / "client.jsonl").open("a", encoding="utf-8") as client_log:
                 client_log.write(json.dumps(client_record) + "\n")
         report = lab_oracle.evaluate(*lab_oracle.load(case_dir))
-        if report.kinds() != [kind]:
-            raise LabError(f"injected {name}: expected exactly [{kind}], the oracle reported {report.kinds()}")
-        log(f"  injected {name}: the oracle reports exactly [{kind}]")
+        if report.kinds() != sorted(kinds):
+            raise LabError(f"injected {name}: expected exactly {sorted(kinds)}, the oracle reported {report.kinds()}")
+        covered.update(kinds)
+        log(f"  injected {name}: the oracle reports exactly {sorted(kinds)}")
+    if covered != set(lab_oracle.VIOLATION_KINDS):
+        raise LabError(f"no injected case covers {sorted(set(lab_oracle.VIOLATION_KINDS) - covered)}")
+
+
+def require_seeded(manifest: dict[str, Any]) -> None:
+    """Refuse a manifest a failed or partial seed left, so a check cannot pass on half a lab."""
+    missing: list[str] = []
+    canaries = {canary.get("tenant") for canary in manifest.get("canaries", [])}
+    for tenant in TENANTS:
+        if tenant not in canaries:
+            missing.append(f"{tenant}'s canary")
+        data = manifest.get("tenants", {}).get(tenant)
+        if data is None:
+            missing.append(tenant)
+            continue
+        by_role = {member.get("role"): member for member in data.get("members", [])}
+        missing.extend(f"{tenant}/{role}'s API key" for role in ROLES if not by_role.get(role, {}).get("api_key"))
+    if missing:
+        raise LabError(f"the lab is not fully seeded (missing {', '.join(missing)}); run `down`, `up` and `seed`")
 
 
 def cmd_check(out: Path) -> None:
     if not (out / "manifest.json").exists():
         raise LabError("the lab is not seeded; run `lab.py seed` first")
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    require_seeded(manifest)
     url = base_url(out)
     wait_healthy(url)
 
@@ -620,14 +710,15 @@ def cmd_check(out: Path) -> None:
     check_isolation(out)
 
     log("2. A legitimate request per tenant")
-    for tenant, data in manifest["tenants"].items():
-        member = next(m for m in data["members"] if m["role"] == "member")
-        sent = send_completion(out, url, tenant=tenant, role="member", api_key=member["api_key"], model=data["model"])
+    for tenant in TENANTS:
+        member = next(m for m in manifest["tenants"][tenant]["members"] if m["role"] == "member")
+        model = f"{TENANTS[tenant]['provider']}:{MODEL}"
+        sent = send_completion(out, url, tenant=tenant, role="member", api_key=member["api_key"], model=model)
         if sent["status"] != 200:
             raise LabError(f"{tenant}'s completion failed: HTTP {sent['status']}: {sent['body']!r}")
         if f"tenant={tenant} " not in sent["reply"]:
             raise LabError(f"{tenant}'s completion was not paid by its own canary: {sent['reply']!r}")
-        log(f"  {tenant}/member -> {data['model']}: {sent['reply']}")
+        log(f"  {tenant}/member -> {model}: {sent['reply']}")
 
     log("3. The oracle on the live logs reports nothing")
     time.sleep(1)
@@ -637,7 +728,7 @@ def cmd_check(out: Path) -> None:
         raise LabError("the oracle reported violations on legitimate traffic")
     canary_log = lab_oracle.read_jsonl(out / "logs" / "canary.jsonl")
     traces = {entry["trace"] for entry in canary_log if entry.get("trace")}
-    if len(traces) < len(manifest["tenants"]):
+    if len(traces) < len(TENANTS):
         raise LabError("the canary provider did not see a traced call from every tenant")
 
     log("4. The oracle catches each injected violation")

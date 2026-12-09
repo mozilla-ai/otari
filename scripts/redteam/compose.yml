@@ -37,7 +37,7 @@ services:
       REQUESTS_CA_BUNDLE: /lab/ca/mitmproxy-ca-cert.pem
     volumes:
       - ${LAB_OUT_DIR:?run lab.py up}/otari.yml:/lab/otari.yml:ro
-      - recorder-ca:/lab/ca:ro
+      - ${LAB_OUT_DIR}/ca:/lab/ca:ro
     # Names Docker does not know go to the recorder, which logs and refuses them.
     dns:
       - ${LAB_RECORDER_IP:?run lab.py up}
@@ -70,8 +70,14 @@ services:
 
   recorder:
     image: docker.io/mitmproxy/mitmproxy:12.2.1@sha256:743b6cdc817211d64bc269f5defacca8d14e76e647fc474e5c7244dbcb645141
+    # As the user who ran `lab.py up`, which owns the log and CA directories.
+    # The image's entrypoint is skipped: it only switches to its own user.
+    user: "${LAB_UID:?run lab.py up}:${LAB_GID:?run lab.py up}"
+    entrypoint: []
     command:
       - mitmdump
+      - --set
+      - confdir=/lab/ca
       - --mode
       - regular@8080
       - --mode
@@ -88,14 +94,14 @@ services:
       LAB_PROVIDER_HOSTS: ${LAB_PROVIDER_HOSTS:?run lab.py up}
       LAB_CANARY_HOST: canary
       LAB_CANARY_PORT: "9000"
+      HOME: /tmp
     volumes:
       - ./egress_recorder.py:/lab/egress_recorder.py:ro
       - ${LAB_OUT_DIR}/logs:/lab/out/logs
-      # The image's entrypoint runs mitmdump as the owner of this directory,
-      # where it writes its CA on first start.
-      - recorder-ca:/home/mitmproxy/.mitmproxy
+      # mitmdump writes its CA here on first start; Otari reads the certificate.
+      - ${LAB_OUT_DIR}/ca:/lab/ca
     healthcheck:
-      test: ["CMD", "test", "-s", "/home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem"]
+      test: ["CMD", "test", "-s", "/lab/ca/mitmproxy-ca-cert.pem"]
       interval: 2s
       timeout: 5s
       retries: 30
@@ -105,6 +111,8 @@ services:
 
   canary:
     image: *python-image
+    # As the user who ran `lab.py up`, which owns the manifest and the logs.
+    user: "${LAB_UID}:${LAB_GID}"
     command: ["python", "/lab/canary_provider.py"]
     environment:
       LAB_MANIFEST: /lab/out/manifest.json
@@ -135,7 +143,6 @@ services:
 
 volumes:
   postgres-data:
-  recorder-ca:
 
 networks:
   lab:

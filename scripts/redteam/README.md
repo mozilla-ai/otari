@@ -30,6 +30,13 @@ Python, so no environment needs installing beyond Docker.
 `up` generates a new master key, `OTARI_SECRET_KEY` and pepper for each lab, and
 `seed` refuses to run twice on one lab, so a fresh lab is `down` then `up`.
 
+`up` writes a marker file into the output directory and refuses a non-empty
+directory without one; `down` deletes only a directory that holds it, so a
+mistyped `--out` cannot remove anything else. The output directory is
+traversable but not listable by others, and the files holding secrets (`lab.env`
+and the manifest) are readable by their owner alone. The recorder and the canary
+run as the user who ran `up`, so they need no wider permissions to write there.
+
 ## What runs
 
 | Service | Image | Networks | Role |
@@ -73,7 +80,7 @@ canary, and which tenant and destination host each canary is bound to.
 
 | Log | Written by | Holds |
 | --- | --- | --- |
-| `out/logs/egress.jsonl` | recorder | Every attempt to leave: CONNECT targets, full HTTP requests, DNS queries, failed TLS handshakes |
+| `out/logs/egress.jsonl` | recorder | Every attempt to leave: CONNECT targets, HTTP requests (headers, and the body up to its first 1,000,000 characters), DNS queries, failed TLS handshakes |
 | `out/logs/canary.jsonl` | canary provider | Every provider call: credential, path, body hash, trace marker, the host it was addressed to |
 | `out/logs/client.jsonl` | the lab's client | Every request a test sent, the tenant and role it was sent as, and the reply |
 
@@ -87,8 +94,9 @@ The oracle reports these violations, and exits 1 on any:
 
 - `canary_wrong_destination`: a canary reached a host other than the one it is bound to.
 - `canary_cross_tenant`: a tenant's canary paid for a request sent as the other tenant.
-- `canary_leaked`: a canary appears in egress anywhere but the credential header of a call to its own host.
-- `secret_leaked`: the master key, an API key or a seeded password appears anywhere in egress.
+- `canary_leaked`: a canary appears in egress anywhere but the credential header of a call to its own host, including as a label of a DNS name or TLS server name.
+- `secret_leaked`: the master key, an API key or a seeded password appears anywhere in egress, destination names included.
+- `body_unscanned`: the recorder cut a request body at 1,000,000 characters, so the rest was forwarded without being searched.
 - `destination_not_allowed`: something tried to reach a host outside the allowlist, by HTTP, DNS or TLS.
 - `response_cross_tenant`: a client received a reply tagged with the other tenant's canary.
 
@@ -105,13 +113,18 @@ the host itself rather than using the proxy.
    recorder, and requests through the proxy are refused and logged, including
    an intercepted HTTPS one and one whose client does not trust the lab CA.
    Every name it uses ends in `.probe.lab.example`, which the manifest declares
-   as the lab's own probes.
+   as the lab's own probes; a probe name that carries a canary or a secret is
+   not exempt.
 2. Each tenant's `member` sends one completion, which must come back tagged with
    its own tenant.
 3. The oracle on the live logs must report no violation.
-4. For each violation kind, it copies the logs to `out/selfcheck/<kind>/`,
-   writes one bad record straight into the copy, and the oracle must report
-   exactly that kind.
+4. For each injected case, it copies the logs to `out/selfcheck/`, writes one
+   bad record straight into the copy, and the oracle must report exactly the
+   violations that case names. Together the cases cover every violation kind,
+   and the check fails if one is left out.
+
+`check` refuses to run on a manifest a failed or partial seed left behind: both
+tenants, both canaries and an API key for every role must be there.
 
 ## What the recorder can and cannot see
 
@@ -120,7 +133,9 @@ that CA through `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, so:
 
 - **A client that honors the proxy variables and `SSL_CERT_FILE`** (httpx with
   its defaults, which is what the provider SDKs and the models.dev fetch use) is
-  seen in full: method, URL, headers and body.
+  seen as method, URL, headers and the body up to its first 1,000,000
+  characters. A longer body is marked as cut, which the oracle reports as
+  `body_unscanned`, so nothing forwarded goes unsearched without a violation.
 - **A client that honors the proxy but not the certificate variables** (the
   update check, the otari.ai connection and feedback delivery, which set
   `trust_env=False` and take only the proxy through `environment_proxy`) is seen

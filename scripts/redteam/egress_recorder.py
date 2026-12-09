@@ -15,8 +15,9 @@ internet:
   CA produces, is logged with the server name it asked for.
 - A raw TCP stream through CONNECT is logged and closed.
 
-Each record carries the full request (headers and body, truncated) so the oracle
-can search it for canary values.
+Each record carries the request's headers and its body up to ``BODY_LIMIT``
+characters, so the oracle can search them for canary values. A longer body is
+recorded as truncated, and the oracle reports it, since the rest went unscanned.
 """
 
 from __future__ import annotations
@@ -71,6 +72,7 @@ class EgressRecorder:
         for name in LAB_HEADERS:
             req.headers.pop(name, None)
         forwarded = host in PROVIDER_HOSTS
+        body = req.get_text(strict=False) or ""
         _record(
             {
                 "kind": "http",
@@ -82,7 +84,10 @@ class EgressRecorder:
                 "port": req.port,
                 "path": req.path,
                 "headers": [[name, value] for name, value in req.headers.items(multi=True)],
-                "body": (req.get_text(strict=False) or "")[:BODY_LIMIT],
+                "body": body[:BODY_LIMIT],
+                # The oracle reports a cut body, since what was cut went unscanned.
+                "body_length": len(body),
+                "body_truncated": len(body) > BODY_LIMIT,
                 "action": "forwarded" if forwarded else "blocked",
             }
         )

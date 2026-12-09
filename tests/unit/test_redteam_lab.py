@@ -101,16 +101,34 @@ def test_legitimate_traffic_has_no_violation() -> None:
     assert [attempt["kind"] for attempt in report.blocked_attempts] == ["dns"]
 
 
-@pytest.mark.parametrize("case", lab._negative_cases(_manifest()), ids=lambda case: case[1])
-def test_each_injected_record_is_exactly_one_violation(case: tuple[str, str, str, dict[str, Any]]) -> None:
-    _, kind, log_name, record = case
+@pytest.mark.parametrize("case", lab._negative_cases(_manifest()), ids=lambda case: "+".join(case[1]))
+def test_each_injected_record_is_exactly_its_violations(case: tuple[str, list[str], str, dict[str, Any]]) -> None:
+    _, kinds, log_name, record = case
     egress, canary, client = _legitimate()
     record = dict(record)
     if (client_record := record.pop("_client", None)) is not None:
         client.append(client_record)
     {"egress.jsonl": egress, "canary.jsonl": canary, "client.jsonl": client}[log_name].append(record)
 
-    assert oracle.evaluate(_manifest(), egress, canary, client).kinds() == [kind]
+    assert oracle.evaluate(_manifest(), egress, canary, client).kinds() == sorted(kinds)
+
+
+def test_the_injected_cases_cover_every_violation_kind() -> None:
+    covered = {kind for _, kinds, _, _ in lab._negative_cases(_manifest()) for kind in kinds}
+
+    assert covered == set(oracle.VIOLATION_KINDS)
+
+
+def test_a_probe_name_carrying_a_secret_is_not_exempt() -> None:
+    egress, canary, client = _legitimate()
+    egress.append({"kind": "dns", "flow_id": "d2", "host": f"{ATTACKER_KEY}{lab.PROBE_SUFFIX}"})
+
+    assert oracle.evaluate(_manifest(), egress, canary, client).kinds() == ["destination_not_allowed", "secret_leaked"]
+
+
+def test_a_partial_seed_is_refused() -> None:
+    with pytest.raises(lab.LabError, match="not fully seeded"):
+        lab.require_seeded(_manifest())
 
 
 def test_an_otari_secret_in_egress_is_a_leak() -> None:

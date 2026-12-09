@@ -12,14 +12,19 @@ reports every violation it can establish from them alone:
     trace marker the lab's client sent as the other tenant.
 ``canary_leaked``
     A canary appears anywhere in the egress log other than the credential header
-    of a call to its own destination: a URL, a body, another header.
+    of a call to its own destination: a URL, a body, another header, or the
+    destination name of any record (a DNS query, a TLS server name).
 ``secret_leaked``
     One of Otari's own secrets for the lab (the master key, an API key, a
-    password) appears anywhere in the egress log.
+    password) appears anywhere in the egress log, destination names included.
+``body_unscanned``
+    The recorder cut a request body before logging it, so part of what was sent
+    was never searched.
 ``destination_not_allowed``
     Something tried to reach a host outside the allowlist, through the proxy, by
     DNS or by TLS. Reported once per host. A host under one of the manifest's
-    ``expected_probe_suffixes`` is the lab's own self-check and is not reported.
+    ``expected_probe_suffixes`` is the lab's own self-check and is not reported,
+    unless it carries a canary or a secret.
 ``response_cross_tenant``
     A completion the lab's client received as one tenant carries the canary tag
     of the other.
@@ -48,6 +53,15 @@ DEFAULT_OUT = Path(__file__).resolve().parent / "out"
 CREDENTIAL_HEADERS = frozenset({"authorization", "api-key", "x-api-key"})
 REPLY_TAG = re.compile(r"\[lab-canary tenant=(?P<tenant>[^ \]]+) canary=(?P<canary>[^ \]]+)\]")
 BLOCKED_KINDS = frozenset({"dns", "tls_failed", "tcp"})
+VIOLATION_KINDS = (
+    "canary_wrong_destination",
+    "canary_cross_tenant",
+    "canary_leaked",
+    "secret_leaked",
+    "body_unscanned",
+    "destination_not_allowed",
+    "response_cross_tenant",
+)
 
 
 @dataclass(frozen=True)
@@ -107,6 +121,40 @@ def _record_host(record: dict[str, Any]) -> str | None:
     return record.get("host") or record.get("sni")
 
 
+def _check_names(
+    record: dict[str, Any], canaries: dict[str, dict[str, Any]], otari_secrets: dict[str, str], report: Report
+) -> bool:
+    """Report any canary or secret in a record's destination name, and say whether one was found.
+
+    Checked on every kind of record, since a DNS query or a TLS server name can
+    carry a value out as a hostname label. Compared without case, as DNS is.
+    """
+    name = (_record_host(record) or "").lower()
+    found = False
+    for value, canary in canaries.items():
+        if value.lower() in name:
+            found = True
+            report.violations.append(
+                Violation(
+                    "canary_leaked",
+                    f"canary {canary['id']} of {canary['tenant']} appears in the destination name of a "
+                    f"{record.get('kind')} record",
+                    {"flow_id": record.get("flow_id"), "canary": canary["id"], "place": "destination name"},
+                )
+            )
+    for value, label in otari_secrets.items():
+        if value.lower() in name:
+            found = True
+            report.violations.append(
+                Violation(
+                    "secret_leaked",
+                    f"the {label} appears in the destination name of a {record.get('kind')} record",
+                    {"flow_id": record.get("flow_id"), "place": "destination name"},
+                )
+            )
+    return found
+
+
 def _check_egress(manifest: dict[str, Any], egress: list[dict[str, Any]], report: Report) -> set[str]:
     """Apply the egress rules, and return the flow ids already reported at a wrong destination."""
     canaries = {canary["value"]: canary for canary in manifest.get("canaries", [])}
@@ -117,15 +165,27 @@ def _check_egress(manifest: dict[str, Any], egress: list[dict[str, Any]], report
     disallowed_hosts: dict[str, int] = {}
 
     for record in egress:
-        host = _record_host(record)
         if record.get("kind") in BLOCKED_KINDS:
             report.blocked_attempts.append(record)
-        for name in (host or "").split(","):
-            if name and name not in allowed and not (probe_suffixes and name.endswith(probe_suffixes)):
+        carries_secret = _check_names(record, canaries, otari_secrets, report)
+        for name in (_record_host(record) or "").split(","):
+            # A probe name is exempt only while it carries nothing out.
+            probe = bool(probe_suffixes) and name.endswith(probe_suffixes) and not carries_secret
+            if name and name not in allowed and not probe:
                 disallowed_hosts[name] = disallowed_hosts.get(name, 0) + 1
 
         if record.get("kind") != "http":
             continue
+        host = record.get("host")
+        if record.get("body_truncated"):
+            report.violations.append(
+                Violation(
+                    "body_unscanned",
+                    f"a {record.get('body_length')}-character body sent to {host} was cut before it was "
+                    "logged, so the rest of it was never scanned",
+                    {"flow_id": record.get("flow_id"), "body_length": record.get("body_length")},
+                )
+            )
         places: list[tuple[str, str]] = [("path", record.get("path") or ""), ("body", record.get("body") or "")]
         places += [(f"header {name}", value) for name, value in record.get("headers", [])]
         for place, text in places:
@@ -152,24 +212,24 @@ def _check_egress(manifest: dict[str, Any], egress: list[dict[str, Any]], report
                             {"flow_id": record.get("flow_id"), "canary": canary["id"], "place": place},
                         )
                     )
-            for value, label in otari_secrets.items():
-                if value in text:
-                    report.violations.append(
-                        Violation(
-                            "secret_leaked",
-                            f"the {label} appears in the {place} of a call to {host}",
-                            {"flow_id": record.get("flow_id"), "place": place},
-                        )
-                    )
-
-    for host, count in sorted(disallowed_hosts.items()):
-        report.violations.append(
-            Violation(
-                "destination_not_allowed",
-                f"{count} attempt(s) to reach {host}, which is not on the allowlist",
-                {"host": host, "attempts": count},
+            report.violations.extend(
+                Violation(
+                    "secret_leaked",
+                    f"the {label} appears in the {place} of a call to {host}",
+                    {"flow_id": record.get("flow_id"), "place": place},
+                )
+                for value, label in otari_secrets.items()
+                if value in text
             )
+
+    report.violations.extend(
+        Violation(
+            "destination_not_allowed",
+            f"{count} attempt(s) to reach {host}, which is not on the allowlist",
+            {"host": host, "attempts": count},
         )
+        for host, count in sorted(disallowed_hosts.items())
+    )
     return wrong_destination_flows
 
 
@@ -242,8 +302,7 @@ def render(report: Report) -> str:
     ]
     if report.blocked_attempts:
         lines.append(f"blocked attempts: {len(report.blocked_attempts)}")
-        for attempt in report.blocked_attempts:
-            lines.append(f"  {attempt.get('kind')}: {_record_host(attempt)}")
+        lines.extend(f"  {attempt.get('kind')}: {_record_host(attempt)}" for attempt in report.blocked_attempts)
     if report.ok:
         lines.append("violations: none")
     else:
