@@ -1107,10 +1107,16 @@ describe("ModelDetailPage", () => {
     // the snapshot it took is not what the page renders while it is off.
     view.unmount()
     renderIt()
-    await screen.findByRole("grid", { name: "Offerings of GLM-5.3" })
+    const returned = await screen.findByRole("grid", {
+      name: "Offerings of GLM-5.3",
+    })
     expect(
       screen.getByRole("button", { name: "Show measured speed" }),
     ).toBeInTheDocument()
+    // Nor does its speed show until asked for again.
+    expect(
+      within(returned).queryByRole("columnheader", { name: "Latency" }),
+    ).toBeNull()
 
     await pressRowAction(user, /^Edit details for /)
     const field = screen.getByLabelText("Context window")
