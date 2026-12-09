@@ -4,13 +4,15 @@ from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT
 from gateway.models.api_keys import APIKey
 from gateway.models.budgets import Budget, ScopedBudget
+from gateway.repositories.budgets.scoped_budget_repository import ScopedBudgetRepository
 
 from .conftest import ALL_KEY_SCOPES
 
@@ -274,3 +276,59 @@ def test_the_refusal_names_the_limit_the_key_has_after_lowering_it(
     assert chat.json()["detail"].startswith(prefix)
     assert messages.json()["error"]["message"].startswith(prefix)
     assert chat.json()["detail"].endswith(" Raise or remove the limit in the dashboard.")
+
+
+def _lose_the_race_to(
+    monkeypatch: pytest.MonkeyPatch, db_session_factory: Callable[[], Session], key: dict[str, Any], winning_usd: str
+) -> None:
+    """Make the next ceiling insert for ``key`` lose to a concurrent request that capped the key at ``winning_usd``."""
+    real = ScopedBudgetRepository.add_scope_ceiling_if_absent
+
+    async def lose(self: ScopedBudgetRepository, **options: Any) -> bool:
+        with db_session_factory() as db:
+            winner = Budget(name="winner", max_budget=Decimal(winning_usd))
+            db.add(winner)
+            db.flush()
+            db.add(ScopedBudget(scope_type="api_token", scope_id=key["id"], budget_id=winner.budget_id))
+            db.commit()
+        return await real(self, **options)
+
+    monkeypatch.setattr(ScopedBudgetRepository, "add_scope_ceiling_if_absent", lose)
+
+
+def _staged_budgets(db_session_factory: Callable[[], Session], name: str) -> int:
+    with db_session_factory() as db:
+        return int(db.scalar(select(func.count()).select_from(Budget).where(Budget.name == f"{name} (limit)")) or 0)
+
+
+def test_a_key_that_loses_the_race_to_a_first_limit_tightens_the_winners_and_leaves_no_orphan(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = _key(client, master_key_header, "racing")
+    _lose_the_race_to(monkeypatch, db_session_factory, key, "50")
+
+    response = _put(client, key, 5)
+
+    assert response.status_code == 200, response.text
+    assert _limit(client, key) == 5.0
+    assert _staged_budgets(db_session_factory, "racing") == 0
+
+
+def test_a_key_that_loses_the_race_to_a_tighter_limit_is_not_told_its_looser_one_applied(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = _key(client, master_key_header, "racing-looser")
+    _lose_the_race_to(monkeypatch, db_session_factory, key, "5")
+
+    response = _put(client, key, 50)
+
+    assert response.status_code == 403, response.text
+    assert response.json()["code"] == "key_limit_needs_approval"
+    assert _limit(client, key) == 5.0
+    assert _staged_budgets(db_session_factory, "racing-looser") == 0

@@ -33,10 +33,18 @@ class _KeyCap:
             budget_id = await self._repositories.budgets.add_lifetime_cap(
                 organization_id=organization_id, name=f"{api_key.key_name or 'API key'} (limit)", max_budget=limit
             )
-            await ceilings.add_scope_ceiling_if_absent(
+            if await ceilings.add_scope_ceiling_if_absent(
                 scope_type=SCOPE_API_TOKEN, scope_id=api_key.id, budget_id=budget_id, period_start=None, period_end=None
-            )
-            return
+            ):
+                return
+            # A concurrent request gave the key its cap first: drop the budget staged for this one, then compare
+            # against the winner's, so a looser ``limit`` is still refused and a tighter one still applies.
+            staged = await self._repositories.budgets.get(budget_id)
+            if staged is not None:
+                await self._repositories.budgets.remove(staged)
+            ceiling = await ceilings.scope_ceiling(SCOPE_API_TOKEN, api_key.id)
+            if ceiling is None:
+                raise RuntimeError("A ceiling's insert conflicted with a row that is not there")
         await ceilings.lock([ceiling.id])
         current = await self._repositories.budgets.get(ceiling.budget_id)
         if current is None:
