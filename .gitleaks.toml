@@ -82,28 +82,38 @@ secretGroup = 1
 entropy = 3.5
 keywords = ["xai-"]
 
-# Allowlists. Each one is as narrow as the false positive it answers: a value
-# shape no real credential has, or a line shape that holds no credential. A
-# path is only ever combined with one of those, never allowed on its own, and
-# each names the rules it relaxes, so the prefixed provider rules, the private
-# key rule and the Otari rules above stay strict.
+
+# Allowlists. Each one matches the whole extracted secret against a shape no
+# real credential has, so a real key that shares a line with a fixture, or
+# merely contains a fixture-like substring, is still reported. The two that
+# match a line anchor the entire line and a path, so the line can hold nothing
+# else. Each names the rules it relaxes, so the prefixed provider rules, the
+# private key rule and the Otari rules above stay strict.
 
 [[allowlists]]
-description = "Made-up fixture values: a delimited segment that is a fixture word, or a counting run."
+description = "Made-up fixture values, built entirely from short segments, one of them a fixture word."
 targetRules = ["generic-api-key", "curl-auth-header", "aws-access-token", "gcp-api-key"]
 regexTarget = "secret"
 regexes = [
-  # `brave-sentinel-...`, `sk-live-rotated-...`: real keys carry no dictionary word as a segment.
-  '''(?i)(?:^|[-_.])(?:fake|test|dummy|demo|sentinel|secret|region|placeholder|example|rotated)(?:[-_.]|$)''',
-  # `gw-abc123`, `...1234`: a counting run is a typed-in value, not a random one.
-  '''(?i)abcd|abc123|1234''',
+  # `brave-sentinel-key`, `tvly-SECRET42`: every segment is short, so a random body never matches.
+  # A trailing `\n` is an escaped newline in a string literal.
+  '''^(?i)(?:[a-z0-9]{1,16}[-_.])*(?:fake|test|dummy|demo|sentinel|secret|region|placeholder|example|rotated)\d{0,8}(?:[-_.][a-z0-9]{1,16})*(?:\\n)?$''',
+]
+
+[[allowlists]]
+description = "Made-up fixture values built from counting runs, such as `gw-abc123` or `AKIAABCDEFGHIJKLMNOP`."
+targetRules = ["generic-api-key", "curl-auth-header", "aws-access-token", "gcp-api-key"]
+regexTarget = "secret"
+regexes = [
+  # An optional key prefix and short segments, then only runs that count up from `abc` or `123`.
+  '''^(?:AKIA|ASIA|AIzaSy)?(?:[A-Za-z0-9]{1,12}[-_.])*(?:(?:(?i:abcd?e?f?g?h?i?j?k?l?m?n?o?p?q?r?s?t?u?v?w?x?y?z?)|0?123(?:4?5?6?7?8?9?0?))[-_.]?)+(?:[-_.][a-z]{1,12})*$''',
 ]
 
 [[allowlists]]
 description = "Docs placeholders: an elided value (`otari-pat-...`) or an all-caps name (`YOUR_API_KEY`)."
 targetRules = ["generic-api-key", "curl-auth-header"]
 regexTarget = "secret"
-regexes = ['''\.\.\.$''', '''^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$''']
+regexes = ['''^[A-Za-z0-9_-]*\.\.\.$''', '''^_?[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$''']
 
 [[allowlists]]
 description = "An Otari key shorter than any the gateway mints (MIN_API_KEY_LENGTH is 50), as a docs or story example."
@@ -112,39 +122,44 @@ regexTarget = "secret"
 regexes = ['''^(?:tk|gw)-[A-Za-z0-9_-]{0,46}$''']
 
 [[allowlists]]
-description = "An AWS secret access key shorter than the 40 characters AWS issues, as a test fixture."
+description = "Values the generic rule reads as a credential that are none: identifiers, hostnames, version strings."
 targetRules = ["generic-api-key"]
-regexTarget = "line"
-regexes = ['''"aws_secret_access_key": "[^"]{1,39}"''']
-
-[[allowlists]]
-description = "Lines the generic rule reads as a credential that hold none: identifiers, hostnames, version strings."
-targetRules = ["generic-api-key"]
-regexTarget = "line"
+regexTarget = "secret"
 regexes = [
-  # Alembic revision ids pinned by schema-chain tests.
-  '''_[A-Z_]*(?:REVISION|BEFORE_[A-Z_]+) = "[0-9a-f]{12}"''',
-  # Anthropic beta flags are dated feature names.
-  '''"anthropic-beta": "[a-z0-9,-]+"''',
-  # A session id lifted from a harness header.
-  '''SessionRef\(source="harness", key="[0-9a-f-]+"\)''',
-  '''scopes=_VERTEX_SCOPES''',
-  '''"api\.lakera\.ai", "eu\.api\.lakera\.ai"''',
-  '''api_key=REGION_KEY''',
-  '''authorization_token="token"''',
-  '''key === "anthropic/claude"''',
-  '''FastAPI, budget/reservation lifecycle''',
-  # A one-time setup link on a local gateway, in the README quickstart test.
-  '''http://localhost:8000/(?:#/)?setup[#?]''',
+  # Alembic revision ids, which schema-chain tests pin.
+  '''^[0-9a-f]{12}$''',
+  # A dated feature flag, such as an `anthropic-beta` value.
+  '''^[a-z]+(?:-[a-z]+)*-\d{4}-\d{2}-\d{2}$''',
+  # A session id prefix lifted from a harness header.
+  '''^[0-9a-f]{8}-[0-9a-f]{4}$''',
+  # A keyword argument bound to a constant or a boolean, such as `scopes=_VERTEX_SCOPES`.
+  '''^[a-z_]+=(?:_?[A-Z][A-Z_]*|True|False)?$''',
+  # A hostname, such as a guardrail provider's API host.
+  '''^(?:[a-z0-9-]+\.)+[a-z]{2,}$''',
+  '''^anthropic/claude$''',
+  '''^budget/reservation$''',
 ]
 
 [[allowlists]]
-description = "Usage rows in dashboard tests are keyed by a model name or an id."
+description = "Short fixtures in the credential-field and error-redaction tests, each on a line of a fixed form."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/unit/(?:test_secret_fields|test_gateway_model_discovery)\.py$''']
+regexTarget = "line"
+regexes = [
+  # Shorter than the 40 characters AWS issues.
+  '''^\s*"aws_secret_access_key": "[A-Za-z0-9/+]{1,39}",?\s*$''',
+  '''^\s*exc = ValueError\("\[openai\] Incorrect API key provided: [a-z0-9-]{1,32}"\)\s*$''',
+]
+
+[[allowlists]]
+description = "Usage rows in dashboard tests, keyed by an id or a model name such as `gpt-4o`."
 targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''^web/src/(?:components|features/usage)/(?:ShareDialog|UsagePage)\.test\.tsx$''']
-regexTarget = "line"
-regexes = ['''^\W*key: "''']
+regexTarget = "secret"
+# Lower-case words joined by `-`, `.` or `:`, which also covers a UUID.
+regexes = ['''^[a-z0-9]+(?:[-.:][a-z0-9]+)+$''']
 
 [[allowlists]]
 description = "Storybook stories show a sample key labeled as Otari's own."
@@ -152,4 +167,4 @@ targetRules = ["generic-api-key", "curl-auth-header"]
 condition = "AND"
 paths = ['''^web/src/design-system/.+\.stories\.tsx$''']
 regexTarget = "secret"
-regexes = ['''(?i)(?:^|[-_.])otari(?:[-_.]|$)''']
+regexes = ['''^(?i)(?:[a-z0-9]{1,24}[-_.])*otari(?:[-_.][a-z0-9]{1,40})*$''']
