@@ -3401,7 +3401,10 @@ export interface paths {
          *     the call does not wait on a slow or unreachable provider. Each provider
          *     carries the ``checked_at`` its result was produced at; a null one has not been
          *     dialed yet. Pass ``refresh=true`` to force a live re-dial of every provider.
-         *     An access token may not, as on the other reads that dial a provider.
+         *     An access token may not: it is refused on ``refresh=true``, on a configuration
+         *     that dials on every read (``model_cache_ttl_seconds`` 0 or ``model_discovery``
+         *     off), and on a provider the cache holds nothing for yet, since reading the
+         *     cache never covers the cost of those.
          */
         get: operations["models-list_discoverable_models"];
         put?: never;
@@ -6859,7 +6862,10 @@ export interface paths {
          *     when its credentials can list models. Results are served from the discovery
          *     cache (cheap enough to poll), so ``checked_at`` reflects when each provider
          *     was actually dialed. Pass ``refresh=true`` to force a live re-dial of every
-         *     provider. An access token may not, as on the other reads that dial a provider.
+         *     provider. An access token may not: it is refused on ``refresh=true``, on a
+         *     configuration that dials on every read (``model_cache_ttl_seconds`` 0 or
+         *     ``model_discovery`` off), and on a provider the cache holds nothing for yet,
+         *     since reading the cache never covers the cost of those.
          *
          *     A provider whose backend serves no model-listing endpoint cannot be verified
          *     this way, but it is not unreachable either: it is reported with

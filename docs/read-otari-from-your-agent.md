@@ -111,9 +111,11 @@ A token is refused on every other method with `403`, and it is not an API key:
 it cannot call models or tools.
 
 Some reads do more than read, because they make Otari dial a provider: asking a
-provider which models its credential serves, and `refresh=true` on provider
-health and model discovery, which re-dials every provider. Those refuse any
-access token with `403`, so an agent holding one cannot drive live provider calls.
+provider which models its credential serves, `refresh=true` on provider health
+and model discovery, which re-dials every provider, and those two reads on any
+deployment that dials on every read anyway (`model_cache_ttl_seconds` 0, or model
+discovery off). Those refuse any access token with `403`, so an agent holding one
+cannot drive live provider calls.
 
 ## When a token stops working
 

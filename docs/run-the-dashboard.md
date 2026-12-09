@@ -298,7 +298,9 @@ sign-in method is in [Sign-in and accounts](sign-in.md).
 
 With `terms_url` set, the signup page, the sign-in page's provider buttons and
 the invitation page carry a notice under the button that pressing it accepts
-the terms, with a link to them. With `privacy_url` set too, the notice links
+the terms, with a link to them. On the invitation page it belongs to the form
+that sets a first password: an existing account accepting an invitation just
+signs in, so that page shows none. With `privacy_url` set too, the notice links
 the privacy policy beside the terms. A provider sign-in that would create an
 account without them stops on the return page, which shows the notice beside a
 button that starts the sign-in again.
