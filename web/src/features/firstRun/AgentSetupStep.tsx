@@ -39,7 +39,7 @@ const AGENT_CHECKS = [
 
 /** What to check when `otari setup` stays quiet. */
 const CLI_CHECKS = [
-  "Waiting on the browser? Sign in or sign up there and approve the key. Setup waits five minutes.",
+  "Waiting on the browser? Sign in or sign up there and approve the key. Setup waits fifteen minutes.",
   "Seeing “brew: command not found”? Install Homebrew from brew.sh, then run the command again.",
   "Run otari status to see whether it connected.",
 ]
