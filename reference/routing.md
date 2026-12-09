@@ -132,8 +132,8 @@ candidate at once rather than after its SDK's own retries. See
 
 ## Load balance across providers (weighted routing)
 
-The weighted router chooses independently for each request and normalizes the
-configured weights:
+The weighted router draws a provider by weight and normalizes the configured
+weights:
 
 ```yaml
 routing:
@@ -156,9 +156,26 @@ routing:
 `weights` receives no initial traffic but remains available in the failure
 ordering. At least one weight must be positive.
 
-Each request is a fresh draw. Weighted routing has no conversation stickiness or
-health-adjusted weights. If the selected provider fails before responding, Otari
-continues through the remaining weighted pool, then `on_failure`.
+Turns Otari recognizes as one conversation go to the same provider, so the
+provider's prompt cache keeps working, and the weights then split conversations
+rather than requests. Otari recognizes a conversation by the same
+`Otari-Conversation-Id` header on every turn, else the same `prompt_cache_key`,
+else its opening: the instructions plus the text of the first message that is not
+a system or developer message (whatever its role). A request with none of those is
+a fresh draw. That includes an opening message with no text (an image alone, say)
+and a Responses request that continues from `previous_response_id` or
+`conversation`, which carries no opening; send `Otari-Conversation-Id` or a
+`prompt_cache_key` to keep such a conversation on one provider. Separate
+conversations from one caller that share an opening count as one conversation and
+all land on the same provider, so send a distinct `Otari-Conversation-Id` per
+conversation when the split between them matters.
+
+The choice needs no shared state, so it holds across replicas, but only while the
+conversation stays with the same user and workspace and the policy keeps the same
+candidates, in the same order and with the same weights, that the caller may use:
+changing any of these can move a conversation. Weights are not adjusted for
+health: if the selected provider fails before responding, Otari continues through
+the rest of the conversation's weighted ordering, then `on_failure`.
 
 Caller allow-lists filter candidates before weights are normalized. Use
 `otari routing explain` to see the effective split for a restricted caller.
