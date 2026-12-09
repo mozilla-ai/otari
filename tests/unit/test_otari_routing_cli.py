@@ -520,3 +520,35 @@ def test_a_replaced_key_that_would_not_revoke_is_not_reported_revoked(
     assert KeyStore(URL).load() == NEW_KEY
     assert "The old one was revoked" not in result.output
     assert "The old one is still valid: revoke it in the dashboard." in result.output
+
+
+@pytest.mark.parametrize("entry", ["npm:@mozilla-ai/pi-otari@0.9.2", {"source": "npm:@mozilla-ai/pi-otari"}])
+def test_a_pi_otari_the_user_already_had_is_neither_reinstalled_nor_removed(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], entry: str | dict[str, str]
+) -> None:
+    (home / "pi" / "settings.json").write_text(json.dumps({"packages": [entry]}))
+    serve(Gateway())
+
+    on = CliRunner().invoke(routing, ["on", "--tool", "pi"])
+    off = CliRunner().invoke(routing, ["off"])
+
+    assert on.exit_code == 0, on.output
+    assert off.exit_code == 0, off.output
+    assert ["pi", "install", "npm:@mozilla-ai/pi-otari"] not in tools.argvs()
+    assert ["pi", "remove", "npm:@mozilla-ai/pi-otari"] not in tools.argvs()
+    assert entry in _pi_settings(home)["packages"]
+
+
+def test_a_pi_otari_routing_installed_stays_once_setup_has_configured_pi(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    serve(Gateway())
+    CliRunner().invoke(routing, ["on", "--tool", "pi"])
+    item, record = otari_setup._configure_pi(None, lambda *_: None)  # noqa: SLF001
+    otari_setup._write_manifest(URL, [item], None, pi=record)  # noqa: SLF001
+
+    off = CliRunner().invoke(routing, ["off"])
+
+    assert off.exit_code == 0, off.output
+    assert ["pi", "remove", "npm:@mozilla-ai/pi-otari"] not in tools.argvs()
+    assert _manifest(home)["pi"]["installed"] == ["npm:@mozilla-ai/pi-otari"]

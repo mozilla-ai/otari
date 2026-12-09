@@ -340,14 +340,27 @@ def _write_json(path: Path, document: dict[str, Any]) -> None:
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
 
+def _pi_package_listed(extension: str) -> bool:
+    """Whether pi's settings list this package, as a string or a `{"source": ...}` entry, pinned or not."""
+    try:
+        packages = _read_json(_pi_settings()).get("packages", [])
+    except SetupError:
+        return False
+    for package in packages if isinstance(packages, list) else []:
+        source = package.get("source") if isinstance(package, dict) else package
+        if isinstance(source, str) and (source == extension or source.startswith(f"{extension}@")):
+            return True
+    return False
+
+
 def _pi_on(candidates: dict[str, str], previous: dict[str, Any] | None) -> dict[str, Any]:
     version = _pi_version()
     if version is not None and version < PI_MIN_VERSION:
         raise SetupError(f"Subagent routing needs pi 0.99.0 or newer; this is {'.'.join(map(str, version))}.")
-    before = _read_json(_pi_settings()).get("packages", [])
+    _read_json(_pi_settings())  # a settings file that is not JSON stops here, before anything is installed
     installed = list((previous or {}).get("installed", []))
     for extension in PI_EXTENSIONS:
-        if extension in before:
+        if _pi_package_listed(extension):
             continue
         done = _tool(["pi", "install", extension])
         if done.returncode != 0:
@@ -376,7 +389,11 @@ def _pi_off(recorded: dict[str, Any]) -> None:
         if not otari:
             del settings["otari"]
         _write_json(path, settings)
+    # Once `otari setup` has configured pi, `otari pi` needs pi-otari, so setup's logout removes it instead.
+    setup_owns_pi_otari = isinstance(_read_manifest().get("pi"), dict)
     for extension in recorded.get("installed", []):
+        if extension == PI_EXTENSIONS[0] and setup_owns_pi_otari:
+            continue
         _tool(["pi", "remove", extension])
 
 

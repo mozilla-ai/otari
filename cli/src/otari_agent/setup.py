@@ -992,19 +992,9 @@ PI_OTARI = "npm:@mozilla-ai/pi-otari"
 
 def _pi_otari_present() -> bool:
     """Whether pi has the pi-otari extension user-wide, in any spelling of its source, pinned or not."""
-    from otari_agent.routing import _pi_otari_version, _pi_settings, _read_json  # noqa: PLC0415
+    from otari_agent.routing import _pi_otari_version, _pi_package_listed  # noqa: PLC0415
 
-    if _pi_otari_version() is not None:
-        return True
-    try:
-        packages = _read_json(_pi_settings()).get("packages", [])
-    except SetupError:
-        return False
-    for package in packages if isinstance(packages, list) else []:
-        source = package.get("source") if isinstance(package, dict) else package
-        if isinstance(source, str) and (source == PI_OTARI or source.startswith(f"{PI_OTARI}@")):
-            return True
-    return False
+    return _pi_otari_version() is not None or _pi_package_listed(PI_OTARI)
 
 
 def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured, dict[str, Any]]:
@@ -1015,6 +1005,10 @@ def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured
     from otari_agent.routing import PI_OTARI_MIN_VERSION, _fail, _pi_otari_version, _tool  # noqa: PLC0415
 
     installed = [source for source in (previous or {}).get("installed", []) if source == PI_OTARI]
+    # A pi-otari that `routing on` installed is `otari pi`'s now, so logout removes it and `routing off` leaves it.
+    routed = ((_read_manifest().get("routing") or {}).get("pi") or {}).get("installed", [])
+    if PI_OTARI in routed and PI_OTARI not in installed:
+        installed.append(PI_OTARI)
     if not _pi_otari_present():
         say(ui.dim(f"  Installing pi-otari in pi ({PI_OTARI})..."))
         done = _tool(["pi", "install", PI_OTARI])
