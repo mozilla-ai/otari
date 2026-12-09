@@ -568,12 +568,11 @@ class IdentityService:
         if account.sign_in_means is SignInMeans.WITHOUT_PASSWORD:
             if account.oauth_provider is not None:
                 raise PasswordLinkUnavailableError(
-                    f"This account has no password. It signs in with {provider_label(account.oauth_provider)}, "
-                    "so it cannot be given one."
+                    f"This account signs in with {provider_label(account.oauth_provider)}. "
+                    "A password cannot be added to it."
                 )
             raise PasswordLinkUnavailableError(
-                "This account has no password, and a link does not give an account its first one. Its owner "
-                "sets one in Account settings once signed in."
+                "This account has no password. Its owner sets one in Account settings once signed in."
             )
         if not await unverified_identity_is_claimable(self._organizations, account, open_signup=self._open_signup):
             raise PasswordLinkUnavailableError(

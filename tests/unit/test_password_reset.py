@@ -748,16 +748,13 @@ def test_an_operator_password_link_is_refused_where_it_could_not_help(
         deactivated = _password_link(client, ada, headers={"Otari-Key": MASTER_KEY})
 
     assert deactivated_status == 200
-    # A link never sets a first password, and the remedy is named only where the account has one.
+    # Neither refusal states a rule about links, because an unverified claimable account does get one.
     assert no_provider.status_code == 409, no_provider.text
     assert no_provider.json()["detail"] == (
-        "This account has no password, and a link does not give an account its first one. Its owner sets "
-        "one in Account settings once signed in."
+        "This account has no password. Its owner sets one in Account settings once signed in."
     )
     assert a_provider.status_code == 409, a_provider.text
-    assert a_provider.json()["detail"] == (
-        "This account has no password. It signs in with GitHub, so it cannot be given one."
-    )
+    assert a_provider.json()["detail"] == "This account signs in with GitHub. A password cannot be added to it."
     assert unknown.status_code == 404, unknown.text
     assert deactivated.status_code == 409, deactivated.text
     assert _reset_token_hash(tmp_path, email="grace@example.com") is None
