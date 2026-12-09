@@ -1012,15 +1012,12 @@ class OrganizationGuardrailService:
             and reaches_service(effective_url, deployment_url or "")
             and not (guardrail.definition_id is None and reaches_service(guardrail.url, deployment_url or ""))
         )
-        renames = request.profile is not None and request.profile != guardrail.profile
-        if "validate_kwargs" in fields or renames or reaches_the_service:
+        if "validate_kwargs" in fields or reprofiles or reaches_the_service:
             await _require_declared_arguments(
                 request.profile if request.profile is not None else guardrail.profile,
                 effective_url,
                 effective_definition_id,
-                request.validate_kwargs
-                if "validate_kwargs" in fields
-                else readable_mapping(guardrail.encrypted_validate_kwargs),
+                request.validate_kwargs if "validate_kwargs" in fields else stored_arguments,
                 deployment_url,
             )
 
