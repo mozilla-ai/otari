@@ -4935,16 +4935,6 @@
               }
             ]
           },
-          "usage_30d": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OfferingUsage"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "zero_data_retention": {
             "default": false,
             "description": "Whether whoever holds the serving key declared that the provider keeps no prompt or completion data: the operator for a `hosted` offering, the organization for one on its own keys, where every usable key of the provider must declare it. A declaration, not something the gateway can verify.",
@@ -18512,61 +18502,6 @@
           "output_tokens_per_second_p95"
         ],
         "title": "OfferingSpeedInfo",
-        "type": "object"
-      },
-      "OfferingUsage": {
-        "description": "What the viewer's organization actually paid for one offering, last 30 days.\n\nThe listed rate is what a token costs; this is what the tokens cost, which is\nlower wherever prompt caching hit. Absent for a visitor and for an offering\nthe organization never called.",
-        "properties": {
-          "cache_hit_rate": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Cache-read tokens over prompt tokens. Null when no prompt tokens.",
-            "title": "Cache Hit Rate"
-          },
-          "cache_read_tokens": {
-            "title": "Cache Read Tokens",
-            "type": "integer"
-          },
-          "effective_price_per_million": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Spend over every token served, per million. Null when no tokens were served.",
-            "title": "Effective Price Per Million"
-          },
-          "requests": {
-            "title": "Requests",
-            "type": "integer"
-          },
-          "spend_usd": {
-            "title": "Spend Usd",
-            "type": "number"
-          },
-          "total_tokens": {
-            "title": "Total Tokens",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "requests",
-          "total_tokens",
-          "cache_read_tokens",
-          "spend_usd",
-          "cache_hit_rate",
-          "effective_price_per_million"
-        ],
-        "title": "OfferingUsage",
         "type": "object"
       },
       "OpenAIFileDeleted": {
@@ -40567,7 +40502,7 @@
     },
     "/api/v1/catalog/models/{model_id}": {
       "get": {
-        "description": "One model and every offering of it this caller may use.\n\nThe whole merged catalog is built and grouped to answer for one model. That\nis deliberate: the identity a model is found by is a property of the group,\nso narrowing the build to one model would need the grouping done first. The\nquery count is constant; the cost is CPU per page view, growing with the\nsize of the catalog rather than with the number of readers.\n\nA model the caller may not see answers 404, the same as one that does not\nexist, so the route cannot be used to probe the catalog behind an allow-list.\nA signed-in caller's offerings also carry their organization's own usage of\neach over the last 30 days, and how fast each answered it over the last 7, and\nso do an API key's when it holds ``usage:read``.",
+        "description": "One model and every offering of it this caller may use.\n\nThe whole merged catalog is built and grouped to answer for one model. That\nis deliberate: the identity a model is found by is a property of the group,\nso narrowing the build to one model would need the grouping done first. The\nquery count is constant; the cost is CPU per page view, growing with the\nsize of the catalog rather than with the number of readers.\n\nA model the caller may not see answers 404, the same as one that does not\nexist, so the route cannot be used to probe the catalog behind an allow-list.\nWith ``include_speed``, a signed-in caller's offerings also carry how fast\neach answered their organization over the last 7 days, and so do an API\nkey's when it holds ``usage:read``. It is opt-in because it is read from the\norganization's usage rows, which costs a busy organization seconds.",
         "operationId": "catalog-get_catalog_model",
         "parameters": [
           {
@@ -40596,6 +40531,18 @@
               ],
               "description": "For a signed-in caller, only the offerings a request billed to this workspace may call.",
               "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Fill each offering's `speed_7d`, for a caller that reads usage.",
+            "in": "query",
+            "name": "include_speed",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Fill each offering's `speed_7d`, for a caller that reads usage.",
+              "title": "Include Speed",
+              "type": "boolean"
             }
           }
         ],
