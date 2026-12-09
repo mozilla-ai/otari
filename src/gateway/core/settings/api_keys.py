@@ -210,8 +210,9 @@ class ApiKeySettings(BaseModel):
         description=(
             "Longest lifetime an API key may be given, in days from the key's creation. A new key needs an "
             "expiry within it, and a later expiry, or none, is refused. An update may move a key's expiry up "
-            "to the limit, or only earlier where the key already expires later; a key with no expiry may be "
-            "given any, and an expiry cannot be cleared. Null, the default, is no limit; a set value is "
+            "to the limit, or only earlier where the key already expires later, and an expiry cannot be "
+            "cleared. A key with no expiry may keep none, or be given one at most that many days from now. "
+            "Null, the default, is no limit; a set value is "
             "between 1 and 36500 (a hundred years). The "
             "dashboard's setup guide gives its key the longest expiry allowed. Keys a deployment mints at "
             "startup or through other flows (the bootstrap key, keys declared in config.yml, OAuth app keys) "

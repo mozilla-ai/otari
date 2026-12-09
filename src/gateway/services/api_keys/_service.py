@@ -124,22 +124,29 @@ class ApiKeyService:
 
         Where the deployment sets ``max_api_key_lifetime_days``, the latest expiry a key may
         be given is the later of :meth:`lifetime_limit` and the expiry it holds. So a key
-        whose expiry is past its limit may only move it earlier, a key with no expiry may
-        be given any, and a key that has one cannot have it cleared. A key's stored expiry
-        sent back changes nothing, so it is always allowed.
+        whose expiry is past its limit may only move it earlier, and a key that has one
+        cannot have it cleared. A key with no expiry may keep none, or be given one no later
+        than that many days from now, as a new key may. A key's stored expiry sent back
+        changes nothing, so it is always allowed.
 
         Raises:
-            KeyExpiryPastLimitError: ``requested`` is None or later than the latest expiry allowed.
+            KeyExpiryPastLimitError: ``requested`` is later than the latest expiry allowed, or
+                None on a key that has an expiry.
         """
         requested = _at_utc(requested)
         days = config.max_api_key_lifetime_days
         current = _at_utc(key.expires_at)
-        if days is None or current is None:
+        if days is None or (requested is None and current is None):
+            return requested
+        if current is None:
+            latest = _lifetime_limit(datetime.now(UTC), days)
+            if requested is not None and requested > latest:
+                raise KeyExpiryPastLimitError(days, latest, bound="now")
             return requested
         limit = _lifetime_limit(key.created_at, days)
         latest = max(limit, current)
         if requested is None or requested > latest:
-            raise KeyExpiryPastLimitError(days, latest, outlives_limit=latest > limit)
+            raise KeyExpiryPastLimitError(days, latest, bound="held" if latest > limit else "creation")
         return requested
 
     async def issue_app_key(

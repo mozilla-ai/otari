@@ -467,7 +467,7 @@ export function CreateKeyDialog({
           ) : expiryError ? (
             <span className="text-danger">{expiryError}</span>
           ) : (
-            expiryBoundHint(expiryBound, Date.now()) ||
+            expiryBoundHint(expiryBound) ||
             "Optional. The key stops working at this time."
           )
         }

@@ -18,8 +18,8 @@ export type ExpiryBound =
   | { kind: "limit"; days: number; latest: string; createdAt: string }
   /** The key already expires past its limit, at `latest`, and may only move earlier. */
   | { kind: "held"; days: number; latest: string }
-  /** The key has no expiry. Any date may be set, and then move only earlier, or up to `limit`. */
-  | { kind: "never"; days: number; limit: string }
+  /** The key has no expiry, and may keep none or be given one no later than `latest`: now plus the limit. */
+  | { kind: "never"; days: number; latest: string }
 
 /** The bound on a key made at `now`, under a limit of `days` (0 for none). */
 export function newKeyExpiryBound(days: number, now: number): ExpiryBound {
@@ -33,18 +33,24 @@ export function newKeyExpiryBound(days: number, now: number): ExpiryBound {
 }
 
 /**
- * The bound on an edit to `key`, under a limit of `days` (0 for none): the
- * later of its creation plus the limit and the expiry it holds.
+ * The bound on an edit to `key` at `now`, under a limit of `days` (0 for
+ * none): the later of its creation plus the limit and the expiry it holds,
+ * or now plus the limit for a key with no expiry.
  */
 export function keyExpiryBound(
   days: number,
   key: Pick<ApiKey, "created_at" | "expires_at">,
+  now: number,
 ): ExpiryBound {
   if (days <= 0) return { kind: "none" }
-  const limit = new Date(Date.parse(key.created_at) + days * DAY_MS)
   if (key.expires_at === null) {
-    return { kind: "never", days, limit: limit.toISOString() }
+    return {
+      kind: "never",
+      days,
+      latest: new Date(now + days * DAY_MS).toISOString(),
+    }
   }
+  const limit = new Date(Date.parse(key.created_at) + days * DAY_MS)
   if (Date.parse(key.expires_at) > limit.getTime()) {
     return { kind: "held", days, latest: key.expires_at }
   }
@@ -57,7 +63,7 @@ export function keyExpiryBound(
 }
 
 /** What the Expires field says of `bound`, or "" where the deployment sets no limit. */
-export function expiryBoundHint(bound: ExpiryBound, now: number): string {
+export function expiryBoundHint(bound: ExpiryBound): string {
   switch (bound.kind) {
     case "none":
       return ""
@@ -70,9 +76,7 @@ export function expiryBoundHint(bound: ExpiryBound, now: number): string {
     case "held":
       return `No later than ${formatDateTimeMinutes(bound.latest)}: this key already expires later than this deployment’s ${bound.days}-day limit allows, so its expiry can only move earlier.`
     case "never":
-      return Date.parse(bound.limit) > now
-        ? `Blank keeps no expiry. A date set here can then move only earlier, or up to ${formatDateTimeMinutes(bound.limit)}: this deployment lets a key live at most ${bound.days} days from its creation.`
-        : `Blank keeps no expiry. A date set here can then only move earlier: this key is older than this deployment’s ${bound.days}-day limit.`
+      return `Blank keeps no expiry, or choose a date no later than ${formatDateTimeMinutes(bound.latest)}: this deployment lets an expiry be at most ${bound.days} days away.`
   }
 }
 
@@ -86,10 +90,14 @@ export function expiryBoundError(
   sent: string | null,
   stored?: string | null,
 ): string {
-  if (bound.kind === "none" || bound.kind === "never") return ""
+  if (bound.kind === "none") return ""
   if (stored !== undefined && sent === stored) return ""
   const latest = formatDateTimeMinutes(bound.latest)
-  if (sent === null) return `This key needs an expiry no later than ${latest}.`
+  if (sent === null) {
+    return bound.kind === "never"
+      ? ""
+      : `This key needs an expiry no later than ${latest}.`
+  }
   return Date.parse(sent) > Date.parse(bound.latest)
     ? `Pick a time no later than ${latest}.`
     : ""

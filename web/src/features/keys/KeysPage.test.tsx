@@ -1367,15 +1367,29 @@ describe("KeysPage", () => {
         expect(save(dialog)).toBeEnabled()
       })
 
-      it("keeps a key with no expiry free to be given any", async () => {
-        const fetchMock = limited({ expires_at: null })
+      it("lets a key with no expiry keep none, or be given one up to the limit from now", async () => {
+        const fetchMock = limited({
+          created_at: inDays(-100),
+          expires_at: null,
+        })
         const user = userEvent.setup()
         await renderPage()
 
         const dialog = await editKey(user)
         expect(
-          within(dialog).getByText(/^Blank keeps no expiry\./),
+          within(dialog).getByText(
+            /^Blank keeps no expiry, or choose a date no later than .+: this deployment lets an expiry be at most 30 days away\.$/,
+          ),
         ).toBeVisible()
+        expect(within(dialog).getByLabelText("Expires")).not.toBeRequired()
+        setDate(dialog, inDays(31))
+        expect(
+          within(dialog).getByText(/^Pick a time no later than /),
+        ).toBeVisible()
+        expect(save(dialog)).toBeDisabled()
+        setDate(dialog, inDays(29))
+        expect(save(dialog)).toBeEnabled()
+        setDate(dialog, "")
         await user.type(within(dialog).getByLabelText("Name"), "-2")
         await user.click(save(dialog))
 

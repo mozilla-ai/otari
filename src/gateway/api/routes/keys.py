@@ -318,8 +318,9 @@ class UpdateKeyRequest(BaseModel):
         description=(
             "New expiration timestamp, or null to clear it. Where the deployment sets "
             "max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, "
-            "or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared: "
-            "anything else is refused with 400. The stored expiry sent back is always accepted."
+            "or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. "
+            "A key with no expiry may keep none, or be given one at most that many days from now. Anything "
+            "else is refused with 400. The stored expiry sent back is always accepted."
         ),
     )
     exclude_from_budget: bool | None = None
@@ -578,7 +579,7 @@ async def update_key(
     Requires master key authentication. Where the deployment sets
     ``max_api_key_lifetime_days``, an ``expires_at`` later than the key's creation plus that
     many days, and later than the expiry it holds, is refused with 400, as is clearing an
-    expiry the key has.
+    expiry the key has. A key with no expiry may be given one at most that many days from now.
     """
     key = await _load_key_in_organization(db, key_id, organization_id)
     refuse_service_key_flag_change(key, request.is_service_key)

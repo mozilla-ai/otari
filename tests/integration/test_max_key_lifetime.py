@@ -2,10 +2,11 @@
 
 The limit binds on both key surfaces, create and update. A new key needs an expiry no
 later than its creation plus the limit. An update may move a key's expiry up to that, or
-only earlier where the key already expires later; a key with no expiry may be given any,
-and an expiry cannot be cleared. Anything else is refused with 400 and changes nothing,
-and an edit that sends the stored expiry back works on any key. Unset, the default, is no
-limit, which the last tests hold. Members read the limit on their organization context.
+only earlier where the key already expires later, and an expiry cannot be cleared. A key
+with no expiry may keep none, or be given one at most the limit from now. Anything else
+is refused with 400 and changes nothing, and an edit that sends the stored expiry back
+works on any key. Unset, the default, is no limit, which the last tests hold. Members
+read the limit on their organization context.
 
 The rule itself has its own unit tests (``tests/unit/test_key_lifetime_cap.py``); these
 exercise the routes and the member surface's ``changes`` path.
@@ -177,7 +178,7 @@ def test_a_key_expiring_past_its_limit_may_only_move_its_expiry_earlier(
     assert _parse(shortened.json()["expires_at"]) == sooner
 
 
-def test_a_key_with_no_expiry_keeps_none_and_may_be_given_any(
+def test_a_key_with_no_expiry_keeps_none_or_is_given_one_up_to_the_limit_from_now(
     limited_client: TestClient,
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
@@ -195,7 +196,13 @@ def test_a_key_with_no_expiry_keeps_none_and_may_be_given_any(
     assert renamed.status_code == 200, renamed.text
     assert renamed.json()["expires_at"] is None
 
-    given = datetime.now(UTC) + timedelta(days=365)
+    # A hundred days old, so its creation plus the limit is past; the limit counts from now.
+    _refused(
+        limited_client.patch(
+            f"{API_ROOT}/keys/{created['id']}", json={"expires_at": _in_days(31)}, headers=master_key_header
+        )
+    )
+    given = datetime.now(UTC) + timedelta(days=29)
     dated = limited_client.patch(
         f"{API_ROOT}/keys/{created['id']}", json={"expires_at": given.isoformat()}, headers=master_key_header
     )

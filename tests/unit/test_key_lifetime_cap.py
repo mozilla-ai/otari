@@ -130,9 +130,15 @@ def test_a_key_expiring_past_its_limit_may_only_move_its_expiry_earlier() -> Non
         )
 
 
-def test_a_key_with_no_expiry_may_be_given_any() -> None:
-    far = _CREATED + timedelta(days=3650)
-    assert ApiKeyService.check_expiry_update(_config(30), _key(None), far) == far
+def test_a_key_with_no_expiry_may_be_given_one_up_to_the_limit_from_now() -> None:
+    """The limit counts from the edit, so a key older than its limit can still be given an end date."""
+    key = _key(None)
+    within = datetime.now(UTC) + timedelta(days=29)
+    assert ApiKeyService.check_expiry_update(_config(30), key, within) == within
+    with pytest.raises(KeyExpiryPastLimitError) as refused:
+        ApiKeyService.check_expiry_update(_config(30), key, datetime.now(UTC) + timedelta(days=31))
+    assert str(refused.value).startswith("This key has no expiry and can be given one no later than ")
+    assert str(refused.value).endswith("max_api_key_lifetime_days lets an expiry be at most 30 days away.")
 
 
 def test_a_key_past_its_limit_cannot_move_its_expiry_later() -> None:

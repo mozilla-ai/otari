@@ -94,7 +94,7 @@ export function EditKeyForm({
   const users = useUsers(isDeploymentWide)
   const [keyName, setKeyName] = useState(apiKey.key_name ?? "")
   const [expiresAt, setExpiresAt] = useState(toDatetimeLocal(apiKey.expires_at))
-  const expiryBound = keyExpiryBound(useKeyLifetimeDays(), apiKey)
+  const expiryBound = keyExpiryBound(useKeyLifetimeDays(), apiKey, Date.now())
   const sentExpiry = expiryToSend(expiresAt, apiKey.expires_at)
   const expiryError = expiryBoundError(
     expiryBound,
@@ -254,8 +254,7 @@ export function EditKeyForm({
           expiryError ? (
             <span className="text-danger">{expiryError}</span>
           ) : (
-            expiryBoundHint(expiryBound, Date.now()) ||
-            "Blank clears the expiry."
+            expiryBoundHint(expiryBound) || "Blank clears the expiry."
           )
         }
         isRequired={expiryBound.kind === "limit" || expiryBound.kind === "held"}
