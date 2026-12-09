@@ -2839,6 +2839,9 @@ export interface paths {
          *     on first use. Keys without an explicit owner therefore share one identity, and so share budget,
          *     usage, and files.
          *
+         *     Where the deployment sets ``max_api_key_lifetime_days``, the key needs an expiry no later
+         *     than its creation plus that many days, and a later one, or none, is refused with 400.
+         *
          *     ``workspace_id`` names a workspace in the caller's organization, and omitting
          *     it mints into that organization's default workspace. A key resolves that
          *     organization's provider credentials and bills there, so minting into another
@@ -2880,7 +2883,10 @@ export interface paths {
          * Update Key
          * @description Update an API key in the caller's organization.
          *
-         *     Requires master key authentication.
+         *     Requires master key authentication. Where the deployment sets
+         *     ``max_api_key_lifetime_days``, an ``expires_at`` later than the key's creation plus that
+         *     many days, and later than the expiry it holds, is refused with 400, as is clearing an
+         *     expiry the key has. A key with no expiry may be given one at most that many days from now.
          */
         patch: operations["keys-update_key"];
         trace?: never;
@@ -4227,7 +4233,9 @@ export interface paths {
          *     caller's own attribution user, the key is always budget-enforced, and the
          *     workspace must be visible to the caller (a member of it, or an organization
          *     owner/admin, who see every workspace). A viewer of the workspace is refused
-         *     with 403. The secret is returned once.
+         *     with 403. The secret is returned once. Where the deployment sets
+         *     ``max_api_key_lifetime_days``, the key needs an expiry no later than its creation plus
+         *     that many days, and a later one, or none, is refused with 400.
          *
          *     A service key is the organization's rather than the caller's: only an
          *     organization owner or admin may create one, its end-user budgets must be
@@ -4260,6 +4268,11 @@ export interface paths {
         /**
          * Update Own Key
          * @description Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin.
+         *
+         *     Where the deployment sets ``max_api_key_lifetime_days``, an ``expires_at`` later than
+         *     the key's creation plus that many days, and later than the expiry it holds, is refused
+         *     with 400, as is clearing an expiry the key has. A key with no expiry may be given one at
+         *     most that many days from now.
          */
         patch: operations["organization-keys-update_own_key"];
         trace?: never;
@@ -10175,6 +10188,11 @@ export interface components {
          *     plaintext, like every other key this gateway mints.
          */
         ActivationApiKeyPublic: {
+            /**
+             * Expires At
+             * @description When the key stops working, in UTC ISO-8601, or null for never. Where the deployment sets max_api_key_lifetime_days, a new key expires at that limit, the latest it allows.
+             */
+            expires_at?: string | null;
             /** Key */
             key: string;
             /** Key Id */
@@ -13212,7 +13230,7 @@ export interface components {
             exclude_from_budget: boolean;
             /**
              * Expires At
-             * @description Optional expiration timestamp
+             * @description Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry is required and can be no later than the key's creation plus that many days; a later one, or none, is refused with 400.
              */
             expires_at?: string | null;
             /**
@@ -13349,7 +13367,7 @@ export interface components {
             end_user_budget_ids?: string[] | null;
             /**
              * Expires At
-             * @description Optional expiration timestamp
+             * @description Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry is required and can be no later than the key's creation plus that many days; a later one, or none, is refused with 400.
              */
             expires_at?: string | null;
             /**
@@ -19975,6 +19993,8 @@ export interface components {
              * @default false
              */
             deployment_operator: boolean;
+            /** Max Api Key Lifetime Days */
+            max_api_key_lifetime_days?: number | null;
             organization: components["schemas"]["OrganizationPublic"];
             /**
              * Organization Member Id
@@ -24687,7 +24707,10 @@ export interface components {
             end_user_budget_ids?: string[] | null;
             /** Exclude From Budget */
             exclude_from_budget?: boolean | null;
-            /** Expires At */
+            /**
+             * Expires At
+             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. A key with no expiry may keep none, or be given one at most that many days from now. Anything else is refused with 400. The stored expiry sent back is always accepted.
+             */
             expires_at?: string | null;
             /** Is Active */
             is_active?: boolean | null;
@@ -24742,7 +24765,10 @@ export interface components {
             end_user_budget_id?: string | null;
             /** End User Budget Ids */
             end_user_budget_ids?: string[] | null;
-            /** Expires At */
+            /**
+             * Expires At
+             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. A key with no expiry may keep none, or be given one at most that many days from now. Anything else is refused with 400. The stored expiry sent back is always accepted.
+             */
             expires_at?: string | null;
             /** Is Active */
             is_active?: boolean | null;

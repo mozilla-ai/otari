@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-
+import { formatDateTimeMinutes } from "@/shared/helpers/format"
 import {
   type GatewayOptions,
   mockGateway,
@@ -384,6 +384,37 @@ describe("the fork and the send step", () => {
     expect(
       screen.getByText(/Listening for a request with the key ending/),
     ).toBeInTheDocument()
+  })
+
+  it("says the expiry its key comes back with, and the deployment's key lifetime limit", async () => {
+    // A date other than the limit from now, as a rotated key keeps its own: the guide says the key's date.
+    const expiresAt = "2027-01-02T03:04:00.000Z"
+    const user = userEvent.setup()
+    await renderPage(
+      { hosted: ["openai"], keyLifetimeDays: 30, keyExpiresAt: expiresAt },
+      { hasProvider: true },
+    )
+
+    await user.click(await screen.findByText("Use Otari in my product"))
+
+    expect(
+      await screen.findByText(
+        `It expires on ${formatDateTimeMinutes(expiresAt)}. This deployment lets a new key live at most 30 days.`,
+        { exact: false },
+      ),
+    ).toBeVisible()
+  })
+
+  it("says nothing of an expiry for a key that never expires", async () => {
+    const user = userEvent.setup()
+    await renderPage({ hosted: ["openai"] }, { hasProvider: true })
+
+    await user.click(await screen.findByText("Use Otari in my product"))
+
+    expect(
+      await screen.findByText(/^The copy includes your key\./),
+    ).toBeVisible()
+    expect(screen.queryByText(/It expires on/)).toBeNull()
   })
 
   it("has no way back from the fork once the provider is in", async () => {

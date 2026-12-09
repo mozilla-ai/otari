@@ -450,13 +450,16 @@ class OrganizationService:
         *,
         membership_listener: MembershipListener | None,
         uow: UnitOfWork | None = None,
+        max_api_key_lifetime_days: int | None = None,
     ):
         """Build the service on a session.
 
         A service that changes workspace membership needs a listener and a Unit of Work over the same session,
         because the listener writes through that Unit of Work's open block. A read-only service needs neither.
+        ``max_api_key_lifetime_days`` is the deployment's setting, which the caller's context reports.
         """
         self.db = db
+        self._max_api_key_lifetime_days = max_api_key_lifetime_days
         self._membership_listener = membership_listener
         self._uow = uow
         self.organizations = OrganizationRepository(db)
@@ -870,6 +873,7 @@ class OrganizationService:
             ),
             deployment_operator=await self._deployment_access().has_administration_access(user),
             provider_key_encryption_available=secret_box_configured(),
+            max_api_key_lifetime_days=self._max_api_key_lifetime_days,
         )
 
     async def _caller_workspace_memberships(
