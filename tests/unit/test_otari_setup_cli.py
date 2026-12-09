@@ -1546,6 +1546,15 @@ def _install(home: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     return result.output
 
 
+def test_each_tool_gets_one_row_that_carries_its_skill(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    output = _install(home, monkeypatch)
+
+    rows = [line for line in output.splitlines() if "✓ Claude Code" in line]
+    assert len(rows) == 1
+    assert "claude" in rows[0]
+    assert rows[0].rstrip().endswith("+ otari-setup skill")
+
+
 def _records() -> list[Any]:
     document: dict[str, Any] = json.loads(otari_setup._manifest_path().read_text(encoding="utf-8"))  # noqa: SLF001
     return list(document.get("skills", []))

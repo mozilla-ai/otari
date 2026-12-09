@@ -2114,15 +2114,18 @@ def _connect(
                 else:
                     item = _CONFIGURE[tool.id](base, store, offered)
                 configured.append(item)
-                say(f"  {ui.done(f'{tool.label:<12}')} {ui.command(f'{otari} {tool.binary}')}")
-            for item in configured:
+                # One row per tool: the skill rides on the tool's row, and a kept skill's note follows it.
+                notes: list[str] = []
                 directory = _skills_dir(item.tool)
-                if directory is None:
-                    continue
-                record = _install_skill(item.label, directory, previous.get("skills") or [], say)
+                record = None
+                if directory is not None:
+                    record = _install_skill(item.label, directory, previous.get("skills") or [], notes.append)
                 if record is not None:
                     skills.append(record)
-                    say(f"  {ui.done(f'{item.label:<12}')} {ui.dim('otari-setup skill')}")
+                skill = ui.dim("  + otari-setup skill") if record is not None else ""
+                say(f"  {ui.done(f'{tool.label:<12}')} {ui.command(f'{otari} {tool.binary}')}{skill}")
+                for note in notes:
+                    say(note)
             for tool in _installed(GUIDE_ONLY):
                 say(f"  {ui.skipped(ui.dim(f'{tool.label:<12} not set up yet:'))} {ui.link(tool.guide)}")
             if not selected:
