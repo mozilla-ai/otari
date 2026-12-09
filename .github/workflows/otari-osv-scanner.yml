@@ -38,6 +38,13 @@ on:
 permissions:
   contents: read
 
+# One run per pull request or branch at a time, the newest winning, so on main
+# an older scan cannot finish after a newer one and rewrite the tracking issue
+# with stale results, and two failing runs cannot each open an issue.
+concurrency:
+  group: otari-osv-scanner-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   scan:
     permissions:
@@ -76,10 +83,10 @@ jobs:
             --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")
           if [ "$SCAN_RESULT" = 'failure' ]; then
             {
-              echo 'OSV-Scanner found advisories in `uv.lock` or `integrations/e2e/uv.lock` that `osv-scanner.toml` does not accept.'
+              echo 'The OSV-Scanner run on `main` failed. Either it found advisories in `uv.lock` or `integrations/e2e/uv.lock` that `osv-scanner.toml` does not accept, or the scan itself did not complete; the run log says which.'
               echo
-              echo 'Bump the package, or add an entry to `osv-scanner.toml` with a reason and an `effectiveUntil` no more than 60 days out.'
-              echo 'The run lists each advisory, and the Security tab carries the same results.'
+              echo 'For an advisory, bump the package, or add an entry to `osv-scanner.toml` with a reason and an `effectiveUntil` no more than 60 days out.'
+              echo 'For a failed scan, rerun the workflow.'
               echo
               echo "Last checked by $RUN_URL"
             } > "$RUNNER_TEMP/issue.md"
