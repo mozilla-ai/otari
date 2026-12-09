@@ -275,6 +275,11 @@ their account, switches their key off. A key that is switched off or has
 expired stays that way: asked again, the page issues a new one. No key is
 issued to someone whose user an operator deleted.
 
+Where the deployment sets `max_api_key_lifetime_days` (see
+[Configuration](configuration.md)), the key expires at that limit, the latest
+date it allows, and the page says when. Asking again for a key that still works
+gives it a new secret and keeps its expiry.
+
 **I'll do this later** retires the page for that workspace (for a member, for
 that member) and lands on the dashboard; it does not come back. Reloading in
 the middle resumes where the server and the browser know the place: at the
@@ -355,4 +360,4 @@ service and privacy notice. The account menu links each one set; see
 The dashboard source is under `web/`, and the Docker image includes the
 bundle. From a source checkout, run `make dashboard` for the gateway to serve
 it, or `pnpm --dir web dev` for frontend development. See
-[web/README.md](https://github.com/mozilla-ai/otari/blob/dfd52515b542d8937f23e68af697ab1449fb45b1/web/README.md).
+[web/README.md](https://github.com/mozilla-ai/otari/blob/ebd0858d57624e83e62fb40edf11376ae2072d5b/web/README.md).

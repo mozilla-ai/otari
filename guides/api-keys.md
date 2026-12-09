@@ -24,6 +24,17 @@ use an access token instead: see [Read Otari from your agent](read-otari-from-yo
 
 The key is made in the workspace selected in the top-left corner.
 
+A self-hosted deployment can limit how long a key may live. Where the operator
+sets `max_api_key_lifetime_days` (see [Configuration](https://docs.otari.ai/self-hosting/configuration)), a new
+key needs an expiry no later than that many days after it is made, and the
+**Expires** field says which date that is. An edit may move a key's expiry up to
+the same date, measured from the key's creation, and cannot clear it. A key made
+before the limit with a later expiry may only move it earlier. A key with no
+expiry may keep none, or be given one no later than that many days from now, as
+a new key may. Renaming a key, or any edit that leaves its expiry as it is,
+works on every key. The API refuses any other expiry with 400, naming the
+latest one allowed; it never picks a date itself.
+
 **Access**, under **More options**, sets what the key may call: one checkbox
 per scope, grouped by area. Models, Tools and MCP are shown; Files, Batches,
 Coding agents, Usage, and End users on a service key are under **Advanced
@@ -176,7 +187,7 @@ Membership changes switch keys off:
 
 Overlapping role updates apply these rules to the member's latest committed role.
 
-The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/dfd52515b542d8937f23e68af697ab1449fb45b1/docs/public/openapi.json).
+The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/ebd0858d57624e83e62fb40edf11376ae2072d5b/docs/public/openapi.json).
 
 ### Model and search tool access
 
@@ -291,7 +302,7 @@ answer rather than the caller's. A call that attaches a stored file by its
 container, because the container still holds what earlier runs staged into it.
 A key without `files:read` can still open a fresh container; only resuming an
 existing one is refused. The master key holds
-every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/dfd52515b542d8937f23e68af697ab1449fb45b1/docs/public/openapi.json)
+every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/ebd0858d57624e83e62fb40edf11376ae2072d5b/docs/public/openapi.json)
 lists the scope it asks of every caller in `x-otari-key-scopes`, empty where
 every key may call it. A scope a request needs only for something it asked for,
 such as `files:read` for a `file_id` or a container, is named in this page
