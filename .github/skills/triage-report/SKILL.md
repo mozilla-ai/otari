@@ -58,16 +58,23 @@ mock or test provider. Never against any Mozilla AI-operated host, never with pr
 credentials or a real customer's data, and never with a key from the maintainer's own
 environment.
 
-Prefer the red-team lab under `scripts/redteam/` (`lab.py up`, `seed`, `check`, `down`; see its
-README) once it is on main; it is proposed in #3905. Until then, or when it cannot express the
-claim, start a scratch instance that cannot read the maintainer's settings or database.
-Configuration loads a `.env` from the config file's directory and from the working directory,
-any `OTARI_*` variable (such as `OTARI_DATABASE_URL`) beats the config file, and startup runs
-migrations against whichever database wins. So:
+Use the red-team lab under `scripts/redteam/` (`lab.py up`, `seed`, `check`, `down`; see its
+README) once it is on main; it is proposed in #3905. It runs Otari in a container on a network
+with no route out, so a payload cannot reach the maintainer's files or other services.
+**A claim that involves reading files, running code, or reaching a network address must be
+reproduced in the lab and nowhere else.** If the lab is not available yet, stop at step 2 for
+such a claim and say it is unreproduced.
+
+For any other claim (authorization, tenancy, budget logic), a scratch instance on this machine
+is acceptable when the lab cannot express it. It must not read the maintainer's settings or
+database, and nothing else may reach it. Configuration loads a `.env` from the config file's
+directory and from the working directory, any `OTARI_*` variable (such as `OTARI_DATABASE_URL`)
+beats the config file, and startup runs migrations against whichever database wins. So:
 
 1. Make an empty scratch directory outside the repository and write `config.yml` there with a
-   throwaway `master_key` and `database_url: sqlite+aiosqlite:///<scratch>/otari.db`, plus only
-   the settings the claim needs.
+   throwaway `master_key`, `database_url: sqlite+aiosqlite:///<scratch>/otari.db`, `host:
+   127.0.0.1`, and a `port:` you have confirmed is free (`lsof -iTCP:<port> -sTCP:LISTEN`
+   prints nothing), plus only the settings the claim needs.
 2. Run `uv sync` in the repository once, then start the server from the scratch directory with
    an empty environment, so neither a `.env` nor a shell variable is read:
 
@@ -77,9 +84,11 @@ migrations against whichever database wins. So:
    ```
 
    Add a variable to that line only when the claim needs it, and only with a throwaway value.
-3. Before sending any request, wait for `/api/v1/health/liveness` to answer (startup runs the
-   migrations, which takes about half a minute) and check that `<scratch>/otari.db` now exists.
-   The startup log does not show the database URL at the default level.
+3. Before sending any request, wait for `http://127.0.0.1:<port>/api/v1/health/liveness` to
+   answer (startup runs the migrations, which takes about half a minute), check that
+   `<scratch>/otari.db` now exists, and check that `lsof -iTCP:<port> -sTCP:LISTEN` names this
+   server's process and listens on `127.0.0.1` only. The startup log does not show the database
+   URL at the default level.
 
 When a claim needs PostgreSQL, point `database_url` at a throwaway container, never an existing
 database. The OSS smoke (`scripts/oss_edition_smoke.py`) shows how to drive keys, budgets and a
