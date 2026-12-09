@@ -16,7 +16,14 @@ import pytest
 from any_llm import LLMProvider
 
 from gateway.log_config import logger as gateway_logger
-from gateway.ports.billing_port import NO_TOOLS, UNKNOWN_INVOCATION, BilledModel, BillingPort, InsufficientFundsError
+from gateway.ports.billing_port import (
+    NO_TOOLS,
+    TOOL_EXECUTION,
+    UNKNOWN_INVOCATION,
+    BilledModel,
+    BillingPort,
+    InsufficientFundsError,
+)
 from gateway.services.inference import (
     DeploymentCharge,
     WorkspaceFunding,
@@ -123,6 +130,31 @@ async def test_admission_grants_credit_then_checks_funds() -> None:
 async def test_admission_lets_the_ports_refusal_through() -> None:
     with pytest.raises(InsufficientFundsError):
         await _admit(_Billing(refuse=True))
+
+
+@pytest.mark.asyncio
+async def test_a_models_call_is_admitted_unjudged_and_charged_as_unknown_until_it_is() -> None:
+    billing = _Billing()
+    charge = await _admit(billing)
+    assert charge.invocation is None
+    await charge.charge(Decimal("0.25"), tools=NO_TOOLS, description="openai:gpt-4o")
+    assert billing.calls[-1][1]["invocation"] == UNKNOWN_INVOCATION
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_runs_only_gateway_tools_is_admitted_as_tool_execution() -> None:
+    charge = await admit_deployment_paid(
+        cast(BillingPort, _Billing()),
+        deployment_paid=True,
+        organization_id=ORGANIZATION_ID,
+        billed=None,
+        api_key_id="key-1",
+        user_id=str(IDENTITY_ID),
+        request_id="req-1",
+        tools=frozenset({"otari:web_search"}),
+    )
+    assert charge is not None
+    assert charge.invocation == TOOL_EXECUTION
 
 
 @pytest.mark.parametrize("user_id", [None, "a-free-form-user"])

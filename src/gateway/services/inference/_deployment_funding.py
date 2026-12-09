@@ -111,10 +111,15 @@ class DeploymentCharge:
     request_id: str | None
     billed: BilledModel | None
     """The model the request is served on, or ``None`` for a gateway tool's call."""
-    invocation: InvocationFacts = UNKNOWN_INVOCATION
-    """What the request was judged as on its first call, which its charge carries."""
+    invocation: InvocationFacts | None = None
+    """What the request was judged as on its first call, which its charge carries; ``None`` until it is judged."""
     concurrency_limit: int | None = None
     """How many of the organization's calls may be in flight at once, as the port answered; ``None`` for no limit."""
+
+    @property
+    def facts(self) -> InvocationFacts:
+        """What the port is told the request is: a request never judged is unknown to it."""
+        return UNKNOWN_INVOCATION if self.invocation is None else self.invocation
 
     def amount_due(self, cost: Decimal | None, *, model: str, expects_cost: bool) -> Decimal | None:
         """What a settled ``cost`` owes, or ``None`` when nothing is charged.
@@ -150,7 +155,7 @@ class DeploymentCharge:
             organization_id=self.organization_id,
             amount=amount,
             billed=self.billed,
-            invocation=self.invocation,
+            invocation=self.facts,
             actor_user_id=self.actor_user_id,
             api_key_id=self.api_key_id,
             lasts=lasts,
@@ -174,7 +179,7 @@ class DeploymentCharge:
             organization_id=self.organization_id,
             amount=amount,
             billed=self.billed,
-            invocation=self.invocation,
+            invocation=self.facts,
             tools=tools,
             description=description,
             actor_user_id=self.actor_user_id,
@@ -294,7 +299,6 @@ async def admit_deployment_paid(
     user_id: str | None,
     request_id: str | None,
     tools: frozenset[str] = frozenset(),
-    invocation: InvocationFacts = UNKNOWN_INVOCATION,
 ) -> DeploymentCharge | None:
     """Admit a request on its credential, returning what settlement charges it through.
 
@@ -312,10 +316,9 @@ async def admit_deployment_paid(
     if not deployment_paid or organization_id is None:
         return None
     actor_user_id = actor_user_id_for(user_id)
-    if billed is None and tools and invocation == UNKNOWN_INVOCATION:
-        # A call that runs only gateway tools is tool execution, which the port
-        # may fund differently from a model invocation.
-        invocation = TOOL_EXECUTION
+    # A call that runs only gateway tools is tool execution, which the port may
+    # fund differently from a model invocation; a model's call is judged later.
+    invocation = TOOL_EXECUTION if billed is None and tools else None
     await billing.apply_due_credit(organization_id=organization_id)
     await billing.require_funds_on_deposit(
         organization_id=organization_id,

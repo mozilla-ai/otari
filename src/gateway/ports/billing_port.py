@@ -216,7 +216,7 @@ class BillingPort(Protocol):
         api_key_id: str | None,
         lasts: timedelta,
         hold_id: str,
-        invocation: InvocationFacts = UNKNOWN_INVOCATION,
+        invocation: InvocationFacts,
     ) -> Decimal:
         """Claim what a model's call admitted by :meth:`require_funds_on_deposit` is estimated to charge.
 
@@ -243,12 +243,15 @@ class BillingPort(Protocol):
         """
         return Decimal("0")
 
-    async def hold(self, *, organization_id: uuid.UUID, amount: Decimal, hold_id: str) -> None:
+    async def hold(
+        self, *, organization_id: uuid.UUID, amount: Decimal, hold_id: str, invocation: InvocationFacts
+    ) -> None:
         """Claim ``amount`` against the organization's unheld funds, under ``hold_id`` as at :meth:`hold_for_call`.
 
         Decided and claimed as one step, so overlapping requests cannot both be
         served on the same funds. Every hold is ended by :meth:`release_hold`,
-        whether or not it is charged.
+        whether or not it is charged. Only funds ``invocation`` is eligible for
+        are claimed, as at :meth:`require_funds_for_invocation`.
 
         Raises:
             InsufficientFundsError: If the unheld funds cannot cover ``amount``.
@@ -278,7 +281,7 @@ class BillingPort(Protocol):
         actor_user_id: uuid.UUID | None = None,
         api_key_id: str | None = None,
         idempotency_key: str | None = None,
-        invocation: InvocationFacts = UNKNOWN_INVOCATION,
+        invocation: InvocationFacts,
     ) -> None:
         """Charge ``amount`` for a request already served on ``billed``.
 

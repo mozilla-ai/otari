@@ -74,7 +74,7 @@ from gateway.models.pricing import API_ORIGIN, OrganizationModelPricing
 from gateway.models.routing import RoutingConfig
 from gateway.models.tenancy import Organization
 from gateway.models.usage import UsageLog
-from gateway.ports.billing_port import BilledModel, ToolUse
+from gateway.ports.billing_port import UNKNOWN_INVOCATION, BilledModel, ToolUse
 from gateway.ports.rate_limit_store_port import RateLimitStorePort
 from gateway.services.budgets import reconcile_reservation
 from gateway.services.inference import DecisionProviderError
@@ -93,6 +93,7 @@ from gateway.ports.model_provider_port import HostedCredential, ModelProviderPor
 GATES = []  # Every gate call, landed or not.
 FACTS = []
 CHARGED_FACTS = []  # The invocation each charge was told it pays for.
+HELD_FACTS = []  # The invocation each plain hold was told it claims for.
 BILLED = []  # The model each gate and charge was told it pays for.
 TOOLS = []  # The gateway-run tool calls each charge was told it pays for.
 GATE_TOOLS = []  # The gateway-run tools each gate was told a call may run.
@@ -173,7 +174,8 @@ class ProbeBilling:
                 is_open = change > 0
         return is_open
 
-    async def hold(self, *, organization_id, amount, hold_id):
+    async def hold(self, *, organization_id, amount, hold_id, invocation):
+        HELD_FACTS.append(invocation)
         if self._unheld() < amount:
             raise InsufficientFundsError(self._unheld())
         self._stage_hold(hold_id, amount)
@@ -181,7 +183,7 @@ class ProbeBilling:
 
     async def hold_for_call(
         self, *, organization_id, amount, billed, actor_user_id, api_key_id, lasts, hold_id,
-        invocation=None, tools=frozenset(),
+        invocation, tools=frozenset(),
     ):
         if FUNDING["plan"]:
             return Decimal("0")
@@ -210,7 +212,7 @@ class ProbeBilling:
         actor_user_id=None,
         api_key_id=None,
         idempotency_key=None,
-        invocation=None,
+        invocation,
     ):
         if "charge" in FAULTS:
             raise RuntimeError("ledger down")
@@ -2601,6 +2603,9 @@ def test_a_decision_on_the_deployments_key_holds_its_estimate_then_is_charged_wh
     assert [gate for gate, _ in probe.GATES] == ["apply_due_credit", "require_funds_on_deposit"]
     assert [entry[0] for entry in probe.HOLDS] == ["hold", "release"]
     assert probe.HELD["amount"] == 0
+    # A decision is no text generation, so its hold and charge name no invocation task-restricted funds pay for.
+    assert probe.HELD_FACTS == [UNKNOWN_INVOCATION]
+    assert probe.CHARGED_FACTS == [UNKNOWN_INVOCATION]
     # 1000 input tokens at $2/M and 10 output tokens at $10/M, not capped by the estimate held.
     assert [(entry[0], entry[2], entry[3]) for entry in probe.LEDGER] == [
         ("charge", Decimal("0.0021"), "typesafe:jev-latest")

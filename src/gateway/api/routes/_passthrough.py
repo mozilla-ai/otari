@@ -95,7 +95,13 @@ from gateway.model_labeling import relabel_model
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.models.usage import DECISIONS_ENDPOINT, UsageLog
-from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, NO_TOOLS, BillingPort, InsufficientFundsError
+from gateway.ports.billing_port import (
+    FUNDS_CHECK_UNAVAILABLE_DETAIL,
+    NO_TOOLS,
+    UNKNOWN_INVOCATION,
+    BillingPort,
+    InsufficientFundsError,
+)
 from gateway.ports.model_provider_port import HostedAccessDeniedError, ModelProviderPort
 from gateway.rate_limit import check_rate_limit, rate_limit_headers
 from gateway.schemas.inference import DecisionRequest, DecisionResponse
@@ -1694,6 +1700,9 @@ _DECISION_RATE_LIMITED_DETAIL = "The provider is rate limiting requests; retry w
 _DECISION_UNSUPPORTED_DETAIL = (
     "The model cannot answer this request; it may not be a decision model or may not accept images"
 )
+# A decision answers with probabilities rather than generated text, and may read
+# an image, so no task-restricted funds (signup credit) pay for it.
+_DECISION_INVOCATION = UNKNOWN_INVOCATION
 _DECISION_NO_ORGANIZATION_DETAIL = "This request belongs to no organization the call could be billed to"
 
 
@@ -2063,11 +2072,20 @@ async def run_decision(
     if quote.charge is not None and organization_id is not None:
         funding = _Funding(organization_id=organization_id, hold=quote.charge)
         try:
-            await billing.hold(organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key)
+            await billing.hold(
+                organization_id=funding.organization_id,
+                amount=funding.hold,
+                hold_id=call_key,
+                invocation=_DECISION_INVOCATION,
+            )
         except InsufficientFundsError as exc:
             await refund_reservation(db, reservation)
             await log_rejection(exc.public_message, row_model=model, row_provider=provider_name, status_code=402)
-            raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=exc.public_message) from exc
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail=exc.public_message,
+                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+            ) from exc
     elif organization_id is not None:
         funding = _Funding(organization_id=organization_id, hold=max(estimated, ZERO), bounded=False)
         try:
@@ -2080,7 +2098,12 @@ async def run_decision(
                 api_key_id=api_key_id,
             )
             if funding.hold > 0:
-                await billing.hold(organization_id=organization_id, amount=funding.hold, hold_id=call_key)
+                await billing.hold(
+                    organization_id=organization_id,
+                    amount=funding.hold,
+                    hold_id=call_key,
+                    invocation=_DECISION_INVOCATION,
+                )
         except InsufficientFundsError as exc:
             await refund_reservation(db, reservation)
             await log_rejection(exc.public_message, row_model=model, row_provider=provider_name, status_code=402)
@@ -2221,6 +2244,7 @@ async def run_decision(
                 description=f"{provider_name}:{model}",
                 api_key_id=api_key_id,
                 idempotency_key=call_key,
+                invocation=_DECISION_INVOCATION,
             )
         if not published:
             published = await log_writer.put(row)

@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gateway.api.routes import _passthrough
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.database import create_session
+from gateway.core.error_codes import ERROR_CODE_HEADER, INSUFFICIENT_FUNDS
 from gateway.log_config import logger as gateway_logger
 from gateway.models.budgets import RESERVATION_EXPIRED
 from gateway.services.budgets import _ledger as ledger
@@ -110,7 +111,7 @@ class ProbeBilling:
     async def concurrency_limit(self, *, organization_id, billed, actor_user_id):
         return LIMIT["concurrency"]
 
-    async def hold(self, *, organization_id, amount, hold_id):
+    async def hold(self, *, organization_id, amount, hold_id, invocation):
         if FUNDS["available"] < amount:
             raise InsufficientFundsError(FUNDS["available"])
         self.write(("hold", str(organization_id), amount, hold_id))
@@ -135,7 +136,7 @@ class ProbeBilling:
         actor_user_id=None,
         api_key_id=None,
         idempotency_key=None,
-        invocation=None,
+        invocation,
     ):
         if "charge" in FAULTS:
             raise RuntimeError("ledger down")
@@ -295,6 +296,7 @@ def test_no_funds_is_refused_before_the_recommender_is_asked(rebound: tuple[Test
 
     assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
     assert "Insufficient funds" in response.json()["detail"]
+    assert response.headers[ERROR_CODE_HEADER] == INSUFFICIENT_FUNDS
     assert probe.ASKED == []
     assert probe.LEDGER == []
     (row,) = _usage_rows(client, key["user_id"])

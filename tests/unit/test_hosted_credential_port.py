@@ -1057,7 +1057,7 @@ class RecordingBilling:
     ) -> int | None:
         return None
 
-    async def hold(self, *, organization_id: uuid.UUID, amount: Decimal, hold_id: str) -> None:
+    async def hold(self, *, organization_id: uuid.UUID, amount: Decimal, hold_id: str, invocation: Any) -> None:
         raise AssertionError("the completion path places no holds")
 
     async def release_hold(self, *, organization_id: uuid.UUID, amount: Decimal, hold_id: str) -> None:
@@ -1073,7 +1073,7 @@ class RecordingBilling:
         api_key_id: str | None,
         lasts: timedelta,
         hold_id: str,
-        invocation: Any = None,
+        invocation: Any,
         tools: frozenset[str] = frozenset(),
     ) -> Decimal:
         raise AssertionError("the completion path places no holds")
@@ -1089,7 +1089,7 @@ class RecordingBilling:
         actor_user_id: uuid.UUID | None = None,
         api_key_id: str | None = None,
         idempotency_key: str | None = None,
-        invocation: Any = None,
+        invocation: Any,
     ) -> None:
         self.calls.append(("charge", organization_id, amount, description, actor_user_id, api_key_id))
         self.billed.append(billed)

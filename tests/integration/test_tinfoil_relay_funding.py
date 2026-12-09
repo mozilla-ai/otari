@@ -97,7 +97,7 @@ class ProbeBilling:
     async def concurrency_limit(self, *, organization_id, billed, actor_user_id):
         return LIMIT["concurrency"]
 
-    async def hold(self, *, organization_id, amount, hold_id):
+    async def hold(self, *, organization_id, amount, hold_id, invocation):
         raise AssertionError("the relay takes no holds on funds")
 
     async def release_hold(self, *, organization_id, amount, hold_id):

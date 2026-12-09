@@ -36,7 +36,7 @@ Requests that send images, audio, video or files to the model, or that ask
 for image, audio or video output, need other funds. That includes a request
 whose earlier turns carry such content, such as a fetched PDF or a chart a
 code tool drew, and one that declares a tool producing images. So do
-embeddings, reranking, and the image, audio and video endpoints. A request
+embeddings, reranking, decisions, and the image, audio and video endpoints. A request
 that continues a conversation stored at the provider (`previous_response_id`)
 needs other funds too, because Otari cannot see what it contains.
 

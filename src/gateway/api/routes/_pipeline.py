@@ -214,7 +214,6 @@ from gateway.models.usage import StreamCutBy, UsageLog
 from gateway.ports.billing_port import (
     FUNDS_CHECK_UNAVAILABLE_DETAIL,
     NO_TOOLS,
-    UNKNOWN_INVOCATION,
     BillingPort,
     InsufficientFundsError,
     ToolUse,
@@ -7369,17 +7368,18 @@ async def _check_invocation(ctx: RequestContext, call_kwargs: dict[str, Any], ad
             on a plan that can fall over), 503 when the check could not be made.
     """
     charge = ctx.deployment_charge
-    if charge is None or charge.billed is None or charge.invocation != UNKNOWN_INVOCATION:
+    if charge is None or charge.billed is None or charge.invocation is not None:
         return
     billed = charge.billed
-    ctx.deployment_charge = charge = replace(charge, invocation=InvocationClassifier.classify(call_kwargs))
+    invocation = InvocationClassifier.classify(call_kwargs)
+    ctx.deployment_charge = charge = replace(charge, invocation=invocation)
     instance, model, *_ = ctx.serving or (billed.provider, billed.model)
     resolved = ResolvedProvider(instance=instance, provider=LLMProvider(billed.provider), model=model, kwargs={})
     try:
         await charge.billing.require_funds_for_invocation(
             organization_id=charge.organization_id,
             billed=billed,
-            invocation=charge.invocation,
+            invocation=invocation,
             actor_user_id=charge.actor_user_id,
             api_key_id=charge.api_key_id,
         )
