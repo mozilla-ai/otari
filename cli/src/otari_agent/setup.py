@@ -163,6 +163,45 @@ def _fail(as_json: bool, error: SetupError) -> NoReturn:
 # --------------------------------------------------------------------------- paths
 
 
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
+def _flock_nb(descriptor: int) -> None:
+    """Take an exclusive lock without waiting; BlockingIOError when another process holds it."""
+    if sys.platform == "win32":
+        import msvcrt  # noqa: PLC0415
+
+        # msvcrt locks from the current file position.
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        except OSError as error:
+            raise BlockingIOError(str(error)) from error
+        return
+    import fcntl  # noqa: PLC0415
+
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _flock_wait(descriptor: int) -> None:
+    while True:
+        try:
+            _flock_nb(descriptor)
+            return
+        except BlockingIOError:
+            time.sleep(0.05)
+
+
+def _funlock(descriptor: int) -> None:
+    """Release a lock before closing: Windows can keep it held for a while after the close."""
+    if sys.platform == "win32":
+        import msvcrt  # noqa: PLC0415
+
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        with contextlib.suppress(OSError):
+            msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+
+
 def _home() -> Path:
     return Path(os.environ.get("OTARI_SETUP_HOME") or Path.home())
 
@@ -198,7 +237,8 @@ def _create_private(path: Path, text: str) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        os.fchmod(descriptor, stat.S_IRUSR | stat.S_IWUSR)
+        if hasattr(os, "fchmod"):
+            os.fchmod(descriptor, stat.S_IRUSR | stat.S_IWUSR)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(text)
         try:
@@ -217,7 +257,8 @@ def _write_private(path: Path, text: str) -> None:
     mode = stat.S_IRUSR | stat.S_IWUSR
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        os.fchmod(descriptor, mode)
+        if hasattr(os, "fchmod"):
+            os.fchmod(descriptor, mode)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(text)
             handle.flush()
@@ -247,6 +288,10 @@ def _tilde(path: Path) -> str:
 # --------------------------------------------------------------------------- key store
 
 
+# Windows has no `cat`; the helper is this interpreter printing the key file, with no newline, as `cat` does.
+_READ_KEY = "import sys;sys.stdout.write(open(sys.argv[1],encoding='utf-8').read().strip())"
+
+
 @dataclass(frozen=True)
 class KeyStore:
     """Where the key lives, and the shell command that prints it for a tool that asks."""
@@ -274,6 +319,8 @@ class KeyStore:
         """The command a tool runs to read the key; it prints the key and nothing else."""
         if self.uses_keychain:
             return ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", self.url, "-w"]
+        if sys.platform == "win32":
+            return [sys.executable, "-I", "-c", _READ_KEY, str(self._file)]
         return ["cat", str(self._file)]
 
     def helper(self) -> str:
@@ -944,7 +991,7 @@ def _lstat_mode(path: Path) -> int | None:
 def _sha256_file(path: Path) -> str | None:
     """The hash of a regular file, refusing to read through a link that replaced it."""
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        descriptor = os.open(path, os.O_RDONLY | _O_NOFOLLOW)
     except OSError:
         return None
     with os.fdopen(descriptor, "rb") as handle:
@@ -953,8 +1000,9 @@ def _sha256_file(path: Path) -> str | None:
 
 def _write_skill(target: Path, text: str) -> None:
     # O_NOFOLLOW: a link placed here after the check is refused, never written through.
-    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_NOFOLLOW, 0o644)
+    # newline="\n": the recorded hash is of the LF text, so Windows must not translate it.
+    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
 
 
@@ -1460,15 +1508,13 @@ def _waiter_lock() -> int:
     Liveness is the lock, not the pid: a sandbox can refuse to read another process's command line,
     and a pid alone cannot tell a live waiter from a number a new process reused.
     """
-    import fcntl  # noqa: PLC0415 - only a waiter and the commands that stop one take this lock
-
     _state_dir().mkdir(parents=True, exist_ok=True)
     descriptor = os.open(_waiter_lock_path(), os.O_WRONLY | os.O_CREAT, 0o600)
     assert os.get_inheritable(descriptor) is False  # noqa: S101
     deadline = time.monotonic() + 1.0
     while True:
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _flock_nb(descriptor)
         except BlockingIOError:
             # A parent checking for a waiter holds the lock for a moment.
             if time.monotonic() > deadline:
@@ -1481,17 +1527,16 @@ def _waiter_lock() -> int:
 
 def _waiter_locked() -> bool:
     """Whether a waiter holds the lock right now: it is alive exactly while its lock is held."""
-    import fcntl  # noqa: PLC0415 - the probe is a non-blocking attempt at the same lock
-
     try:
-        descriptor = os.open(_waiter_lock_path(), os.O_RDONLY | os.O_NOFOLLOW)
+        descriptor = os.open(_waiter_lock_path(), os.O_RDONLY | _O_NOFOLLOW)
     except OSError:
         return False
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _flock_nb(descriptor)
     except BlockingIOError:
         return True
     finally:
+        _funlock(descriptor)
         os.close(descriptor)
     return False
 
@@ -1526,7 +1571,7 @@ def _stop_waiter() -> bool:
             time.sleep(0.05)
         if _waiter_locked():
             with contextlib.suppress(OSError):
-                os.kill(pid, signal.SIGKILL)
+                os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
             deadline = time.monotonic() + 1.0
             while _waiter_locked() and time.monotonic() < deadline:
                 time.sleep(0.05)
@@ -1653,12 +1698,10 @@ def _finish_waiter(*, ok: bool, reason: str | None, message: str, next: str | No
 
 def _state_lock() -> Any:
     """An exclusive lock over the pending record and the spawn, so two commands cannot both start a waiter."""
-    import fcntl  # noqa: PLC0415 - only a command that starts a waiter takes the lock
-
     _state_dir().mkdir(parents=True, exist_ok=True)
     descriptor = os.open(_lock_path(), os.O_WRONLY | os.O_CREAT, 0o600)
     handle = os.fdopen(descriptor, "w", encoding="utf-8")
-    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    _flock_wait(handle.fileno())
     return handle
 
 
@@ -1749,13 +1792,17 @@ def _spawn(argv: list[str], log: Path) -> subprocess.Popen[bytes]:
     """Start a waiter with no terminal and a session of its own, its output in the log."""
     log.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    detach: dict[str, Any] = {"start_new_session": True}
+    if sys.platform == "win32":
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        detach = {"creationflags": flags}
     with os.fdopen(descriptor, "wb") as handle:
         return subprocess.Popen(  # noqa: S603
             argv,
             stdin=subprocess.DEVNULL,
             stdout=handle,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            **detach,
         )
 
 

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import secrets
+import shlex
 import shutil
 import signal
 import stat
@@ -62,7 +63,8 @@ def test_the_key_file_is_owner_only_and_round_trips(home: Path) -> None:
     store = KeyStore(URL)
     store.save(KEY)
     path = home / ".config" / "otari" / "keys" / "api.otari.example.key"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if sys.platform != "win32":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert store.load() == KEY
     store.forget()
     assert store.load() is None
@@ -78,7 +80,8 @@ def test_no_tool_file_holds_the_key(home: Path) -> None:
     for item in written:
         for path in item.files:
             assert KEY not in path.read_text(encoding="utf-8")
-            assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
+            if sys.platform != "win32":
+                assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
 
 
 def test_claude_code_gets_a_settings_file_of_its_own_that_reads_the_key_by_command(home: Path) -> None:
@@ -660,7 +663,7 @@ def test_logout_lists_each_file_it_removes(home: Path, monkeypatch: pytest.Monke
     result = CliRunner().invoke(cli, ["logout"])
 
     assert result.exit_code == 0
-    listed = [line.strip() for line in result.output.splitlines() if line.startswith("  /")]
+    listed = [line.strip() for line in result.output.splitlines() if line.startswith("  ") and line.strip()]
     assert str(item.files[0]) in listed
     assert str(otari_setup._manifest_path()) in listed  # noqa: SLF001
     assert any(line.endswith(".key") for line in listed)
@@ -1051,7 +1054,13 @@ def test_setup_without_a_terminal_prints_the_link_and_returns_at_once(
     argv, options = calls[0]
     assert argv[1:5] == ["-m", "otari_agent.cli", "setup", "--wait"]
     assert argv[argv.index("--url") + 1] == URL
-    assert options["start_new_session"] is True
+    if sys.platform == "win32":
+        assert options["creationflags"] & subprocess.DETACHED_PROCESS
+        assert options["creationflags"] & subprocess.CREATE_NEW_PROCESS_GROUP
+        assert "start_new_session" not in options
+    else:
+        assert options["start_new_session"] is True
+        assert "creationflags" not in options
     assert options["stdin"] is subprocess.DEVNULL
     # The caller did none of the setup work itself: the detached process owns it.
     assert not otari_setup._read_manifest()  # noqa: SLF001
@@ -1094,7 +1103,8 @@ def test_a_waiter_that_dies_before_the_link_shows_its_log_and_the_next_command(
     def start() -> None:
         otari_setup._log_path().parent.mkdir(parents=True, exist_ok=True)  # noqa: SLF001
         otari_setup._log_path().write_text(  # noqa: SLF001
-            "Otari setup  https://api.otari.example\n✗ Could not reach Otari at https://api.otari.example.\n"
+            "Otari setup  https://api.otari.example\n✗ Could not reach Otari at https://api.otari.example.\n",
+            encoding="utf-8",
         )
 
     _detach(monkeypatch, _Waiter(exit_code=1), start)
@@ -1564,7 +1574,7 @@ def test_a_second_setup_rewrites_the_skill_it_installed(home: Path, monkeypatch:
     _install(home, monkeypatch)
     skill = _claude_skill(home)
     stale = "---\nname: otari-setup\ndescription: old\n---\n"
-    skill.write_text(stale, encoding="utf-8")
+    skill.write_bytes(stale.encode())
     manifest = json.loads(otari_setup._manifest_path().read_text(encoding="utf-8"))  # noqa: SLF001
     manifest["skills"][0]["sha256"] = hashlib.sha256(stale.encode()).hexdigest()
     otari_setup._write_private(otari_setup._manifest_path(), json.dumps(manifest) + "\n")  # noqa: SLF001
@@ -1998,7 +2008,7 @@ def test_a_live_waiter_is_signalled_only_while_its_lock_is_held(home: Path, monk
 
     assert otari_setup._stop_waiter() is True  # noqa: SLF001
     assert signals and signals[0][0] == os.getpid()
-    assert signals[0][1] in (signal.SIGTERM, signal.SIGKILL)
+    assert signals[0][1] in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM))
 
 
 def test_the_waiter_lock_is_not_inherited(home: Path) -> None:
@@ -2823,3 +2833,55 @@ def test_the_test_request_asks_for_a_seal_fact_with_a_small_cap() -> None:
         {"role": "user", "content": "Tell me one surprising fact about seals, in one sentence."}
     ]
     assert body["max_tokens"] == 100
+
+
+def test_the_skill_is_written_with_lf_bytes_whose_hash_is_the_recorded_one(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(home, monkeypatch)
+    skill = _claude_skill(home)
+
+    assert b"\r\n" not in skill.read_bytes()
+    assert hashlib.sha256(skill.read_bytes()).hexdigest() == _records()[0]["sha256"]
+    assert otari_setup._sha256_file(skill) == _records()[0]["sha256"]  # noqa: SLF001
+
+
+def test_write_skill_does_not_translate_newlines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "SKILL.md"
+    real_fdopen = os.fdopen
+    seen: dict[str, Any] = {}
+
+    def fdopen(descriptor: int, mode: str = "r", **options: Any) -> Any:
+        seen.update(options)
+        return real_fdopen(descriptor, mode, **options)
+
+    monkeypatch.setattr(os, "fdopen", fdopen)
+    otari_setup._write_skill(target, "a\nb\n")  # noqa: SLF001
+
+    assert seen["newline"] == "\n"
+    assert target.read_bytes() == b"a\nb\n"
+
+
+def test_the_key_helper_on_windows_is_the_python_reader(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    store = KeyStore(URL)
+
+    argv = store.helper_argv()
+
+    assert argv[:3] == [sys.executable, "-I", "-c"]
+    assert argv[3] == otari_setup._READ_KEY  # noqa: SLF001
+    assert argv[4] == str(store._file)  # noqa: SLF001
+    assert shlex.split(store.helper()) == argv
+
+
+def test_the_windows_key_reader_prints_the_key(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = KeyStore(URL)
+    store.save(KEY)
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "platform", "win32")
+        argv = store.helper_argv()
+
+    done = subprocess.run(argv, capture_output=True, text=True, check=False)  # noqa: S603
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == KEY

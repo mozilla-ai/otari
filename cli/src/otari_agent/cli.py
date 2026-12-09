@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import os
+import sys
 from typing import Any
 
 import click
@@ -160,6 +161,11 @@ def main() -> None:
     """Entry point for the `otari` console script."""
     global _console_loaded_ns  # noqa: PLW0603 - set once, before any command loads
     _console_loaded_ns = LOADED_NS
+    # A pipe on Windows is cp1252, which cannot print the checkmark.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
     cli()
 
 
