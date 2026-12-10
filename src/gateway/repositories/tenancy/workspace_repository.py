@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Collection, Sequence
 from typing import Any
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, delete, func, select, union
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
@@ -15,6 +15,7 @@ from gateway.core.unit_of_work import UnitOfWork, session_for
 from gateway.exceptions.organizations_exceptions import WorkspaceMemberAlreadyExistsError, WorkspaceNotFoundError
 from gateway.models.tenancy import (
     WORKSPACE_MEMBER_WORKSPACE_FK,
+    DepartedWorkspaceMember,
     User,
     Workspace,
     WorkspaceCreate,
@@ -493,9 +494,12 @@ class WorkspaceMemberRepository:
         return list(result.scalars().all())
 
     async def ids_for_workspace(self, workspace_id: uuid.UUID) -> list[uuid.UUID]:
-        """Every membership ID in a workspace."""
+        """Every membership ID in a workspace, including the ID a removed member would get back."""
         result = await self.db.execute(
-            select(col(WorkspaceMember.id)).where(col(WorkspaceMember.workspace_id) == workspace_id)
+            union(
+                select(col(WorkspaceMember.id)).where(col(WorkspaceMember.workspace_id) == workspace_id),
+                select(DepartedWorkspaceMember.member_id).where(DepartedWorkspaceMember.workspace_id == workspace_id),
+            )
         )
         return list(result.scalars().all())
 
@@ -514,20 +518,51 @@ class WorkspaceMemberRepository:
         return list(result.scalars().all()), count_result.scalar_one()
 
     async def get_workspace_id(self, workspace_member_id: uuid.UUID) -> uuid.UUID | None:
-        """Return the ID of the workspace a membership belongs to, or None."""
+        """Return the ID of the workspace a membership belongs to, or None.
+
+        A removed member's membership ID still answers with the workspace they were removed from.
+        """
         result = await self.db.execute(
-            select(col(WorkspaceMember.workspace_id)).where(col(WorkspaceMember.id) == workspace_member_id)
+            union(
+                select(col(WorkspaceMember.workspace_id)).where(col(WorkspaceMember.id) == workspace_member_id),
+                select(DepartedWorkspaceMember.workspace_id).where(
+                    DepartedWorkspaceMember.member_id == workspace_member_id
+                ),
+            )
         )
         return result.scalar_one_or_none()
 
     async def get_ids_by_organization(self, organization_id: uuid.UUID) -> list[uuid.UUID]:
-        """Return the ID of every membership in an organization's workspaces, whatever its status."""
+        """Return the ID of every membership in an organization's workspaces, whatever its status.
+
+        Includes the ID each member removed from one of them would get back.
+        """
         result = await self.db.execute(
-            select(col(WorkspaceMember.id))
-            .join(Workspace, col(Workspace.id) == col(WorkspaceMember.workspace_id))
-            .where(col(Workspace.organization_id) == organization_id)
+            union(
+                select(col(WorkspaceMember.id))
+                .join(Workspace, col(Workspace.id) == col(WorkspaceMember.workspace_id))
+                .where(col(Workspace.organization_id) == organization_id),
+                select(DepartedWorkspaceMember.member_id).where(
+                    DepartedWorkspaceMember.workspace_id.in_(ids_in_organization(organization_id))
+                ),
+            )
         )
         return list(result.scalars().all())
+
+    async def _returning_id(self, workspace_id: uuid.UUID, user_id: uuid.UUID) -> uuid.UUID | None:
+        """Claim the membership ID this person held when removed from this workspace, or None.
+
+        Callers hold the workspace's row lock, so two additions of one person cannot both claim it.
+        """
+        result = await self.db.execute(
+            delete(DepartedWorkspaceMember)
+            .where(
+                DepartedWorkspaceMember.workspace_id == workspace_id,
+                DepartedWorkspaceMember.user_id == user_id,
+            )
+            .returning(DepartedWorkspaceMember.member_id)
+        )
+        return result.scalar_one_or_none()
 
     async def create(
         self,
@@ -537,8 +572,11 @@ class WorkspaceMemberRepository:
         role: str = "member",
         status: str = "active",
     ) -> WorkspaceMember:
-        """Stage a new workspace membership."""
+        """Stage a new workspace membership, under the ID the person held if they were removed from it."""
         member = WorkspaceMember(workspace_id=workspace_id, user_id=user_id, role=role, status=status)
+        returning_id = await self._returning_id(workspace_id, user_id)
+        if returning_id is not None:
+            member.id = returning_id
         self.db.add(member)
         await self.db.flush()
         await self.db.refresh(member)
@@ -546,6 +584,8 @@ class WorkspaceMemberRepository:
 
     async def add(self, *, workspace_id: uuid.UUID, user_id: uuid.UUID, role: str = "member") -> WorkspaceMember:
         """Stage a new active membership and return it with its generated values.
+
+        A person removed from the workspace gets back the membership ID they held.
 
         The refusal is read from the error itself. The caller's Unit of Work rolls the
         whole step back when this raises, so nothing is queried afterwards and no
@@ -562,6 +602,9 @@ class WorkspaceMemberRepository:
             WorkspaceNotFoundError: the workspace no longer exists.
         """
         member = WorkspaceMember(workspace_id=workspace_id, user_id=user_id, role=role, status="active")
+        returning_id = await self._returning_id(workspace_id, user_id)
+        if returning_id is not None:
+            member.id = returning_id
         self.db.add(member)
         try:
             await self.db.flush()
@@ -586,7 +629,16 @@ class WorkspaceMemberRepository:
         return member
 
     async def delete(self, member: WorkspaceMember) -> None:
-        """Stage a deletion."""
+        """Stage a deletion, keeping the membership ID for the person to get back if added again."""
+        await self.db.execute(
+            delete(DepartedWorkspaceMember).where(
+                DepartedWorkspaceMember.workspace_id == member.workspace_id,
+                DepartedWorkspaceMember.user_id == member.user_id,
+            )
+        )
+        self.db.add(
+            DepartedWorkspaceMember(workspace_id=member.workspace_id, user_id=member.user_id, member_id=member.id)
+        )
         await self.db.delete(member)
         await self.db.flush()
 
