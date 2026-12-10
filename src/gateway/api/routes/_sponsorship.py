@@ -25,7 +25,7 @@ from gateway.ports.billing_port import (
 from gateway.services.inference import actor_user_id_for, describe_port_error
 from gateway.services.model_access import key_model_refusal, organization_key_refusal
 from gateway.services.policy_store import resolve_effective_policy
-from gateway.services.provider_kwargs import resolve_provider_selector
+from gateway.services.provider_kwargs import claimed_target, resolve_provider_selector
 from gateway.services.routing import NoEligibleCandidatesError, compile_catalog_plan
 from gateway.services.tools import Dialect
 
@@ -161,7 +161,8 @@ def _servable(
         except (ValueError, AnyLLMError):
             return False
         # An alias claiming the forced name serves something else, and an endpoint of the caller's is theirs.
-        if resolved.alias is not None or resolved.owned_endpoint is not None:
+        # A catalog spelling also resolves as an alias, so only the operator's own claim is refused.
+        if claimed_target(config, forced, user_id, workspace_id) is not None or resolved.owned_endpoint is not None:
             return False
         candidates = [(resolved.instance, resolved.provider.value, resolved.model)]
 

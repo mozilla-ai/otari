@@ -795,3 +795,43 @@ def test_a_plan_the_key_leaves_one_offering_is_served_on_the_free_request_not_re
         assert charge["sponsored"] is True
     finally:
         reset_selector_index()
+
+
+def test_a_catalog_name_with_one_offering_is_served_on_the_terms_naming_it(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    probe.STATE["model"] = "acme/gpt-solo"
+    headers = _world(client)
+    rows = [OfferingRow("openai:gpt-4o", "openai", "openai", 2.5)]
+    set_selector_index(build_selector_index(rows, {"acme/gpt-solo": ("acme/gpt-solo", ("openai:gpt-4o",))}))
+    try:
+        response, upstream = _chat(client, headers)
+    finally:
+        reset_selector_index()
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert upstream.call_args.kwargs["model"] == "openai:gpt-4o"
+    assert len(probe.CLAIMS) == 1
+    (charge,) = probe.CHARGES
+    assert charge["sponsored"] is True
+
+
+def test_a_name_an_operator_alias_claims_is_not_a_catalog_name_and_is_refused_as_terms(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    probe.STATE["model"] = "gptsolo"
+    headers = _world(client)
+    created = client.post(f"{API_ROOT}/aliases", json={"name": "gptsolo", "target": ASKED}, headers=MASTER)
+    assert created.status_code == status.HTTP_200_OK, created.text
+    rows = [OfferingRow("openai:gpt-4o", "openai", "openai", 2.5)]
+    set_selector_index(build_selector_index(rows, {"gptsolo": ("gptsolo", ("openai:gpt-4o",))}))
+    try:
+        response, upstream = _chat(client, headers)
+    finally:
+        reset_selector_index()
+
+    _assert_refused_as_unfunded(response, probe)
+    upstream.assert_not_called()
+    assert probe.CLAIMS == []
