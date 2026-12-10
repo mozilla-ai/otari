@@ -394,6 +394,10 @@ otari import claude-code
 - Re-running imports only what is new.
 - Only token counts and identifiers are read, never prompts, completions or tool
   payloads.
+- Usage is read in Anthropic's shape, or in OpenAI's (`prompt_tokens`,
+  `completion_tokens`) when a backend behind `ANTHROPIC_BASE_URL` writes that
+  instead. A line with no token counts the command can read is skipped, and the
+  run prints how many were.
 - Each session is labeled `<hostname>:<project>`, so the usage APIs can filter
   usage per repository by session label.
 - The first event is sent on its own, so a rejection (an unknown user, a key that
