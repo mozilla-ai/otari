@@ -91,7 +91,9 @@ def hold_releaser(billing: BillingPort, organization_id: uuid.UUID | None) -> Ca
     return release_hold
 
 
-def bounded_body(request: Request, max_bytes: int, too_large: str) -> Request:
+def bounded_body(
+    request: Request, max_bytes: int, too_large: str, interrupted: str = "The upload was interrupted."
+) -> Request:
     """``request``, refusing its body with 413 once more than ``max_bytes`` arrive, whatever ``Content-Length`` says.
 
     For a route that reads its own multipart form after its auth check: FastAPI
@@ -108,7 +110,7 @@ def bounded_body(request: Request, max_bytes: int, too_large: str) -> Request:
         nonlocal received
         message = await request.receive()
         if message["type"] == "http.disconnect":
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "The upload was interrupted.")
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, interrupted)
         received += len(message.get("body", b""))
         if received > max_bytes:
             raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, too_large)
@@ -118,7 +120,7 @@ def bounded_body(request: Request, max_bytes: int, too_large: str) -> Request:
 
 
 class InferenceBodyLimitRoute(APIRoute):
-    """A route whose body is refused with 413 over ``inference_max_request_bytes`` before it is parsed.
+    """Refuses a body over ``inference_max_request_bytes`` with 413 before FastAPI parses it.
 
     A route that declares its body as a model has it read by FastAPI before any
     dependency runs, so the bound belongs on the request the parsing reads rather
@@ -131,7 +133,14 @@ class InferenceBodyLimitRoute(APIRoute):
 
         async def handle_bounded_body(request: Request) -> Response:
             config = await get_config(request)
-            return await handler(bounded_body(request, config.inference_max_request_bytes, "Request body too large"))
+            return await handler(
+                bounded_body(
+                    request,
+                    config.inference_max_request_bytes,
+                    "Request body too large",
+                    interrupted="The request body was interrupted.",
+                )
+            )
 
         return handle_bounded_body
 

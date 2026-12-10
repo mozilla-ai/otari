@@ -61,6 +61,29 @@ def test_declared_oversize_is_rejected_without_receiving_the_body() -> None:
     assert receive_count == 0
 
 
+@pytest.mark.asyncio
+async def test_a_client_that_disconnects_gets_400_with_the_default_wording() -> None:
+    async def receive() -> Message:
+        return {"type": "http.disconnect"}
+
+    with pytest.raises(HTTPException) as raised:
+        await bounded_body(_request(receive), 4, "too large").body()
+
+    assert raised.value.status_code == 400
+    assert raised.value.detail == "The upload was interrupted."
+
+
+@pytest.mark.asyncio
+async def test_a_caller_names_what_an_interruption_reports() -> None:
+    async def receive() -> Message:
+        return {"type": "http.disconnect"}
+
+    with pytest.raises(HTTPException) as raised:
+        await bounded_body(_request(receive), 4, "too large", interrupted="The request body was interrupted.").body()
+
+    assert raised.value.detail == "The request body was interrupted."
+
+
 class _Echo(BaseModel):
     text: str
 

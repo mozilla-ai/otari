@@ -137,9 +137,10 @@ class InferenceSettings(BaseModel):
         default=32 * 1024 * 1024,
         ge=1024,
         description=(
-            "The largest request body the Messages, Chat Completions and Responses routes accept, in bytes. "
-            "A larger one is refused with 413 before it is parsed or sent to a provider. Defaults to 32 MiB, "
-            "the largest body Anthropic accepts. File uploads are bounded by files_max_bytes instead."
+            "The largest request body the Messages, Chat Completions, Responses and Playground chat routes "
+            "accept, in bytes. A larger one is refused with 413 before it is parsed or sent to a provider. "
+            "Defaults to 32 MiB, the largest body Anthropic accepts. File uploads are bounded by "
+            "files_max_bytes instead."
         ),
     )
 
