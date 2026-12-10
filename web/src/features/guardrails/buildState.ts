@@ -26,7 +26,7 @@ export type DefinitionHealth =
   | "off"
   | "credentials_unreadable"
 
-/** "" when the mandate serves as configured. */
+/** "" when the mandate has nothing to report. */
 export type MandateConsequence = "" | "refused" | "unchecked"
 
 export function definitionHealth(
