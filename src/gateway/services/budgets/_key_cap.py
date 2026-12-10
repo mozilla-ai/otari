@@ -3,7 +3,7 @@
 import uuid
 from decimal import Decimal
 
-from gateway.exceptions.budget_exceptions import KeyLimitNeedsApprovalError
+from gateway.exceptions.budget_exceptions import KeyLimitNeedsApprovalError, KeyLimitSharedError
 from gateway.models.api_keys import APIKey
 from gateway.models.budgets import SCOPE_API_TOKEN, Budget
 from gateway.repositories.budgets import BudgetRepositories
@@ -24,6 +24,7 @@ class _KeyCap:
 
         Raises:
             KeyLimitNeedsApprovalError: the change would raise or remove the cap.
+            KeyLimitSharedError: the cap is a budget other keys or members share, which only an admin changes.
         """
         ceilings = self._repositories.ceilings
         ceiling = await ceilings.scope_ceiling(SCOPE_API_TOKEN, api_key.id)
@@ -54,20 +55,21 @@ class _KeyCap:
                 raise KeyLimitNeedsApprovalError
             if limit == current.max_budget:
                 return
-        if await self._owned_by(ceiling.id, current):
-            await self._repositories.budgets.update(current, {"max_budget": limit})
+        if await self._is_shared(current):
+            # Editing it would move the others' cap, and a copy would leave this key out of the admin's later
+            # changes to the shared budget.
+            raise KeyLimitSharedError
+        if current.origin is not None or current.organization_id is None:
+            copy = await self._repositories.budgets.add_copy(current, max_budget=limit)
+            await ceilings.update(ceiling, {"budget_id": copy.budget_id})
             return
-        # A budget others share is never edited from here: it would move their cap too.
-        copy = await self._repositories.budgets.add_copy(current, max_budget=limit)
-        await ceilings.update(ceiling, {"budget_id": copy.budget_id})
+        await self._repositories.budgets.update(current, {"max_budget": limit})
 
-    async def _owned_by(self, ceiling_id: str, budget: Budget) -> bool:
-        """Whether this key's ceiling is the only thing the budget caps."""
-        if budget.origin is not None or budget.organization_id is None:
-            return False
+    async def _is_shared(self, budget: Budget) -> bool:
+        """Whether anything besides this key's own ceiling is capped by the budget."""
         repositories = self._repositories
         return (
-            await repositories.ceilings.count_for_budget(budget.budget_id) == 1
-            and await repositories.member_policies.count_for_budget(budget.budget_id) == 0
-            and await repositories.budgets.count_users_for_budget(budget.budget_id) == 0
+            await repositories.ceilings.count_for_budget(budget.budget_id) > 1
+            or await repositories.member_policies.count_for_budget(budget.budget_id) > 0
+            or await repositories.budgets.count_users_for_budget(budget.budget_id) > 0
         )

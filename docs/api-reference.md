@@ -502,6 +502,8 @@ has a key of its own.
 spending limit, or sets one where it has none, and answers what `GET /api/v1/key/budget`
 then reports. It needs `usage:write`. A higher limit, or `null` for none, is refused with
 `403` `key_limit_needs_approval`: raising a limit is the key holder's call, made in a browser.
+When the limit is a budget the key shares with other keys or members, the lower is refused
+with `409` `key_limit_shared` and nothing changes; an admin changes it in the dashboard.
 
 ```json
 {

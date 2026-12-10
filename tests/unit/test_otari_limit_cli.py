@@ -24,6 +24,10 @@ URL = "https://api.otari.example"
 OLD_KEY = "otk_v1_us_old-secret-value"
 NEW_KEY = "otk_v1_us_new-secret-value"
 REAL_CLIENT = httpx.Client
+GATEWAY_SHARED_MESSAGE = (
+    "This key's spending limit is a budget it shares with other keys or members, so only an admin can change it "
+    "in the dashboard. Nothing was changed."
+)
 
 
 class Gateway:
@@ -37,6 +41,7 @@ class Gateway:
         refuses_the_route: bool = False,
         reads_cap: bool = True,
         broken_put: bool = False,
+        shared: bool = False,
         enforces: bool = True,
         budget_status: int | None = None,
     ) -> None:
@@ -47,6 +52,7 @@ class Gateway:
         self.spent = spent
         self.refuses_the_route = refuses_the_route
         self.broken_put = broken_put
+        self.shared = shared
         # False is a key without the usage:read scope: it works, but the budget route answers 403.
         self.reads_cap = reads_cap
         self.seen: list[tuple[str, str]] = []
@@ -77,6 +83,8 @@ class Gateway:
                 return httpx.Response(500, json={"detail": "the ledger is unavailable"})
             if self.refuses_the_route:
                 return httpx.Response(403, json={"detail": "missing scope"})
+            if self.shared:
+                return httpx.Response(409, json={"detail": GATEWAY_SHARED_MESSAGE, "code": "key_limit_shared"})
             wanted = json.loads(request.content)["limit_usd"]
             if self.cap is not None and wanted > self.cap:
                 return httpx.Response(403, json={"detail": "needs approval", "code": "key_limit_needs_approval"})
@@ -647,6 +655,52 @@ def test_the_background_raise_keeps_an_expiration_the_caller_named(
 
 
 # --------------------------------------------------------------------------- failures, pending and the next step
+
+
+def test_a_shared_limit_is_refused_and_never_sent_to_the_browser(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored()
+    gateway = serve(Gateway(cap=10, shared=True))
+    monkeypatch.setattr(
+        otari_limit, "_approve", lambda *_a, **_k: pytest.fail("a shared limit must not ask for a new key")
+    )
+
+    result = _run("4")
+
+    assert result.exit_code == 8
+    assert GATEWAY_SHARED_MESSAGE in result.output
+    assert "browser" not in result.output
+    assert gateway.cap == 10
+    assert gateway.revoked == []
+    assert KeyStore(URL).load() == OLD_KEY
+
+
+def test_a_shared_limit_in_json_mode_prints_one_failure_object(home: Path, serve: Callable[[Gateway], Gateway]) -> None:
+    _stored()
+    serve(Gateway(cap=10, shared=True))
+
+    result = _run("4", "--json")
+
+    assert result.exit_code == 8
+    body = json.loads(result.stdout)
+    assert body["ok"] is False
+    assert (body["reason"], body["next"]) == ("limit_shared", "otari status")
+    assert body["message"].startswith(GATEWAY_SHARED_MESSAGE)
+
+
+def test_a_shared_limit_without_a_gateway_message_uses_the_default_text(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored()
+    gateway = serve(Gateway(cap=10, shared=True))
+    monkeypatch.setattr(otari_limit, "_error_detail", lambda _response: None)
+
+    result = _run("4", "--json")
+
+    assert result.exit_code == 8
+    assert json.loads(result.stdout)["message"].startswith(otari_limit.SHARED_MESSAGE)
+    assert gateway.cap == 10
 
 
 def test_a_limit_change_that_the_gateway_fails_in_json_mode_prints_one_object(

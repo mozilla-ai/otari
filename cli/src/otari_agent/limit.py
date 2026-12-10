@@ -43,6 +43,12 @@ EXIT_REFUSED = 8
 NEXT_SETUP = "otari setup"
 NEXT_STATUS = "otari status"
 NEEDS_APPROVAL_CODE = "key_limit_needs_approval"
+# The key's limit is a budget others share. It answers 409, never 403, which `_NO_ROUTE` would send to the browser.
+SHARED_CODE = "key_limit_shared"
+SHARED_MESSAGE = (
+    "This key's spending limit is a budget it shares with other keys or members, so only an admin can change it "
+    "in the dashboard. Nothing was changed."
+)
 # A gateway from before the limit route, or a key without the usage:write scope, asks in the browser instead.
 _NO_ROUTE = (httpx.codes.FORBIDDEN, httpx.codes.NOT_FOUND, httpx.codes.METHOD_NOT_ALLOWED)
 _EPSILON = Decimal("0.0000005")
@@ -340,7 +346,7 @@ def limit(
         fail(EXIT_UNREACHABLE, "unreachable", error.format_message(), NEXT_STATUS)
     except SetupError as error:
         # A refused PUT or a Keychain that would not store the new key: still one object on stdout.
-        again = _again(wanted) if wanted is not None else NEXT_SETUP
+        again = error.next or (_again(wanted) if wanted is not None else NEXT_SETUP)
         fail(_failed_code(error.reason), error.reason, error.format_message(), again)
     except httpx.HTTPError:
         fail(EXIT_UNREACHABLE, "unreachable", _Unreachable(base).format_message(), NEXT_STATUS)
@@ -361,7 +367,13 @@ def _approval_outcome(error: SetupError) -> tuple[int, str, str]:
 
 def _failed_code(reason: str) -> int:
     """The exit code for a background raise that ended badly, by the reason it recorded."""
-    codes = {"denied": EXIT_DENIED, "timeout": EXIT_TIMEOUT, "unreachable": EXIT_UNREACHABLE, "refused": EXIT_REFUSED}
+    codes = {
+        "denied": EXIT_DENIED,
+        "timeout": EXIT_TIMEOUT,
+        "unreachable": EXIT_UNREACHABLE,
+        "refused": EXIT_REFUSED,
+        "limit_shared": EXIT_REFUSED,
+    }
     return codes.get(reason, EXIT_FAILED)
 
 
@@ -406,9 +418,29 @@ def _lower(client: httpx.Client, base: str, key: str, wanted: Decimal) -> tuple[
         raise _Unreachable(base) from None
     if response.status_code in _NO_ROUTE:
         return False, None
+    if response.status_code == httpx.codes.CONFLICT and _error_code(response) == SHARED_CODE:
+        raise SetupError(_error_detail(response) or SHARED_MESSAGE, reason="limit_shared", next=NEXT_STATUS)
     if response.status_code != httpx.codes.OK:
         raise SetupError(f"Otari did not change the limit (HTTP {response.status_code}). Nothing was changed.")
     return True, _own_cap(response.json())
+
+
+def _error_body(response: httpx.Response) -> dict[str, Any]:
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _error_code(response: httpx.Response) -> str | None:
+    code = _error_body(response).get("code")
+    return code if isinstance(code, str) else None
+
+
+def _error_detail(response: httpx.Response) -> str | None:
+    detail = _error_body(response).get("detail")
+    return detail if isinstance(detail, str) and detail else None
 
 
 def _failure(reason: str, lead: str, next_command: str) -> dict[str, Any]:

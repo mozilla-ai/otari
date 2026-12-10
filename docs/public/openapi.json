@@ -44652,7 +44652,7 @@
     },
     "/api/v1/key/budget/limit": {
       "put": {
-        "description": "Lower the calling key's own lifetime spending limit, or set one where it has none.\n\nA key may only tighten itself: a limit that would be higher than the key's current one, or no limit at all\n(``limit_usd`` null), is refused with 403 ``key_limit_needs_approval``. That change is its holder's, made\nin a browser with ``otari limit <usd>``, so a key that leaks, or an agent that holds one, cannot widen\nwhat it may spend. Answers with what ``GET /key/budget`` then reports.",
+        "description": "Lower the calling key's own lifetime spending limit, or set one where it has none.\n\nA key may only tighten itself: a limit that would be higher than the key's current one, or no limit at all\n(``limit_usd`` null), is refused with 403 ``key_limit_needs_approval``. That change is its holder's, made\nin a browser with ``otari limit <usd>``, so a key that leaks, or an agent that holds one, cannot widen\nwhat it may spend. When the key's limit is a budget shared with other keys or members, the lower is refused\nwith 409 ``key_limit_shared`` and nothing changes: only an admin changes a shared budget, in the dashboard.\nAnswers with what ``GET /key/budget`` then reports.",
         "operationId": "key-put_key_budget_limit",
         "requestBody": {
           "content": {

@@ -124,21 +124,43 @@ def test_a_limit_must_be_a_positive_amount(client: TestClient, master_key_header
         assert _put(client, key, value).status_code == 422
 
 
-def test_a_key_lowering_its_limit_leaves_every_other_key_alone(
+def test_a_key_cannot_lower_a_limit_it_shares_with_another_key(
     client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
 ) -> None:
-    """Two keys that share one budget each get their own copy of the change, not a change to the other."""
+    """A shared budget is an admin's to change: a copy would leave the key out of the admin's later cuts."""
     first = _key(client, master_key_header, "first")
     second = _key(client, master_key_header, "second")
     shared = _cap(client, master_key_header, first, 10)
     _cap(client, master_key_header, second, 10, budget_id=shared)
+    with db_session_factory() as db:
+        budgets_before = db.scalar(select(func.count()).select_from(Budget))
 
-    assert _put(client, first, 2).status_code == 200
+    response = _put(client, first, 2)
 
-    assert _limit(client, first) == 2.0
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "key_limit_shared"
+    assert "only an admin can change it" in response.json()["detail"]
+    assert _limit(client, first) == 10.0
     assert _limit(client, second) == 10.0
     with db_session_factory() as db:
         assert db.get(Budget, shared).max_budget == Decimal("10")  # type: ignore[union-attr]
+        assert db.scalar(select(func.count()).select_from(Budget)) == budgets_before
+
+
+def test_a_key_still_lowers_a_limit_only_it_uses(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The cap a key gave itself is its own, so a second lower edits it in place."""
+    key = _key(client, master_key_header, "alone")
+    assert _put(client, key, 10).status_code == 200
+    with db_session_factory() as db:
+        budgets_before = db.scalar(select(func.count()).select_from(Budget))
+
+    assert _put(client, key, 2).status_code == 200
+
+    assert _limit(client, key) == 2.0
+    with db_session_factory() as db:
+        assert db.scalar(select(func.count()).select_from(Budget)) == budgets_before
 
 
 def test_a_key_cannot_name_another_key_to_change(client: TestClient, master_key_header: dict[str, str]) -> None:

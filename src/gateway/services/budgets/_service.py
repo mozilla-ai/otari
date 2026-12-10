@@ -130,6 +130,7 @@ class BudgetService:
 
         Raises:
             KeyLimitNeedsApprovalError: ``limit`` would raise the cap or remove it.
+            KeyLimitSharedError: the cap is a budget other keys or members share.
         """
         async with self._uow:
             organization_id = await self._organizations.get_organization_id_for_workspace(api_key.workspace_id)

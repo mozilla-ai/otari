@@ -2777,7 +2777,9 @@ export interface paths {
          *     A key may only tighten itself: a limit that would be higher than the key's current one, or no limit at all
          *     (``limit_usd`` null), is refused with 403 ``key_limit_needs_approval``. That change is its holder's, made
          *     in a browser with ``otari limit <usd>``, so a key that leaks, or an agent that holds one, cannot widen
-         *     what it may spend. Answers with what ``GET /key/budget`` then reports.
+         *     what it may spend. When the key's limit is a budget shared with other keys or members, the lower is refused
+         *     with 409 ``key_limit_shared`` and nothing changes: only an admin changes a shared budget, in the dashboard.
+         *     Answers with what ``GET /key/budget`` then reports.
          */
         put: operations["key-put_key_budget_limit"];
         post?: never;

@@ -75,6 +75,8 @@ INSUFFICIENT_FUNDS = "insufficient_funds"
 END_USER_BUDGET_NOT_ALLOWED = "end_user_budget_not_allowed"
 # A key asked to raise or remove its own spending limit, which needs its holder's approval in a browser.
 KEY_LIMIT_NEEDS_APPROVAL = "key_limit_needs_approval"
+# A key asked to lower its own spending limit, but the budget behind it is shared, so only an admin may change it.
+KEY_LIMIT_SHARED = "key_limit_shared"
 # Otari-End-User-Budget on a request that names no end user of a service key, so no budget would apply.
 END_USER_BUDGET_WITHOUT_END_USER = "end_user_budget_without_end_user"
 # A service key already has as many end users as its ``max_end_users`` allows.

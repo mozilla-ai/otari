@@ -120,7 +120,9 @@ funds, and its next step is to add funds and run `otari setup` again.
 otari limit 20
 ```
 
-sets or lowers the key's limit, in USD, straight away. Raising it prints first:
+sets or lowers the key's limit, in USD, straight away. When the limit is a budget
+the key shares with other keys or members, it is refused (exit 8) and an admin
+changes it in the dashboard. Raising it prints first:
 "Raising the limit creates a new key with the new limit and revokes this one.
 Approve it in the browser." With standard output that is not a terminal, it then
 prints the approval link and returns; the line after it says: "Approve this in
