@@ -87,6 +87,23 @@ def _fail_statting(monkeypatch: pytest.MonkeyPatch, *blocked: Path) -> None:
     monkeypatch.setattr(Path, "stat", exploding_stat)
 
 
+def _fail_listing(monkeypatch: pytest.MonkeyPatch, *blocked: Path) -> None:
+    """Make these directories unlistable, the way a permission bit on a directory does.
+
+    A directory the process cannot read is what pathlib drops without a word, so this
+    has to raise where the scan asks for the listing rather than at the open, which
+    only ever reaches a file the scan has already found.
+    """
+    real_scandir = os.scandir
+
+    def exploding_scandir(path: Any = ".") -> Any:
+        if Path(path) in blocked:
+            raise PermissionError(errno.EACCES, "permission denied", str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", exploding_scandir)
+
+
 def test_repeated_response_ids_are_counted_once(tmp_path: Path) -> None:
     """A reply spans several transcript lines under one response id; that is one API call."""
     _write_transcript(
@@ -367,17 +384,23 @@ def test_malformed_usage_lines_are_skipped_without_failing_the_scan(tmp_path: Pa
     assert [event.source_event_id for event in result.events] == ["msg_ok"]
 
 
-def test_an_unreadable_transcript_does_not_abort_the_scan(tmp_path: Path) -> None:
+def test_an_unreadable_transcript_does_not_abort_the_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """One file being rewritten or unreadable must not lose the rest of the corpus."""
     (tmp_path / "-Users-alice-Projects-otari").mkdir(parents=True)
-    # A directory named like a transcript: rglob matches it, opening it raises OSError.
+    # A directory named like a transcript is not one, and a file this user cannot open
+    # is one transcript lost rather than the corpus.
     (tmp_path / "-Users-alice-Projects-otari" / "unreadable.jsonl").mkdir()
+    blocked = _write_transcript(
+        tmp_path, "-Users-alice-Projects-otari", "session-blocked", [_assistant_line("msg_lost")]
+    )
     _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-a", [_assistant_line("msg_01")])
+    _fail_opening(monkeypatch, blocked)
 
     result = scan_transcripts(tmp_path, label_prefix="host")
 
     assert [event.source_event_id for event in result.events] == ["msg_01"]
     assert result.files_scanned == 2
+    assert result.unreadable_excluded == []
 
 
 @pytest.mark.parametrize(
@@ -1255,6 +1278,34 @@ def test_a_scan_records_only_the_excluded_transcripts_it_could_not_read(
     assert without.unreadable_excluded == []
 
 
+@pytest.mark.parametrize(
+    ("blocked_relative", "expected_ids"),
+    [
+        # The project directory itself, then one of its subdirectories: both hide the
+        # transcripts under them, and both belong to the project the label names.
+        ("", {"msg_otari"}),
+        ("nested", {"msg_acme", "msg_otari"}),
+    ],
+)
+def test_a_scan_records_an_excluded_directory_it_could_not_list(
+    blocked_relative: str, expected_ids: set[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory the scan cannot list hides every transcript under it, not just one."""
+    _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_acme")])
+    _write_transcript(tmp_path, "-Users-alice-work-acme/nested", "session-b", [_assistant_line("msg_nested")])
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-c", [_assistant_line("msg_otari")])
+    project = tmp_path / "-Users-alice-work-acme"
+    blocked = project / blocked_relative if blocked_relative else project
+    _fail_listing(monkeypatch, blocked)
+
+    with_provenance = scan_transcripts(tmp_path, label_prefix="box", provenance_labels=frozenset({"box:work-acme"}))
+    without = scan_transcripts(tmp_path, label_prefix="box")
+
+    assert with_provenance.unreadable_excluded == [blocked]
+    assert {event.source_event_id for event in with_provenance.events} == expected_ids
+    assert without.unreadable_excluded == []
+
+
 @pytest.mark.parametrize("failure", ["open", "stat"])
 def test_an_unreadable_transcript_in_an_excluded_project_stops_the_run(
     failure: str, tmp_path: Path, fake_httpx: type[_FakeClient], monkeypatch: pytest.MonkeyPatch
@@ -1286,6 +1337,69 @@ def test_an_unreadable_transcript_in_an_excluded_project_stops_the_run(
     assert str(blocked) in result.output
     assert "--exclude-project cannot be guaranteed" in result.output
     assert fake_httpx.posted == []
+
+
+def test_a_directory_in_an_excluded_project_that_cannot_be_listed_stops_the_run(
+    tmp_path: Path, fake_httpx: type[_FakeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory scan failure is silent in pathlib, so a kept copy of a shared reply looked new."""
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_shared")])
+    excluded = _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_shared")])
+    blocked = excluded.parent
+    _fail_listing(monkeypatch, blocked)
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--exclude-project",
+            "work-acme",
+            "--label-prefix",
+            "box",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert str(blocked) in result.output
+    assert "--exclude-project cannot be guaranteed" in result.output
+    assert fake_httpx.posted == []
+
+
+def test_a_directory_in_a_kept_project_that_cannot_be_listed_stays_best_effort(
+    tmp_path: Path, fake_httpx: type[_FakeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory this user cannot list costs what was in it, which is one directory lost."""
+    lost = _write_transcript(tmp_path, "-Users-alice-Projects-acme", "session-b", [_assistant_line("msg_lost")])
+    _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_routed")])
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-c", [_assistant_line("msg_kept")])
+    _fail_listing(monkeypatch, lost.parent)
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--exclude-project",
+            "work-acme",
+            "--label-prefix",
+            "box",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    posted = [event["source_event_id"] for post in fake_httpx.posted for event in post["body"]["events"]]
+    assert posted == ["msg_kept"]
+    assert "cannot be guaranteed" not in result.output
+    assert str(lost.parent) not in result.output
 
 
 def test_a_dry_run_lists_counts_and_says_the_unreadable_file_refuses_a_real_run(

@@ -451,7 +451,9 @@ twice. Two filters leave those sessions out:
   file modification times. Because those ids are what the guarantee rests on, an
   excluded project's transcript the scan cannot read stops the run before
   anything is sent, naming the file: an unreadable one could hold a response id
-  that a kept project's copy would otherwise import as new usage.
+  that a kept project's copy would otherwise import as new usage. The same holds
+  for an excluded project's directory that the scan cannot list, since every
+  transcript under it goes unseen.
 
 A session started from a subdirectory or a workspace worktree is its own
 project, so name it separately. The match is exact, because a dash in an encoded

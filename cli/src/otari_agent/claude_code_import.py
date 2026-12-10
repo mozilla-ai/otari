@@ -24,6 +24,7 @@ are taken, and the rest is dropped. The caller posts what this returns.
 """
 
 import json
+import os
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
@@ -130,9 +131,10 @@ class ScanResult:
     # needs the whole list: the copy a scan keeps is a matter of directory order, and
     # an excluded project's copy has to suppress the response wherever else it also appears.
     labels_by_source_event_id: dict[str, set[str]] = field(default_factory=dict)
-    # Transcripts in an excluded project that could not be stat'd or read. The
-    # response ids they carried are unknown, so an importer cannot promise that none
-    # of them is sent under a kept project's label; anything else is best-effort.
+    # Transcripts in an excluded project that could not be stat'd or read, and
+    # directories there that could not be listed. The response ids they carried are
+    # unknown, so an importer cannot promise that none of them is sent under a kept
+    # project's label; anywhere else a failure is best-effort.
     unreadable_excluded: list[Path] = field(default_factory=list)
 
     @property
@@ -228,7 +230,48 @@ def _label(prefix: str, name: str) -> str:
     return label if len(label) <= _LABEL_MAX else label[:_LABEL_MAX].rstrip("-")
 
 
-def iter_transcripts(projects_dir: Path, since: datetime | None = None) -> Iterator[tuple[Path, bool | None]]:
+@dataclass(frozen=True)
+class UnlistableDirectory:
+    """A directory the walk could not list, so no transcript under it was seen."""
+
+    path: Path
+
+
+def _list_transcripts(projects_dir: Path) -> tuple[list[Path], list[Path]]:
+    """Every ``*.jsonl`` under ``projects_dir``, sorted, and each directory it could not list.
+
+    ``Path.rglob`` cannot report the second: pathlib swallows the ``OSError`` from a
+    directory it cannot scan, so the transcripts under it go missing without a trace.
+    That is a hole in what exclusion promises when the directory belongs to an excluded
+    project, so the failure has to be surfaced rather than skipped.
+    """
+    transcripts: list[Path] = []
+    unlistable: list[Path] = []
+    pending = [projects_dir]
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                listed = list(entries)
+        except OSError:
+            unlistable.append(directory)
+            continue
+        for entry in listed:
+            # The same selection ``rglob("*.jsonl")`` made: a subdirectory is descended
+            # into, a symlinked one is not followed, and a name ending in ``.jsonl`` is a
+            # transcript whether or not it can be opened.
+            if entry.is_dir(follow_symlinks=False):
+                pending.append(directory / entry.name)
+            elif entry.name.endswith(".jsonl"):
+                transcripts.append(directory / entry.name)
+    transcripts.sort()
+    unlistable.sort()
+    return transcripts, unlistable
+
+
+def iter_transcripts(
+    projects_dir: Path, since: datetime | None = None
+) -> Iterator[tuple[Path, bool | None] | UnlistableDirectory]:
     """Yield every transcript under ``projects_dir``, each with whether ``since`` skips it.
 
     ``since`` is compared against file modification time rather than the timestamps
@@ -239,11 +282,18 @@ def iter_transcripts(projects_dir: Path, since: datetime | None = None) -> Itera
     says which response ids that project carried, and exclusion needs those. The
     flag is None when the file cannot be stat'd: skipped is not known, so the caller
     decides whether losing the file is tolerable.
+
+    A directory that cannot be listed is yielded as ``UnlistableDirectory`` rather than
+    dropped, because every transcript under it went unseen and the caller decides
+    whether that is tolerable where it stands.
     """
     if not projects_dir.is_dir():
         return
     cutoff = since.timestamp() if since is not None else None
-    for path in sorted(projects_dir.rglob("*.jsonl")):
+    paths, unlistable = _list_transcripts(projects_dir)
+    for directory in unlistable:
+        yield UnlistableDirectory(directory)
+    for path in paths:
         skipped: bool | None = False
         if cutoff is not None:
             try:
@@ -349,7 +399,17 @@ def scan_transcripts(
     """
     result = ScanResult()
     seen: set[str] = set()
-    for path, skipped in iter_transcripts(projects_dir, since):
+    for found in iter_transcripts(projects_dir, since):
+        if isinstance(found, UnlistableDirectory):
+            # Every transcript under it went unseen, so under an excluded project it
+            # hides the response ids exclusion relies on. A kept project loses what was
+            # in it, which is the best-effort the rest of the scan already gives. The
+            # projects directory itself names no project, so it is left out here.
+            parts = found.path.relative_to(projects_dir).parts
+            if parts and session_label(parts[0], label_prefix) in provenance_labels:
+                result.unreadable_excluded.append(found.path)
+            continue
+        path, skipped = found
         label = session_label(path.relative_to(projects_dir).parts[0], label_prefix)
         excluded = label in provenance_labels
         if skipped is None:

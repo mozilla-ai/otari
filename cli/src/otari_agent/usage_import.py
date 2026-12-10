@@ -38,18 +38,19 @@ def _events_by_label(events: list[UsageEvent], host: str) -> dict[str, int]:
 
 
 def _report_unreadable_excluded(result: ScanResult) -> None:
-    """Say why a run stops, naming every excluded transcript it could not read.
+    """Say why a run stops, naming every excluded transcript or directory it could not read.
 
-    Written out rather than counted, because the fix is per file: the reader has to
+    Written out rather than counted, because the fix is per path: the reader has to
     know which transcript to make readable. The response ids such a file carried are
-    unknown, so a kept project's copy of one cannot be told from new usage.
+    unknown, so a kept project's copy of one cannot be told from new usage. A directory
+    that could not be listed hides every transcript under it, which is the same hole.
     """
     paths = "\n".join(f"  {path}" for path in result.unreadable_excluded)
     click.echo(
-        "Error: --exclude-project cannot be guaranteed, because a transcript in an excluded project "
-        f"could not be read:\n{paths}\n"
+        "Error: --exclude-project cannot be guaranteed, because a transcript or directory in an excluded "
+        f"project could not be read:\n{paths}\n"
         "Any response id it carried is unknown, so a copy of one in a kept project would be imported as new "
-        "usage. Nothing was sent: an import refuses to run until the transcript can be read, or until it is "
+        "usage. Nothing was sent: an import refuses to run until it can be read, or until it is "
         "moved out of the excluded project."
     )
 
