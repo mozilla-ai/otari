@@ -65,7 +65,11 @@ jobs:
           enable-cache: false
 
       - name: Install the CLI from the base commit
-        run: uv sync --frozen --no-dev --package otari-cli --directory base
+        run: |
+          # The base commit may predate the rename of this distribution from otari-agent.
+          PACKAGE=otari-cli
+          grep -q '^name = "otari-cli"$' base/uv.lock || PACKAGE=otari-agent
+          uv sync --frozen --no-dev --package "$PACKAGE" --directory base
 
       # A base commit from before the command existed cannot check anything,
       # and taking the command from the pull request instead would let the
