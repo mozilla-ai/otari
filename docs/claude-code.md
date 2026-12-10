@@ -453,7 +453,11 @@ twice. Two filters leave those sessions out:
   anything is sent, naming the file: an unreadable one could hold a response id
   that a kept project's copy would otherwise import as new usage. The same holds
   for an excluded project's directory that the scan cannot list, since every
-  transcript under it goes unseen.
+  transcript under it goes unseen, and for an entry there whose type the scan
+  cannot read, since whatever is under such an entry goes unseen too. An entry
+  directly under the projects root cannot be named as a project, so while any
+  `--exclude-project` is set an unreadable one there stops the run as well: it
+  could be the excluded project itself.
 
 A session started from a subdirectory or a workspace worktree is its own
 project, so name it separately. The match is exact, because a dash in an encoded

@@ -104,6 +104,44 @@ def _fail_listing(monkeypatch: pytest.MonkeyPatch, *blocked: Path) -> None:
     monkeypatch.setattr(os, "scandir", exploding_scandir)
 
 
+class _UnclassifiableEntry:
+    """A ``DirEntry`` whose type cannot be read, as on a filesystem that reports ``DT_UNKNOWN``."""
+
+    def __init__(self, entry: os.DirEntry[str]) -> None:
+        self._entry = entry
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._entry, name)
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        raise PermissionError(errno.EACCES, "permission denied", self._entry.path)
+
+
+def _fail_classifying(monkeypatch: pytest.MonkeyPatch, *blocked: Path) -> None:
+    """Make these entries unclassifiable, the way the ``lstat`` behind ``is_dir`` fails.
+
+    A directory can list fine and still hold an entry whose type is a syscall of its
+    own, so the failure is raised where the entry is classified rather than where the
+    directory is listed.
+    """
+    real_scandir = os.scandir
+
+    class _Listing:
+        def __init__(self, path: Any = ".") -> None:
+            self._iterator = real_scandir(path)
+
+        def __enter__(self) -> list[Any]:
+            return [
+                _UnclassifiableEntry(entry) if Path(entry.path) in blocked else entry
+                for entry in self._iterator.__enter__()
+            ]
+
+        def __exit__(self, *exc: Any) -> Any:
+            return self._iterator.__exit__(*exc)
+
+    monkeypatch.setattr(os, "scandir", _Listing)
+
+
 def test_repeated_response_ids_are_counted_once(tmp_path: Path) -> None:
     """A reply spans several transcript lines under one response id; that is one API call."""
     _write_transcript(
@@ -1400,6 +1438,146 @@ def test_a_directory_in_a_kept_project_that_cannot_be_listed_stays_best_effort(
     assert posted == ["msg_kept"]
     assert "cannot be guaranteed" not in result.output
     assert str(lost.parent) not in result.output
+
+
+def test_a_scan_records_a_directory_once_however_many_entries_it_cannot_classify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two entries that cannot be read are one directory to fix, not two lines to read."""
+    project = tmp_path / "-Users-alice-work-acme"
+    for name in ("first", "second"):
+        _write_transcript(tmp_path, f"-Users-alice-work-acme/{name}", f"session-{name}", [_assistant_line("m")])
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-c", [_assistant_line("msg_otari")])
+    _fail_classifying(monkeypatch, project / "first", project / "second")
+
+    result = scan_transcripts(tmp_path, label_prefix="box", provenance_labels=frozenset({"box:work-acme"}))
+
+    assert result.unreadable_excluded == [project]
+    assert [event.source_event_id for event in result.events] == ["msg_otari"]
+
+
+def test_an_entry_a_kept_project_cannot_classify_stays_best_effort(
+    tmp_path: Path, fake_httpx: type[_FakeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry whose type cannot be read costs what was under it, and the rest of the scan still runs."""
+    _write_transcript(tmp_path, "-Users-alice-Projects-acme/nested", "session-a", [_assistant_line("msg_lost")])
+    _write_transcript(tmp_path, "-Users-alice-work-acme", "session-b", [_assistant_line("msg_routed")])
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-c", [_assistant_line("msg_kept")])
+    _fail_classifying(monkeypatch, tmp_path / "-Users-alice-Projects-acme" / "nested")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--exclude-project",
+            "work-acme",
+            "--label-prefix",
+            "box",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.exception is None
+    posted = [event["source_event_id"] for post in fake_httpx.posted for event in post["body"]["events"]]
+    assert posted == ["msg_kept"]
+    assert "cannot be guaranteed" not in result.output
+    assert str(tmp_path / "-Users-alice-Projects-acme") not in result.output
+
+
+def test_an_entry_an_excluded_project_cannot_classify_stops_the_run(
+    tmp_path: Path, fake_httpx: type[_FakeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What hid under the entry may be a response id a kept project would import as new usage."""
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_shared")])
+    _write_transcript(tmp_path, "-Users-alice-work-acme/nested", "session-a", [_assistant_line("msg_shared")])
+    project = tmp_path / "-Users-alice-work-acme"
+    _fail_classifying(monkeypatch, project / "nested")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--exclude-project",
+            "work-acme",
+            "--label-prefix",
+            "box",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert str(project) in result.output
+    assert "--exclude-project cannot be guaranteed" in result.output
+    assert fake_httpx.posted == []
+
+
+def test_an_entry_under_the_projects_root_stops_an_excluding_run(
+    tmp_path: Path, fake_httpx: type[_FakeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The projects root names no project but can hide one, so an active exclusion has to refuse."""
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_otari")])
+    _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_routed")])
+    _fail_classifying(monkeypatch, tmp_path / "-Users-alice-work-acme")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--exclude-project",
+            "work-acme",
+            "--label-prefix",
+            "box",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert str(tmp_path) in result.output
+    assert "--exclude-project cannot be guaranteed" in result.output
+    assert fake_httpx.posted == []
+
+
+def test_an_entry_under_the_projects_root_stays_best_effort_without_an_exclusion(
+    tmp_path: Path, fake_httpx: type[_FakeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing excluded, nothing is hidden from a guarantee, so the readable projects import."""
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_otari")])
+    _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_routed")])
+    _fail_classifying(monkeypatch, tmp_path / "-Users-alice-work-acme")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--label-prefix",
+            "box",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.exception is None
+    posted = [event["source_event_id"] for post in fake_httpx.posted for event in post["body"]["events"]]
+    assert posted == ["msg_otari"]
+    assert "cannot be guaranteed" not in result.output
+    assert str(tmp_path) not in result.output
 
 
 def test_a_dry_run_lists_counts_and_says_the_unreadable_file_refuses_a_real_run(

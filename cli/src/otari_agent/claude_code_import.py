@@ -132,9 +132,11 @@ class ScanResult:
     # an excluded project's copy has to suppress the response wherever else it also appears.
     labels_by_source_event_id: dict[str, set[str]] = field(default_factory=dict)
     # Transcripts in an excluded project that could not be stat'd or read, and
-    # directories there that could not be listed. The response ids they carried are
-    # unknown, so an importer cannot promise that none of them is sent under a kept
-    # project's label; anywhere else a failure is best-effort.
+    # directories there that could not be listed or whose entries could not be
+    # classified. The response ids they carried are unknown, so an importer cannot
+    # promise that none of them is sent under a kept project's label; anywhere else a
+    # failure is best-effort, except at the projects directory itself, which names no
+    # project but can hide an entry belonging to any of them.
     unreadable_excluded: list[Path] = field(default_factory=list)
 
     @property
@@ -238,15 +240,18 @@ class UnlistableDirectory:
 
 
 def _list_transcripts(projects_dir: Path) -> tuple[list[Path], list[Path]]:
-    """Every ``*.jsonl`` under ``projects_dir``, sorted, and each directory it could not list.
+    """Every ``*.jsonl`` under ``projects_dir``, sorted, and each directory it could not read.
 
     ``Path.rglob`` cannot report the second: pathlib swallows the ``OSError`` from a
     directory it cannot scan, so the transcripts under it go missing without a trace.
     That is a hole in what exclusion promises when the directory belongs to an excluded
-    project, so the failure has to be surfaced rather than skipped.
+    project, so the failure has to be surfaced rather than skipped. A directory whose
+    entries cannot be classified is reported the same way, because on a filesystem that
+    reports ``DT_UNKNOWN`` reading an entry's type is an ``lstat`` that fails on its own.
     """
     transcripts: list[Path] = []
     unlistable: list[Path] = []
+    recorded: set[Path] = set()
     pending = [projects_dir]
     while pending:
         directory = pending.pop()
@@ -255,12 +260,23 @@ def _list_transcripts(projects_dir: Path) -> tuple[list[Path], list[Path]]:
                 listed = list(entries)
         except OSError:
             unlistable.append(directory)
+            recorded.add(directory)
             continue
         for entry in listed:
             # The same selection ``rglob("*.jsonl")`` made: a subdirectory is descended
             # into, a symlinked one is not followed, and a name ending in ``.jsonl`` is a
             # transcript whether or not it can be opened.
-            if entry.is_dir(follow_symlinks=False):
+            try:
+                is_directory = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                # The directory is what the reader has to fix, so several entries failing
+                # in one hold it once. An entry that may be a directory hides whatever is
+                # under it, exactly as an unlistable directory does.
+                if directory not in recorded:
+                    recorded.add(directory)
+                    unlistable.append(directory)
+                continue
+            if is_directory:
                 pending.append(directory / entry.name)
             elif entry.name.endswith(".jsonl"):
                 transcripts.append(directory / entry.name)
@@ -404,9 +420,14 @@ def scan_transcripts(
             # Every transcript under it went unseen, so under an excluded project it
             # hides the response ids exclusion relies on. A kept project loses what was
             # in it, which is the best-effort the rest of the scan already gives. The
-            # projects directory itself names no project, so it is left out here.
+            # projects directory itself names no project, so an entry hidden directly
+            # under it cannot be attributed; with any exclusion active it still refuses,
+            # because that entry could belong to an excluded project.
             parts = found.path.relative_to(projects_dir).parts
-            if parts and session_label(parts[0], label_prefix) in provenance_labels:
+            if not parts:
+                if provenance_labels:
+                    result.unreadable_excluded.append(found.path)
+            elif session_label(parts[0], label_prefix) in provenance_labels:
                 result.unreadable_excluded.append(found.path)
             continue
         path, skipped = found
