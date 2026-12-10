@@ -31,6 +31,15 @@ from its home directory (`~/.codex` by default) over your user config.
 
 A plain `codex` keeps your own provider and model.
 
+- If `otari setup` already wrote `~/.codex/otari.config.toml`, that file holds a
+  command that supplies the key, not `OTARI_API_KEY`, and `otari codex` starts
+  Codex on it. Saving this snippet over the file replaces the command with
+  `env_key`, which `otari codex` does not set, so keep the file and use
+  `otari codex`, or save this snippet as `~/.codex/otari-env.config.toml` and
+  start Codex with `--profile otari-env`.
+- The `export` lasts for the shell you run it in. For later sessions, add that
+  line to your shell profile, such as `~/.zshrc`, or export the key in each new
+  shell before starting Codex.
 - `base_url` must end in `/api/v1`, because Codex adds `/responses`. EU accounts
   use `https://eu.api.otari.ai/api/v1`, and a gateway you run uses its URL plus
   `/api/v1`. See [Base URL](api-reference.md#base-url).
@@ -52,7 +61,9 @@ strict about where keys go:
   Codex would not select Otari.
 - If the file already sets `model` or `model_provider`, change that line instead of
   adding a second one. A repeated key is a TOML error, and Codex will not start.
-- Add the `[model_providers.otari]` table anywhere after the top-level keys, once.
+- Add the `[model_providers.otari]` table anywhere after the top-level keys. If
+  the file already has one, from an earlier version of this guide, change the
+  keys inside that table instead: a second table of that name is a TOML error.
 - `model` there is the default for every session, so every Codex session then uses
   an Otari model.
 
@@ -84,8 +95,8 @@ describes, built for your Codex version.
 - Start Codex with `--profile otari`, or set `model_provider = "otari"` in your
   user-level config. Codex ignores `model_provider` in a project-level config.
 - Codex does not start, or still uses its own provider, after an edit to
-  `config.toml`: look for a second `model` or `model_provider` line, or one
-  written below a `[table]` header. See
+  `config.toml`: look for a second `model`, `model_provider` or
+  `[model_providers.otari]` entry, or a key written below a `[table]` header. See
   [Make Otari your default provider](#make-otari-your-default-provider).
 - Include `/api/v1` in `base_url`.
 - Start a new Codex session after changing the provider.
