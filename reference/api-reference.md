@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.70.0/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.71.0/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -497,6 +497,13 @@ has a key of its own.
 | `GET /api/v1/key/budget` | What the key may still spend, and every cap that decides it. On a service key, `end_users` also gives how many end users its cap counts and the cap (`max_end_users`, `null` for none); `null` on any other key. |
 | `GET /api/v1/key/usage/summary` | The `/api/v1/usage/summary` response over the key's own requests, with the same filters, `dimensions` and `group_by_tag`. The key's own user is listed in `by_user` with `label: null`; a service key's end users keep the label the service gave them. |
 | `GET /api/v1/key/usage/series` | The `/api/v1/usage/series` response over the key's own requests. |
+
+`PUT /api/v1/key/budget/limit` with `{"limit_usd": 5}` lowers the key's own lifetime
+spending limit, or sets one where it has none, and answers what `GET /api/v1/key/budget`
+then reports. It needs `usage:write`. A higher limit, or `null` for none, is refused with
+`403` `key_limit_needs_approval`: raising a limit is the key holder's call, made in a browser.
+When the limit is a budget the key shares with other keys or members, the lower is refused
+with `409` `key_limit_shared` and nothing changes; an admin changes it in the dashboard.
 
 ```json
 {

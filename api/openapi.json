@@ -14555,6 +14555,31 @@
         "title": "KeyLimitPublic",
         "type": "object"
       },
+      "KeyLimitUpdate": {
+        "additionalProperties": false,
+        "description": "The spending limit a key sets on itself.",
+        "properties": {
+          "limit_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 999999999999.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The key's lifetime spending limit in USD. Null asks to remove it, which is refused: only lowering a limit, or setting one where there is none, needs no approval in the browser",
+            "title": "Limit Usd"
+          }
+        },
+        "required": [
+          "limit_usd"
+        ],
+        "title": "KeyLimitUpdate",
+        "type": "object"
+      },
       "KeyScope": {
         "description": "One group of endpoints an API key may be granted, named ``resource:action``.\n\nOrdered by resource, not A-Z: the order is what a stored list is normalized\nto and what the dashboard renders, and the end-user scopes come last because\nonly a service key may hold them.",
         "enum": [
@@ -36740,7 +36765,7 @@
   "info": {
     "description": "Otari, an OpenAI-compatible AI gateway with API key management",
     "title": "otari",
-    "version": "0.70.0"
+    "version": "0.71.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -44628,6 +44653,59 @@
         ],
         "x-otari-key-scopes": [
           "usage:read"
+        ]
+      }
+    },
+    "/api/v1/key/budget/limit": {
+      "put": {
+        "description": "Lower the calling key's own lifetime spending limit, or set one where it has none.\n\nA key may only tighten itself: a limit that would be higher than the key's current one, or no limit at all\n(``limit_usd`` null), is refused with 403 ``key_limit_needs_approval``. That change is its holder's, made\nin a browser with ``otari limit <usd>``, so a key that leaks, or an agent that holds one, cannot widen\nwhat it may spend. When the key's limit is a budget shared with other keys or members, the lower is refused\nwith 409 ``key_limit_shared`` and nothing changes: only an admin changes a shared budget, in the dashboard.\nAnswers with what ``GET /key/budget`` then reports.",
+        "operationId": "key-put_key_budget_limit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyLimitUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyBudgetPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Put Key Budget Limit",
+        "tags": [
+          "key"
+        ],
+        "x-otari-key-scopes": [
+          "usage:write"
         ]
       }
     },
