@@ -365,9 +365,11 @@ def _pieces_of_segment(tokens: list[str], *, overlap: int, needs_original_head: 
     emit the head as typed when it differs from its basename: such a phrase in
     command position needs the full path, which the basename-only form would no
     longer match. That extra piece roughly doubles the evidence for a long
-    command, so it is emitted only when a phrase can use it, and never without
-    the tokens that follow the head: the basename-only pieces cannot stand in
-    for a run that would not fit, so such a run is unrepresentable instead.
+    command, so it is emitted only when a phrase can use it, and it carries only
+    the `overlap` tokens after the head that a phrase needs: the rest are in the
+    ordinary pieces already. A head that cannot keep those tokens still makes
+    the run unrepresentable, because the basename-only pieces cannot stand in
+    for a run that would not fit.
     """
     if not tokens:
         return
@@ -393,7 +395,7 @@ def _pieces_of_segment(tokens: list[str], *, overlap: int, needs_original_head: 
         quoted_original = shlex.quote(original_head)
         if len(quoted_original) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted_original) != [[original_head]]:
             raise _UnrepresentableCommandToken("an executable path head cannot fit as a command token")
-        head_piece = _head_piece(original_head, runs[0][1:])
+        head_piece = _head_piece(original_head, runs[0][1 : 1 + overlap])
         if head_piece is None:
             raise _UnrepresentableCommandToken("an executable path head cannot keep the tokens that follow it")
         yield head_piece

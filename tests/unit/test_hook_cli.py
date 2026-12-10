@@ -461,6 +461,38 @@ def test_a_path_glob_phrase_still_matches_an_oversize_command_in_command_positio
     assert result.outcome is Outcome.FAIL
 
 
+@pytest.mark.parametrize(
+    ("phrase", "command", "expected"),
+    [
+        pytest.param(
+            "**/deploy.sh",
+            "/usr/bin/printf " + " ".join(["x" * 100] * 45),
+            Outcome.PASS,
+            id="head-only",
+        ),
+        pytest.param(
+            "**/deploy.sh --force",
+            "./scripts/deploy.sh --force " + " ".join(["x" * 100] * 45),
+            Outcome.FAIL,
+            id="head-and-one-token",
+        ),
+    ],
+)
+def test_a_path_glob_phrase_needs_only_the_head_and_the_tokens_it_matches(
+    phrase: str, command: str, expected: Outcome
+) -> None:
+    """A long argument list stays representable: the head keeps the tokens a phrase needs, not all of them."""
+    spec = parse_policy(_FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps([phrase])), source="test.yml")
+    assert len(command) > hook_cli._HOOK_MAX_COMMAND_LENGTH
+
+    prepared = hook_cli._prepare_hook_commands([command], spec)
+
+    assert prepared is not None
+    gate = spec.gates[0]
+    assert isinstance(gate, CommandGate)
+    assert evaluate_command(gate, CommandEvidence(commands=tuple(prepared))).outcome is expected
+
+
 def test_a_glob_headed_run_that_will_not_fit_beside_its_head_submits_no_evidence(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
