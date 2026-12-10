@@ -33,11 +33,14 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.api_keys import APIKey
 from gateway.models.identity import BlockedEmail
 from gateway.models.tenancy import User as Identity
-from gateway.models.tenancy import WorkspaceActivationState
+from gateway.models.tenancy import Workspace, WorkspaceActivationState, WorkspaceMemberActivationState
 from gateway.models.traces import TraceGuardrailDefinition
 from gateway.models.users import User
 from gateway.repositories.budgets import EndUserRepository
 from gateway.repositories.identity import BlockedEmailRepository
+from gateway.repositories.organizations.workspace_member_activation_repository import (
+    WorkspaceMemberActivationRepository,
+)
 from gateway.repositories.tenancy import (
     OrganizationMemberRepository,
     OrganizationRepository,
@@ -117,6 +120,33 @@ async def _a_workspace_whose_guide_names_no_key(
         await db.delete(key)
         await db.commit()
     return owner_id, workspace_id
+
+
+async def _a_member_whose_guide_names_no_key(
+    sessions: async_sessionmaker[AsyncSession],
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """A contributor who does not manage the workspace, with their own key deleted from the Keys page."""
+    _, workspace_id = await _a_workspace_whose_guide_names_no_key(sessions)
+    async with sessions() as db:
+        workspace = await db.get(Workspace, workspace_id)
+        assert workspace is not None
+        member = await UserRepository(db).create_local_identity(
+            full_name="Member", active_organization_id=workspace.organization_id
+        )
+        await OrganizationMemberRepository(db).create_membership(
+            organization_id=workspace.organization_id, user_id=member.id, role="member"
+        )
+        await WorkspaceMemberRepository(db).create(workspace_id=workspace_id, user_id=member.id, role="member")
+        await db.commit()
+        member_id = member.id
+
+    issued = await _press_the_guide(sessions, user_id=member_id, workspace_id=workspace_id)
+    async with sessions() as db:
+        key = await db.get(APIKey, issued)
+        assert key is not None
+        await db.delete(key)
+        await db.commit()
+    return member_id, workspace_id
 
 
 async def _press_the_guide(
@@ -255,6 +285,47 @@ async def test_two_presses_of_the_setup_guide_leave_one_key(
     async with sessions() as reading:
         keys = (await reading.execute(select(APIKey).where(APIKey.workspace_id == workspace_id))).scalars().all()
         state = await reading.get(WorkspaceActivationState, workspace_id)
+    assert len(keys) == 1
+    assert state is not None
+    assert state.api_key_id == keys[0].id
+
+
+async def test_the_member_activation_lock_holds_off_a_member_state_write(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """A member's own row carries the same decision the workspace's does, for their own key."""
+    async with sessions() as holder, sessions() as pressing:
+        await WorkspaceMemberActivationRepository(holder).get_for_update(uuid.uuid4(), uuid.uuid4())
+
+        pressing.add(WorkspaceMemberActivationState(workspace_id=uuid.uuid4(), user_id=uuid.uuid4()))
+        with pytest.raises(OperationalError, match="database is locked"):
+            await pressing.commit()
+
+
+async def test_two_presses_by_one_member_leave_one_key(
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The member half of the guide owes the same accounting the workspace half does.
+
+    A member who does not manage the workspace is issued a key against their own row, so a second
+    row minted beside it is the same unaccounted live credential, reached the same way.
+    """
+    member_id, workspace_id = await _a_member_whose_guide_names_no_key(sessions)
+    _hold_the_first_press_until_the_second_has_read(monkeypatch)
+
+    pressed = await asyncio.gather(
+        _press_the_guide(sessions, user_id=member_id, workspace_id=workspace_id),
+        _press_the_guide(sessions, user_id=member_id, workspace_id=workspace_id),
+        return_exceptions=True,
+    )
+    assert [type(outcome) for outcome in pressed if isinstance(outcome, BaseException)] in (
+        [],
+        [OperationalError],
+    )
+
+    async with sessions() as reading:
+        keys = (await reading.execute(select(APIKey).where(APIKey.user_id == str(member_id)))).scalars().all()
+        state = await reading.get(WorkspaceMemberActivationState, (workspace_id, member_id))
     assert len(keys) == 1
     assert state is not None
     assert state.api_key_id == keys[0].id
