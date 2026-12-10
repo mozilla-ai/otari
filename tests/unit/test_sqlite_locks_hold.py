@@ -12,6 +12,7 @@ keys, and the class alone would not say which refusal happened.
 """
 
 import asyncio
+import contextlib
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -46,6 +47,10 @@ from gateway.repositories.tenancy import (
 )
 from gateway.repositories.traces.definition_repository import GuardrailDefinitionRepository
 from gateway.services.tenancy.workspace_activation_service import WorkspaceActivationService
+
+# Longer than the fixture's busy timeout, so the wait ends only where the lock refused the second
+# press, and the first press is never the one that times out while the lock is missing.
+_SECOND_PRESS_GRACE_SECONDS = 2.0
 
 # The open-source format, which is what a service built outside a request gets.
 _KEY_FORMAT = DefaultApiKeyFormatAdapter(session=None)
@@ -125,6 +130,35 @@ async def _press_the_guide(
         return (await service.issue_api_key(user=user, workspace_id=workspace_id)).key_id
 
 
+def _hold_the_first_press_until_the_second_has_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Make the first press wait, after its locking read, for the second press to make its own.
+
+    Without this the interleaving is luck: measured over 20 runs on the deployment's own SQLite
+    settings, two presses raced into separate keys once. A test that reproduces a defect one time in
+    twenty reads as cover and is not, so the order is forced rather than hoped for.
+
+    ``_live_spend_identity`` is the first step both the workspace press and the member press take
+    after their locking read, and the wait is bounded because a taken lock is what stops the second
+    press reaching it at all.
+    """
+    reached = asyncio.Event()
+    arrivals: list[None] = []
+    live_spend_identity = WorkspaceActivationService._live_spend_identity
+
+    async def wait_for_the_other(self: WorkspaceActivationService, user: Identity) -> str:
+        arrivals.append(None)
+        if len(arrivals) > 1:
+            reached.set()
+        else:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(reached.wait(), timeout=_SECOND_PRESS_GRACE_SECONDS)
+        return await live_spend_identity(self, user)
+
+    monkeypatch.setattr(WorkspaceActivationService, "_live_spend_identity", wait_for_the_other)
+
+
 async def test_the_blocklist_lock_holds_off_a_block(sessions: async_sessionmaker[AsyncSession]) -> None:
     """A block committed between the blocklist read and the caller's write would outrun the decision."""
     async with sessions() as holder, sessions() as blocking:
@@ -194,7 +228,9 @@ async def test_the_activation_state_lock_holds_off_a_state_write(
             await pressing.commit()
 
 
-async def test_two_presses_of_the_setup_guide_leave_one_key(sessions: async_sessionmaker[AsyncSession]) -> None:
+async def test_two_presses_of_the_setup_guide_leave_one_key(
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A second key row would be a live credential the guide cannot account for.
 
     The activation row names one key, so a row minted beside it is offered back to nobody and
@@ -202,6 +238,7 @@ async def test_two_presses_of_the_setup_guide_leave_one_key(sessions: async_sess
     the row names no key, which is every workspace whose setup key was deleted from the Keys page.
     """
     user_id, workspace_id = await _a_workspace_whose_guide_names_no_key(sessions)
+    _hold_the_first_press_until_the_second_has_read(monkeypatch)
 
     pressed = await asyncio.gather(
         _press_the_guide(sessions, user_id=user_id, workspace_id=workspace_id),
