@@ -1167,7 +1167,9 @@ export interface paths {
          *     Up to five provider pages are read while every page so far is entirely
          *     hidden. ``last_id`` is the cursor to pass as ``after`` on the next call; it
          *     may name a batch that is not in ``data`` when the walk stopped with nothing
-         *     visible, and it is null when the provider has no further items.
+         *     visible. It is null when the provider returned an empty page or cannot
+         *     continue from this response, and a non-null value does not guarantee there
+         *     are more batches.
          */
         get: operations["batches-list_batches"];
         put?: never;

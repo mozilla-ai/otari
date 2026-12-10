@@ -1,5 +1,6 @@
 """Tests for the /api/v1/batches batch API endpoints."""
 
+import logging
 import os
 from collections.abc import Generator
 from typing import Any
@@ -8,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx2
 import openai
 import pytest
-from any_llm.exceptions import BatchNotCompleteError
+from any_llm.exceptions import BatchNotCompleteError, UnsupportedParameterError
 from any_llm.types.batch import BatchResult, BatchResultError, BatchResultItem
 from any_llm.types.completion import ChatCompletion, CompletionUsage, PromptTokensDetails
 from any_llm.utils.exception_handler import convert_exception
@@ -16,11 +17,15 @@ from fastapi.testclient import TestClient
 from openai.types.batch import Batch
 from openai.types.batch_request_counts import BatchRequestCounts
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
+from gateway.core.database import release_session
 from gateway.core.error_codes import ERROR_CODE_HEADER, PROVIDER_CREDENTIAL_REJECTED
 from gateway.core.error_details import ProviderDetail
+from gateway.log_config import logger as gateway_logger
 
 from .conftest import ALL_KEY_SCOPES, build_test_client
 from .test_rate_limiting import _make_rate_limit_client
@@ -503,6 +508,110 @@ def test_list_batches_returns_no_cursor_when_a_hidden_page_ends_the_provider(
     assert body["data"] == []
     assert body["last_id"] is None
     assert mock_call.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "unsupported",
+    [ValueError("after"), UnsupportedParameterError("after", "together")],
+    ids=["value-error", "unsupported-parameter"],
+)
+def test_list_batches_stops_the_walk_where_the_provider_cannot_page_by_cursor(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    unsupported: Exception,
+) -> None:
+    """A hidden first page on a provider that rejects ``after`` still answers an empty listing."""
+    hidden = _mock_batch(id="batch_hidden", metadata={"otari_user_id": "someone-else"})
+
+    with patch(
+        "gateway.api.routes.batches.alist_batches",
+        new_callable=AsyncMock,
+        side_effect=[[hidden], unsupported],
+    ) as mock_call:
+        resp = client.get(f"{API_ROOT}/batches?provider=openai&limit=1", headers=api_key_header)
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["data"] == []
+    assert body["last_id"] is None
+    assert mock_call.await_count == 2
+    assert mock_call.call_args_list[1].kwargs.get("after") == "batch_hidden"
+
+
+def test_list_batches_maps_a_cursor_the_provider_rejects_on_the_first_call(
+    client: TestClient,
+    api_key_header: dict[str, str],
+) -> None:
+    """A caller's own ``after`` that the provider refuses is still a provider failure."""
+    with patch(
+        "gateway.api.routes.batches.alist_batches",
+        new_callable=AsyncMock,
+        side_effect=ValueError("after"),
+    ) as mock_call:
+        resp = client.get(f"{API_ROOT}/batches?provider=openai&after=batch_foreign", headers=api_key_header)
+
+    assert resp.status_code == 502
+    mock_call.assert_awaited_once()
+
+
+def test_list_batches_holds_no_connection_across_a_provider_call(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every provider call of the walk runs with the session's connection released."""
+    events: list[str] = []
+    pages = iter(
+        [
+            [_mock_batch(id="batch_hidden", metadata={"otari_user_id": "someone-else"})],
+            [_mock_batch(id="batch_own", metadata={"otari_user_id": api_key_obj["user_id"]})],
+        ]
+    )
+
+    async def recording_release(session: AsyncSession) -> bool:
+        events.append("release")
+        return await release_session(session)
+
+    async def recording_list(**kwargs: Any) -> list[Batch]:
+        events.append("provider")
+        return next(pages)
+
+    monkeypatch.setattr("gateway.api.routes.batches.release_session", recording_release)
+    with patch("gateway.api.routes.batches.alist_batches", new=recording_list):
+        resp = client.get(f"{API_ROOT}/batches?provider=openai&limit=1", headers=api_key_header)
+
+    assert resp.status_code == 200, resp.text
+    assert [item["id"] for item in resp.json()["data"]] == ["batch_own"]
+    assert events == ["release", "provider", "release", "provider"]
+
+
+def test_list_batches_answers_a_failed_record_lookup_as_a_database_error(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A records lookup that fails is answered as one, and its message never reaches the log."""
+    batch = _mock_batch(id="batch_own", metadata={"otari_user_id": api_key_obj["user_id"]})
+    refusal = OperationalError("SELECT 'sk-leak'", {}, Exception("sk-leak"))
+
+    with (
+        patch("gateway.api.routes.batches.alist_batches", new_callable=AsyncMock, return_value=[batch]),
+        patch("gateway.api.routes.batches.get_batch_records", new_callable=AsyncMock, side_effect=refusal),
+    ):
+        gateway_logger.addHandler(caplog.handler)
+        try:
+            with caplog.at_level(logging.ERROR, logger=gateway_logger.name):
+                resp = client.get(f"{API_ROOT}/batches?provider=openai&limit=1", headers=api_key_header)
+        finally:
+            gateway_logger.removeHandler(caplog.handler)
+
+    assert resp.status_code == 500, resp.text
+    assert resp.json()["detail"] == "Database error"
+    assert "OperationalError" in caplog.text
+    assert "sk-leak" not in caplog.text
+    assert "Traceback" not in caplog.text
 
 
 def test_list_batches_returns_the_last_visible_id_for_a_mixed_page(

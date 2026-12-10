@@ -15,7 +15,7 @@ from typing import Annotated, Any
 import anyio
 from any_llm import AnyLLM, LLMProvider
 from any_llm.api import acancel_batch, acreate_batch, alist_batches, aretrieve_batch, aretrieve_batch_results
-from any_llm.exceptions import AnyLLMError, BatchNotCompleteError, MissingApiKeyError
+from any_llm.exceptions import AnyLLMError, BatchNotCompleteError, MissingApiKeyError, UnsupportedParameterError
 from any_llm.types.batch import Batch, BatchResult
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
@@ -34,6 +34,7 @@ from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import (
     country_gate_for,
     country_not_supported,
+    database_error,
     hold_releaser,
     missing_credential_error,
 )
@@ -136,6 +137,15 @@ USAGE_ENDPOINT_RESULTS = "/v1/batches/results"
 # How many provider pages one list request may fetch while every page so far
 # filtered down to nothing, before it hands the caller a cursor instead.
 _MAX_FILTERED_LIST_PAGES = 5
+
+# What a provider raises for a list cursor it cannot page by: Mistral raises
+# ``ValueError`` and Together ``UnsupportedParameterError``, while a feature the
+# provider does not implement at all stays ``NotImplementedError``.
+_CURSOR_UNSUPPORTED_ERRORS: tuple[type[Exception], ...] = (
+    ValueError,
+    NotImplementedError,
+    UnsupportedParameterError,
+)
 
 
 @dataclass(frozen=True)
@@ -962,7 +972,9 @@ async def list_batches(
     Up to five provider pages are read while every page so far is entirely
     hidden. ``last_id`` is the cursor to pass as ``after`` on the next call; it
     may name a batch that is not in ``data`` when the walk stopped with nothing
-    visible, and it is null when the provider has no further items.
+    visible. It is null when the provider returned an empty page or cannot
+    continue from this response, and a non-null value does not guarantee there
+    are more batches.
     """
     api_key, is_master_key = auth_result
     workspace_id = await resolve_workspace_id(db, api_key)
@@ -987,39 +999,58 @@ async def list_batches(
     visible: list[Batch] = []
     last_id: str | None = None
     cursor: str | None = after
-    try:
-        for _ in range(_MAX_FILTERED_LIST_PAGES):
-            list_kwargs: dict[str, Any] = {**provider_kwargs}
-            if cursor is not None:
-                list_kwargs["after"] = cursor
-            if limit is not None:
-                list_kwargs["limit"] = limit
+    for attempt in range(_MAX_FILTERED_LIST_PAGES):
+        # No pooled connection is held across a provider call: this ends whatever the
+        # route itself read, and the previous page's ownership lookup.
+        await release_session(db)
+        list_kwargs: dict[str, Any] = {**provider_kwargs}
+        if cursor is not None:
+            list_kwargs["after"] = cursor
+        if limit is not None:
+            list_kwargs["limit"] = limit
 
+        try:
             page: Sequence[Batch] = await alist_batches(
                 provider=provider_enum,
                 **list_kwargs,
             )
-            if not page:
-                last_id = None
-                break
+        except HTTPException:
+            raise
+        except _CURSOR_UNSUPPORTED_ERRORS as e:
+            # A provider that cannot page by a cursor rejects ``after`` rather than
+            # ignoring it. The first call carries none unless the caller sent one, so
+            # this is the walk's own follow-up: it ends with what it has gathered
+            # instead of failing a listing whose first page was served.
+            if attempt == 0:
+                logger.error("Batch list failed for %s: %s", provider, e)
+                raise provider_call_failure(e) from e
+            last_id = None
+            break
+        except Exception as e:
+            logger.error("Batch list failed for %s: %s", provider, e)
+            raise provider_call_failure(e) from e
+        if not page:
+            last_id = None
+            break
 
-            # Prefer the local records (strict) and fall back to the metadata
-            # marker for legacy batches. One bulk lookup per page avoids a
-            # per-batch query.
-            records = {} if is_master_key else await get_batch_records(db, [batch.id for batch in page])
-            visible = [batch for batch in page if _visible(batch, records)]
-            if visible:
-                last_id = visible[-1].id
-                break
-            # Nothing visible: continue after the whole page, and expose the
-            # provider's last id only if the walk ends here.
-            last_id = page[-1].id
-            cursor = last_id
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Batch list failed for %s: %s", provider, e)
-        raise provider_call_failure(e) from e
+        # Prefer the local records (strict) and fall back to the metadata
+        # marker for legacy batches. One bulk lookup per page avoids a
+        # per-batch query. A failed lookup answers on its own, so its message is
+        # never logged as a provider error.
+        records: dict[str, BatchRecord] = {}
+        if not is_master_key:
+            try:
+                records = await get_batch_records(db, [batch.id for batch in page])
+            except DATABASE_ERRORS as exc:
+                raise database_error("list stored batch records", exc) from None
+        visible = [batch for batch in page if _visible(batch, records)]
+        if visible:
+            last_id = visible[-1].id
+            break
+        # Nothing visible: continue after the whole page, and expose the
+        # provider's last id only if the walk ends here.
+        last_id = page[-1].id
+        cursor = last_id
 
     return {
         "data": [{**batch.model_dump(), "provider": provider} for batch in visible],
