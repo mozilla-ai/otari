@@ -9,7 +9,7 @@ The subquery is correlated rather than a JOIN so the statement runs on SQLite
 as well as PostgreSQL.
 
 Revision ID: c011c1568412
-Revises: c2e9a4b71f38
+Revises: d5b8e1f3a7c2
 Create Date: 2026-12-10
 """
 
@@ -20,7 +20,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c011c1568412"
-down_revision: str | Sequence[str] | None = "c2e9a4b71f38"
+down_revision: str | Sequence[str] | None = "d5b8e1f3a7c2"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
