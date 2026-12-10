@@ -90,7 +90,7 @@ time. The coding agent path above does not need them.
 
 Use your default workspace for the first request.
 
-1. Log in to [otari.ai](https://otari.ai).
+1. Log in to [otari.ai](https://otari.ai/dashboard).
 2. Open your default workspace in the top-left corner.
 3. You will use the **API keys**, Models, and **Traces** pages in this guide.
 
