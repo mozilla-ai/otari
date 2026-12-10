@@ -480,7 +480,16 @@ class IdentityService:
         if target.email is None:
             raise BootstrapHandoverRefusedError("This account has no email address to sign in with")
         if target.hashed_password is None:
-            raise BootstrapHandoverRefusedError("This account has no password; its owner sets one first")
+            # The condition is the missing password. Which remedy applies depends on whether one is
+            # available to this account, so the provider decides the second sentence and not the first.
+            if target.oauth_provider is not None:
+                raise BootstrapHandoverRefusedError(
+                    f"This account has no password. It signs in with {provider_label(target.oauth_provider)}, "
+                    "so it cannot be given one, and the role goes to an account that signs in with a password."
+                )
+            raise BootstrapHandoverRefusedError(
+                "This account has no password; its owner sets one in Account settings first."
+            )
         if target.email_verified_at is None:
             raise BootstrapHandoverRefusedError("This account's email address is not verified yet")
         if target.email_proven_at is None:
@@ -557,9 +566,13 @@ class IdentityService:
         if await self.blocked_among([account.email]):
             raise PasswordLinkUnavailableError("This account's address is blocked. Unblock it first.")
         if account.sign_in_means is SignInMeans.WITHOUT_PASSWORD:
+            if account.oauth_provider is not None:
+                raise PasswordLinkUnavailableError(
+                    f"This account signs in with {provider_label(account.oauth_provider)}. "
+                    "A password cannot be added to it."
+                )
             raise PasswordLinkUnavailableError(
-                "This account has no password and signs in with a provider or a passkey. "
-                "Once signed in, its owner can add a password from Account settings."
+                "This account has no password. Its owner sets one in Account settings once signed in."
             )
         if not await unverified_identity_is_claimable(self._organizations, account, open_signup=self._open_signup):
             raise PasswordLinkUnavailableError(

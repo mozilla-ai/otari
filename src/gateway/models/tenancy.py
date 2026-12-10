@@ -545,6 +545,34 @@ class CallerIdentityPublic(SQLModel):
             "holds a password, whether or not it already has an address; false for everybody else."
         ),
     )
+    # A fact rather than a verdict, like ``has_password``: the password endpoint's own refusal
+    # reads both, so a form built from them asks for nothing the gateway will refuse. Required
+    # for the same reason as the fields above, since False is the answer that offers the form.
+    signs_in_with_a_provider: bool = Field(
+        description=(
+            "Whether this identity signs in through Google, GitHub or an organization's own "
+            "connection. PUT /api/v1/auth/password refuses a first password while this is true, "
+            "because the account signs in through that provider; a password it already holds can "
+            "still be replaced. It is the caller's own identity, so this discloses nothing to "
+            "anyone else."
+        ),
+    )
+
+    @classmethod
+    def of(cls, identity: User, *, claims_deployment: bool) -> "CallerIdentityPublic":
+        """Publish an identity to itself.
+
+        ``claims_deployment`` is read from the database, so it is supplied rather than derived here.
+        """
+        return cls(
+            user_id=identity.id,
+            email=identity.email,
+            full_name=identity.full_name,
+            avatar_face=identity.avatar_face,
+            has_password=identity.hashed_password is not None,
+            claims_deployment=claims_deployment,
+            signs_in_with_a_provider=identity.oauth_provider is not None,
+        )
 
 
 class OrganizationMembershipContextPublic(SQLModel):

@@ -258,6 +258,7 @@ export function organizationContext(
       full_name: "Operator",
       has_password: false,
       claims_deployment: true,
+      signs_in_with_a_provider: false,
     },
     role: "owner",
     status: "active",

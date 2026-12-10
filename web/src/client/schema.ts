@@ -195,10 +195,11 @@ export interface paths {
          *     mail. A password chosen through a link that was not mailed leaves the address verified rather
          *     than proved. A new link replaces any earlier reset link for the account.
          *
-         *     Refused with 409 for a deactivated account, one with no address, one that has no password and signs in
-         *     with a provider or a passkey (its owner adds a password once signed in), and, where open_signup is
-         *     disabled, an unverified address no organization still has as a member or invitee. The bootstrap operator's
-         *     account is refused too unless the request carries the master key.
+         *     Refused with 409 for a deactivated account, one with no address, one with a verified address and no
+         *     password, and, where open_signup is disabled, an unverified address no organization still has as a
+         *     member or invitee. The refusal for a missing password names Account settings for an account that can
+         *     set one, and says a password cannot be added to an account a provider signs in. The bootstrap
+         *     operator's account is refused too unless the request carries the master key.
          */
         post: operations["admin-issue_password_link"];
         delete?: never;
@@ -603,6 +604,11 @@ export interface paths {
          *     password; an address another account holds is refused with 409. To help a
          *     member who forgot their password, send them a link with
          *     ``POST /api/v1/admin/users/{user_id}/password-link``.
+         *
+         *     Refused with 409 for an account that signs in through a provider and holds no
+         *     password: the provider it names is how that account signs in, so this route
+         *     does not give it a password as well. An account that holds both already can
+         *     still change the password it has.
          *
          *     Every other session this identity holds ends, the caller's own excepted, so
          *     a cookie stolen before the change does not outlive it.
@@ -11879,6 +11885,11 @@ export interface components {
              * @description Whether this identity holds a dashboard password. False for one that signs in only through an OAuth provider or a passkey, and for a roster entry nobody has claimed yet. PUT /api/v1/auth/password requires current_password from a cookie-authenticated caller exactly while this is true.
              */
             has_password: boolean;
+            /**
+             * Signs In With A Provider
+             * @description Whether this identity signs in through Google, GitHub or an organization's own connection. PUT /api/v1/auth/password refuses a first password while this is true, because the account signs in through that provider; a password it already holds can still be replaced. It is the caller's own identity, so this discloses nothing to anyone else.
+             */
+            signs_in_with_a_provider: boolean;
             /**
              * User Id
              * Format: uuid
