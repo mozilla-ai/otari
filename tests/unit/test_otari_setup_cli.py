@@ -3354,11 +3354,11 @@ def test_windows_runs_the_tool_and_exits_with_its_code(monkeypatch: pytest.Monke
         assert kwargs["env"]["X"] == "1"
         return subprocess.CompletedProcess(argv, 3)
 
-    monkeypatch.setattr(otari_setup.sys, "platform", "win32")
-    monkeypatch.setattr(otari_setup.shutil, "which", lambda binary, path=None: f"C:/bin/{binary}.cmd")  # noqa: ARG005
-    monkeypatch.setattr(otari_setup.subprocess, "run", run)
-    monkeypatch.setattr(otari_setup.signal, "signal", lambda *a: None)
-    monkeypatch.setattr(otari_setup.os, "execvpe", lambda *a: pytest.fail("exec on Windows"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(shutil, "which", lambda binary, path=None: f"C:/bin/{binary}.cmd")  # noqa: ARG005
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    monkeypatch.setattr(os, "execvpe", lambda *a: pytest.fail("exec on Windows"))
 
     with pytest.raises(SystemExit) as exited:
         otari_setup._exec("claude", ["claude", "-p", "hi"], {"X": "1", "PATH": ""})  # noqa: SLF001
