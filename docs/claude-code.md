@@ -371,7 +371,8 @@ export a session you also route. See
 
 Claude Code keeps one transcript per session under `~/.claude/projects` (or
 under `CLAUDE_CONFIG_DIR`, if set). `otari import claude-code` imports them, so
-history from before you set up the exporter gets in too. It needs an
+history from before you started routing or exporting gets in too, with
+`--before` leaving out the sessions Otari already recorded. It needs an
 [import key](external-usage.md#create-an-import-key) (budget-exempt, with
 `usage:write`) or the master key, so it works on a gateway you run, not on
 otari.ai today.
@@ -391,6 +392,8 @@ otari import claude-code
 ```
 
 - `--since 7d` (or an ISO date) reads only recently modified transcripts.
+- `--before <date>` imports only calls made before that date, by each call's own
+  timestamp.
 - Re-running imports only what is new.
 - Only token counts and identifiers are read, never prompts, completions or tool
   payloads.
@@ -411,5 +414,30 @@ export OTARI_MASTER_KEY="your-master-key"
 otari import claude-code --user-id alice
 ```
 
-Do not import sessions that were routed through Otari. They are already
-recorded, and their cost would count twice.
+### Leave out sessions Otari already recorded
+
+A session routed through Otari, or exported to it over OTLP, is already recorded.
+An imported copy carries the transcript's own response id, which cannot be
+matched to the routed or exported row, so importing it would count the cost
+twice. Two filters leave those sessions out:
+
+- `--before <date>`: if you started routing or exporting on a date, pass it.
+  `--since` does not help here: it reads file modification time, not when each
+  call was made.
+
+  ```bash
+  otari import claude-code --before 2026-07-15
+  ```
+
+- `--exclude-project <name or path>`: if you route only some projects, preview
+  the scan to list them, then exclude each one. The flag is repeatable, and it
+  accepts a directory path too, such as `~/work/acme`.
+
+  ```bash
+  otari import claude-code --dry-run
+  otari import claude-code --exclude-project work-acme --exclude-project otari
+  ```
+
+A session started from a subdirectory or a workspace worktree is its own
+project, so name it separately. The match is exact, because a dash in an encoded
+project name is indistinguishable from a path separator.

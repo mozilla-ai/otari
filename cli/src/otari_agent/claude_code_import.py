@@ -132,7 +132,7 @@ class ScanResult:
 
 
 def parse_since(value: str) -> datetime:
-    """Read ``--since`` as an ISO-8601 timestamp or a duration like ``7d``.
+    """Read ``--since`` or ``--before`` as an ISO-8601 timestamp or a duration like ``7d``.
 
     Returns an aware UTC datetime. A bare date is taken as midnight UTC.
     """
@@ -330,3 +330,49 @@ def scan_transcripts(projects_dir: Path, *, label_prefix: str, since: datetime |
             continue
     result.events.sort(key=lambda event: event.timestamp)
     return result
+
+
+def project_label(project: str, prefix: str, *, home: Path | None = None) -> str:
+    """The session label ``--exclude-project`` names, from a path or a project name.
+
+    A value containing a path separator or starting with ``~`` is the directory a
+    session was started in, encoded the way Claude Code names its project
+    directories. Anything else is taken as that encoded name already, or as the
+    project half of a label ``--dry-run`` printed: both reduce to the same label.
+    """
+    if "/" in project or "\\" in project or project.startswith("~"):
+        project = mangle_path(Path(project).expanduser().absolute())
+    return session_label(project, prefix, home=home)
+
+
+def exclude_events(
+    events: list[UsageEvent], *, before: datetime | None = None, excluded_labels: frozenset[str] = frozenset()
+) -> tuple[list[UsageEvent], int, int]:
+    """Drop events at or after ``before`` and events from excluded projects.
+
+    Returns the kept events, the count dropped by ``before`` and the count dropped
+    by project. An event whose timestamp cannot be read is dropped when ``before``
+    is set: counting it twice is the failure this filter exists to prevent.
+    """
+    kept: list[UsageEvent] = []
+    too_late = excluded = 0
+    for event in events:
+        if event.session_label in excluded_labels:
+            excluded += 1
+            continue
+        if before is not None:
+            stamp = _event_time(event.timestamp)
+            if stamp is None or stamp >= before:
+                too_late += 1
+                continue
+        kept.append(event)
+    return kept, too_late, excluded
+
+
+def _event_time(value: str) -> datetime | None:
+    """A transcript timestamp as an aware UTC datetime, or None when unreadable."""
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)

@@ -13,8 +13,10 @@ from click.testing import CliRunner
 
 from otari_agent import usage_import
 from otari_agent.claude_code_import import (
+    exclude_events,
     normalize_model,
     parse_since,
+    project_label,
     provider_for_model,
     scan_transcripts,
     session_label,
@@ -808,3 +810,174 @@ def test_api_root_matches_the_gateway() -> None:
     from gateway.core.config import API_ROOT
 
     assert usage_import.API_ROOT == API_ROOT
+
+
+def test_before_keeps_only_events_earlier_than_the_cutoff(tmp_path: Path) -> None:
+    """A call at the cutoff is left out: routing or exporting from that moment already recorded it."""
+    _write_transcript(
+        tmp_path,
+        "-Users-alice-Projects-otari",
+        "session-a",
+        [
+            _assistant_line("msg_early", timestamp="2026-07-01T12:00:00.000Z"),
+            _assistant_line("msg_at_cutoff", timestamp="2026-07-10T00:00:00.000Z"),
+            _assistant_line("msg_late", timestamp="2026-07-20T12:00:00.000Z"),
+        ],
+    )
+    events = scan_transcripts(tmp_path, label_prefix="host").events
+
+    kept, too_late, excluded = exclude_events(events, before=datetime(2026, 7, 10, tzinfo=timezone.utc))
+
+    assert [event.source_event_id for event in kept] == ["msg_early"]
+    assert (too_late, excluded) == (2, 0)
+
+
+def test_an_unreadable_timestamp_is_left_out_when_before_is_set(tmp_path: Path) -> None:
+    """An event that cannot be placed before the cutoff may be a duplicate, so counting it is the risk."""
+    _write_transcript(
+        tmp_path, "-Users-alice-Projects-otari", "session-a", [_assistant_line("msg_01", timestamp="not a time")]
+    )
+    events = scan_transcripts(tmp_path, label_prefix="host").events
+
+    kept, too_late, _ = exclude_events(events, before=datetime(2026, 7, 10, tzinfo=timezone.utc))
+    unfiltered, _, _ = exclude_events(events)
+
+    assert kept == []
+    assert too_late == 1
+    assert [event.source_event_id for event in unfiltered] == ["msg_01"]
+
+
+def test_excluded_projects_are_left_out_by_label(tmp_path: Path) -> None:
+    _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_acme")])
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_otari")])
+    events = scan_transcripts(tmp_path, label_prefix="box").events
+
+    kept, too_late, excluded = exclude_events(events, excluded_labels=frozenset({"box:work-acme"}))
+
+    assert [event.source_event_id for event in kept] == ["msg_otari"]
+    assert (too_late, excluded) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    "project",
+    [
+        "/Users/alice/work/acme",
+        "-Users-alice-work-acme",
+        "work-acme",
+        pytest.param(
+            "~/work/acme",
+            marks=pytest.mark.skipif(os.name == "nt", reason="expanduser reads USERPROFILE on Windows"),
+        ),
+    ],
+)
+def test_project_label_accepts_a_path_a_directory_name_or_a_listed_name(
+    project: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dry run prints the project half of the label, so every accepted spelling reduces to it."""
+    monkeypatch.setenv("HOME", str(_HOME))
+
+    assert project_label(project, "box") == "box:work-acme"
+
+
+def test_before_filters_what_a_run_sends(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
+    _write_transcript(
+        tmp_path,
+        "-Users-alice-Projects-otari",
+        "session-a",
+        [
+            _assistant_line("msg_early", timestamp="2026-07-01T12:00:00.000Z"),
+            _assistant_line("msg_late", timestamp="2026-07-20T12:00:00.000Z"),
+        ],
+    )
+
+    result = CliRunner().invoke(
+        cli,
+        ["import", "claude-code", "--projects-dir", str(tmp_path), "--before", "2026-07-15", "--api-key", "gw-test"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert [event["source_event_id"] for post in fake_httpx.posted for event in post["body"]["events"]] == ["msg_early"]
+    assert "Left out 1 event(s)" in result.output
+
+
+def test_exclude_project_filters_what_a_run_sends(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
+    _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_acme")])
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_otari")])
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--exclude-project",
+            "work-acme",
+            "--label-prefix",
+            "box",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    labels = {event["session_label"] for post in fake_httpx.posted for event in post["body"]["events"]}
+    assert labels == {"box:Projects-otari"}
+
+
+def test_dry_run_lists_projects_to_exclude(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
+    """The list has to print the name --exclude-project accepts, or it cannot be copied across."""
+    _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_acme")])
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_otari")])
+
+    result = CliRunner().invoke(
+        cli, ["import", "claude-code", "--projects-dir", str(tmp_path), "--dry-run", "--label-prefix", "box"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "By project" in result.output
+    assert "work-acme: 1 event(s)" in result.output
+    assert fake_httpx.posted == []
+
+
+def test_everything_filtered_out_sends_nothing(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
+    """An import that leaves everything out is a successful no-op, not a failure."""
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-a", [_assistant_line("msg_late")])
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--before",
+            "2026-07-01",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Nothing to import." in result.output
+    assert fake_httpx.posted == []
+
+
+def test_a_bad_before_is_a_usage_error(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
+    result = CliRunner().invoke(
+        cli,
+        ["import", "claude-code", "--projects-dir", str(tmp_path), "--api-key", "gw-test", "--before", "last tuesday"],
+    )
+
+    assert result.exit_code == 2
+    assert "--before" in result.output
+
+
+def test_help_points_routed_sessions_at_the_filters() -> None:
+    """The help already warned that a routed session counts twice; it has to say what to do about it."""
+    result = CliRunner().invoke(cli, ["import", "claude-code", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert "--before" in result.output
+    assert "--exclude-project" in result.output
+    assert "twice" in result.output

@@ -4,7 +4,13 @@ from pathlib import Path
 
 import click
 
-from otari_agent.claude_code_import import parse_since, scan_transcripts
+from otari_agent.claude_code_import import (
+    UsageEvent,
+    exclude_events,
+    parse_since,
+    project_label,
+    scan_transcripts,
+)
 from otari_agent.claude_code_paths import claude_transcripts_dir
 
 # Mirrors gateway.core.config.API_ROOT. A literal rather than an import: this
@@ -17,6 +23,14 @@ API_ROOT = "/api/v1"
 # imports it from here, so the CLI's --batch-size check and the endpoint's own
 # validation cannot drift apart.
 MAX_EVENTS_PER_BATCH = 1000
+
+
+def _events_by_label(events: list[UsageEvent]) -> dict[str, int]:
+    """Event counts per session label, for the projects a dry run lists."""
+    counts: dict[str, int] = {}
+    for event in events:
+        counts[event.session_label] = counts.get(event.session_label, 0) + 1
+    return counts
 
 
 @click.group(name="import")
@@ -49,6 +63,24 @@ def import_group() -> None:
     help="Only read transcripts modified since this ISO date or duration (7d, 24h, 2w).",
 )
 @click.option(
+    "--before",
+    default=None,
+    help=(
+        "Only import calls made before this ISO date or duration (30d, 2w), by each call's own "
+        "timestamp. Pass the date you started routing Claude Code through Otari or exporting it "
+        "over OTLP: usage after it is already recorded."
+    ),
+)
+@click.option(
+    "--exclude-project",
+    "exclude_projects",
+    multiple=True,
+    help=(
+        "Skip a project whose sessions were routed through Otari. A directory path, or a project "
+        "name as --dry-run lists it. Repeatable."
+    ),
+)
+@click.option(
     "--user-id",
     default=None,
     help=(
@@ -73,6 +105,8 @@ def import_claude_code(
     api_key: str | None,
     projects_dir: Path,
     since: str | None,
+    before: str | None,
+    exclude_projects: tuple[str, ...],
     user_id: str | None,
     label_prefix: str | None,
     batch_size: int | None,
@@ -86,9 +120,11 @@ def import_claude_code(
     is idempotent on (source, source_event_id): re-running imports only what is
     new and reports the rest as duplicates.
 
-    Do not backfill sessions that were routed through Otari. Their usage is
-    already recorded, and the proxied and imported rows cannot be correlated, so
-    the cost would appear twice.
+    Sessions routed through Otari, or exported to it over OTLP, are already
+    recorded, and an imported copy cannot be matched to them, so the cost would
+    appear twice. Leave them out with --before (the date routing or exporting
+    started) or --exclude-project (projects that are routed). --since does not
+    help here: it filters by file modification time.
     """
     import socket
 
@@ -98,6 +134,10 @@ def import_claude_code(
         cutoff = parse_since(since) if since is not None else None
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--since") from exc
+    try:
+        upper = parse_since(before) if before is not None else None
+    except ValueError as exc:
+        raise click.BadParameter(str(exc), param_hint="--before") from exc
 
     if batch_size is None:
         batch_size = MAX_EVENTS_PER_BATCH
@@ -121,6 +161,10 @@ def import_claude_code(
             f"Warning: {result.empty_usage_skipped} line(s) carried no token counts this command could read "
             "and were skipped."
         )
+    excluded_labels = frozenset(project_label(project, prefix) for project in exclude_projects)
+    result.events, too_late, excluded = exclude_events(result.events, before=upper, excluded_labels=excluded_labels)
+    if too_late or excluded:
+        click.echo(f"Left out {too_late} event(s) from on or after --before and {excluded} from --exclude-project.")
     if not result.events:
         click.echo(f"No usage found in {projects_dir}. Nothing to import.")
         return
@@ -133,6 +177,9 @@ def import_claude_code(
     for model, tokens in sorted(result.tokens_by_model.items(), key=lambda item: -item[1]):
         click.echo(f"  {model}: {tokens:,} tokens")
     if dry_run:
+        click.echo("By project (pass one to --exclude-project to skip it):")
+        for label, count in sorted(_events_by_label(result.events).items()):
+            click.echo(f"  {label.split(':', 1)[1]}: {count} event(s)")
         click.echo("Dry run: nothing was sent.")
         return
 
