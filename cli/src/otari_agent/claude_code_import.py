@@ -10,12 +10,13 @@ reads that history so it can be posted to ``POST /v1/usage/external-events``.
 
 Claude Code writes one JSONL transcript per session under
 ``~/.claude/projects/<mangled-cwd>/<session-id>.jsonl``. An assistant line carries
-the API response id, the model, and the Anthropic usage block. The same response
-id repeats once per content block of a single reply, so the walk is deduplicated
-by response id: counting every line would multiply a session's tokens by the
-number of blocks its replies happened to contain. Lines whose model is
-``<synthetic>`` are dropped: those are messages Claude Code wrote itself, such as
-an API error notice, and no request was ever sent for them.
+the API response id, the model, and a usage block, Anthropic's or, from some
+backends, OpenAI's. The same response id repeats once per content block of a
+single reply, so the walk is deduplicated by response id: counting every line
+would multiply a session's tokens by the number of blocks its replies happened to
+contain. Lines whose model is ``<synthetic>`` are dropped: those are messages
+Claude Code wrote itself, such as an API error notice, and no request was ever
+sent for them.
 
 Pure and offline. No network, no database, and no prompt or completion text is
 read out of a transcript: a line is decoded, its usage numbers and identifiers
@@ -86,6 +87,11 @@ class UsageEvent:
     cache_write_1h_tokens: int
     session_label: str
 
+    @property
+    def total_tokens(self) -> int:
+        """Every token the event bills, the sum the run's summary reports."""
+        return self.input_tokens + self.output_tokens + self.cache_read_tokens + self.cache_write_tokens
+
     def as_payload(self) -> dict[str, Any]:
         """The event as the endpoint's JSON body wants it."""
         return {
@@ -114,15 +120,14 @@ class ScanResult:
     duplicates_skipped: int = 0
     unparsable_lines: int = 0
     synthetic_skipped: int = 0
+    empty_usage_skipped: int = 0
 
     @property
     def tokens_by_model(self) -> dict[str, int]:
         """Total tokens per model, for the summary a run prints."""
         totals: dict[str, int] = {}
         for event in self.events:
-            totals[event.model] = totals.get(event.model, 0) + (
-                event.input_tokens + event.output_tokens + event.cache_read_tokens + event.cache_write_tokens
-            )
+            totals[event.model] = totals.get(event.model, 0) + event.total_tokens
         return totals
 
 
@@ -215,7 +220,11 @@ def iter_transcripts(projects_dir: Path, since: datetime | None = None) -> Itera
 
 
 def _usage_event(record: dict[str, Any], label: str) -> UsageEvent | None:
-    """Turn one decoded transcript line into an event, or None when it carries no usage."""
+    """Turn one decoded transcript line into an event, or None when it carries no usage.
+
+    The usage block is read in Anthropic's shape, or in OpenAI's when the Anthropic
+    keys carry no counts.
+    """
     message = record.get("message")
     if not isinstance(message, dict):
         return None
@@ -231,15 +240,21 @@ def _usage_event(record: dict[str, Any], label: str) -> UsageEvent | None:
     if isinstance(cache_creation, dict):
         write_1h = _int(cache_creation.get("ephemeral_1h_input_tokens"))
     write_total = _int(usage.get("cache_creation_input_tokens"))
+    input_tokens = _int(usage.get("input_tokens"))
+    output_tokens = _int(usage.get("output_tokens"))
+    cache_read = _int(usage.get("cache_read_input_tokens"))
+    # A backend behind ANTHROPIC_BASE_URL can write OpenAI's usage shape instead.
+    if not (input_tokens or output_tokens or cache_read or write_total):
+        input_tokens, output_tokens, cache_read = _openai_counts(usage)
     model = normalize_model(message.get("model"))
     return UsageEvent(
         source_event_id=response_id,
         timestamp=timestamp,
         provider=provider_for_model(model),
         model=model,
-        input_tokens=_int(usage.get("input_tokens")),
-        output_tokens=_int(usage.get("output_tokens")),
-        cache_read_tokens=_int(usage.get("cache_read_input_tokens")),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_tokens=cache_read,
         cache_write_tokens=write_total,
         cache_write_1h_tokens=min(write_1h, write_total),
         session_label=label,
@@ -255,6 +270,18 @@ def _is_synthetic(record: dict[str, Any]) -> bool:
 def _int(value: Any) -> int:
     """Read a token count, treating a missing or non-numeric one as zero."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _openai_counts(usage: dict[str, Any]) -> tuple[int, int, int]:
+    """Input, output and cache-read counts from an OpenAI-shaped usage block.
+
+    ``cached_tokens`` is a subset of ``prompt_tokens`` there, so it is taken out of
+    the input count: the event reports the Anthropic shape, where they are additive.
+    """
+    prompt = _int(usage.get("prompt_tokens"))
+    details = usage.get("prompt_tokens_details")
+    cached = min(_int(details.get("cached_tokens")), prompt) if isinstance(details, dict) else 0
+    return prompt - cached, _int(usage.get("completion_tokens")), cached
 
 
 def scan_transcripts(projects_dir: Path, *, label_prefix: str, since: datetime | None = None) -> ScanResult:
@@ -287,6 +314,10 @@ def scan_transcripts(projects_dir: Path, *, label_prefix: str, since: datetime |
                         continue
                     event = _usage_event(record, label)
                     if event is None:
+                        continue
+                    if event.total_tokens == 0:
+                        # Nothing to bill, and a later line of the same reply may carry the counts.
+                        result.empty_usage_skipped += 1
                         continue
                     if event.source_event_id in seen:
                         result.duplicates_skipped += 1

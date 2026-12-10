@@ -116,6 +116,11 @@ def import_claude_code(
             f"Warning: {result.unparsable_lines} line(s) could not be decoded and were skipped. "
             "Any usage they carried was not imported."
         )
+    if result.empty_usage_skipped:
+        click.echo(
+            f"Warning: {result.empty_usage_skipped} line(s) carried no token counts this command could read "
+            "and were skipped. Their usage, if any, was not imported."
+        )
     if not result.events:
         click.echo(f"No usage found in {projects_dir}. Nothing to import.")
         return

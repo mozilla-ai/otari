@@ -138,6 +138,156 @@ def test_a_1h_share_above_its_cache_total_is_clamped_to_the_total(tmp_path: Path
     assert (event.cache_write_tokens, event.cache_write_1h_tokens) == (100, 100)
 
 
+def test_openai_shaped_usage_is_read_when_the_anthropic_keys_are_absent(tmp_path: Path) -> None:
+    """A backend behind ANTHROPIC_BASE_URL can report OpenAI's usage keys instead."""
+    _write_transcript(
+        tmp_path,
+        "-Users-alice-Projects-otari",
+        "session-a",
+        [
+            _assistant_line(
+                "msg_b",
+                model="z-ai/glm-5.3",
+                usage={"prompt_tokens": 1200, "completion_tokens": 300, "total_tokens": 1500},
+            )
+        ],
+    )
+
+    result = scan_transcripts(tmp_path, label_prefix="host")
+    event = result.events[0]
+
+    assert (event.input_tokens, event.output_tokens, event.cache_read_tokens) == (1200, 300, 0)
+    assert result.tokens_by_model == {"z-ai/glm-5.3": 1500}
+
+
+def test_openai_cached_tokens_are_taken_out_of_the_input_count(tmp_path: Path) -> None:
+    """Cached tokens are a subset of the prompt there, while the event declares them additive."""
+    _write_transcript(
+        tmp_path,
+        "-Users-alice-Projects-otari",
+        "session-a",
+        [
+            _assistant_line(
+                "msg_01",
+                usage={
+                    "prompt_tokens": 1000,
+                    "completion_tokens": 50,
+                    "prompt_tokens_details": {"cached_tokens": 800},
+                },
+            )
+        ],
+    )
+
+    event = scan_transcripts(tmp_path, label_prefix="host").events[0]
+
+    assert (event.input_tokens, event.output_tokens, event.cache_read_tokens) == (200, 50, 800)
+    assert event.as_payload()["cache_tokens_in_prompt"] is False
+
+
+def test_openai_cached_tokens_above_the_prompt_are_clamped(tmp_path: Path) -> None:
+    """An inconsistent line never reports more cached tokens than the prompt it came in."""
+    _write_transcript(
+        tmp_path,
+        "-Users-alice-Projects-otari",
+        "session-a",
+        [
+            _assistant_line(
+                "msg_01",
+                usage={"prompt_tokens": 100, "prompt_tokens_details": {"cached_tokens": 400}},
+            )
+        ],
+    )
+
+    event = scan_transcripts(tmp_path, label_prefix="host").events[0]
+
+    assert (event.input_tokens, event.cache_read_tokens) == (0, 100)
+
+
+def test_anthropic_counts_win_over_openai_keys_on_the_same_line(tmp_path: Path) -> None:
+    """The OpenAI shape is a fallback, so a line carrying both keeps Anthropic's counts."""
+    _write_transcript(
+        tmp_path,
+        "-Users-alice-Projects-otari",
+        "session-a",
+        [
+            _assistant_line(
+                "msg_01",
+                usage={"input_tokens": 10, "output_tokens": 5, "prompt_tokens": 999, "completion_tokens": 999},
+            )
+        ],
+    )
+
+    event = scan_transcripts(tmp_path, label_prefix="host").events[0]
+
+    assert (event.input_tokens, event.output_tokens) == (10, 5)
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"input_tokens": 0, "output_tokens": 0},
+        {"total_tokens": 1500},
+        {},
+        {"prompt_tokens": "1200"},
+    ],
+)
+def test_lines_without_readable_token_counts_are_skipped_and_counted(tmp_path: Path, usage: dict[str, Any]) -> None:
+    """An empty row is not worth posting, and a silent drop reads as no usage."""
+    _write_transcript(
+        tmp_path,
+        "-Users-alice-Projects-otari",
+        "session-a",
+        [_assistant_line("msg_empty", usage=usage), _assistant_line("msg_ok")],
+    )
+
+    result = scan_transcripts(tmp_path, label_prefix="host")
+
+    assert [event.source_event_id for event in result.events] == ["msg_ok"]
+    assert result.empty_usage_skipped == 1
+
+
+def test_an_empty_line_does_not_shadow_a_later_line_of_the_same_reply(tmp_path: Path) -> None:
+    """The skip runs before deduplication, so the line that does carry counts still imports."""
+    _write_transcript(
+        tmp_path,
+        "-Users-alice-Projects-otari",
+        "session-a",
+        [
+            _assistant_line("msg_01", usage={"input_tokens": 0, "output_tokens": 0}),
+            _assistant_line("msg_01", usage={"input_tokens": 7, "output_tokens": 3}),
+        ],
+    )
+
+    result = scan_transcripts(tmp_path, label_prefix="host")
+    event = result.events[0]
+
+    assert [event.source_event_id for event in result.events] == ["msg_01"]
+    assert (event.input_tokens, event.output_tokens) == (7, 3)
+    assert result.empty_usage_skipped == 1
+    assert result.duplicates_skipped == 0
+
+
+def test_the_reported_glm_transcript_imports_every_token_it_carries(tmp_path: Path) -> None:
+    """The transcript from issue 3491: two of its four lines carry counts in OpenAI's shape or not at all."""
+    _write_transcript(
+        tmp_path,
+        "-Users-alice-Projects-otari",
+        "session-a",
+        [
+            _assistant_line("msg_a", model="z-ai/glm-5.3", usage={"input_tokens": 0, "output_tokens": 0}),
+            _assistant_line("msg_b", model="z-ai/glm-5.3", usage={"prompt_tokens": 1200, "completion_tokens": 300}),
+            _assistant_line("msg_c", model="z-ai/glm-5.3", usage={"input_tokens": 1200, "output_tokens": 300}),
+            _assistant_line("msg_d", model="deepseek-v4", usage={"input_tokens": 500, "output_tokens": 100}),
+        ],
+    )
+
+    result = scan_transcripts(tmp_path, label_prefix="host")
+
+    assert [event.source_event_id for event in result.events] == ["msg_b", "msg_c", "msg_d"]
+    assert result.tokens_by_model == {"z-ai/glm-5.3": 3000, "deepseek-v4": 600}
+    assert result.empty_usage_skipped == 1
+
+
 def test_locally_generated_messages_are_not_imported(tmp_path: Path) -> None:
     """Claude Code writes an API error notice itself, with a usage block and no request behind it."""
     _write_transcript(
@@ -615,6 +765,22 @@ def test_undecodable_lines_are_reported_rather_than_silently_dropped(
     assert result.exit_code == 0, result.output
     assert "1 line(s) could not be decoded" in result.output
     assert "Nothing to import." in result.output
+
+
+def test_lines_without_token_counts_are_reported_rather_than_silently_dropped(
+    tmp_path: Path, fake_httpx: type[_FakeClient]
+) -> None:
+    """A line whose usage this command cannot read is skipped, and the run says so."""
+    _write_transcript(
+        tmp_path, "-Users-alice-Projects-otari", "session-a", [_assistant_line("msg_01", usage={"total_tokens": 10})]
+    )
+
+    result = CliRunner().invoke(cli, ["import", "claude-code", "--projects-dir", str(tmp_path), "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert "1 line(s) carried no token counts" in result.output
+    assert "Nothing to import." in result.output
+    assert fake_httpx.posted == []
 
 
 def test_a_transcript_that_vanishes_mid_scan_does_not_abort_the_run(
