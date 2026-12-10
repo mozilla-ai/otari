@@ -36,6 +36,7 @@ from otari_agent.domain.evaluators import (
     _basename,
     _command_segments,
     _without_git_global_options,
+    is_path_glob_token,
     matched_changed_paths,
     tokenize_commands,
     tokenize_phrase,
@@ -354,15 +355,17 @@ def _head_piece(head: str, tail: list[str]) -> str:
     return " ".join(selected)
 
 
-def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
+def _pieces_of_segment(tokens: list[str], *, overlap: int, needs_original_head: bool = False) -> Iterator[str]:
     """Token runs of `tokens` that each fit the evaluator, covering every phrase that can.
 
     Use the executable's basename and give later pieces an empty head to
     preserve literal argument matching. Overlong arguments break the runs.
 
-    Also emit the head as typed when it differs from its basename: a
-    path-glob phrase in command position needs the full path, which the
-    basename-only form would no longer match.
+    When `needs_original_head` says some phrase starts with a path glob, also
+    emit the head as typed when it differs from its basename: such a phrase in
+    command position needs the full path, which the basename-only form would no
+    longer match. That extra piece roughly doubles the evidence for a long
+    command, so it is emitted only when a phrase can use it.
     """
     if not tokens:
         return
@@ -384,7 +387,7 @@ def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
         runs.append(current)
 
     original_head = tokens[0]
-    if original_head != _basename(original_head):
+    if needs_original_head and original_head != _basename(original_head):
         quoted_original = shlex.quote(original_head)
         representable = _command_segments(quoted_original) == [[original_head]]
         if len(quoted_original) <= _HOOK_MAX_COMMAND_LENGTH and representable:
@@ -412,7 +415,7 @@ def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
             start = next_start
 
 
-def _pieces_of_command(command: str, *, phrase_token_count: int) -> Iterator[str]:
+def _pieces_of_command(command: str, *, phrase_token_count: int, needs_original_head: bool = False) -> Iterator[str]:
     """The command as pieces the evaluator will accept, covering what a gate matches.
 
     A command within the cap is returned unchanged. A longer one is split into
@@ -426,10 +429,10 @@ def _pieces_of_command(command: str, *, phrase_token_count: int) -> Iterator[str
         return
     overlap = max(phrase_token_count - 1, 0)
     for segment in _command_segments(command):
-        yield from _pieces_of_segment(segment, overlap=overlap)
+        yield from _pieces_of_segment(segment, overlap=overlap, needs_original_head=needs_original_head)
         normalized = _without_git_global_options(segment)
         if normalized is not None:
-            yield from _pieces_of_segment(normalized, overlap=overlap)
+            yield from _pieces_of_segment(normalized, overlap=overlap, needs_original_head=needs_original_head)
 
 
 def _prepare_hook_commands(
@@ -470,8 +473,15 @@ def _prepare_hook_commands(
         )
         return None
     phrase_token_count = max((len(tokenize_phrase(phrase)) for phrase in distinct_phrases), default=1)
+    needs_original_head = any(
+        is_path_glob_token(tokens[0]) for tokens in map(tokenize_phrase, distinct_phrases) if tokens
+    )
     pieces = (
-        piece for command in commands for piece in _pieces_of_command(command, phrase_token_count=phrase_token_count)
+        piece
+        for command in commands
+        for piece in _pieces_of_command(
+            command, phrase_token_count=phrase_token_count, needs_original_head=needs_original_head
+        )
     )
     try:
         return _bound_commands_for_submission(pieces, phrases, report_notice)

@@ -438,12 +438,17 @@ def test_pretooluse_blocks_a_forbidden_command_past_the_length_cap(repo: Path, c
     assert "no-force-push" in result.output
 
 
-def test_a_path_glob_phrase_still_matches_an_oversize_command_in_command_position() -> None:
+@pytest.mark.parametrize(
+    ("command", "phrase"),
+    [
+        pytest.param("./scripts/deploy.sh " + "x" * 5000, "**/deploy.sh", id="basename"),
+        pytest.param("./scripts/deploy.sh --force " + "x" * 5000, "**/deploy.sh --force", id="tail-token"),
+        pytest.param('"./my scripts/deploy.sh" ' + "x" * 5000, "**/my*/deploy.sh", id="quoted-head"),
+    ],
+)
+def test_a_path_glob_phrase_still_matches_an_oversize_command_in_command_position(command: str, phrase: str) -> None:
     """A long command keeps its head path, so a glob phrase in command position still matches."""
-    spec = parse_policy(
-        _FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps(["**/deploy.sh"])), source="test.yml"
-    )
-    command = "./scripts/deploy.sh " + "x" * 5000
+    spec = parse_policy(_FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps([phrase])), source="test.yml")
     assert len(command) > hook_cli._HOOK_MAX_COMMAND_LENGTH
 
     prepared = hook_cli._prepare_hook_commands([command], spec)
@@ -453,6 +458,36 @@ def test_a_path_glob_phrase_still_matches_an_oversize_command_in_command_positio
     assert isinstance(gate, CommandGate)
     result = evaluate_command(gate, CommandEvidence(commands=tuple(prepared)))
     assert result.outcome is Outcome.FAIL
+
+
+def test_a_literal_only_policy_gains_no_pieces_from_a_path_head() -> None:
+    """With no path-glob phrase, a path head costs no extra evidence."""
+    spec = parse_policy(_FORCE_PUSH_GATE, source="test.yml")
+    tail = " " + "y" * 5000
+
+    path_headed = hook_cli._prepare_hook_commands(["./a" + tail], spec)
+    bare_headed = hook_cli._prepare_hook_commands(["a" + tail], spec)
+
+    assert path_headed is not None
+    assert bare_headed is not None
+    assert len(path_headed) == len(bare_headed)
+    assert sum(map(len, path_headed)) == sum(map(len, bare_headed))
+
+
+def test_an_oversize_command_of_path_headed_segments_fits_the_aggregate_cap() -> None:
+    """600 long `./a` segments stay under the aggregate cap without a path-glob phrase.
+
+    An extra piece per segment would double the submitted evidence past the cap,
+    which submits no command evidence at all.
+    """
+    spec = parse_policy(_FORCE_PUSH_GATE, source="test.yml")
+    segment = "./a " + "y" * 3000 + ";"
+
+    prepared = hook_cli._prepare_hook_commands([segment * 600], spec)
+
+    assert prepared is not None
+    assert len(prepared) == 600
+    assert sum(map(len, prepared)) < hook_cli._HOOK_MAX_TOTAL_COMMAND_CHARS
 
 
 def test_prepare_hook_commands_bounds_raw_length(
@@ -576,9 +611,9 @@ def test_prepare_hook_commands_stops_generating_pieces_at_budget(
     produced = 0
     max_pieces = min(hook_cli._HOOK_MAX_COMMANDS, hook_cli._HOOK_MAX_TOTAL_COMMAND_CHARS // len(phrase))
 
-    def counted_pieces(tokens: list[str], *, overlap: int) -> Iterator[str]:
+    def counted_pieces(tokens: list[str], *, overlap: int, needs_original_head: bool = False) -> Iterator[str]:
         nonlocal produced
-        for piece in pieces_of_segment(tokens, overlap=overlap):
+        for piece in pieces_of_segment(tokens, overlap=overlap, needs_original_head=needs_original_head):
             produced += 1
             assert produced <= max_pieces + 1
             yield piece
