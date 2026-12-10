@@ -59,6 +59,15 @@ describe("DataTable", () => {
     expect(screen.getByText("Charlie")).toBeInTheDocument()
   })
 
+  it("keeps a horizontal swipe past its edge inside the table", () => {
+    // A trackpad swipe that outlives a wide table must stop at the table's end.
+    // Chained to the document, the browser reads the leftover as a back or
+    // forward gesture and the operator loses the page.
+    const { container } = render(<DataTable {...base({})} />)
+    const scroller = container.querySelector(".table__scroll-container")
+    expect(scroller).toHaveClass("overscroll-x-contain")
+  })
+
   it("names each body cell's column the way its header is named", () => {
     // The pair a stylesheet pins a lane with: `.table__column[data-key]` and
     // `.table__cell[data-column]`. The selection cell belongs to no column.
