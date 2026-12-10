@@ -1,4 +1,4 @@
-# Data Retention
+# Data retention
 
 Otari connects to multiple LLM providers to process inference requests. Each provider has its own policies regarding how request and response data are handled, stored, and used. Understanding these policies helps you select providers that meet your application's privacy, security, and compliance requirements.
 
@@ -12,7 +12,7 @@ When evaluating a provider's data handling policies, there are three key aspects
 | **Model training**   | Whether request and response data can be used to train or improve models.                |
 | **Metadata logging** | Whether operational data, such as timestamps, token usage, and request IDs, is retained. |
 
-## **Provider data retention policies**
+## Provider data retention policies
 
 The following table summarizes the retention classifications of providers supported by Otari.
 

@@ -5,13 +5,13 @@ Scope: entire repo.
 
 `CLAUDE.md` is a one-line `@AGENTS.md` import of this file, not a symlink, so it survives Windows clones (Git for Windows checks symlinks out as plain text files by default). Always edit `AGENTS.md` directly; never modify `CLAUDE.md`. The same pairing is used in `web/` and `src/gateway/`.
 
-## Project Snapshot
+## Project snapshot
 - Project: `otari`, an AI gateway (API key management, budget enforcement, usage tracking). The Python package is named `gateway` (not `otari`): the `otari` distribution name on PyPI belongs to the Otari client SDK, which `any-llm-sdk` depends on, so a top-level `otari` import package here would collide with it. User-facing names (CLI, env vars, docs, OpenAPI title) are `otari`; only the internal import path stays `gateway`. The laptop-side code (the Agent Guardrails evaluator, the Claude Code transcript parser) lives in a uv workspace member at `cli/` (distribution `otari-agent`, import package `otari_agent`), which the gateway depends on and which may not import the gateway back.
 - Claude Code plugins live under `plugins/<name>/`, and `.claude-plugin/marketplace.json` at the repository root lists them, so the repository is a plugin marketplace (`/plugin marketplace add mozilla-ai/otari`). `claude plugin validate` and `claude plugin test` cover a plugin where Claude Code is installed; `tests/unit/test_otari_router_plugin.py` pins that the marketplace file, a manifest and its hooks file agree. A plugin installed from GitHub is pinned by its manifest's `version`, so a change to one bumps it.
 - Provider calls go through the `any-llm` SDK (`any_llm`), not hand-rolled HTTP clients. A change to how a provider call is made may not belong in this repo. Decide that before implementing, and say which side you landed on: [CONTRIBUTING.md](CONTRIBUTING.md#is-this-an-otari-change-or-an-any-llm-change).
 - Web search and web fetch providers are reached through two more workspace members, `any-search/` and `any-fetch/` (import packages `any_search` and `any_fetch`), libraries built the way any-llm is that depend on httpx and pydantic alone and may not import the gateway, its server stack or each other; each one's README says how to call it.
 
-## Skills & Scoped Instructions
+## Skills & scoped instructions
 Detailed, task-scoped guidance lives outside this file so it loads only when relevant
 (progressive disclosure). Read the applicable one before editing:
 
@@ -46,14 +46,14 @@ a prose comparison: the two layers say the same thing in deliberately different 
 instructions carry an order of magnitude fewer rungs than the skill has headings, so anything
 comparing wording would fight that compression forever.
 
-## Architecture (Big Picture)
+## Architecture (big picture)
 For the open-core OSS/enterprise seam (ports, adapters, the capability lines, and the rules for keeping the boundary), see [ARCHITECTURE.md](ARCHITECTURE.md). It is a north-star document describing the intended architecture, so ground current-state work in `src/gateway/`.
 
-Read it before adding a capability, introducing a port, or moving code across a layer. [Where new code goes](ARCHITECTURE.md#where-new-code-goes) says which kind of change lands where, and [Cardinal rules for contributors](ARCHITECTURE.md#cardinal-rules-for-contributors) holds the rules that keep the seam from eroding. Those rules are not advisory prose: the architecture check under [Lint / Typecheck](#lint--typecheck) is their mechanical half. A change that alters a rule in `ARCHITECTURE.md` or in that script names the rule in its PR description and says why.
+Read it before adding a capability, introducing a port, or moving code across a layer. [Where new code goes](ARCHITECTURE.md#where-new-code-goes) says which kind of change lands where, and [Cardinal rules for contributors](ARCHITECTURE.md#cardinal-rules-for-contributors) holds the rules that keep the seam from eroding. Those rules are not advisory prose: the architecture check under [Lint / typecheck](#lint--typecheck) is their mechanical half. A change that alters a rule in `ARCHITECTURE.md` or in that script names the rule in its PR description and says why.
 
 The per-request flow (auth → budget → dispatch → reconciliation) spans several files and is documented in [src/gateway/AGENTS.md](src/gateway/AGENTS.md). Read it before changing request behavior.
 
-## Lint / Typecheck
+## Lint / typecheck
 - Prefer a `make` target to the tool it wraps, and read `make help` before reaching past one: the target list grows, so something that had no target last time may have one now. A target bundles checks the bare tool skips, which is how a check goes unrun when the tool is called directly. Where `make help` offers nothing, call the tool; the dashboard's own checks (pnpm, below) are the gap today.
 - Run lint checks with `make lint`, and type checks with `make typecheck`. Each runs a Python half and a dashboard half, which CI runs as separate jobs: `lint-python`/`lint-web` and `typecheck-python`/`typecheck-web`. Both linters fix what they can in place, so a run can leave changes to commit, and CI fails when a fix changed a file.
 - `make lint-python` runs every hook in `.pre-commit-config.yaml`: the architecture check, the Alembic single-head check, `ruff check` and `ruff format`. **Ruff alone is not equivalent.** That file is the one list of Python lint checks, so a new check goes there as a hook, not into the Makefile.
@@ -64,7 +64,7 @@ The per-request flow (auth → budget → dispatch → reconciliation) spans sev
 - Secret scanning is gitleaks under `.gitleaks.toml`, run by `otari-secret-scan.yml` over a pull request's own commits. It is not a pre-commit hook, because gitleaks is a Go binary that `uv.lock` cannot pin, so `make lint-python` would need a toolchain or a download. A fixture that trips it gets a fake shape rather than a new allowlist entry. For the generic rules that is a value made only of short words, one of them a fixture word (`brave-fake-key`), or of counting runs (`abc123`). The Otari and provider-prefixed rules allow no such word, so a fixture for one is shorter than a minted key (`tk-` plus at most 46 characters).
 - If introducing a formatter/linter, keep changes in a separate PR unless requested.
 
-## Test Notes
+## Test notes
 - There is no global rerun policy in `pytest.ini`. A blanket `reruns` would let a test that
   passes one time in several count as green, hiding flakiness and ordering
   bugs suite-wide. Mark a genuinely flaky test with
@@ -93,7 +93,7 @@ The per-request flow (auth → budget → dispatch → reconciliation) spans sev
 - `tests/integration/test_mcp_dependency_ceiling.py::test_mcp_constraint_resolves_to_an_importable_version` needs network egress, to install `mcp` fresh from PyPI into a throwaway venv. A missing egress fails it hard after burning both `@pytest.mark.flaky` reruns. It also skips outright (not fails) when `uv` is not on `PATH`.
 - `tests/unit/test_url_safety.py` needs DNS, which fails with a different signature: the code under test resolves a hostname to an IP to decide whether an address is safe, so with no resolver it gets the hostname back and the failure reads `ValueError: 'example.com' does not appear to be an IPv4 or IPv6 address`. It passes wherever DNS is available. Nothing about the address checks is wrong; confirm with `python -c "import socket; socket.gethostbyname('example.com')"` before treating one as a regression.
 
-## Generated Artifacts
+## Generated artifacts
 - `docs/public/openapi.json` is generated from the API routes and schemas, so it goes stale
   whenever a route docstring changes. Regenerate it with
   `uv run python scripts/generate_openapi.py`. Note there is no `make openapi` target;
@@ -190,7 +190,7 @@ Some pages bind code rather than describe it:
   another repository against that page, so a change to the wire is a change to
   the page first.
 
-## Repository Conventions
+## Repository conventions
 - Prefer minimal, targeted edits over broad refactors, and match the import order and typing style of the file you are in (`TYPE_CHECKING` for type-only imports where it helps, as in `routes/_helpers.py`).
 - Add a comment only where the logic is not obvious; keep docstrings concise and meaningful on public functions and classes. Do not restate the code, narrate the change, or record what the code used to do: the commit message is where that belongs. Leave the comments around a change shorter than you found them: prune narration, repeated rationale, and implementation history as you touch them.
 - A docblock belongs immediately above the declaration it describes, and the way it stops doing so is an insertion. When you add a declaration beside an existing documented one, put the new pair above or below the whole block, never between a block and what it documents, and do not move the existing declaration to make room: moving it is what opens the gap the next insertion falls into. Four of these are in the tree, three of them written in one day, and none is reachable by lint, typecheck or any test, because a comment over the wrong thing compiles. `grep -rP -l '\*/\n[ \t]*/\*\*' web/src` finds it: two docblocks with nothing between them but horizontal space. The horizontal-only class is the whole discriminator, because a module header sits a **blank** line above the first declaration's own block while a stranded block is **flush** against the next one, the declaration that separated them having moved. `\s*` spans the blank line and turns the ordinary arrangement into eight false positives. Still not a gate: a section comment deliberately placed above another block is legal, so a hit is worth reading rather than presumed wrong. And do not add `-z`: the shell's `grep` is ugrep, which has `-P`, but any `z` among the flags routes the call to the system BSD grep, which does not, and the query then dies with a usage block that scrolls like output while a pipe reports its own exit code instead of the failure.
@@ -201,14 +201,14 @@ Some pages bind code rather than describe it:
 - An agent never files a GitHub issue. It shows the draft title and body, and a person files it. The guardrails in `.otari/guardrails/` refuse that command, and also the commands the branch rules of the [pr-cycle skill](.github/skills/pr-cycle/SKILL.md) forbid.
 - CI runs Python 3.14 (`.github/workflows/otari-tests.yml`), matching the Docker image; the package still supports 3.13+ (`requires-python = ">=3.13"`).
 
-## Change Validation Checklist
+## Change validation checklist
 - If you touched API routes or schemas, run relevant integration tests first.
 - If you touched DB models/repositories, run related integration tests and migration paths.
 - If you touched config loading, run config/env tests in `tests/integration`.
 - If you touched CLI behavior, run `tests/unit/test_gateway_cli.py`, `tests/unit/test_otari_agent_cli.py`, `tests/unit/test_hook_cli.py` and `tests/unit/test_hook_setup_cli.py`.
 - If you touched auth headers or key handling, run key-management and auth-related tests.
 - If OpenAPI-affecting code changed, including a route docstring, regenerate and commit **both**
-  generated artifacts (see Generated Artifacts above).
+  generated artifacts (see Generated artifacts above).
 - If you moved code across a layer, added a port, or bound an adapter, check the change
   against [Cardinal rules for contributors](ARCHITECTURE.md#cardinal-rules-for-contributors)
   and run `make lint`.

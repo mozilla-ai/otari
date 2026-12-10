@@ -261,7 +261,7 @@ Fails when a changed path matches one of `when_changed`'s globs but no command i
     message: >-
       docs/public/openapi.json is generated. Run
       `uv run python scripts/generate_openapi.py` rather than editing the
-      spec by hand (see AGENTS.md, "Generated Artifacts").
+      spec by hand (see AGENTS.md, "Generated artifacts").
 ```
 
 - A required command that appears only inside a heredoc body does not satisfy `require`.

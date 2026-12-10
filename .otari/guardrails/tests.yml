@@ -13,7 +13,7 @@ gates:
     require: ["tests/unit/test_gateway_cli.py"]
     message: >-
       You touched the CLI; run tests/unit/test_gateway_cli.py before
-      finishing (see AGENTS.md, "Change Validation Checklist").
+      finishing (see AGENTS.md, "Change validation checklist").
 
   - id: agent-cli-changed-needs-tests
     type: command_if_changed

@@ -16,7 +16,7 @@ gates:
       restates what the code already says, narrates the change being made
       (e.g. "added X", "now does Y", "changed from Z"), or records what the
       code used to do or why it differs from a prior version. The rule
-      (AGENTS.md, "Repository Conventions"): add a comment only where the
+      (AGENTS.md, "Repository conventions"): add a comment only where the
       logic is not obvious; keep a docstring concise and meaningful;
       narration, repeated rationale, and implementation history belong in
       the commit message, not left in the code. Fail only on a comment or
@@ -28,7 +28,7 @@ gates:
     message: >-
       This diff may add a comment that restates the code, narrates the
       change, or records prior behavior instead of explaining a non-obvious
-      WHY (see AGENTS.md, "Repository Conventions"): that belongs in the
+      WHY (see AGENTS.md, "Repository conventions"): that belongs in the
       commit message, not left in the code.
 
   # One rubric covers both writing rules, so a turn pays for one model call.
@@ -70,5 +70,5 @@ gates:
       a raw credential.
     accept_warnings: [judge-gate-cap]
     message: 'Possible secret/token/API-key leak in logs or an internal detail exposed
-      in a public error response (AGENTS.md § Repository Conventions: ''Preserve security-relevant
+      in a public error response (AGENTS.md § Repository conventions: ''Preserve security-relevant
       behavior ... never log secrets, tokens, or raw API keys'').'
