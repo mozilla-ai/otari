@@ -38,9 +38,18 @@ Claude Code can add headers to every request through
 so one key can split its cost by agent, run or requester:
 
 ```bash
-export ANTHROPIC_CUSTOM_HEADERS="Otari-Tags: agent=bug-fix,run=1234"
-claude
+nl=$'\n'
+ANTHROPIC_CUSTOM_HEADERS="${ANTHROPIC_CUSTOM_HEADERS:+$ANTHROPIC_CUSTOM_HEADERS$nl}Otari-Tags: agent=bug-fix,run=1234" claude
 ```
+
+The variable holds every custom header, one per line, and a new value replaces
+the old one. You may already send headers through it, for a company proxy or
+an auth layer, so the command above keeps any value already set and adds the
+Otari header on a line of its own, for this one run of `claude`. Exporting
+`ANTHROPIC_CUSTOM_HEADERS="Otari-Tags: ..."` instead drops those headers, and
+requests can then fail or bypass the proxy. If the existing value comes from
+the `env` block of a Claude Code settings file, add the Otari header to that
+value, after a `\n`, rather than setting the variable in the shell.
 
 Usage can then be filtered and grouped by those tags. Percent-encode a `,` or
 `=` inside a value. See [Request tags](api-reference.md#request-tags).
@@ -54,11 +63,11 @@ Two more headers are useful:
   allowed, tool output, if the deployment and the workspace keep content. See
   [Keeping what a span was about](sessions.md#keep-what-a-session-was-about).
 
-Setting `ANTHROPIC_CUSTOM_HEADERS` again replaces it, so put several headers in
-one value, one per line:
+To send several, put them in the same value, one per line:
 
 ```bash
-export ANTHROPIC_CUSTOM_HEADERS=$'Otari-Conversation-Id: bug-fix-1234\nOtari-Tags: agent=bug-fix,run=1234'
+nl=$'\n'
+ANTHROPIC_CUSTOM_HEADERS="${ANTHROPIC_CUSTOM_HEADERS:+$ANTHROPIC_CUSTOM_HEADERS$nl}Otari-Conversation-Id: bug-fix-1234${nl}Otari-Tags: agent=bug-fix,run=1234" claude
 ```
 
 ## Budgets
@@ -228,7 +237,9 @@ instead.
 
 1. Have the operator create an import key. Traces must be on
    (`OTARI_TRACE_CAPTURE_ENABLED`, the default).
-2. Add the variables to the `env` block of `~/.claude/settings.json`, with your
+2. Add the variables to the `env` block of the settings file of each project
+   that should report to Otari, `.claude/settings.local.json` in the project
+   (kept out of version control, so the key stays yours), with your
    gateway's URL:
 
    ```json
@@ -254,6 +265,16 @@ instead.
 | `CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CODE_ENHANCED_TELEMETRY_BETA`, `OTEL_TRACES_EXPORTER` | Turns, model requests and tool calls (a Claude Code beta) |
 | `OTEL_LOGS_EXPORTER` | Each request's usage, which prices the session; without it there is no cost |
 | `OTEL_EXPORTER_OTLP_*` | Where both go: your Otari URL plus `/otlp`, over HTTP (not gRPC), with the key |
+
+These variables replace any OpenTelemetry exporter Claude Code already has,
+such as one your company uses to monitor Claude Code usage, and that backend
+then stops receiving data without any error. Check the `env` blocks of
+`~/.claude/settings.json` and the project's settings files, and your shell, for
+`OTEL_` variables first. To send to both, point Claude Code at an
+[OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) that
+exports to each backend, with Otari's endpoint and key on its Otari exporter.
+Putting the variables in `~/.claude/settings.json` instead sends every project
+on the machine to Otari.
 
 To keep the key out of the settings file, Claude Code's `otelHeadersHelper`
 (see its [monitoring docs](https://code.claude.com/docs/en/monitoring-usage))
