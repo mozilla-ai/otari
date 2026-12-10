@@ -370,6 +370,7 @@ async def _scoped_refusal_detail(
             new_request=new_request,
             hint=hint,
             shared=hint is not None and hint.cli_key and await _key_limit_is_shared(db, refused.budget_id),
+            reserved_output_tokens=reserved_output_tokens,
         )
         if detail is not None:
             return detail

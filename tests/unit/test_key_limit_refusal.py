@@ -114,3 +114,17 @@ def test_a_key_that_shares_its_budget_is_not_told_to_run_otari_limit() -> None:
 
 def test_a_key_with_a_budget_of_its_own_is_still_told_to_run_otari_limit() -> None:
     assert "Run `otari limit <usd>`" in _refusal_for_a_cli_key(others_on_the_budget=0)
+
+
+def test_a_new_request_priced_at_its_output_allowance_also_names_a_lower_one() -> None:
+    blocked = BlockedAxis("budget", remaining=Decimal("0.25"), held=Decimal("0.4"))
+    detail = key_limit_detail(blocked, limit=LIMIT, new_request=True, hint=None, reserved_output_tokens=8000)
+    assert detail == (
+        "This API key has $0.25 of its $5.00 spending limit left, less than this request's estimated cost of $0.40. "
+        "The estimate assumes 8000 output tokens; a lower output token limit on the request may let it fit. "
+        "Raise or remove the limit in the dashboard."
+    )
+    exhausted = key_limit_detail(
+        BlockedAxis("budget"), limit=LIMIT, new_request=True, hint=None, reserved_output_tokens=8000
+    )
+    assert exhausted == "This API key reached its $5.00 spending limit. Raise or remove the limit in the dashboard."

@@ -100,13 +100,21 @@ class KeyRefusalHint:
 
 
 def key_limit_detail(
-    blocked: BlockedAxis, *, limit: Decimal | None, new_request: bool, hint: KeyRefusalHint | None, shared: bool = False
+    blocked: BlockedAxis,
+    *,
+    limit: Decimal | None,
+    new_request: bool,
+    hint: KeyRefusalHint | None,
+    shared: bool = False,
+    reserved_output_tokens: int | None = None,
 ) -> str | None:
     """The 403 ``detail`` for a request refused by its own key's dollar limit, or None to keep the generic wording.
 
     It names the limit and says how to go on. It is a plain sentence because a coding agent
     shows it to its user as the error. ``shared`` is a limit other keys or members count against: the
     key's holder cannot raise it, so a CLI key is sent to an admin instead of to ``otari limit``.
+    ``reserved_output_tokens`` is the output allowance a new request's estimate was priced at; where the
+    request did not fit beside money still left, a lower one is named as the other way on.
     """
     if blocked.name != "budget" or limit is None:
         return None
@@ -123,6 +131,11 @@ def key_limit_detail(
             else (f"this request's estimated cost of {estimate}")
         )
         detail = f"This API key has {left} of its {cap} spending limit left, less than {cost}."
+        if new_request and reserved_output_tokens is not None and reserved_output_tokens > 0:
+            detail += (
+                f" The estimate assumes {reserved_output_tokens} output tokens; a lower output token limit on the"
+                " request may let it fit."
+            )
     page = f" at {hint.dashboard_url}" if hint.dashboard_url else " in the dashboard"
     if hint.cli_key and shared:
         return f"{detail} This limit is shared with other keys or members, so an admin manages it{page}."
