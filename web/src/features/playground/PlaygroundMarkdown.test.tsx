@@ -15,7 +15,6 @@ describe("PlaygroundMarkdown", () => {
     )
 
     const wrapper = container.firstElementChild as HTMLElement
-    // Display math and the inline KaTeX that can still outgrow a line.
     expect(wrapper).toHaveClass("[&_.katex-display]:overscroll-x-contain")
     expect(wrapper).toHaveClass(
       "[&_:not(.katex-display)>.katex]:overscroll-x-contain",
