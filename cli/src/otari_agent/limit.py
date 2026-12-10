@@ -307,7 +307,7 @@ def limit(
                 return
             say()
             try:
-                _require_cli_app(client, base)
+                issuer = _require_cli_app(client, base)
                 from otari_agent.setup import _record_pending  # noqa: PLC0415 - only an approval writes a link
 
                 # Only the background child records a pending approval: a foreground raise leaves no link behind.
@@ -316,6 +316,7 @@ def limit(
                 new_key, _scopes, manage_url = _approve(
                     client,
                     base,
+                    issuer=issuer,
                     limit=_figure(wanted),
                     expiration=expiration,
                     open_browser=not no_browser,

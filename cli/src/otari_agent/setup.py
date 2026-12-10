@@ -545,6 +545,7 @@ def _approve(
     record_link: Any = None,
     choosing: bool = False,
     polished: bool = False,
+    issuer: str | None,
 ) -> tuple[str, list[str], str]:
     """Run the browser approval and return the key, its scopes and the page that manages it.
 
@@ -552,12 +553,13 @@ def _approve(
     `record_link`, when given, is called with the approval link and its expiry before the wait starts.
     `choosing` says a tool checklist follows in the terminal, which the callback page tells the person.
     `polished` prints the short local link and one live waiting line instead of the full link and a line per 30s.
+    `issuer` is the server the approval must come from, as `_require_cli_app` reports it; None means `url`.
     """
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     state = secrets.token_urlsafe(24)
     approval = Approval()
-    server, redirect_uri = _serve_callback(approval, onward=_origin(url) + "/", choosing=choosing)
+    server, redirect_uri = _serve_callback(approval, onward=_origin(issuer or url) + "/", choosing=choosing)
     try:
         query = urllib.parse.urlencode(
             {
@@ -618,9 +620,12 @@ def _approve(
         if params["error"] == "access_denied":
             raise SetupError("Approval denied in the browser. Nothing was created.", reason="denied")
         raise SetupError(f"Otari refused the approval: {params['error']}.", reason="refused")
-    if not _same_origin(params.get("iss", ""), url):
+    expected = issuer or url
+    if not _same_origin(params.get("iss", ""), expected):
         sender = params.get("iss") or "an unnamed server"
-        raise SetupError(f"The approval came from {sender}, not {_origin(url)}. Nothing was stored.", reason="refused")
+        raise SetupError(
+            f"The approval came from {sender}, not {_origin(expected)}. Nothing was stored.", reason="refused"
+        )
     response = client.post(
         f"{url}{API_ROOT}/oauth/apps/token",
         data={
@@ -642,8 +647,12 @@ def _approve(
 # --------------------------------------------------------------------------- gateway reads
 
 
-def _require_cli_app(client: httpx.Client, url: str) -> None:
-    """Stop before the browser opens when this gateway has not registered the CLI as an app."""
+def _require_cli_app(client: httpx.Client, url: str) -> str:
+    """Stop before the browser opens when this gateway has not registered the CLI as an app.
+
+    Returns the issuer its approvals name, which can differ from `url`: otari.ai's US API is
+    api.otari.ai, while its approvals come from otari.ai.
+    """
     response = client.get(
         f"{url}{API_ROOT}/oauth/apps/clients",
         params={"client_id": CLIENT_ID, "redirect_uri": "http://127.0.0.1/callback"},
@@ -653,6 +662,16 @@ def _require_cli_app(client: httpx.Client, url: str) -> None:
             f"{url} does not accept `otari setup` yet. Its operator registers the CLI as the "
             f'`{CLIENT_ID}` app first: see "Connect an app with OAuth" in the Otari docs.'
         )
+    try:
+        issuer = response.json().get("issuer")
+    except (ValueError, AttributeError):
+        return url
+    if not isinstance(issuer, str):
+        return url
+    named = urllib.parse.urlsplit(issuer)
+    # An http issuer only for an http gateway, which a local or test one is.
+    allowed = {"https", "http"} if urllib.parse.urlsplit(url).scheme == "http" else {"https"}
+    return issuer if named.scheme in allowed and named.hostname else url
 
 
 def _auth(key: str) -> dict[str, str]:
@@ -2168,11 +2187,12 @@ def _connect(
                 if (line := _expiry_line(expires_at)) is not None:
                     say(ui.dim(f"  {line}"))
             else:
-                _require_cli_app(client, base)
+                issuer = _require_cli_app(client, base)
                 issued: dict[str, Any] = {}
                 key, _scopes, manage_url = _approve(
                     client,
                     base,
+                    issuer=issuer,
                     limit=limit,
                     expiration=expiration,
                     open_browser=not no_browser,

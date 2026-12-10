@@ -421,6 +421,7 @@ def test_the_approval_asks_for_no_limit_unless_one_is_given(monkeypatch: pytest.
                 expiration="30-days",
                 open_browser=False,
                 say=said.append,
+                issuer=None,
             )
         links = [line for line in said if "/oauth/apps/authorize?" in line]
         assert ("limit=5" in links[-1]) is (limit == "5")
@@ -449,6 +450,7 @@ def test_a_denied_approval_is_not_reported_as_a_timeout(monkeypatch: pytest.Monk
             expiration="30-days",
             open_browser=False,
             say=lambda *_: None,
+            issuer=None,
         )
 
 
@@ -674,9 +676,83 @@ def test_the_approval_accepts_its_gateway_named_with_the_default_port(monkeypatc
         expiration="30-days",
         open_browser=False,
         say=lambda *_: None,
+        issuer=None,
     )
 
     assert key == KEY
+
+
+def _approve_from(monkeypatch: pytest.MonkeyPatch, sender: str, issuer: str | None) -> str:
+    def approve(approval: otari_setup.Approval, onward: str, **_: object) -> tuple[object, str]:
+        approval.params = {"code": "c", "state": "", "iss": sender}
+        approval.done.set()
+
+        class Server:
+            def shutdown(self) -> None: ...
+            def server_close(self) -> None: ...
+
+        return Server(), "http://127.0.0.1:1/callback"
+
+    class Client:
+        def post(self, *_: object, **__: object) -> httpx.Response:
+            return httpx.Response(200, json={"access_token": KEY, "scope": "inference:run"})
+
+    monkeypatch.setattr(otari_setup, "_serve_callback", approve)
+    monkeypatch.setattr(secrets, "token_urlsafe", lambda *_: "")
+    key, _scopes, _manage = otari_setup._approve(  # noqa: SLF001
+        Client(),  # type: ignore[arg-type]
+        "https://api.otari.example",
+        limit=None,
+        expiration="30-days",
+        open_browser=False,
+        say=lambda *_: None,
+        issuer=issuer,
+    )
+    return key
+
+
+def test_an_approval_from_the_issuer_the_gateway_names_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    # otari.ai serves its US API at api.otari.ai and signs approvals as otari.ai.
+    assert _approve_from(monkeypatch, "https://otari.example", "https://otari.example") == KEY
+
+
+def test_an_approval_from_neither_the_issuer_nor_the_gateway_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(otari_setup.SetupError, match=r"came from https://evil\.example, not https://otari\.example"):
+        _approve_from(monkeypatch, "https://evil.example", "https://otari.example")
+
+
+def test_a_named_issuer_replaces_the_gateway_as_the_expected_sender(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(otari_setup.SetupError, match="Nothing was stored"):
+        _approve_from(monkeypatch, "https://api.otari.example", "https://otari.example")
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"issuer": "https://otari.example"}, "https://otari.example"),
+        ({"issuer": ""}, URL),
+        ({"issuer": "otari.example"}, URL),
+        ({"issuer": "http://otari.example"}, URL),
+        ({"issuer": 42}, URL),
+        ({}, URL),
+        (None, URL),
+    ],
+)
+def test_the_app_check_reports_the_issuer_approvals_come_from(body: object, expected: str) -> None:
+    class Client:
+        def get(self, *_: object, **__: object) -> httpx.Response:
+            return httpx.Response(200, json=body) if body is not None else httpx.Response(200, text="not json")
+
+    assert otari_setup._require_cli_app(Client(), URL) == expected  # type: ignore[arg-type]  # noqa: SLF001
+
+
+def test_a_local_gateway_may_name_an_http_issuer() -> None:
+    class Client:
+        def get(self, *_: object, **__: object) -> httpx.Response:
+            return httpx.Response(200, json={"issuer": "http://localhost:5173"})
+
+    issuer = otari_setup._require_cli_app(Client(), "http://localhost:8110")  # type: ignore[arg-type]  # noqa: SLF001
+    assert issuer == "http://localhost:5173"
 
 
 @pytest.mark.parametrize(
@@ -1464,6 +1540,7 @@ def test_the_approval_hands_its_link_and_expiry_to_the_recorder(monkeypatch: pyt
         open_browser=False,
         say=lambda *_: None,
         record_link=lambda link, expires: recorded.append((link, expires)),
+        issuer=None,
     )
 
     link, expires = recorded[0]
@@ -2215,6 +2292,7 @@ def test_a_waiter_that_was_replaced_never_exchanges_its_code(home: Path, monkeyp
             open_browser=False,
             say=lambda *_: None,
             record_link=record,
+            issuer=None,
         )
 
 
@@ -3160,6 +3238,7 @@ def _wait_out(monkeypatch: pytest.MonkeyPatch, said: list[str], **options: Any) 
             say=said.append,
             polished=True,
             **options,
+            issuer=None,
         )
 
 
