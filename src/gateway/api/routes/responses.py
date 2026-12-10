@@ -536,7 +536,7 @@ async def create_response(
             ),
         )
         sandbox_inputs.extend(stats.sandbox_inputs)
-        chars = prompt_chars(request_body.input) + prompt_chars(getattr(request_body, "instructions", "") or "")
+        chars = prompt_chars(request_body.input) + len(str(getattr(request_body, "instructions", "") or ""))
         return chars, stats.vision_usage()
 
     declared = DeclaredTools(
@@ -566,7 +566,7 @@ async def create_response(
             safety_identifier=request_body.safety_identifier,
             price_facts=PriceFacts(service_tier=request_body.service_tier),
             estimate_prompt_chars=prompt_chars(request_body.input)
-            + prompt_chars(getattr(request_body, "instructions", "") or ""),
+            + len(str(getattr(request_body, "instructions", "") or "")),
             estimate_max_output_tokens=max_output_tokens,
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
             user_forbidden_detail=USER_MISMATCH_METADATA_DETAIL,

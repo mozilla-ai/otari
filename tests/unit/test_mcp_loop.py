@@ -1889,7 +1889,7 @@ def test_prompt_chars_counts_a_base64_source_that_is_not_an_image() -> None:
 
 
 def test_prompt_chars_finds_an_image_inside_a_tool_result() -> None:
-    """A tool result nests its content one level deeper, and the walker recurses into it."""
+    """A tool result nests its content one level deeper, and the walker looks one level into it."""
     anthropic_image_part = _INLINE_IMAGE_PARTS[2]
     messages = [
         {
@@ -1908,6 +1908,81 @@ def test_prompt_chars_counts_each_image_once() -> None:
     counted = prompt_chars([{"role": "user", "content": images}])
 
     assert 2 * 6_000 <= counted < 2 * 6_000 + 1_000
+
+
+def test_prompt_chars_survives_a_non_string_type() -> None:
+    """A union-typed value is ordinary JSON, and reading its type must not hash a list or a dict."""
+    tools = [{"name": "f", "input_schema": {"type": "object", "properties": {"x": {"type": ["string", "null"]}}}}]
+    messages: list[Any] = [{"role": "user", "content": [{"type": ["a"], "n": 1}, {"type": {"k": 1}}]}]
+
+    assert prompt_chars(tools) == len(str(tools))
+    assert prompt_chars(messages) == len(str(messages))
+    assert _request_chars({"tools": tools}) > 0
+
+
+@pytest.mark.parametrize("part", _INLINE_IMAGE_PARTS)
+def test_an_image_shaped_tool_use_input_keeps_its_length(part: dict[str, Any]) -> None:
+    """A tool call's input is caller data, not a content block, so an image shape in it hides nothing."""
+    messages = [{"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "f", "input": part}]}]
+
+    assert prompt_chars(messages) == len(str(messages)) > len(_BASE64)
+
+
+def test_an_image_shaped_value_outside_a_content_list_keeps_its_length() -> None:
+    """Only a content-block position is an image, so a payload anywhere else still counts at its length."""
+    part = _INLINE_IMAGE_PARTS[2]
+    payloads: list[Any] = [
+        [{"name": "f", "input_schema": {"default": part}}],
+        [{"role": "user", "content": "hi", "extra": [part]}],
+        [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "t",
+                        "content": [{"type": "tool_result", "tool_use_id": "u", "content": [part]}],
+                    }
+                ],
+            }
+        ],
+    ]
+
+    for payload in payloads:
+        assert prompt_chars(payload) == len(str(payload)) > len(_BASE64)
+
+
+def test_prompt_chars_finds_a_responses_function_call_output_image() -> None:
+    """A Responses call output carries its content blocks under ``output`` rather than ``content``."""
+    payload: list[Any] = [{"type": "function_call_output", "call_id": "c", "output": [_INLINE_IMAGE_PARTS[1]]}]
+
+    assert prompt_chars(payload) < 10_000 < len(_BASE64)
+
+
+def test_prompt_chars_does_not_recurse_into_a_deeply_nested_payload() -> None:
+    """A caller chooses the nesting depth, so the walk is bounded by position rather than by the payload."""
+    nested: Any = {"type": "function_call_output", "call_id": "call_1", "output": [{"type": "text", "text": "deep"}]}
+    for _ in range(1200):
+        nested = {"type": "function_call_output", "call_id": "call_1", "output": [nested]}
+
+    with_image: list[Any] = [
+        {
+            "role": "user",
+            "content": [
+                _INLINE_IMAGE_PARTS[0],
+                {"type": "function_call_output", "call_id": "x", "output": [nested]},
+            ],
+        }
+    ]
+    text_only: list[Any] = [
+        {"role": "user", "content": [{"type": "function_call_output", "call_id": "x", "output": [nested]}]}
+    ]
+
+    counted = prompt_chars(with_image)
+
+    assert isinstance(counted, int)
+    assert counted > 6_000
+    assert prompt_chars(text_only) == len(str(text_only))
 
 
 @pytest.mark.parametrize("part", _INLINE_FILE_PARTS)

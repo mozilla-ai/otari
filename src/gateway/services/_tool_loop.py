@@ -467,6 +467,8 @@ def _inline_media_kind(part: dict[str, Any]) -> str | None:
     what it says it holds.
     """
     kind = part.get("type")
+    if not isinstance(kind, str):
+        return None
     if kind == "input_audio":
         return "audio"
     if kind == "image":
@@ -517,42 +519,74 @@ def _without_image_payload(part: dict[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def _without_inline_images(value: Any) -> tuple[Any, int]:
-    """``value`` with each inline image's payload emptied, and how many payloads were emptied.
+def _without_image_parts(parts: Any, *, in_tool_result: bool = False) -> tuple[Any, int]:
+    """``parts``, a content list, with each inline image's payload emptied, and how many were emptied.
 
-    Only the payload goes: a key beside it, or the image's own ``media_type``, still
-    counts at its length as text does, since a caller controls every key. Audio is
-    left alone, because :func:`prompt_chars` counts it at its length.
+    A ``tool_result`` part nests its own content list, searched once; that list
+    is not searched for another ``tool_result``, so the walk's depth is fixed.
     """
-    if isinstance(value, dict):
-        if _inline_media_kind(value) == "image":
-            return _without_image_payload(value), 1
-        stripped: dict[Any, Any] = {}
-        count = 0
-        for key, item in value.items():
-            stripped[key], found = _without_inline_images(item)
+    if not isinstance(parts, list):
+        return parts, 0
+    kept: list[Any] = []
+    count = 0
+    for part in parts:
+        if isinstance(part, dict):
+            if _inline_media_kind(part) == "image":
+                part = _without_image_payload(part)
+                count += 1
+            elif not in_tool_result and part.get("type") == "tool_result":
+                inner, found = _without_image_parts(part.get("content"), in_tool_result=True)
+                if found:
+                    part = {**part, "content": inner}
+                    count += found
+        kept.append(part)
+    return kept, count
+
+
+def _without_item_images(item: Any) -> tuple[Any, int]:
+    """One message or input item with the images in its content (or a Responses call output) emptied."""
+    if not isinstance(item, dict):
+        return item, 0
+    count = 0
+    keys = ("content", "output") if item.get("type") == "function_call_output" else ("content",)
+    for key in keys:
+        stripped, found = _without_image_parts(item.get(key))
+        if found:
+            item = {**item, key: stripped}
             count += found
-        return stripped, count
-    if isinstance(value, (list, tuple)):
-        items: list[Any] = []
-        count = 0
-        for item in value:
-            kept, found = _without_inline_images(item)
-            items.append(kept)
-            count += found
-        return (items if isinstance(value, list) else tuple(items)), count
-    return value, 0
+    return item, count
+
+
+def _without_inline_images(value: Any) -> tuple[Any, int]:
+    """``value``, a list of messages or input items, with each inline image's payload emptied, and how many were.
+
+    Only an image in a content-block position is emptied (a message's ``content``,
+    a ``tool_result``'s ``content``, a Responses ``function_call_output``'s
+    ``output``). An image-shaped dict anywhere else, such as a ``tool_use`` input
+    or a tool schema, is caller data that keeps its length. Only the payload
+    goes: a key beside it still counts, since a caller controls every key. Audio
+    is left alone, because :func:`prompt_chars` counts it at its length.
+    """
+    if not isinstance(value, list):
+        return value, 0
+    items: list[Any] = []
+    count = 0
+    for item in value:
+        kept, found = _without_item_images(item)
+        items.append(kept)
+        count += found
+    return items, count
 
 
 def prompt_chars(value: Any) -> int:
-    """The characters a budget estimate counts for ``value``, a request's messages, input or system prompt.
+    """The characters a budget estimate counts for ``value``, a request's messages or input items.
 
-    Its serialized length, except that each inline image counts as
-    :data:`_INLINE_MEDIA_CHARS` rather than its base64 length, as a tool-loop round
-    does (see :func:`_request_chars`). Everything else counts at its length, an audio
-    clip too: audio bills by its duration, which its encoded size follows, so a flat
-    allowance would hold far less than it costs. A payload without an inline image
-    counts exactly ``len(str(value))``.
+    Its serialized length, except that each inline image in a content-block position
+    counts as :data:`_INLINE_MEDIA_CHARS` rather than its base64 length, as a
+    tool-loop round does (see :func:`_request_chars`). Everything else counts at its
+    length, an audio clip too: audio bills by its duration, which its encoded size
+    follows, so a flat allowance would hold far less than it costs. A payload
+    without an inline image counts exactly ``len(str(value))``.
     """
     stripped, images = _without_inline_images(value)
     if not images:
