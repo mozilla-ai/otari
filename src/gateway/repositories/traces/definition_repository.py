@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Collection, Sequence
 from typing import Any, Never
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, false, func, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -39,9 +39,11 @@ class GuardrailDefinitionRepository(BaseRepository[TraceGuardrailDefinition, Nev
         """Serialize the workspace's new versions until the transaction ends, so two cannot both pass the count.
 
         A transaction-scoped advisory lock rather than a row lock: the workspace row belongs to
-        the tenancy domain. A no-op on SQLite, which admits one writer at a time anyway.
+        the tenancy domain. SQLite has neither, so this takes the one write lock there with a write
+        that matches no row, and every workspace serializes against every other one.
         """
         if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(TraceGuardrailDefinition).where(false()))
             return
         await self.db.execute(
             select(func.pg_advisory_xact_lock(_ADMISSION_LOCK_CLASS, func.hashtext(str(workspace_id))))
