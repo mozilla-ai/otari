@@ -63,6 +63,58 @@ NO_TOOLS: Mapping[str, ToolUse] = MappingProxyType({})
 """The ``tools`` of a charge that pays for no gateway-run tool call."""
 
 
+@dataclass(frozen=True)
+class InvocationFacts:
+    """What the gateway can tell about a request from the structure of its body, whatever its funding.
+
+    Read from content types, MIME types and field names, never from prompt text.
+    """
+
+    operation: str = "unknown"
+    """The endpoint the request arrived on, as the usage log labels it."""
+    input_kinds: frozenset[str] = frozenset()
+    """What the request sends: ``text``, ``image``, ``audio``, ``video``, ``file`` or ``unknown``."""
+    output_modalities: frozenset[str] = frozenset()
+    """What the request asks to receive back."""
+    complete: bool = False
+    """Whether the gateway could see everything the request sends."""
+    choices: int = 1
+    """How many completions the request asks for."""
+    declares_tools: bool = False
+    """Whether the request declares a tool, server, or tool header the gateway or the provider would run."""
+
+
+UNKNOWN_INVOCATION = InvocationFacts()
+"""The facts of a request nothing classified, which a port reads as one it should not sponsor."""
+
+
+@dataclass(frozen=True)
+class SponsorshipRequest:
+    """What a port is told about a request whose organization may not be able to pay for it."""
+
+    organization_id: uuid.UUID
+    actor_user_id: uuid.UUID | None
+    api_key_id: str | None
+    requested_model: str
+    prompt_chars: int
+    """The size of the prompt, counted the way the request's budget estimate counts it."""
+    invocation: InvocationFacts
+
+
+@dataclass(frozen=True)
+class Sponsorship:
+    """The terms a port serves a request on when its organization cannot pay for it."""
+
+    model: str
+    """The selector served in place of the one the caller named."""
+    max_output_tokens: int
+    """The most the response may write, which replaces whatever the caller asked for."""
+    max_prompt_chars: int
+    """The most input the terms cover."""
+    claim: str
+    """An opaque handle the port is handed back at :meth:`BillingPort.claim_sponsorship`."""
+
+
 class InsufficientFundsError(Exception):
     """Raised when an organization's funds cannot cover a deployment-paid request.
 
@@ -232,6 +284,7 @@ class BillingPort(Protocol):
         actor_user_id: uuid.UUID | None = None,
         api_key_id: str | None = None,
         idempotency_key: str | None = None,
+        sponsored: bool = False,
     ) -> None:
         """Charge ``amount`` for a request already served on ``billed``.
 
@@ -254,5 +307,54 @@ class BillingPort(Protocol):
         A charge under an ``idempotency_key`` already charged lands nothing, so
         a caller that cannot tell whether its settlement committed settles it
         again under the same key. ``None`` charges every time.
+
+        ``sponsored`` is passed, and only ever as ``True``, for a request served
+        on terms this port offered at :meth:`sponsor_request`, so a port that
+        never offers any is never called with it. Such a charge always carries
+        an ``idempotency_key`` of its own.
         """
         ...
+
+    async def offers_sponsorship(self) -> bool:
+        """Whether this port may offer terms at :meth:`sponsor_request` at all.
+
+        Asked before the gateway reads a request's body for what it sends, so a
+        port that offers nothing, which is every port by default, costs a
+        request nothing.
+        """
+        return False
+
+    async def sponsor_request(self, request: SponsorshipRequest) -> Sponsorship | None:
+        """Offer terms for a request its organization cannot otherwise pay for, or ``None``.
+
+        Claims nothing: several concurrent requests may be offered the same
+        terms, and :meth:`claim_sponsorship` decides which one is served. The
+        gateway accepts the terms only for a request it can serve on them,
+        so a port answers from the organization alone and never from the
+        request's body.
+        """
+        return None
+
+    async def claim_sponsorship(
+        self, *, organization_id: uuid.UUID, claim: str, request_id: str | None, worst_case: Decimal
+    ) -> None:
+        """Consume ``claim`` for ``request_id``, refusing unless it is still available.
+
+        ``worst_case`` is the most the request can cost, at the dearest
+        candidate it could be served on, so a port holding a ceiling can refuse a
+        claim that would exceed it without consuming it.
+
+        Raises:
+            InsufficientFundsError: If the claim was consumed already, or its
+                worst case exceeds what the port funds.
+
+        """
+        raise InsufficientFundsError(Decimal("0"))
+
+    async def release_sponsorship(self, *, organization_id: uuid.UUID, claim: str, request_id: str | None) -> None:
+        """Return ``claim`` when ``request_id`` produced nothing billable. Idempotent.
+
+        Only the request that consumed a claim can release it, so a retry or a
+        replay releases nothing of another's.
+        """
+        return None

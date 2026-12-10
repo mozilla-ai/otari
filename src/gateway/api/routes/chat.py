@@ -72,6 +72,7 @@ from gateway.provider_fields import surface_provider_fields
 from gateway.schemas.inference import SettledCost
 from gateway.services.files import FileService, StagedFile
 from gateway.services.inference import (
+    InvocationClassifier,
     UpstreamFailure,
     bind_upstream_user,
     chat_user_fields,
@@ -714,6 +715,14 @@ async def run_chat_completion(
             turn=read_turn("chat", request.messages),
             context=lambda: read_context("chat", request.messages, tools=request.tools),
             session_label=request.session_label,
+            # The Playground is not a first request, so only the public endpoint is offered terms.
+            billing=billing if session_principal is None else None,
+            invocation=lambda: InvocationClassifier.classify(
+                {**request.model_dump(exclude_unset=True), **request.extra_fields},
+                operation=adapter.endpoint,
+                choices=request.n or 1,
+                declares_tools=declared.declares_any(),
+            ),
         )
     except IdempotentReplay as replay:
         return replay.response()
@@ -775,7 +784,7 @@ async def run_chat_completion(
         # Resolve the instance to its implementation; dispatch any-llm against
         # ``implementation:model`` while billing/logging key on the instance.
         resolved = await resolve_dispatch_provider(
-            ctx, config, request.model, adapter=adapter, model_provider=model_provider, billing=billing
+            ctx, config, ctx.selector, adapter=adapter, model_provider=model_provider, billing=billing
         )
         call_kwargs = provider_attempt_kwargs(
             apply_endpoint_defaults(
@@ -800,7 +809,7 @@ async def run_chat_completion(
         )
 
     resolved = await resolve_dispatch_provider(
-        ctx, config, request.model, adapter=adapter, model_provider=model_provider, billing=billing
+        ctx, config, ctx.selector, adapter=adapter, model_provider=model_provider, billing=billing
     )
     call_kwargs = provider_attempt_kwargs(
         apply_endpoint_defaults(

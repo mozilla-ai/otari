@@ -48,8 +48,7 @@ The first time you sign in to a new otari.ai account, a page opens in place of
 the dashboard and takes you to a first request. It goes in this order:
 
 - **Create your workspace** asks for a name.
-- If the account has a welcome credit, **Your first requests are on us** shows
-  it. **Get my API key** continues.
+- **Get my API key** continues.
 - **What will you use Otari for?** asks you to choose **Use Otari in my coding
   agent** or **Use Otari in my product**.
 
@@ -78,7 +77,7 @@ latency and the cost, and the credit left when the request ran on the welcome
 credit.
 
 **I'll do this later** leaves the page for the dashboard, and on a computer it
-does not open again; the credit offers it too if making the key fails. A window
+does not open again. A window
 narrower than 768 pixels, such as a phone, has no terminal, so the page says
 **Your next step needs a computer** instead of the two choices. It can send you
 the link to open on a computer, where setup picks up, or open the Playground

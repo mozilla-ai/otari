@@ -52,6 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.auth.models import hash_key, key_suffix
 from gateway.core.config import GatewayConfig
+from gateway.core.error_codes import INSUFFICIENT_FUNDS
 from gateway.core.sql import utc_iso
 from gateway.exceptions.organizations_exceptions import (
     NotAuthorizedError,
@@ -111,6 +112,7 @@ ActivationAttemptStatus = Literal["success", "failed"]
 ActivationErrorCategory = Literal[
     "invalid_request",
     "configuration",
+    "funding",
     "policy",
     "upstream",
     "timeout",
@@ -119,8 +121,8 @@ ActivationErrorCategory = Literal[
 
 # The failure the guide reports, from the status that classifies the usage row.
 # Grouped by what an operator would go and fix, which is why 402 (no pricing for
-# the model) is configuration while 403 (a budget, a model allow-list, a rate
-# limit) is policy: the two are different screens.
+# the model, unless it carries the insufficient-funds code) is configuration while
+# 403 (a budget, a model allow-list, a rate limit) is policy: different screens.
 _ERROR_CATEGORY_BY_STATUS: dict[int, ActivationErrorCategory] = {
     400: "invalid_request",
     402: "configuration",
@@ -134,7 +136,7 @@ _ERROR_CATEGORY_BY_STATUS: dict[int, ActivationErrorCategory] = {
 }
 
 
-def activation_error_category(status_code: int | None) -> ActivationErrorCategory:
+def activation_error_category(status_code: int | None, error_code: str | None = None) -> ActivationErrorCategory:
     """Classify a failed request for the guide's failure copy.
 
     Never the provider's error prose, which is the whole point: the dashboard
@@ -145,9 +147,15 @@ def activation_error_category(status_code: int | None) -> ActivationErrorCategor
     range (the caller sent something this gateway refused) and to ``internal``
     otherwise, including a row with no status at all, which is what a stream
     that ended without usage data leaves behind.
+
+    A 402 is ``funding`` when the gateway refused it for insufficient funds, and
+    stays ``configuration`` otherwise, which is how an unpriced model and every
+    row written before the error code was recorded read.
     """
     if status_code is None:
         return "internal"
+    if status_code == 402 and error_code == INSUFFICIENT_FUNDS:
+        return "funding"
     mapped = _ERROR_CATEGORY_BY_STATUS.get(status_code)
     if mapped is not None:
         return mapped
@@ -883,7 +891,7 @@ def _attempt_public(row: UsageLog) -> ActivationAttemptPublic:
         status="success" if succeeded else "failed",
         provider=row.provider,
         model=row.model,
-        error_category=None if succeeded else activation_error_category(row.status_code),
+        error_category=None if succeeded else activation_error_category(row.status_code, row.error_code),
         cost_usd=as_float(row.cost),
         latency_ms=row.latency_ms,
     )

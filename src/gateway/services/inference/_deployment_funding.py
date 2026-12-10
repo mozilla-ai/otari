@@ -79,6 +79,14 @@ def billed_model(provider: "str | LLMProvider", model: str) -> BilledModel:
     return BilledModel(provider=wire_name, model=model, open_weights=not is_closed_model(wire_name, model))
 
 
+def sponsored_charge_key(request_id: str | None) -> str:
+    """The idempotency key a sponsored request is charged under: one per request, never shared between them."""
+    if not request_id:
+        msg = "A sponsored request is charged under its request id"
+        raise ValueError(msg)
+    return f"sponsored:{request_id}"
+
+
 def batch_charge_key(batch_id: str) -> str:
     """The idempotency key a batch is charged under, whether for its results or as stopped."""
     return f"batch:{batch_id}"
@@ -105,6 +113,8 @@ class DeploymentCharge:
     """The model the request is served on, or ``None`` for a gateway tool's call."""
     concurrency_limit: int | None = None
     """How many of the organization's calls may be in flight at once, as the port answered; ``None`` for no limit."""
+    sponsored: bool = False
+    """Whether the request is served on terms the port offered, which it is told when it is charged."""
 
     def amount_due(self, cost: Decimal | None, *, model: str, expects_cost: bool) -> Decimal | None:
         """What a settled ``cost`` owes, or ``None`` when nothing is charged.
@@ -134,7 +144,7 @@ class DeploymentCharge:
         the port funds without a hold. Raises ``InsufficientFundsError`` when
         the unheld funds cannot cover it.
         """
-        if amount <= 0 or self.billed is None:
+        if amount <= 0 or self.billed is None or self.sponsored:
             return Decimal("0")
         return await self.billing.hold_for_call(
             organization_id=self.organization_id,
@@ -158,7 +168,15 @@ class DeploymentCharge:
 
         ``tools`` is the gateway-run tool calls ``amount`` pays for, and ``key``
         the charge's idempotency key, as at :meth:`BillingPort.charge`.
+
+        ``sponsored`` goes to the port only for a sponsored request, and then
+        under a key of the request's own, so a port that offers no terms is
+        charged exactly as it always was.
         """
+        extra: dict[str, Any] = {}
+        if self.sponsored:
+            extra["sponsored"] = True
+            key = key or sponsored_charge_key(self.request_id)
         await self.billing.charge(
             organization_id=self.organization_id,
             amount=amount,
@@ -168,6 +186,7 @@ class DeploymentCharge:
             actor_user_id=self.actor_user_id,
             api_key_id=self.api_key_id,
             idempotency_key=key,
+            **extra,
         )
 
     async def charge_owed(
@@ -224,6 +243,15 @@ class DeploymentCharge:
             async with savepoint():
                 await self.charge(amount, tools=tools, description=description, key=key)
         except Exception as exc:
+            if self.sponsored and isinstance(exc, TypeError):
+                # The port offered the terms, so it must accept the keyword they add. A signature that
+                # rejects it is the port's defect, never a charge to drop.
+                logger.error(
+                    "A sponsored charge was refused by its port's signature: organization=%s request_id=%s",
+                    self.organization_id,
+                    self.request_id,
+                )
+                raise
             logger.error(
                 "Charge of %s for a served deployment-paid request failed; it goes uncharged: "
                 "organization=%s request_id=%s: %s",
