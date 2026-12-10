@@ -107,7 +107,7 @@ from gateway.services.inference import (
     with_upstream_user,
 )
 from gateway.services.log_writer import LogWriter
-from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend
+from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend, prompt_chars
 from gateway.services.mcp_loop_messages import (
     MAX_TOOL_ITERATIONS_CAP,
     MCP_ACTIVITY_ID_PREFIX,
@@ -1067,7 +1067,7 @@ async def create_message(
         )
         container_inputs.extend(stats.container_inputs)
         sandbox_inputs.extend(stats.sandbox_inputs)
-        return len(str(request.messages)) + len(str(request.system or "")), stats.vision_usage()
+        return prompt_chars(request.messages) + len(str(request.system or "")), stats.vision_usage()
 
     declared = DeclaredTools(
         guardrails=request.guardrails,
@@ -1098,7 +1098,7 @@ async def create_message(
             log_writer=log_writer,
             model=request.model,
             user_id_from_request=str(user_from_metadata) if user_from_metadata else None,
-            estimate_prompt_chars=len(str(request.messages)) + len(str(request.system or "")),
+            estimate_prompt_chars=prompt_chars(request.messages) + len(str(request.system or "")),
             estimate_max_output_tokens=request.max_tokens,
             estimate_cache_write_ttl=_requested_cache_write_ttl(
                 request.cache_control,
@@ -1269,8 +1269,11 @@ _CHARS_PER_TOKEN = 4
 
 
 def _estimate_input_tokens(request: CountTokensRequest) -> int:
-    """Approximate the prompt's input-token count from its serialized length."""
-    chars = len(str(request.messages))
+    """Approximate the prompt's input-token count from its serialized length.
+
+    Each inline image in a message counts at a fixed allowance rather than at its encoded length.
+    """
+    chars = prompt_chars(request.messages)
     if request.system:
         chars += len(str(request.system))
     if request.tools:

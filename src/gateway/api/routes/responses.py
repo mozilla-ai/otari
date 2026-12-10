@@ -80,7 +80,7 @@ from gateway.services.inference import (
     with_upstream_user,
 )
 from gateway.services.log_writer import LogWriter
-from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend
+from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend, prompt_chars
 from gateway.services.mcp_loop_responses import (
     MAX_TOOL_ITERATIONS_CAP,
     responses_tool_loop,
@@ -536,7 +536,7 @@ async def create_response(
             ),
         )
         sandbox_inputs.extend(stats.sandbox_inputs)
-        chars = len(str(request_body.input)) + len(str(getattr(request_body, "instructions", "") or ""))
+        chars = prompt_chars(request_body.input) + len(str(getattr(request_body, "instructions", "") or ""))
         return chars, stats.vision_usage()
 
     declared = DeclaredTools(
@@ -565,7 +565,7 @@ async def create_response(
             user_id_from_request=request_body.user,
             safety_identifier=request_body.safety_identifier,
             price_facts=PriceFacts(service_tier=request_body.service_tier),
-            estimate_prompt_chars=len(str(request_body.input))
+            estimate_prompt_chars=prompt_chars(request_body.input)
             + len(str(getattr(request_body, "instructions", "") or "")),
             estimate_max_output_tokens=max_output_tokens,
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
