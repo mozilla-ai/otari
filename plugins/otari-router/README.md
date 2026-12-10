@@ -1,8 +1,9 @@
 # otari-router
 
 Claude Code plugin for [Otari](https://github.com/mozilla-ai/otari), the
-open-source AI gateway. When Claude Code spawns a subagent, the plugin asks
-the gateway which model that subagent should run on, and starts it there.
+open-source AI gateway. When Claude Code spawns a subagent without a model,
+the plugin asks the gateway which model that subagent should run on, and starts
+it there.
 
 Switching the model inside a running conversation cold-starts its prompt
 cache. A new subagent has no cache yet, so the moment it is spawned is where a
@@ -40,12 +41,12 @@ One hooks module with two hooks:
 1. **`agent.spawn`**: sends the spawn (subagent type, task, parent model) to
    `POST /api/v1/routing/recommend` and starts the subagent on the model the
    gateway recommends. A fork is not asked about: Claude Code keeps a fork on
-   its parent's model. Neither is a spawn that already names a model, whether
-   the parent agent asked for one or the agent's definition sets `model:` in its
-   frontmatter: it starts on that model, and no decision call is billed. When
-   the gateway does not answer within three seconds, or answers with an error,
-   the subagent starts on the model it would have had anyway, and a line in the
-   transcript says so.
+   its parent's model. Neither is a spawn whose request already carries a
+   model, whether the parent agent asked for one or Claude Code filled it in
+   from the agent definition: it starts on that model, and no decision call is
+   billed. When the gateway does not answer within three seconds, or answers
+   with an error, the subagent starts on the model it would have had anyway,
+   and a line in the transcript says so.
 2. **`turn.complete`**: when a subagent finishes, logs the model it ran on and
    its token counts, so the pick can be checked against what it cost. For a
    subagent the gateway picked the model of, it also sends those counts to

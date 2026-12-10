@@ -205,9 +205,8 @@ same machine. The plugin stays active in every session after that; its
 Each spawn then leaves a dim line in the transcript naming the model Otari chose
 and why. If Otari does not answer, the subagent starts on the model it would
 have had anyway, and the line says so. Forks always inherit their parent's
-model. A subagent that was given a model, by the agent that spawns it or by
-`model:` in its agent definition, keeps that model and Otari is not asked; this
-needs plugin version 0.3.0 or later.
+model. A subagent whose spawn request already carries a model keeps that model
+and Otari is not asked; this needs plugin version 0.3.0 or later.
 
 When a subagent Otari chose the model of finishes, the plugin (from version
 0.2.0) also sends Otari the models it ran on and its token counts, and no
