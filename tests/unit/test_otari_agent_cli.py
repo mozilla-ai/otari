@@ -1,4 +1,4 @@
-"""The `otari` console script as the otari-agent distribution ships it."""
+"""The `otari` console script as the otari-cli distribution ships it."""
 
 import importlib.util
 import os

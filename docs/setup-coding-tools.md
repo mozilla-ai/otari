@@ -18,22 +18,18 @@ brew install mozilla-ai/tap/otari
 otari setup
 ```
 
-Windows has no Homebrew. Install the CLI with [uv](https://docs.astral.sh/uv/),
-which needs [Git](https://git-scm.com/) on the machine, and run setup:
+Windows has no Homebrew, and neither does every Linux machine. Install the CLI
+from PyPI with [uv](https://docs.astral.sh/uv/) and run setup:
 
 ```powershell
-uv tool install "git+https://github.com/mozilla-ai/otari#subdirectory=cli"
+uv tool install otari-cli
 otari setup
 ```
 
-The same `uv tool install` line works on macOS and Linux too. It installs the
-latest code on the main branch. To install a release, add its tag after the
-repository, as in `git+https://github.com/mozilla-ai/otari@vX.Y.Z#subdirectory=cli`,
-or install the source archive attached to that release:
-
-```bash
-uv tool install https://github.com/mozilla-ai/otari/releases/download/vX.Y.Z/otari_agent-X.Y.Z.tar.gz
-```
+[pipx](https://pipx.pypa.io/) works too, with `pipx install otari-cli`; it needs
+Python 3.13 or newer, which uv fetches for you. Both also work on macOS and
+Linux. To install a release other than the latest, name it, as in
+`uv tool install otari-cli==X.Y.Z`.
 
 `otari --version` confirms the install. Run `otari` with no command to see
 whether this machine is connected.
@@ -267,7 +263,7 @@ curl -fsSL https://raw.githubusercontent.com/mozilla-ai/otari/main/skills/otari-
   -o ~/.claude/skills/otari-setup/SKILL.md
 ```
 
-The agent installs the CLI with Homebrew, or with uv on Windows, runs `otari setup`, relays the approval
+The agent installs the CLI with Homebrew, or with uv or pipx where Homebrew is missing, runs `otari setup`, relays the approval
 link and polls `otari status` until it finishes. The one step left to you is
 signing in and clicking approve in the browser: the agent cannot create your
 account. It never reads or prints the key.
@@ -275,7 +271,7 @@ account. It never reads or prints the key.
 Without the skill, paste this into your coding agent:
 
 > Set me up on Otari: install the otari CLI with `brew install mozilla-ai/tap/otari`
-> (on Windows, `uv tool install "git+https://github.com/mozilla-ai/otari#subdirectory=cli"`),
+> (on Windows, `uv tool install otari-cli`),
 > run `otari setup`, relay the approval link, and poll `otari status` until it finishes.
 
 An agent that can run commands as you can read anything you can, a stored key
@@ -339,8 +335,8 @@ plugin's marketplace. It removes pi-otari from pi only when `otari setup`
 installed it.
 
 It prints the command that uninstalls the CLI, without running it. That is
-`uv tool uninstall otari-agent`, `brew uninstall otari` or
-`pipx uninstall otari-agent`, judged from how this copy was installed, or
+`uv tool uninstall otari-cli`, `brew uninstall otari` or
+`pipx uninstall otari-cli`, judged from how this copy was installed, or
 "remove it the way you installed it" when it cannot tell.
 
 If the revoke did not reach Otari, `otari logout` says the key may still work

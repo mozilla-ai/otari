@@ -23,10 +23,12 @@ server:
 brew install mozilla-ai/tap/otari
 ```
 
-Without Homebrew, install the sdist from a Release:
+Without Homebrew, install it from PyPI:
 
 ```bash
-uv tool install https://github.com/mozilla-ai/otari/releases/download/vX.Y.Z/otari_agent-X.Y.Z.tar.gz
+uv tool install otari-cli
+# or
+pipx install otari-cli
 ```
 
 | Command | What it does |

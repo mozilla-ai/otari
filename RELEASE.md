@@ -33,7 +33,7 @@ The release runs in two halves so the changelog is reviewable before the tag:
    **Otari Release (tag + publish)** (`otari-tag-release.yml`) then tags the
    squash commit `v0.4.0`, opens a draft GitHub Release with the git-cliff
    notes, attaches the Homebrew assets (`otari-homebrew-build.yml`: the
-   `otari-agent` sdist, its pinned requirements and `Formula/otari.rb`), and
+   `otari-cli` sdist, its pinned requirements and `Formula/otari.rb`), and
    publishes it. Releases are immutable once published, so a Release's assets
    and tag cannot change afterwards, which is why the assets are attached
    while it is a draft. If a run fails before publishing, re-run it: it reuses
@@ -60,7 +60,7 @@ Six workflows react to the published Release:
 - **`otari-sdk-codegen.yml`** regenerates each SDK's typed core, stamps the
   release version into the core, and opens a regeneration PR on each SDK repo.
 - **`otari-homebrew.yml`** ships the agent-side CLI (`cli/`, distribution
-  `otari-agent`) to `mozilla-ai/homebrew-tap`. The formula it ships was
+  `otari-cli`) to `mozilla-ai/homebrew-tap`. The formula it ships was
   attached to the Release before publishing: `otari-homebrew-build.yml` builds
   the sdist, whose version setuptools-scm takes from the tag being released,
   and renders `Formula/otari.rb` from `packaging/homebrew/otari.rb.tmpl` and

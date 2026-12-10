@@ -22,6 +22,6 @@ gates:
     when_changed: ["cli/src/otari_agent/**"]
     require: ["tests/unit/test_otari_agent_cli.py"]
     message: >-
-      You touched the otari-agent CLI; run tests/unit/test_otari_agent_cli.py
+      You touched the otari CLI; run tests/unit/test_otari_agent_cli.py
       and the hook tests before finishing (see AGENTS.md, "Change Validation
       Checklist").

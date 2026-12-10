@@ -134,7 +134,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
 GATEWAY_ROOT = SRC_ROOT / "gateway"
 TESTS_ROOT = REPO_ROOT / "tests"
-# The otari-agent workspace member (cli/pyproject.toml); its files are checked
+# The otari-cli workspace member (cli/pyproject.toml); its files are checked
 # relative to this root so the "otari_agent" rule key matches them.
 CLI_ROOT = REPO_ROOT / "cli" / "src"
 # The two library workspace members, each checked whole against the rule it maps to.
@@ -208,7 +208,7 @@ RULES: dict[str, LayerRule] = {
             "pydantic_settings",
             "fastapi",
         ],
-        "description": "Light CLI (otari-agent)",
+        "description": "Light CLI (otari-cli)",
     },
     # The web search and fetch libraries are built to run without otari: import
     # one, give it a key, call it. Neither imports the other either, so each

@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 # Otari client SDK (a transitive dep via any-llm-sdk), so a top-level `otari`
 # package here would collide with it. User-facing names (CLI, env vars, docs)
 # are `otari`; only the internal import path remains `gateway`. The laptop-side
-# CLI is the workspace member at cli/ (distribution `otari-agent`, import
+# CLI is the workspace member at cli/ (distribution `otari-cli`, import
 # package `otari_agent`), which owns the `otari` console script.
 name = "gateway"
 version = "0.0.0"
@@ -93,7 +93,7 @@ dependencies = [
     # The laptop-side CLI, a workspace member at cli/. The gateway needs it for
     # the Agent Gates evaluator the Hook Server runs (otari_agent.domain) and
     # so that `uv sync` installs the `otari` console script it owns.
-    "otari-agent",
+    "otari-cli",
     "pillow>=13.0.0",
     "pypdfium2>=4.30.0",
     "psycopg2-binary>=2.9.9",
@@ -300,7 +300,7 @@ override-dependencies = [
 members = ["cli", "any-search", "any-fetch"]
 
 [tool.uv.sources]
-otari-agent = { workspace = true }
+otari-cli = { workspace = true }
 any-search = { workspace = true }
 any-fetch = { workspace = true }
 
