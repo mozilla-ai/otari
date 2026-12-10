@@ -366,6 +366,42 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         )
         return bool(result.rowcount)
 
+    async def set_full_name_if_unset(self, identity: User, name: str) -> bool:
+        """Name the identity only while it still has no name and no credentials; say whether this call did.
+
+        The caller checks for an empty name before it awaits the rule that decides
+        whether this organization may claim the identity, and a signup on the same
+        address can commit a name during that wait: it locks the identity, not the
+        organization the caller holds. A staged attribute write would then flush that
+        name away, so the condition in the ``UPDATE`` decides instead.
+
+        The credential conditions repeat `_invitee_is_claimable`: an identity that gained
+        a way in meanwhile belongs to whoever set it, so a name written here would be
+        theirs to record, not this caller's.
+
+        Staged, not committed, and not synchronized into the session. A caller that won
+        has the value recorded on the loaded copy, so no later flush writes a stale one;
+        one that lost leaves the row and the copy alone.
+        """
+        result = cast(
+            "CursorResult[Any]",
+            await self.db.execute(
+                update(User)
+                .where(
+                    col(User.id) == identity.id,
+                    or_(col(User.full_name).is_(None), col(User.full_name) == ""),
+                    col(User.is_active).is_(True),
+                    col(User.hashed_password).is_(None),
+                    col(User.email_verified_at).is_(None),
+                )
+                .values(full_name=name)
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        if result.rowcount:
+            set_committed_value(identity, "full_name", name)
+        return bool(result.rowcount)
+
     async def reload(self, identity: User) -> User:
         """Read the identity's columns again, for a caller whose conditional write bypassed the session.
 
