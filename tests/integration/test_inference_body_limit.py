@@ -57,12 +57,7 @@ def _playground_chat(client: TestClient, world: _World, **kwargs: Any) -> httpx2
         client.cookies.clear()
 
 
-@pytest.mark.parametrize("path", _BODIES)
-def test_an_oversized_body_is_refused_with_413(client: TestClient, path: str) -> None:
-    oversized = b'{"model": "' + b"a" * (2 * _LIMIT) + b'"}'
-
-    response = client.post(f"{API_ROOT}{path}", content=oversized)
-
+def _assert_refused(response: httpx2.Response, path: str) -> None:
     assert response.status_code == 413
     # A Messages client reads only Anthropic's envelope; the OpenAI-shaped routes answer as the other bounded routes do.
     if path == "/messages":
@@ -70,6 +65,20 @@ def test_an_oversized_body_is_refused_with_413(client: TestClient, path: str) ->
         assert response.json()["error"]["type"] == "request_too_large"
     else:
         assert response.json() == {"detail": "Request body too large"}
+
+
+@pytest.mark.parametrize("path", _BODIES)
+def test_an_oversized_body_is_refused_with_413(client: TestClient, path: str) -> None:
+    oversized = b'{"model": "' + b"a" * (2 * _LIMIT) + b'"}'
+
+    _assert_refused(client.post(f"{API_ROOT}{path}", content=oversized), path)
+
+
+@pytest.mark.parametrize("path", _BODIES)
+def test_a_body_with_no_declared_length_is_counted_as_it_arrives(client: TestClient, path: str) -> None:
+    chunks = iter([b'{"model": "', b"a" * (2 * _LIMIT), b'"}'])
+
+    _assert_refused(client.post(f"{API_ROOT}{path}", content=chunks), path)
 
 
 @pytest.mark.parametrize("path", _BODIES)

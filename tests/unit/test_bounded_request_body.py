@@ -2,10 +2,9 @@ from io import BytesIO
 from typing import cast
 
 import pytest
-from fastapi import APIRouter, FastAPI, HTTPException, Request, UploadFile
+from fastapi import APIRouter, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.testclient import TestClient
-from pydantic import BaseModel, TypeAdapter
+from pydantic import TypeAdapter
 from starlette.datastructures import FormData
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.types import Message, Receive, Scope
@@ -13,7 +12,6 @@ from starlette.types import Message, Receive, Scope
 from gateway.api.routes import chat, messages, responses
 from gateway.api.routes._helpers import InferenceBodyLimitRoute, bounded_body
 from gateway.api.routes._request_body import form_field
-from gateway.core.config import GatewayConfig
 
 
 def _request(receive: Receive, content_length: str | None = None) -> Request:
@@ -84,52 +82,9 @@ async def test_a_caller_names_what_an_interruption_reports() -> None:
     assert raised.value.detail == "The request body was interrupted."
 
 
-class _Echo(BaseModel):
-    text: str
-
-
-_BODY_LIMIT = 1024
-
-
-def _bounded_client() -> TestClient:
-    app = FastAPI()
-    app.state.config = GatewayConfig(inference_max_request_bytes=_BODY_LIMIT)
-    router = APIRouter(route_class=InferenceBodyLimitRoute)
-
-    @router.post("/echo")
-    async def echo(body: _Echo) -> dict[str, int]:
-        return {"length": len(body.text)}
-
-    app.include_router(router)
-    return TestClient(app)
-
-
 @pytest.mark.parametrize("router", [messages.router, chat.router, responses.router])
 def test_each_inference_router_bounds_its_body(router: APIRouter) -> None:
     assert issubclass(router.route_class, InferenceBodyLimitRoute)
-
-
-def test_an_over_limit_body_is_refused_before_it_is_parsed() -> None:
-    response = _bounded_client().post("/echo", content=b'{"text": "' + b"a" * _BODY_LIMIT + b'"}')
-
-    assert response.status_code == 413
-    assert response.json() == {"detail": "Request body too large"}
-
-
-def test_a_body_with_no_declared_length_is_counted_as_it_arrives() -> None:
-    chunks = iter([b'{"text": "', b"a" * _BODY_LIMIT, b'"}'])
-
-    response = _bounded_client().post("/echo", content=chunks)
-
-    assert response.status_code == 413
-    assert response.json() == {"detail": "Request body too large"}
-
-
-def test_a_body_within_the_limit_is_parsed_as_usual() -> None:
-    response = _bounded_client().post("/echo", json={"text": "a" * 8})
-
-    assert response.status_code == 200
-    assert response.json() == {"length": 8}
 
 
 def test_form_field_preserves_fastapi_upload_file_values() -> None:
