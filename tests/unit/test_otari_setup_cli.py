@@ -219,6 +219,7 @@ def test_an_activated_venv_keeps_the_bare_command(monkeypatch: pytest.MonkeyPatc
     assert otari_setup._invocation() == "otari"  # noqa: SLF001
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="builds another platform's paths, which Windows rewrites")
 def test_a_uvx_run_names_its_own_script_by_absolute_path_and_never_an_unpublished_package(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -230,6 +231,7 @@ def test_a_uvx_run_names_its_own_script_by_absolute_path_and_never_an_unpublishe
     assert "uvx" not in otari_setup._invocation()  # noqa: SLF001
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="builds another platform's paths, which Windows rewrites")
 def test_an_ephemeral_script_path_with_spaces_is_quoted_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda _: None)
     monkeypatch.setattr(sys, "argv", ["C:/Users/a b/archive-v0/Scripts/otari", "status"])
