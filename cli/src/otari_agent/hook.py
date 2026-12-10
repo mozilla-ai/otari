@@ -264,7 +264,7 @@ class _UnrepresentableCommandToken(Exception):
 
 
 class _GlobScanBudgetExceeded(Exception):
-    """The oversized-argument path-glob scan spent its comparison budget."""
+    """An argument left unscanned may match a glob, so it is treated as unrepresentable."""
 
 
 class _PathGlobScan:
