@@ -1,44 +1,78 @@
 # Set up coding tools with one command
 
-`otari setup` connects the coding tools on a machine to Otari. You sign in or
-sign up in the browser and approve a key, and the command does the rest: it
-stores the key, writes a settings file for each tool it finds, and sends one test
-request.
+`otari setup` connects the coding tools on a machine to Otari. It works with
+Claude Code, Codex, OpenCode and pi. You sign in or sign up in the browser and
+approve a key, and the command does the rest: it stores the key, writes a
+settings file for each tool it finds, and sends one test request.
 
 It works on a gateway whose operator has
-[registered the otari CLI](oauth-apps.md#register-the-otari-cli).
+[registered the otari CLI](oauth-apps.md#register-the-otari-cli). On otari.ai
+that is already done.
 
 ## Install and run it
+
+On macOS and Linux, install the CLI with Homebrew and run setup:
 
 ```bash
 brew install mozilla-ai/tap/otari
 otari setup
 ```
 
-The command opens your browser. Sign in or sign up, then approve the key. It
-waits up to 15 minutes for you. In a terminal, it then shows a checklist of the
-coding tools it found, all on. Turn off the ones you do not want (arrows to move,
-space to toggle, enter to confirm); only the ones left on are changed. If you
-cancel the checklist, the key is already stored and nothing is configured; run
-`otari setup` again to choose tools without a new approval. To skip the checklist,
-name the tools with `--tool` (for example `otari setup --tool claude-code --tool codex`).
-The key has no spending limit unless you set one,
-and it expires in 30 days. To set a limit up front, run `otari setup --limit 20`
-(in USD). On a gateway you host yourself, add `--url https://your-gateway.example`.
+Windows has no Homebrew. Install the CLI with [uv](https://docs.astral.sh/uv/),
+which needs [Git](https://git-scm.com/) on the machine, and run setup:
 
-When it finishes it has:
+```powershell
+uv tool install "git+https://github.com/mozilla-ai/otari#subdirectory=cli"
+otari setup
+```
 
-- stored the key in the macOS Keychain, or in an owner-only file under
-  `~/.config/otari/keys` where there is no Keychain;
-- written a settings file for each of Claude Code, Codex and OpenCode that is
-  installed;
-- installed the pi-otari extension in pi, if pi is installed and lacks it, and
-  updated one older than 0.9.0;
-- installed the Set up Otari skill in Claude Code, Codex, OpenCode and pi, so an
-  agent there can run these commands next time you ask about Otari. It keeps a
-  skill of that name it did not write, and one you edited;
-- sent one request to the model the tools start on, and printed the reply and
-  its cost.
+The same `uv tool install` line works on macOS and Linux too. It installs the
+latest code on the main branch. To install a release, add its tag after the
+repository, as in `git+https://github.com/mozilla-ai/otari@vX.Y.Z#subdirectory=cli`,
+or install the source archive attached to that release:
+
+```bash
+uv tool install https://github.com/mozilla-ai/otari/releases/download/vX.Y.Z/otari_agent-X.Y.Z.tar.gz
+```
+
+`otari --version` confirms the install. Run `otari` with no command to see
+whether this machine is connected.
+
+On otari.ai's EU region, or on a gateway you host yourself, name its address:
+
+```bash
+otari setup --url https://eu.api.otari.ai
+otari setup --url https://your-gateway.example
+```
+
+The dashboard's first-request page shows the same command, with the right
+`--url` already in it, under **Connect your coding agent**.
+
+## What setup does
+
+1. **Opens your browser.** Sign in or sign up, review the key's spending limit
+   and lifetime, and click **Allow access**. Setup waits up to 15 minutes for
+   you. Nothing is created until you approve.
+2. **Stores the key.** In the macOS Keychain, or in an owner-only file where
+   there is no Keychain (see [The files it writes](#the-files-it-writes)).
+3. **Asks which tools to configure.** In a terminal, it shows a checklist of the
+   coding tools it found, all on. Turn off the ones you do not want (arrows to
+   move, space to toggle, enter to confirm); only the ones left on are changed.
+   If you cancel the checklist, the key is already stored and nothing is
+   configured; run `otari setup` again to choose tools without a new approval.
+   To skip the checklist, name the tools with `--tool`, for example
+   `otari setup --tool claude-code --tool codex`.
+4. **Writes the tool files.** One settings file for each of Claude Code, Codex
+   and OpenCode, and the pi-otari extension for pi.
+5. **Installs the Set up Otari skill** in each tool, so an agent there can run
+   these commands next time you ask about Otari.
+6. **Sends one test request** to the model the tools start on, and prints the
+   reply and its cost.
+
+The key has no spending limit unless you set one, and it expires in 30 days.
+`--limit` and `--expiration` only suggest values: you can change both on the
+approval page. To suggest a limit up front, run `otari setup --limit 20` (in
+USD).
 
 Your own settings for those tools are not changed, so a plain `claude` or `codex`
 behaves as before. pi is the exception: it takes Otari as a provider only through
@@ -48,21 +82,6 @@ the key.
 Running `otari setup` again keeps the stored key and says it checked it just now,
 then rewrites the tool files and sends the test request again. It asks for
 nothing in the browser.
-
-## Run it from a coding agent
-
-When `otari setup` runs with standard output that is not a terminal, as in a
-coding agent's shell, it prints the approval link at once and returns with exit
-code 0. The line after the link says: "Approve this in the browser. Setup
-finishes in the background; run `otari status` to see when it is done (the link
-works for 15 minutes)." The rest of setup finishes in a detached process.
-
-Approve the link, then run `otari status` to see the result. While an approval is
-pending it shows the same link, and afterwards it shows whether setup finished,
-or why it did not and which command to run next. In `--json`, a pending approval
-is `{"ok": false, "reason": "pending"}`, which is not a failure. `--wait` waits in
-the foreground, which is the default when standard output is a terminal;
-`--no-wait` prints the link and returns, which is the default when it is not.
 
 ## Start a tool
 
@@ -84,6 +103,25 @@ A launcher refuses to start when the key's limit is used up, exiting with 7 and
 models when routing is on. Set `OTARI_MODELS` to a comma-separated list to offer
 only those.
 
+## Run it from a coding agent
+
+When `otari setup` runs with standard output that is not a terminal, as in a
+coding agent's shell, it prints the approval link at once and returns with exit
+code 0. The line after the link says: "Approve this in the browser. Setup
+finishes in the background; run `otari status` to see when it is done (the link
+works for 15 minutes)." The rest of setup finishes in a detached process.
+
+Approve the link, then run `otari status` to see the result. While an approval is
+pending it shows the same link, and afterwards it shows whether setup finished,
+or why it did not and which command to run next. In `--json`, a pending approval
+is `{"ok": false, "reason": "pending"}`, which is not a failure. `--wait` waits in
+the foreground, which is the default when standard output is a terminal;
+`--no-wait` prints the link and returns, which is the default when it is not.
+
+The dashboard's first-request page has an **Agent** tab beside **Terminal**. It
+copies a prompt that has your agent run the same command, show you the approval
+link and wait until `otari status` says connected.
+
 ## Choose the model
 
 ```bash
@@ -103,12 +141,13 @@ otari status --json
 ```
 
 shows whether you are connected, the key's limit, what is left on it, what it
-spent and when it expires. It exits with 1 when you are not connected, including
-while an approval is pending or a background setup is still running, 5 when
-Otari is unreachable, and 7 when the limit is used up or the account has no
-funds, so a script can test it. A background setup or limit raise that ended
-badly also makes it fail, with that run's code (3 when the approval was denied,
-4 when it timed out), until the next setup or limit change succeeds.
+spent and when it expires. It makes no paid request. It exits with 1 when you are
+not connected, including while an approval is pending or a background setup is
+still running, 5 when Otari is unreachable, and 7 when the limit is used up or
+the account has no funds, so a script can test it. A background setup or limit
+raise that ended badly also makes it fail, with that run's code (3 when the
+approval was denied, 4 when it timed out), until the next setup or limit change
+succeeds.
 
 A new account without credit connects, then fails its test request for
 insufficient funds: `otari status` still says Connected and shows where to add
@@ -117,12 +156,13 @@ funds, and its next step is to add funds and run `otari setup` again.
 ## Set a limit
 
 ```bash
+otari limit
 otari limit 20
 ```
 
-sets or lowers the key's limit, in USD, straight away. When the limit is a budget
-the key shares with other keys or members, it is refused (exit 8) and an admin
-changes it in the dashboard. Raising it prints first:
+With no amount, `otari limit` prints the limit and what is left. With an amount
+it sets or lowers the key's limit, in USD, straight away, with no browser.
+Raising it needs your approval in the browser. It prints first:
 "Raising the limit creates a new key with the new limit and revokes this one.
 Approve it in the browser." With standard output that is not a terminal, it then
 prints the approval link and returns; the line after it says: "Approve this in
@@ -130,6 +170,11 @@ the browser. The new limit applies once you approve; run `otari status` to see i
 (the link works for 15 minutes)." Approve the link, then run `otari status` to
 follow the result. `--wait` waits in the foreground instead. A key that may not
 change its own limit lowers it the same way, through the browser.
+
+When the limit is a budget the key shares with other keys or members, `otari limit`
+refuses and exits 8 with "This key's spending limit is a budget it shares with
+other keys or members, so only an admin can change it in the dashboard. Nothing
+was changed." An admin changes it on the [Budgets](budgets.md) page.
 
 One approval waits at a time. While `otari setup` waits for one, `otari limit`
 refuses and prints that approval's link, and the other way round: approve it,
@@ -176,13 +221,38 @@ printf '%s' "$KEY" | otari setup --key
 
 adopts an existing key read from standard input instead of opening the browser.
 
+## The files it writes
+
+`otari setup --verbose` lists every file it wrote. Paths are under your home
+folder.
+
+| File | What it is |
+| --- | --- |
+| `~/.claude/otari.json` | Claude Code's settings for Otari, read by `otari claude` |
+| `~/.codex/otari.config.toml` | Codex's profile for Otari, read by `otari codex`. It sits in `$CODEX_HOME` when that is set. |
+| `~/.config/otari/opencode.json` | OpenCode's configuration for Otari, read by `otari opencode` |
+| `~/.config/otari/setup.json` | What setup did, so `otari status` and `otari logout` can undo it |
+| `~/.config/otari/keys/<host>.key` | The key, only where there is no macOS Keychain. Owner-only. |
+
+On Windows, `~` is your user folder, and the key is kept in the same kind of
+file. The key is never in a tool's settings file. pi has no settings file of
+its own here: setup adds the pi-otari extension to pi.
+
+The Set up Otari skill goes to each tool's own skills folder:
+`~/.claude/skills/otari-setup`, `~/.codex/skills/otari-setup`,
+`~/.config/opencode/skills/otari-setup` and `~/.pi/agent/skills/otari-setup`.
+Where a tool's configuration folder is set by an environment variable
+(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CONFIG_HOME`, `PI_CODING_AGENT_DIR`),
+the skill goes there instead. Setup keeps a skill of that name it did not write,
+and one you edited.
+
 ## Let a coding agent set it up
 
 `otari setup` installs the Set up Otari skill for you, in Claude Code, Codex,
 OpenCode and pi, so an agent session there can do the whole setup when you say
 "set me up on Otari", "remove Otari", "how much did I spend" or "switch model".
-It keeps a skill of that name it did not write, and one you edited. To install
-the skill yourself, or into another agent, copy it from the repository:
+To install the skill yourself, or into another agent, copy it from the
+repository:
 
 ```bash
 mkdir -p ~/.claude/skills/otari-setup
@@ -217,18 +287,19 @@ page revokes it.
 | 6 | Test request failed |
 | 7 | The key cannot pay for a request (limit used up, or no funds) |
 | 8 | Otari refused the change |
+| 130 | You cancelled the tool checklist |
 
 With `--json`, a failure prints `{"ok": false, "reason", "message", "next"}`.
-`otari limit` uses the same codes except 6 and 7: 1 is not set up or another
+`otari limit` uses the same codes except 6, 7 and 130: 1 is not set up or another
 failure, and a raise adds 3 and 4.
 
 ## Options
 
 | Option | What it does |
 | --- | --- |
-| `--url` | The gateway's API address. Defaults to otari.ai in the US; pass `https://eu.api.otari.ai` for an EU account, or your own gateway's address. Also read from `OTARI_URL`. |
-| `--limit` | Set a spending limit in USD on the new key. |
-| `--expiration` | The key's lifetime, from `1-hour` to `never`. Defaults to `30-days`. |
+| `--url` | The gateway's API address. Defaults to the last one used, else otari.ai in the US; pass `https://eu.api.otari.ai` for an EU account, or your own gateway's address. Also read from `OTARI_URL`. |
+| `--limit` | Suggest a spending limit in USD for the new key. You can change it on the approval page. |
+| `--expiration` | Suggest the key's lifetime, from `1-hour` to `never`. Defaults to `30-days`. You can change it on the approval page. |
 | `--model` | The model the tools start on. Defaults to the first coding model your workspace serves. |
 | `--tool` | Configure only this tool: `claude-code`, `codex`, `opencode` or `pi`. Repeat for several. |
 | `--key` | Adopt an existing key from standard input. |
@@ -237,10 +308,13 @@ failure, and a raise adds 3 and 4.
 | `--no-test` | Skip the test request. |
 | `--yes` | Accepted for scripts and agents. The command never asks a question. |
 | `--json` | Print one JSON object when done. It never contains the key. |
+| `--verbose` | Also list every file setup wrote. |
 | `--wait` | Wait here for the approval. Default when stdout is a terminal. |
 | `--no-wait` | Print the approval link and return; setup finishes in the background. Default when stdout is not a terminal. |
 
-Run `otari setup --help` for the full list.
+Run `otari setup --help` for the full list. `otari status` takes `--url` and
+`--json`. `otari limit` takes `--url`, `--no-browser`, `--expiration`, `--wait`,
+`--no-wait` and `--json`.
 
 ## Undo it
 
@@ -259,3 +333,41 @@ It prints the command that uninstalls the CLI, without running it. That is
 `uv tool uninstall otari-agent`, `brew uninstall otari` or
 `pipx uninstall otari-agent`, judged from how this copy was installed, or
 "remove it the way you installed it" when it cannot tell.
+
+If the revoke did not reach Otari, `otari logout` says the key may still work
+and names the API keys page, where you can revoke it by hand.
+
+## Troubleshooting
+
+**Approval timed out.** Setup waits 15 minutes, then stops with exit code 4 and
+creates nothing. For a background setup, `otari status` reports the same code. Run `otari setup` again, and if the browser did
+not open, add `--no-browser` and open the printed link yourself.
+
+**Approval denied or cancelled.** Clicking deny in the browser ends setup with
+exit code 3, and nothing was created. Cancelling the tool checklist exits 130 and
+keeps the key, so `otari setup` again only asks which tools to configure.
+
+**Not enough credit.** A new account without funds connects, then the test
+request fails with exit code 7. `otari status` still says Connected. Add funds on
+the dashboard's Billing page, then run `otari setup` again. See
+[Billing](billing.md).
+
+**"does not accept `otari setup` yet".** The gateway has not registered the CLI
+as the `otari-cli` app. Its operator adds it as
+[Register the otari CLI](oauth-apps.md#register-the-otari-cli) describes.
+otari.ai has it already.
+
+**Another approval is already waiting.** Only one approval waits at a time. Open
+the link that was printed, or the one `otari status` shows, then run the command
+again.
+
+**The test request failed (exit 6).** The tools are configured and the key is
+stored, so `otari claude` may still work. Run `otari status` to check the
+connection, and `otari setup` again to retry the test. `--no-test` skips it.
+
+**`otari: command not found`.** The install folder is not on your `PATH`. After
+`uv tool install`, run `uv tool update-shell` and open a new terminal.
+
+**It put the key in a file, not the Keychain.** That is the case on Linux and
+Windows, and on macOS when `OTARI_SETUP_NO_KEYCHAIN=1` is set. The file is
+owner-only, and `otari logout` deletes it.

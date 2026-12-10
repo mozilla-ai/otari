@@ -62,6 +62,22 @@ The key's owner's budget still applies too. The page's **Budget** column shows
 each key's own limit and how often it resets, and the key's row menu shows its
 spend this period against it. See [Budgets](budgets.md).
 
+## Keys made by `otari setup`
+
+[`otari setup`](setup-coding-tools.md) asks for a key through the browser, as the
+`otari-cli` app. The key appears on the **API keys** page like any app key, named
+`Otari CLI (OAuth)` (see [Connect an app with OAuth](oauth-apps.md)). Revoke it
+there to disconnect the machine, or run `otari logout`.
+
+- The key holds the limit and lifetime you approved. `otari setup` only suggests
+  them, and the approval page lets you change both.
+- A key can lower its own limit. `otari limit <usd>` does it straight away, with no
+  browser, and sets one where there was none. Raising a limit needs a new
+  approval in the browser, and replaces the key.
+- When the limit is a budget the key shares with other keys or members, only an
+  admin can change it, on the [Budgets](budgets.md) page. `otari limit` is refused
+  with exit code 8.
+
 ## Mismatched `user` fields
 
 A request can name a user (`user` on most routes, `metadata.user_id` on

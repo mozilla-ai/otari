@@ -34,7 +34,12 @@ records usage afterwards. Provider calls go through
 
 Run Otari with your own database and provider keys.
 
-> **Using a coding agent?** Install the CLI with `brew install mozilla-ai/tap/otari` and run `otari setup`. It connects Claude Code, Codex, OpenCode and pi in one step. See [Set up coding tools with one command](docs/setup-coding-tools.md).
+> **Connect your coding tools with one command.** Install the `otari` CLI
+> with `brew install mozilla-ai/tap/otari`, then run `otari setup`. You approve a
+> key once in the browser, and Claude Code, Codex, OpenCode and pi are connected.
+> Start one with `otari claude`, `otari codex`, `otari opencode` or `otari pi`;
+> `otari status` shows the key's limit and spend, and `otari logout` undoes it
+> all. On Windows, and for every option, see [Set up coding tools with one command](docs/setup-coding-tools.md).
 
 ## Why Otari
 
