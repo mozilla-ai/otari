@@ -37,6 +37,9 @@ class Gateway:
         limits: list[dict[str, Any]] | None = None,
     ) -> None:
         self.limits = limits or []
+        # Path suffixes whose request the connection drops, and ones answered with a fixed status.
+        self.drops: set[str] = set()
+        self.statuses: dict[str, int] = {}
         self.router = router
         self.scoped = scoped
         self.revokes = revokes
@@ -46,6 +49,11 @@ class Gateway:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if any(path.endswith(suffix) for suffix in self.drops):
+            raise httpx.ConnectError("connection dropped")
+        for suffix, code in self.statuses.items():
+            if path.endswith(suffix):
+                return httpx.Response(code, json={"detail": "try later"})
         if path.endswith("/routing/recommend"):
             if not self.scoped and token == KEY:
                 return httpx.Response(403, json={"detail": "This key lacks the agents:write scope"})
@@ -371,6 +379,60 @@ def test_the_replacement_key_is_asked_for_what_is_left_not_the_old_limit(
 
     assert result.exit_code == 0, result.output
     assert approved[0]["limit"] == asked
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_a_gateway_that_fails_the_model_list_is_unreachable_and_nothing_is_changed(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], status: int
+) -> None:
+    gateway = serve(Gateway())
+    gateway.statuses["/models"] = status
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "pi"])
+
+    assert result.exit_code == 5, result.output
+    assert "Try again in a moment" in result.output
+    assert tools.calls == []
+    assert "routing" not in _manifest(home)
+
+
+def test_a_rejected_key_on_the_model_list_asks_for_a_new_setup(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    gateway = serve(Gateway())
+    gateway.statuses["/models"] = 401
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "pi"])
+
+    assert result.exit_code == 1, result.output
+    assert "Run otari setup again" in result.output
+
+
+@pytest.mark.parametrize("dropped", ["/models", "/routing/recommend"])
+def test_a_dropped_connection_is_unreachable_not_a_traceback(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], dropped: str
+) -> None:
+    gateway = serve(Gateway())
+    gateway.drops.add(dropped)
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "pi"])
+
+    assert result.exit_code == 5, result.output
+    assert "Could not reach Otari" in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_a_dropped_connection_while_reading_the_budget_is_unreachable(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = serve(Gateway(scoped=False))
+    gateway.drops.add("/key/budget")
+    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
+
+    assert result.exit_code == 5, result.output
+    assert "Could not reach Otari" in result.output
 
 
 def test_a_new_key_reaches_the_plugin(home: Path, tools: Tools) -> None:

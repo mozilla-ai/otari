@@ -942,6 +942,76 @@ class _ChatClient:
         return httpx.Response(200, json={"cost_usd": 0.0001})
 
 
+def test_a_dropped_connection_while_polling_the_cost_leaves_the_cost_out() -> None:
+    class _Drops(_ChatClient):
+        def get(self, url: str, **_: object) -> httpx.Response:
+            raise httpx.ReadError("connection dropped")
+
+    result = otari_setup._test_request(_Drops(), URL, KEY, "some/model")  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert result.ok
+    assert result.cost_usd is None
+
+
+@pytest.mark.parametrize("body", [{}, {"choices": []}, {"choices": [{}]}, {"choices": "none"}, ["not", "an", "object"]])
+def test_a_reply_without_the_expected_shape_is_a_failed_test_request(body: object) -> None:
+    class _Odd(_ChatClient):
+        def post(self, url: str, *, json: dict[str, object], **_: object) -> httpx.Response:
+            return httpx.Response(200, json=body)
+
+    result = otari_setup._test_request(_Odd(), URL, KEY, "some/model")  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert not result.ok
+    assert "not with a reply this command can read" in (result.error or "")
+
+
+class _Answers:
+    def __init__(self, status: int | None) -> None:
+        self.status = status
+
+    def get(self, url: str, **_: object) -> httpx.Response:
+        if self.status is None:
+            raise httpx.ConnectError("connection dropped")
+        return httpx.Response(self.status, json={"data": [{"id": "vendor/model"}]})
+
+
+def test_only_a_401_means_the_stored_key_is_dead() -> None:
+    assert otari_setup._served(_Answers(401), URL, KEY) is None  # type: ignore[arg-type]  # noqa: SLF001
+    assert otari_setup._served(_Answers(200), URL, KEY) == ["vendor/model"]  # type: ignore[arg-type]  # noqa: SLF001
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, None])
+def test_a_gateway_in_trouble_is_unreachable_not_a_dead_key(status: int | None) -> None:
+    with pytest.raises(otari_setup.SetupError) as raised:
+        otari_setup._served(_Answers(status), URL, KEY)  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert raised.value.reason == "unreachable"
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_rerun_on_a_struggling_gateway_mints_no_new_key(
+    home: Path, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    store = KeyStore(URL)
+    store.save(KEY)
+
+    class _Struggling(_Gateway):
+        def get(self, url: str, headers: dict[str, str] | None = None, **_: object) -> httpx.Response:
+            if headers is not None and url.endswith("/models"):
+                return httpx.Response(status, json={"detail": "try later"})
+            return super().get(url, headers=headers)
+
+    monkeypatch.setattr(httpx, "Client", lambda **_: _Struggling())
+    approved: list[object] = []
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: approved.append(k))
+
+    result = CliRunner().invoke(cli, _fresh_setup_args())
+
+    assert result.exit_code == 5, result.output
+    assert approved == []
+    assert store.load() == KEY
+
+
 def test_the_test_request_asks_the_model_not_to_think() -> None:
     client = _ChatClient()
 

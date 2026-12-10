@@ -659,12 +659,31 @@ def _auth(key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
 
+def _unreachable(url: str, detail: str | None = None) -> SetupError:
+    return SetupError(
+        detail or f"Could not reach Otari at {url}. Check the address and your connection.", reason="unreachable"
+    )
+
+
 def _served(client: httpx.Client, url: str, key: str) -> list[str] | None:
-    """The models the key may use, or None when Otari does not accept the key."""
-    response = client.get(f"{url}{API_ROOT}/models", headers=_auth(key))
-    if response.status_code != httpx.codes.OK:
+    """The models the key may use, or None when Otari does not accept the key.
+
+    Only a 401 says the key is dead. Any other trouble is Otari's, which a new key would not fix.
+    """
+    try:
+        response = client.get(f"{url}{API_ROOT}/models", headers=_auth(key))
+    except httpx.HTTPError:
+        raise _unreachable(url) from None
+    if response.status_code == httpx.codes.UNAUTHORIZED:
         return None
-    return [str(model["id"]) for model in response.json().get("data", []) if model.get("id")]
+    if response.status_code != httpx.codes.OK:
+        raise _unreachable(url, f"Otari at {url} answered HTTP {response.status_code}. Try again in a moment.")
+    try:
+        return [str(model["id"]) for model in response.json().get("data", []) if model.get("id")]
+    except (ValueError, AttributeError, KeyError, TypeError):
+        raise _unreachable(
+            url, f"Otari at {url} sent a model list this could not read. Try again in a moment."
+        ) from None
 
 
 def _models(client: httpx.Client, url: str, key: str) -> list[str]:
@@ -861,16 +880,26 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
             no_funds=no_funds,
             funding_url=funding_url,
         )
-    reply = str(response.json()["choices"][0]["message"].get("content") or "").strip()
+    try:
+        reply = str(response.json()["choices"][0]["message"].get("content") or "").strip()
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return TestResult(
+            ok=False,
+            model=model,
+            request_id=request_id,
+            error="Otari answered, but not with a reply this command can read",
+        )
     cost: float | None = None
     if request_id:
-        # The usage row is written after the response, so it can trail it by a moment.
-        for _ in range(8):
-            usage = client.get(f"{url}{API_ROOT}/usage/requests/{request_id}", headers=_auth(key))
-            if usage.status_code == httpx.codes.OK and usage.json().get("cost_usd") is not None:
-                cost = float(usage.json()["cost_usd"])
-                break
-            time.sleep(0.5)
+        # The cost is a bonus: any trouble reading it just leaves it out.
+        with contextlib.suppress(httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            # The usage row is written after the response, so it can trail it by a moment.
+            for _ in range(8):
+                usage = client.get(f"{url}{API_ROOT}/usage/requests/{request_id}", headers=_auth(key))
+                if usage.status_code == httpx.codes.OK and usage.json().get("cost_usd") is not None:
+                    cost = float(usage.json()["cost_usd"])
+                    break
+                time.sleep(0.5)
     return TestResult(ok=True, model=model, reply=reply, cost_usd=cost, request_id=request_id)
 
 
@@ -2080,9 +2109,7 @@ def _connect(
         try:
             client.get(f"{base}{API_ROOT}/models").status_code
         except httpx.HTTPError:
-            raise SetupError(
-                f"Could not reach Otari at {base}. Check the address and your connection.", reason="unreachable"
-            ) from None
+            raise _unreachable(base) from None
 
         previous = _read_manifest()
         key: str | None
@@ -2467,7 +2494,7 @@ def pi(arguments: tuple[str, ...]) -> None:
         # pi lists a discovered model only once it is scoped in or named here.
         if "OTARI_MODELS" not in env:
             named: list[str] = []
-            with contextlib.suppress(httpx.HTTPError, ValueError), httpx.Client(timeout=10) as client:
+            with contextlib.suppress(httpx.HTTPError, ValueError, SetupError), httpx.Client(timeout=10) as client:
                 named = _models(client, str(url), key)
             candidates = (_read_manifest().get("routing") or {}).get("pi", {}).get("candidates", {})
             named += [name for name in candidates if name not in named]

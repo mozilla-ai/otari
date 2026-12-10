@@ -29,6 +29,7 @@ from otari_agent import ui
 from otari_agent.claude_code_paths import claude_user_settings_path
 from otari_agent.setup import (
     API_ROOT,
+    EXIT_UNREACHABLE,
     MIN_REQUEST_USD,
     KeyStore,
     SetupError,
@@ -40,6 +41,7 @@ from otari_agent.setup import (
     _require_cli_app,
     _resolve_url,
     _revoke,
+    _unreachable,
     claude_router_key,
     update_manifest,
 )
@@ -122,7 +124,7 @@ def _probe(client: httpx.Client, base: str, key: str, tool: str, candidates: dic
     try:
         response = client.post(f"{base}{API_ROOT}/routing/recommend", json=body, headers=_auth(key), timeout=30)
     except httpx.HTTPError:
-        raise SetupError(f"Could not reach Otari at {base}. Check the address and your connection.") from None
+        raise _unreachable(base) from None
     try:
         answer = response.json()
     except ValueError:
@@ -141,14 +143,26 @@ def _probe(client: httpx.Client, base: str, key: str, tool: str, candidates: dic
 
 def _served(client: httpx.Client, base: str, key: str) -> list[tuple[str, float]]:
     """The workspace's models with what a million input and output tokens cost together."""
-    response = client.get(f"{base}{API_ROOT}/models", headers=_auth(key))
+    try:
+        response = client.get(f"{base}{API_ROOT}/models", headers=_auth(key))
+    except httpx.HTTPError:
+        raise _unreachable(base) from None
+    if response.status_code == httpx.codes.UNAUTHORIZED:
+        raise SetupError("Otari no longer accepts the stored key. Run otari setup again.")
     if response.status_code != httpx.codes.OK:
-        return []
+        raise _unreachable(base, f"Otari at {base} answered HTTP {response.status_code}. Try again in a moment.")
     served = []
-    for model in response.json().get("data", []):
-        pricing = model.get("pricing") or {}
-        price = float(pricing.get("input_price_per_million") or 0) + float(pricing.get("output_price_per_million") or 0)
-        served.append((str(model["id"]), price))
+    try:
+        for model in response.json().get("data", []):
+            pricing = model.get("pricing") or {}
+            price = float(pricing.get("input_price_per_million") or 0) + float(
+                pricing.get("output_price_per_million") or 0
+            )
+            served.append((str(model["id"]), price))
+    except (ValueError, AttributeError, KeyError, TypeError):
+        raise _unreachable(
+            base, f"Otari at {base} sent a model list this could not read. Try again in a moment."
+        ) from None
     return served
 
 
@@ -200,20 +214,25 @@ def _key_that_may_ask(
     client: httpx.Client, base: str, store: KeyStore, key: str, *, open_browser: bool, say: Any
 ) -> str:
     """The stored key when it may ask the router; otherwise a new one, approved in the browser."""
-    response = client.post(f"{base}{API_ROOT}/routing/recommend", json={}, headers=_auth(key))
+    try:
+        response = client.post(f"{base}{API_ROOT}/routing/recommend", json={}, headers=_auth(key))
+    except httpx.HTTPError:
+        raise _unreachable(base) from None
     if response.status_code != httpx.codes.FORBIDDEN:
         return key
     say("This key was approved without access to the subagent router, so this asks for one that has it.")
     say()
     _require_cli_app(client, base)
-    budget = client.get(f"{base}{API_ROOT}/key/budget", headers=_auth(key))
+    try:
+        budget = client.get(f"{base}{API_ROOT}/key/budget", headers=_auth(key))
+        limits = budget.json().get("limits", []) if budget.status_code == httpx.codes.OK else []
+    except httpx.HTTPError:
+        raise _unreachable(base) from None
+    except (ValueError, AttributeError):
+        # The suggested amount is a courtesy: a budget this cannot read just means no suggestion.
+        limits = []
     cap = next(
-        (
-            item
-            for item in (budget.json().get("limits", []) if budget.status_code == httpx.codes.OK else [])
-            if item.get("scope") == "api_token" and item.get("limit_usd") is not None
-        ),
-        None,
+        (item for item in limits if item.get("scope") == "api_token" and item.get("limit_usd") is not None), None
     )
     # What is left, not the old limit: spend so far does not come back with the new key.
     asked = None if cap is None else _remaining_ask(cap)
@@ -506,51 +525,59 @@ def routing_on(tools: tuple[str, ...], models: str | None, url: str | None, no_b
         raise click.BadParameter(
             "Name two models (simple, hard) or three (simple, moderate, hard).", param_hint="--models"
         )
-    results: dict[str, Any] = {}
-    with httpx.Client(timeout=30, follow_redirects=False) as client:
-        key = _key_that_may_ask(client, base, store, key, open_browser=not no_browser, say=say)
-        recorded = dict(_read_manifest().get("routing") or {})
-        # Printed once every tool is on, so a failure part way never follows a line saying it worked.
-        lines: list[str] = []
-        for tool in chosen:
-            candidates = None
-            if tool == "pi":
-                candidates = pick_candidates(_served(client, base, key), wanted)
-                if len(candidates) < 2:  # noqa: PLR2004
-                    raise SetupError("pi needs at least two models to choose among, and your workspace serves fewer.")
-            probe = _probe(client, base, key, tool, candidates)
-            if probe.status != httpx.codes.OK:
-                raise _refused(probe, base)
-            recorded[tool] = (
-                _claude_on(base, key, recorded.get(tool))
-                if tool == "claude-code"
-                else _pi_on(candidates or {}, recorded.get(tool))
-            )
-            update_manifest(routing=recorded)
-            results[tool] = {"check_pick": probe.model, "candidates": candidates}
-            lines.append("")
-            if tool == "claude-code":
-                names = list(probe.probabilities or CLAUDE_MODELS)
-                lines.append(ui.heading("Claude Code"))
-                lines += _model_lines(_tiered(names) if len(names) <= len(TIERS) else dict.fromkeys(names, ""))
-            else:
-                lines.append(ui.heading("pi") + ui.dim("  start it with ") + ui.command("otari pi"))
-                lines += _model_lines(candidates or {})
-        footer = [("Turn off", "otari routing off")]
-        if pi := results.get("pi"):
-            footer.insert(
-                0, ("Change pi's models", f"otari routing on --tool pi --models {','.join(pi['candidates'])}")
-            )
-        width = max(len(label) for label, _ in footer)
-        say(ui.done(ui.heading("Subagent routing is on")))
-        for line in lines:
-            say(line)
-        say()
-        for label, command in footer:
-            say(f"{ui.dim(f'{label:<{width}}')}  {ui.command(command)}")
-        say(ui.dim("Each pick is one small call billed to your Otari key."))
-    if as_json:
-        click.echo(json.dumps({"status": "ok", "url": base, "routing": results}))
+    try:
+        results: dict[str, Any] = {}
+        with httpx.Client(timeout=30, follow_redirects=False) as client:
+            key = _key_that_may_ask(client, base, store, key, open_browser=not no_browser, say=say)
+            recorded = dict(_read_manifest().get("routing") or {})
+            # Printed once every tool is on, so a failure part way never follows a line saying it worked.
+            lines: list[str] = []
+            for tool in chosen:
+                candidates = None
+                if tool == "pi":
+                    candidates = pick_candidates(_served(client, base, key), wanted)
+                    if len(candidates) < 2:  # noqa: PLR2004
+                        raise SetupError(
+                            "pi needs at least two models to choose among, and your workspace serves fewer."
+                        )
+                probe = _probe(client, base, key, tool, candidates)
+                if probe.status != httpx.codes.OK:
+                    raise _refused(probe, base)
+                recorded[tool] = (
+                    _claude_on(base, key, recorded.get(tool))
+                    if tool == "claude-code"
+                    else _pi_on(candidates or {}, recorded.get(tool))
+                )
+                update_manifest(routing=recorded)
+                results[tool] = {"check_pick": probe.model, "candidates": candidates}
+                lines.append("")
+                if tool == "claude-code":
+                    names = list(probe.probabilities or CLAUDE_MODELS)
+                    lines.append(ui.heading("Claude Code"))
+                    lines += _model_lines(_tiered(names) if len(names) <= len(TIERS) else dict.fromkeys(names, ""))
+                else:
+                    lines.append(ui.heading("pi") + ui.dim("  start it with ") + ui.command("otari pi"))
+                    lines += _model_lines(candidates or {})
+            footer = [("Turn off", "otari routing off")]
+            if pi := results.get("pi"):
+                footer.insert(
+                    0, ("Change pi's models", f"otari routing on --tool pi --models {','.join(pi['candidates'])}")
+                )
+            width = max(len(label) for label, _ in footer)
+            say(ui.done(ui.heading("Subagent routing is on")))
+            for line in lines:
+                say(line)
+            say()
+            for label, command in footer:
+                say(f"{ui.dim(f'{label:<{width}}')}  {ui.command(command)}")
+            say(ui.dim("Each pick is one small call billed to your Otari key."))
+        if as_json:
+            click.echo(json.dumps({"status": "ok", "url": base, "routing": results}))
+    except SetupError as error:
+        if error.reason != "unreachable":
+            raise
+        error.show()
+        raise click.exceptions.Exit(EXIT_UNREACHABLE) from None
 
 
 @routing.command("off")
