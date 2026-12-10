@@ -172,6 +172,34 @@ def test_setup_starts_the_exclude_rule_on_its_own_line_after_a_lone_carriage_ret
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_appends_the_rule_below_a_lone_carriage_return_line(git_repo: Path) -> None:
+    """Git does not end a line at a lone CR, so that last line is not the rule."""
+    exclude = git_repo / ".git" / "info" / "exclude"
+    exclude.write_bytes(b"other\r.claude/settings.local.json")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert exclude.read_bytes() == b"other\r.claude/settings.local.json\n.claude/settings.local.json\n"
+    assert "Added .claude/settings.local.json to" in result.output
+    assert ".claude/settings.local.json" not in _git_status(git_repo)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_appends_the_rule_below_a_leading_space_line(git_repo: Path) -> None:
+    """A leading space belongs to the pattern, so that line is not the rule."""
+    exclude = git_repo / ".git" / "info" / "exclude"
+    exclude.write_bytes(b" .claude/settings.local.json\n")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert exclude.read_bytes() == b" .claude/settings.local.json\n.claude/settings.local.json\n"
+    assert "Added .claude/settings.local.json to" in result.output
+    assert ".claude/settings.local.json" not in _git_status(git_repo)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
 def test_setup_appends_one_line_to_a_crlf_exclude_file(git_repo: Path) -> None:
     """A CRLF terminator ends the last line, so the rule is appended on its own line, once."""
     exclude = git_repo / ".git" / "info" / "exclude"

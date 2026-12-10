@@ -3438,6 +3438,19 @@ def _hook_git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None
         return None
 
 
+def _git_last_exclude_line(existing: bytes) -> bytes:
+    """The last line of an exclude file, read the way Git reads it.
+
+    Git ends a line at LF only, keeps leading spaces as part of the pattern, and
+    drops one trailing CR from a CRLF file. `str.splitlines` and `str.strip`
+    disagree on all three, and would call two different patterns the same rule.
+    """
+    for line in reversed(existing.split(b"\n")):
+        if line:
+            return line[:-1] if line.endswith(b"\r") else line
+    return b""
+
+
 def _hook_exclude_settings_file(root: Path, settings_path: Path) -> str | None:
     """Keep a written settings file out of Git, through the repository's local exclude file.
 
@@ -3487,7 +3500,7 @@ def _hook_exclude_settings_file(root: Path, settings_path: Path) -> str | None:
         existing = exclude_path.read_bytes() if exclude_path.is_file() else b""
         # The file ends with the rule already: a later negation is what undid it, and appending
         # another copy would not change that answer, so this run only reports what it finds.
-        if (existing.decode("utf-8", errors="replace").splitlines() or [""])[-1].strip() != relative:
+        if _git_last_exclude_line(existing) != relative.encode():
             exclude_path.parent.mkdir(parents=True, exist_ok=True)
             separator = b"" if not existing or existing.endswith(b"\n") else b"\n"
             with exclude_path.open("ab") as handle:
