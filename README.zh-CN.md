@@ -35,8 +35,6 @@ Otari 位于你的应用和模型提供商之间。它为请求做身份验证�
 
 你可以用自己的数据库和提供商密钥运行 Otari。
 
-> **在用编程智能体？** 用 `brew install mozilla-ai/tap/otari` 安装 CLI，然后运行 `otari setup`。它一步就能连接 Claude Code、Codex、OpenCode 和 pi。参见 [用一条命令设置编程工具](docs/setup-coding-tools.md)。
-
 ## 为什么选择 Otari
 
 - 一个同时兼容 OpenAI 和 Anthropic 的端点，接入众多提供商

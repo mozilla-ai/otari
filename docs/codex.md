@@ -2,32 +2,7 @@
 
 Codex can use Otari as a custom model provider over the Responses API.
 
-## Quickest way
-
-Install the CLI and run `otari setup`:
-
-```bash
-brew install mozilla-ai/tap/otari
-otari setup --tool codex
-```
-
-Your browser opens. Sign in or sign up, then click **Allow access** to approve a
-key. Setup stores the key, writes a Codex profile for Otari to
-`~/.codex/otari.config.toml`, and sends one test request. Then start it through
-Otari:
-
-```bash
-otari codex
-```
-
-Anything after `otari codex` goes to Codex unchanged, so `otari codex exec "fix
-the tests"` works, and a plain `codex` behaves as before. On Windows, or without
-Homebrew, see [Set up coding tools with one command](setup-coding-tools.md).
-Leave out `--tool` to connect every supported tool on the machine.
-
-## Set it up by hand
-
-These steps do the same without the CLI.
+## Route Codex through Otari
 
 1. Create a key on the dashboard's **API keys** page.
 2. Add a provider to `~/.codex/config.toml`:

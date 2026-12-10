@@ -3,32 +3,7 @@
 [opencode](https://opencode.ai) can use any OpenAI-compatible backend as a
 provider, including Otari.
 
-## Quickest way
-
-Install the CLI and run `otari setup`:
-
-```bash
-brew install mozilla-ai/tap/otari
-otari setup --tool opencode
-```
-
-Your browser opens. Sign in or sign up, then click **Allow access** to approve a
-key. Setup stores the key, writes OpenCode's configuration for Otari to
-`~/.config/otari/opencode.json`, and sends one test request. Then start it
-through Otari:
-
-```bash
-otari opencode
-```
-
-Anything after `otari opencode` goes to OpenCode unchanged, and a plain
-`opencode` behaves as before. On Windows, or without Homebrew, see [Set up
-coding tools with one command](setup-coding-tools.md). Leave out `--tool` to
-connect every supported tool on the machine.
-
-## Set it up by hand
-
-These steps do the same without the CLI.
+## Quick start
 
 1. Create a key on the dashboard's **API keys** page.
 2. Add Otari as a provider in your `opencode.jsonc`:

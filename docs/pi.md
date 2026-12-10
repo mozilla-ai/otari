@@ -5,30 +5,7 @@
 provider, so pi can use every model your workspace serves, with its budgets,
 routing and usage tracking.
 
-## Quickest way
-
-Install the CLI and run `otari setup`:
-
-```bash
-brew install mozilla-ai/tap/otari
-otari setup --tool pi
-```
-
-Your browser opens. Sign in or sign up, then click **Allow access** to approve a
-key. Setup stores the key, installs the pi-otari extension in pi if it is
-missing, and sends one test request. Then start it through Otari:
-
-```bash
-otari pi
-```
-
-`otari pi` hands pi this machine's key. On Windows, or without Homebrew, see
-[Set up coding tools with one command](setup-coding-tools.md). Leave out
-`--tool` to connect every supported tool on the machine.
-
-## Set it up by hand
-
-These steps do the same without the CLI.
+## Quick start
 
 You need pi 0.81.0 or newer, pi-otari 0.7.0 or newer for region selection at
 login, and an Otari API key.
