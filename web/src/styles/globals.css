@@ -1568,6 +1568,8 @@ main {
  * document's vertical overscroll (Android's pull-to-refresh, iOS's rubber band
  * on the whole frame) only ever reloads the page or moves the header. The
  * horizontal axis is left alone: it is a desktop trackpad's back and forward.
+ * An inner horizontal scroller carries `overscroll-x-contain` so its own
+ * end does not trigger that.
  * ============================================================= */
 html,
 body {

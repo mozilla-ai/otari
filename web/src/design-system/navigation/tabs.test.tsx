@@ -256,6 +256,7 @@ describe("TabRow", () => {
     )
     const row = container.firstElementChild as HTMLElement
     expect([...row.classList]).toContain("overflow-x-auto")
+    expect([...row.classList]).toContain("overscroll-x-contain")
     expect([...row.classList]).toContain("max-w-full")
   })
 
@@ -300,6 +301,7 @@ describe("Segmented", () => {
     const { view } = setup()
     const group = screen.getByRole("radiogroup", { name: "Bucket" })
     expect(group).toHaveClass("inline-flex", "w-fit")
+    expect(group).toHaveClass("overscroll-x-contain")
     view.unmount()
 
     render(
