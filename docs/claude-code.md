@@ -371,7 +371,8 @@ export a session you also route. See
 
 Claude Code keeps one transcript per session under `~/.claude/projects` (or
 under `CLAUDE_CONFIG_DIR`, if set). `otari import claude-code` imports them, so
-history from before you set up the exporter gets in too. It needs an
+history from before you started routing or exporting gets in too, with
+`--before` leaving out the sessions Otari already recorded. It needs an
 [import key](external-usage.md#create-an-import-key) (budget-exempt, with
 `usage:write`) or the master key, so it works on a gateway you run, not on
 otari.ai today.
@@ -391,6 +392,8 @@ otari import claude-code
 ```
 
 - `--since 7d` (or an ISO date) reads only recently modified transcripts.
+- `--before <date>` imports only calls made before that date, by each call's own
+  timestamp. A bare date means midnight UTC.
 - Re-running imports only what is new.
 - Only token counts and identifiers are read, never prompts, completions or tool
   payloads.
@@ -411,5 +414,51 @@ export OTARI_MASTER_KEY="your-master-key"
 otari import claude-code --user-id alice
 ```
 
-Do not import sessions that were routed through Otari. They are already
-recorded, and their cost would count twice.
+### Leave out sessions Otari already recorded
+
+A session routed through Otari, or exported to it over OTLP, is already recorded.
+An imported copy carries the transcript's own response id, which cannot be
+matched to the routed or exported row, so importing it would count the cost
+twice. Two filters leave those sessions out:
+
+- `--before <date>`: if you started routing or exporting on a date, pass it. A
+  bare date is midnight UTC, so add a time and offset when the switch happened
+  during the day. `--since` does not help here: it reads file modification time,
+  not when each call was made.
+
+  ```bash
+  # Midnight UTC on that date.
+  otari import claude-code --before 2026-07-15
+  # The exact moment routing started, in a local offset.
+  otari import claude-code --before 2026-07-15T08:00:00+09:00
+  ```
+
+- `--exclude-project <name or path>`: if you route only some projects, preview
+  the scan to list them, then exclude each one. The flag is repeatable, and it
+  accepts a directory path too, such as `~/work/acme`.
+
+  ```bash
+  otari import claude-code --dry-run
+  otari import claude-code --exclude-project work-acme --exclude-project Projects-otari
+  ```
+
+  Use each name exactly as `--dry-run` prints it: a bare `otari` matches nothing
+  and is ignored, and the run says so. An excluded project suppresses a response
+  everywhere: if a reply also appears in a kept project, no copy of it is sent,
+  so the result does not depend on which project directory sorts first. That
+  holds with `--since` too: an excluded project's transcript it skips is still
+  read for its response ids, which is what keeps the suppression independent of
+  file modification times. Because those ids are what the guarantee rests on, an
+  excluded project's transcript the scan cannot read stops the run before
+  anything is sent, naming the file: an unreadable one could hold a response id
+  that a kept project's copy would otherwise import as new usage. The same holds
+  for an excluded project's directory that the scan cannot list, since every
+  transcript under it goes unseen, and for an entry there whose type the scan
+  cannot read, since whatever is under such an entry goes unseen too. An entry
+  directly under the projects root cannot be named as a project, so while any
+  `--exclude-project` is set an unreadable one there stops the run as well: it
+  could be the excluded project itself.
+
+A session started from a subdirectory or a workspace worktree is its own
+project, so name it separately. The match is exact, because a dash in an encoded
+project name is indistinguishable from a path separator.
