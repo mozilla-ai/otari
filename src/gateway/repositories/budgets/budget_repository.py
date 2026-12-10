@@ -5,6 +5,7 @@ from typing import Never
 
 from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.budget_exceptions import BudgetStillReferencedError
@@ -24,7 +25,7 @@ def _in_reach_of(organization_id: uuid.UUID) -> ColumnElement[bool]:
 class BudgetRepository(BaseRepository[Budget, Never, Never]):
     """Query and stage budgets in the open block of a Unit of Work."""
 
-    def __init__(self, uow: UnitOfWork) -> None:
+    def __init__(self, uow: AsyncSession | UnitOfWork) -> None:
         super().__init__(uow, Budget)
 
     async def add(self, budget: Budget) -> Budget:

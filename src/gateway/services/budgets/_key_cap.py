@@ -55,7 +55,7 @@ class _KeyCap:
                 raise KeyLimitNeedsApprovalError
             if limit == current.max_budget:
                 return
-        if await self._is_shared(current):
+        if await self.is_shared(current):
             # Editing it would move the others' cap, and a copy would leave this key out of the admin's later
             # changes to the shared budget.
             raise KeyLimitSharedError
@@ -65,7 +65,7 @@ class _KeyCap:
             return
         await self._repositories.budgets.update(current, {"max_budget": limit})
 
-    async def _is_shared(self, budget: Budget) -> bool:
+    async def is_shared(self, budget: Budget) -> bool:
         """Whether anything besides this key's own ceiling is capped by the budget."""
         repositories = self._repositories
         return (

@@ -100,12 +100,13 @@ class KeyRefusalHint:
 
 
 def key_limit_detail(
-    blocked: BlockedAxis, *, limit: Decimal | None, new_request: bool, hint: KeyRefusalHint | None
+    blocked: BlockedAxis, *, limit: Decimal | None, new_request: bool, hint: KeyRefusalHint | None, shared: bool = False
 ) -> str | None:
     """The 403 ``detail`` for a request refused by its own key's dollar limit, or None to keep the generic wording.
 
     It names the limit and says how to go on. It is a plain sentence because a coding agent
-    shows it to its user as the error.
+    shows it to its user as the error. ``shared`` is a limit other keys or members count against: the
+    key's holder cannot raise it, so a CLI key is sent to an admin instead of to ``otari limit``.
     """
     if blocked.name != "budget" or limit is None:
         return None
@@ -123,6 +124,8 @@ def key_limit_detail(
         )
         detail = f"This API key has {left} of its {cap} spending limit left, less than {cost}."
     page = f" at {hint.dashboard_url}" if hint.dashboard_url else " in the dashboard"
+    if hint.cli_key and shared:
+        return f"{detail} This limit is shared with other keys or members, so an admin manages it{page}."
     if hint.cli_key:
         return f"{detail} Run `otari limit <usd>` to raise it, or raise it{page}."
     return f"{detail} Raise or remove the limit{page}."

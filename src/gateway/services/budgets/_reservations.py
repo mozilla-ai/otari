@@ -35,9 +35,10 @@ from gateway.models.budgets import (
 from gateway.models.money import to_usd
 from gateway.models.pricing import MAX_REPORTED_UNITS, ModelPricing
 from gateway.models.users import User
-from gateway.repositories.budgets import ApplicableCeiling, HeldAmounts, ScopedBudgetRepository
+from gateway.repositories.budgets import ApplicableCeiling, BudgetRepositories, HeldAmounts, ScopedBudgetRepository
 from gateway.repositories.users_repository import get_active_user
 from gateway.services.budgets import _ledger as ledger
+from gateway.services.budgets._key_cap import _KeyCap
 from gateway.services.budgets._periods import budget_window
 from gateway.services.budgets._refusals import (
     BlockedAxis,
@@ -343,6 +344,14 @@ def _blocked_axis(
     return BlockedAxis("budget")
 
 
+async def _key_limit_is_shared(db: AsyncSession, ceiling_id: str) -> bool:
+    """Whether the budget behind a key's ceiling caps anything besides that key, as `_KeyCap` decides it."""
+    repositories = BudgetRepositories.on(db)
+    ceiling = await repositories.ceilings.get(ceiling_id)
+    budget = None if ceiling is None else await repositories.budgets.get(ceiling.budget_id)
+    return budget is not None and await _KeyCap(repositories).is_shared(budget)
+
+
 async def _scoped_refusal_detail(
     db: AsyncSession,
     refused: ApplicableBudget,
@@ -356,7 +365,11 @@ async def _scoped_refusal_detail(
     if refused.scope_type == SCOPE_API_TOKEN:
         usage = await ScopedBudgetRepository(db).get_usage(refused.budget_id)
         detail = key_limit_detail(
-            blocked, limit=None if usage is None else usage.max_budget, new_request=new_request, hint=hint
+            blocked,
+            limit=None if usage is None else usage.max_budget,
+            new_request=new_request,
+            hint=hint,
+            shared=hint is not None and hint.cli_key and await _key_limit_is_shared(db, refused.budget_id),
         )
         if detail is not None:
             return detail
