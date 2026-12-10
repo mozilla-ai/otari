@@ -229,9 +229,17 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         result = await self.db.execute(select(User).where(col(User.email_verification_token_hash) == token_hash))
         return result.scalars().first()
 
-    async def get_by_reset_token_hash(self, token_hash: str) -> User | None:
-        """Return the identity a hashed password-reset token names, or None."""
-        result = await self.db.execute(select(User).where(col(User.password_reset_token_hash) == token_hash))
+    async def get_by_reset_token_hash(self, token_hash: str, *, populate_existing: bool = False) -> User | None:
+        """Return the identity a hashed password-reset token names, or None.
+
+        ``populate_existing`` replaces what this session already loaded of the row with what is
+        committed, which a read under the row's lock needs to see another caller's write.
+        """
+        result = await self.db.execute(
+            select(User)
+            .where(col(User.password_reset_token_hash) == token_hash)
+            .execution_options(populate_existing=populate_existing)
+        )
         return result.scalars().first()
 
     async def lock_for_a_first_password(self, user_id: uuid.UUID) -> bool:

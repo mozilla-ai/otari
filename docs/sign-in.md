@@ -249,7 +249,13 @@ read as it is for [supported countries](configuration.md#supported-countries),
 so it is empty with no country source, and behind a proxy the address is the
 proxy's own unless `forwarded_allow_ips` trusts it. Nothing reads the two yet:
 they close no provider and appear on no page. Deleting the account deletes
-them. An account made by an accepted invitation records neither.
+them.
+
+An account that holds neither, such as one made before Otari recorded them,
+records them when it first accepts the terms: on a password reset, or on a
+first password chosen through an invitation link. Both ask for the terms only
+where `terms_url` is set and the account has accepted none, so an account that
+accepted the terms before records nothing.
 
 A deployment can also ask an email signup to pass a challenge, such as a
 CAPTCHA, before anything else is checked. The signup page sends the challenge's

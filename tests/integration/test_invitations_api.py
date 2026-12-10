@@ -307,6 +307,7 @@ def test_a_first_password_from_a_link_requires_the_published_terms(
 ) -> None:
     """The link is held to the rule signup and a reset claim follow, so it is not a way around the terms."""
     monkeypatch.setattr(test_config, "terms_url", "https://example.com/terms")
+    monkeypatch.setattr(test_config, "client_country_header", "CF-IPCountry")
     token = _token_from(_invite(client, master_key_header, email="tess@example.com")["accept_link"])
 
     refused = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "password": PASSWORD})
@@ -314,12 +315,36 @@ def test_a_first_password_from_a_link_requires_the_published_terms(
     assert "terms" in refused.json()["detail"]
     # Nothing was accepted, so the same link still works once the terms are.
     accepted = client.post(
-        f"{API_ROOT}/invitations/accept", json={"token": token, "password": PASSWORD, "terms_accepted": True}
+        f"{API_ROOT}/invitations/accept",
+        json={"token": token, "password": PASSWORD, "terms_accepted": True},
+        headers={"CF-IPCountry": "DE"},
     )
     assert accepted.status_code == 200, accepted.text
 
     invitee = db_session.query(User).filter(col(User.email) == "tess@example.com").one()
     assert invitee.terms_accepted_at is not None
+    assert invitee.signup_country == "DE"
+
+
+def test_a_first_password_from_a_link_records_no_origin_where_no_terms_are_published(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(test_config, "client_country_header", "CF-IPCountry")
+    token = _token_from(_invite(client, master_key_header, email="tess@example.com")["accept_link"])
+
+    accepted = client.post(
+        f"{API_ROOT}/invitations/accept",
+        json={"token": token, "password": PASSWORD, "terms_accepted": True},
+        headers={"CF-IPCountry": "DE"},
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    invitee = db_session.query(User).filter(col(User.email) == "tess@example.com").one()
+    assert invitee.signup_country is None
 
 
 def test_accepting_without_a_password_still_works_and_sets_none(
