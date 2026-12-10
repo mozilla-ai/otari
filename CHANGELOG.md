@@ -4,6 +4,21 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.71.0](https://github.com/mozilla-ai/otari/releases/tag/v0.71.0) - 2026-12-10
+
+
+
+### Features
+
+- **cli:** Add otari setup, one browser approval that configures coding tools in [#3558](https://github.com/mozilla-ai/otari/pull/3558) by [@jigjigjig](https://github.com/jigjigjig) ([`9dc70ea`](https://github.com/mozilla-ai/otari/commit/9dc70eaa33ddf7320ae6353702251a4d43f6d15c))
+
+
+
+### New Contributors
+
+- [@maxfunke](https://github.com/maxfunke) made their first contribution in [#3672](https://github.com/mozilla-ai/otari/pull/3672)
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.70.0...v0.71.0
 ## [0.70.0](https://github.com/mozilla-ai/otari/releases/tag/v0.70.0) - 2026-12-10
 
 
