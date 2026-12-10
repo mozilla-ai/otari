@@ -858,6 +858,24 @@ def test_excluded_projects_are_left_out_by_label(tmp_path: Path) -> None:
     assert (too_late, excluded) == (0, 1)
 
 
+def test_an_event_that_is_both_late_and_excluded_is_counted_once(tmp_path: Path) -> None:
+    """The counts say why an event was left out, so an event belongs to one filter only."""
+    _write_transcript(
+        tmp_path,
+        "-Users-alice-work-acme",
+        "session-a",
+        [_assistant_line("msg_late", timestamp="2026-07-20T12:00:00.000Z")],
+    )
+    events = scan_transcripts(tmp_path, label_prefix="box").events
+
+    kept, too_late, excluded = exclude_events(
+        events, before=datetime(2026, 7, 10, tzinfo=timezone.utc), excluded_labels=frozenset({"box:work-acme"})
+    )
+
+    assert kept == []
+    assert (too_late, excluded) == (0, 1)
+
+
 @pytest.mark.parametrize(
     "project",
     [
@@ -877,6 +895,20 @@ def test_project_label_accepts_a_path_a_directory_name_or_a_listed_name(
     monkeypatch.setenv("HOME", str(_HOME))
 
     assert project_label(project, "box") == "box:work-acme"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="creating a symlink needs extra privileges on Windows")
+def test_project_label_follows_a_symlinked_directory(tmp_path: Path) -> None:
+    """Claude Code names a project from the real working directory, so a symlinked path has to resolve."""
+    real = tmp_path / "real" / "acme"
+    real.mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(real.parent, target_is_directory=True)
+
+    label = project_label(str(link / "acme"), "box")
+
+    assert label == project_label(str(real), "box")
+    assert "link" not in label
 
 
 def test_before_filters_what_a_run_sends(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
@@ -923,6 +955,7 @@ def test_exclude_project_filters_what_a_run_sends(tmp_path: Path, fake_httpx: ty
     assert result.exit_code == 0, result.output
     labels = {event["session_label"] for post in fake_httpx.posted for event in post["body"]["events"]}
     assert labels == {"box:Projects-otari"}
+    assert "1 from --exclude-project" in result.output
 
 
 def test_dry_run_lists_projects_to_exclude(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
@@ -938,6 +971,45 @@ def test_dry_run_lists_projects_to_exclude(tmp_path: Path, fake_httpx: type[_Fak
     assert "By project" in result.output
     assert "work-acme: 1 event(s)" in result.output
     assert fake_httpx.posted == []
+
+
+def test_dry_run_lists_a_bare_project_name_for_a_prefix_with_a_colon(
+    tmp_path: Path, fake_httpx: type[_FakeClient]
+) -> None:
+    """--label-prefix is user supplied, so the project half cannot be found at the first colon."""
+    _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_acme")])
+
+    result = CliRunner().invoke(
+        cli,
+        ["import", "claude-code", "--projects-dir", str(tmp_path), "--dry-run", "--label-prefix", "a:b"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "work-acme: 1 event(s)" in result.output
+
+
+def test_an_exclude_project_that_matches_nothing_is_reported(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
+    """A name that matches nothing used to say nothing, which is how a routed session gets counted twice."""
+    _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_acme")])
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--dry-run",
+            "--label-prefix",
+            "box",
+            "--exclude-project",
+            "acme",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Warning: --exclude-project 'acme' matched no project." in result.output
+    assert "work-acme: 1 event(s)" in result.output
 
 
 def test_everything_filtered_out_sends_nothing(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
@@ -959,7 +1031,9 @@ def test_everything_filtered_out_sends_nothing(tmp_path: Path, fake_httpx: type[
     )
 
     assert result.exit_code == 0, result.output
-    assert "Nothing to import." in result.output
+    assert "Left out 1 event(s)" in result.output
+    assert "Nothing to import: every event in" in result.output
+    assert "No usage found" not in result.output
     assert fake_httpx.posted == []
 
 

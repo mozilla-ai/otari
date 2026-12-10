@@ -393,7 +393,7 @@ otari import claude-code
 
 - `--since 7d` (or an ISO date) reads only recently modified transcripts.
 - `--before <date>` imports only calls made before that date, by each call's own
-  timestamp.
+  timestamp. A bare date means midnight UTC.
 - Re-running imports only what is new.
 - Only token counts and identifiers are read, never prompts, completions or tool
   payloads.
@@ -421,12 +421,16 @@ An imported copy carries the transcript's own response id, which cannot be
 matched to the routed or exported row, so importing it would count the cost
 twice. Two filters leave those sessions out:
 
-- `--before <date>`: if you started routing or exporting on a date, pass it.
-  `--since` does not help here: it reads file modification time, not when each
-  call was made.
+- `--before <date>`: if you started routing or exporting on a date, pass it. A
+  bare date is midnight UTC, so add a time and offset when the switch happened
+  during the day. `--since` does not help here: it reads file modification time,
+  not when each call was made.
 
   ```bash
+  # Midnight UTC on that date.
   otari import claude-code --before 2026-07-15
+  # The exact moment routing started, in a local offset.
+  otari import claude-code --before 2026-07-15T08:00:00+09:00
   ```
 
 - `--exclude-project <name or path>`: if you route only some projects, preview
@@ -435,8 +439,11 @@ twice. Two filters leave those sessions out:
 
   ```bash
   otari import claude-code --dry-run
-  otari import claude-code --exclude-project work-acme --exclude-project otari
+  otari import claude-code --exclude-project work-acme --exclude-project Projects-otari
   ```
+
+  Use each name exactly as `--dry-run` prints it: a bare `otari` matches nothing
+  and is ignored, and the run says so.
 
 A session started from a subdirectory or a workspace worktree is its own
 project, so name it separately. The match is exact, because a dash in an encoded

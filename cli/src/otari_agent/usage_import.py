@@ -7,6 +7,7 @@ import click
 from otari_agent.claude_code_import import (
     UsageEvent,
     exclude_events,
+    label_host,
     parse_since,
     project_label,
     scan_transcripts,
@@ -25,11 +26,13 @@ API_ROOT = "/api/v1"
 MAX_EVENTS_PER_BATCH = 1000
 
 
-def _events_by_label(events: list[UsageEvent]) -> dict[str, int]:
-    """Event counts per session label, for the projects a dry run lists."""
+def _events_by_label(events: list[UsageEvent], host: str) -> dict[str, int]:
+    """Event counts per project name, for the projects a dry run lists."""
+    prefix = f"{host}:"
     counts: dict[str, int] = {}
     for event in events:
-        counts[event.session_label] = counts.get(event.session_label, 0) + 1
+        name = event.session_label.removeprefix(prefix)
+        counts[name] = counts.get(name, 0) + 1
     return counts
 
 
@@ -67,8 +70,9 @@ def import_group() -> None:
     default=None,
     help=(
         "Only import calls made before this ISO date or duration (30d, 2w), by each call's own "
-        "timestamp. Pass the date you started routing Claude Code through Otari or exporting it "
-        "over OTLP: usage after it is already recorded."
+        "timestamp. A bare date is midnight UTC; add a time and offset "
+        "(2026-07-15T08:00:00+09:00) for an exact cutoff. Pass the date you started routing "
+        "Claude Code through Otari or exporting it over OTLP: usage after it is already recorded."
     ),
 )
 @click.option(
@@ -77,7 +81,8 @@ def import_group() -> None:
     multiple=True,
     help=(
         "Skip a project whose sessions were routed through Otari. A directory path, or a project "
-        "name as --dry-run lists it. Repeatable."
+        "name as --dry-run lists it. Repeatable. A name that matches no project is ignored, so "
+        "copy it exactly as --dry-run prints it."
     ),
 )
 @click.option(
@@ -123,8 +128,9 @@ def import_claude_code(
     Sessions routed through Otari, or exported to it over OTLP, are already
     recorded, and an imported copy cannot be matched to them, so the cost would
     appear twice. Leave them out with --before (the date routing or exporting
-    started) or --exclude-project (projects that are routed). --since does not
-    help here: it filters by file modification time.
+    started, read as midnight UTC when no time is given) or --exclude-project
+    (projects that are routed, named exactly as --dry-run prints them). --since
+    does not help here: it filters by file modification time.
     """
     import socket
 
@@ -161,12 +167,22 @@ def import_claude_code(
             f"Warning: {result.empty_usage_skipped} line(s) carried no token counts this command could read "
             "and were skipped."
         )
-    excluded_labels = frozenset(project_label(project, prefix) for project in exclude_projects)
+    excluded_by_option = {project: project_label(project, prefix) for project in exclude_projects}
+    seen_labels = {event.session_label for event in result.events}
+    for project, label in excluded_by_option.items():
+        if label not in seen_labels:
+            click.echo(
+                f"Warning: --exclude-project {project!r} matched no project. Use a name exactly as --dry-run prints it."
+            )
+    excluded_labels = frozenset(excluded_by_option.values())
     result.events, too_late, excluded = exclude_events(result.events, before=upper, excluded_labels=excluded_labels)
     if too_late or excluded:
         click.echo(f"Left out {too_late} event(s) from on or after --before and {excluded} from --exclude-project.")
     if not result.events:
-        click.echo(f"No usage found in {projects_dir}. Nothing to import.")
+        if too_late or excluded:
+            click.echo(f"Nothing to import: every event in {projects_dir} was left out.")
+        else:
+            click.echo(f"No usage found in {projects_dir}. Nothing to import.")
         return
 
     click.echo(
@@ -178,8 +194,8 @@ def import_claude_code(
         click.echo(f"  {model}: {tokens:,} tokens")
     if dry_run:
         click.echo("By project (pass one to --exclude-project to skip it):")
-        for label, count in sorted(_events_by_label(result.events).items()):
-            click.echo(f"  {label.split(':', 1)[1]}: {count} event(s)")
+        for name, count in sorted(_events_by_label(result.events, label_host(prefix)).items()):
+            click.echo(f"  {name}: {count} event(s)")
         click.echo("Dry run: nothing was sent.")
         return
 

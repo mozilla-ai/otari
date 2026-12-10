@@ -177,6 +177,11 @@ def mangle_path(path: Path) -> str:
     return path.as_posix().replace("/", "-").replace(".", "-")
 
 
+def label_host(prefix: str) -> str:
+    """The host half of a session label, sanitized the way ``session_label`` writes it."""
+    return _IDENT_ALLOWED.sub("-", prefix).strip("-") or "local"
+
+
 def session_label(project_dir: str, prefix: str, *, home: Path | None = None) -> str:
     """Build ``<prefix>:<project>`` from a transcript's project directory name.
 
@@ -190,9 +195,8 @@ def session_label(project_dir: str, prefix: str, *, home: Path | None = None) ->
     home_prefix = _LEADING_DASH.sub("", mangle_path(home if home is not None else Path.home()))
     if home_prefix and trimmed.startswith(f"{home_prefix}-"):
         trimmed = trimmed[len(home_prefix) + 1 :]
-    host = _IDENT_ALLOWED.sub("-", prefix).strip("-") or "local"
     name = _IDENT_ALLOWED.sub("-", trimmed).strip("-") or "unknown"
-    return f"{host}:{name}"[:256]
+    return f"{label_host(prefix)}:{name}"[:256]
 
 
 def iter_transcripts(projects_dir: Path, since: datetime | None = None) -> Iterator[Path]:
@@ -341,7 +345,9 @@ def project_label(project: str, prefix: str, *, home: Path | None = None) -> str
     project half of a label ``--dry-run`` printed: both reduce to the same label.
     """
     if "/" in project or "\\" in project or project.startswith("~"):
-        project = mangle_path(Path(project).expanduser().absolute())
+        # resolve() rather than absolute(): Claude Code names the project from the
+        # real working directory, so a symlinked path has to follow its links.
+        project = mangle_path(Path(project).expanduser().resolve())
     return session_label(project, prefix, home=home)
 
 
