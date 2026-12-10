@@ -721,16 +721,26 @@ def test_an_operator_password_link_is_refused_where_it_could_not_help(
         _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
         ada = _account_id(client, email="ada@example.com")
         _seed_member(client, tmp_path, email="grace@example.com")
+        _seed_member(client, tmp_path, email="hopper@example.com")
         engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
         with engine.begin() as connection:
             connection.execute(
                 text('UPDATE "user" SET email_verified_at = CURRENT_TIMESTAMP WHERE email = :email'),
                 {"email": "grace@example.com"},
             )
+            connection.execute(
+                text(
+                    "UPDATE \"user\" SET email_verified_at = CURRENT_TIMESTAMP, oauth_provider = 'github' "
+                    "WHERE email = :email"
+                ),
+                {"email": "hopper@example.com"},
+            )
         engine.dispose()
         grace = _account_id(client, email="grace@example.com")
+        hopper = _account_id(client, email="hopper@example.com")
 
-        provider_only = _password_link(client, grace, headers={"Otari-Key": MASTER_KEY})
+        no_provider = _password_link(client, grace, headers={"Otari-Key": MASTER_KEY})
+        a_provider = _password_link(client, hopper, headers={"Otari-Key": MASTER_KEY})
         unknown = _password_link(client, "00000000-0000-0000-0000-000000000000", headers={"Otari-Key": MASTER_KEY})
         deactivated_status = client.patch(
             f"{API_ROOT}/admin/users/{ada}", json={"is_active": False}, headers={"Otari-Key": MASTER_KEY}
@@ -738,8 +748,13 @@ def test_an_operator_password_link_is_refused_where_it_could_not_help(
         deactivated = _password_link(client, ada, headers={"Otari-Key": MASTER_KEY})
 
     assert deactivated_status == 200
-    assert provider_only.status_code == 409, provider_only.text
-    assert "Account settings" in provider_only.json()["detail"]
+    # Neither refusal states a rule about links, because an unverified claimable account does get one.
+    assert no_provider.status_code == 409, no_provider.text
+    assert no_provider.json()["detail"] == (
+        "This account has no password. Its owner sets one in Account settings once signed in."
+    )
+    assert a_provider.status_code == 409, a_provider.text
+    assert a_provider.json()["detail"] == "This account signs in with GitHub. A password cannot be added to it."
     assert unknown.status_code == 404, unknown.text
     assert deactivated.status_code == 409, deactivated.text
     assert _reset_token_hash(tmp_path, email="grace@example.com") is None

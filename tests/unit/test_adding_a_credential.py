@@ -175,6 +175,37 @@ def test_an_account_naming_no_provider_still_gets_its_first_password(tmp_path: P
     assert account.email_proven_at is not None
 
 
+def test_the_published_identity_reports_the_fact_the_refusal_reads(tmp_path: Path) -> None:
+    """The dashboard builds its password form from the same facts the route branches on.
+
+    Published so the form is not a guess: it offers no password where a provider is the way in,
+    and still offers the change where the account holds one.
+    """
+    with _client(tmp_path) as client:
+        _claim_the_deployment(client)
+        _signed_in_account(tmp_path, email=MEMBER_ADDRESS, provider="google")
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+
+        profile = client.get(f"{API_ROOT}/auth/profile").json()
+
+    assert profile["signs_in_with_a_provider"] is True
+    assert profile["has_password"] is False
+
+
+def test_the_published_identity_reports_no_provider_for_an_account_that_names_none(
+    tmp_path: Path,
+) -> None:
+    """The other side of the flag, so a false reading is not what every account answers."""
+    with _client(tmp_path) as client:
+        _claim_the_deployment(client)
+        _signed_in_account(tmp_path, email=MEMBER_ADDRESS, provider=None)
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+
+        profile = client.get(f"{API_ROOT}/auth/profile").json()
+
+    assert profile["signs_in_with_a_provider"] is False
+
+
 def test_an_account_holding_both_can_still_change_the_password_it_holds(tmp_path: Path) -> None:
     """The rule governs what may be added, not what an account may hold.
 

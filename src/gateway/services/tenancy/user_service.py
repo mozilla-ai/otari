@@ -341,14 +341,7 @@ async def update_avatar_face(db: AsyncSession, identity: User, *, face: int | No
 
 async def describe_caller(db: AsyncSession, identity: User) -> CallerIdentityPublic:
     """The identity as it is published to itself, whether or not it belongs to an organization."""
-    return CallerIdentityPublic(
-        user_id=identity.id,
-        email=identity.email,
-        full_name=identity.full_name,
-        avatar_face=identity.avatar_face,
-        has_password=identity.hashed_password is not None,
-        claims_deployment=await password_claims_deployment(db, identity),
-    )
+    return CallerIdentityPublic.of(identity, claims_deployment=await password_claims_deployment(db, identity))
 
 
 def _normalized_full_name(full_name: str | None) -> str | None:
@@ -775,8 +768,8 @@ async def request_password_reset(
     password, unverified), since the link proves the mailbox and "forgot my
     password" is what that person tries. Completing it verifies the address.
     An unverified identity is held to ``unverified_identity_is_claimable``. A verified
-    identity with no password signs in with a provider and adds a password from
-    its account, so it gets no link; it is mailed a notice saying how it signs in instead.
+    identity with no password signs in with a provider, which is the one way in it
+    has, so it gets no link; it is mailed a notice saying how it signs in instead.
     An identity some organization's own SSO enforcement refuses gets the same silent
     no-op, rather than a refusal that would confirm which address that is.
     """
