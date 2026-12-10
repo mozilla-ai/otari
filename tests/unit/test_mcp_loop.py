@@ -1866,6 +1866,26 @@ def test_prompt_chars_counts_inline_audio_at_its_length() -> None:
     assert prompt_chars([_INLINE_AUDIO_PART]) == len(str([_INLINE_AUDIO_PART]))
 
 
+# A data URL's header names the media type, and the Messages dialect carries it in the part's own field.
+_LONG_MEDIA_TYPE = "data:image/" + "x" * 400_000 + ";base64,"
+_HEADERED_MEDIA_PARTS = [
+    {"type": "image_url", "image_url": {"url": f"{_LONG_MEDIA_TYPE}QQ=="}},
+    {"type": "input_image", "image_url": f"{_LONG_MEDIA_TYPE}QQ=="},
+    {"type": "image", "source": {"type": "base64", "media_type": _LONG_MEDIA_TYPE, "data": "QQ=="}},
+]
+
+
+@pytest.mark.parametrize("part", _HEADERED_MEDIA_PARTS)
+def test_prompt_chars_counts_a_media_type_in_full(part: dict[str, Any]) -> None:
+    """A caller controls the media type, so it counts at its length while only the payload takes the allowance."""
+    messages = [{"role": "user", "content": [part]}]
+
+    counted = prompt_chars(messages)
+
+    assert counted >= len(_LONG_MEDIA_TYPE)
+    assert counted < len(_LONG_MEDIA_TYPE) + 10_000
+
+
 def test_prompt_chars_counts_a_key_beside_a_payload() -> None:
     """Only the payload is replaced, so a prompt hidden in a sibling key still holds its length."""
     part = {
@@ -1917,7 +1937,7 @@ def test_prompt_chars_survives_a_non_string_type() -> None:
 
     assert prompt_chars(tools) == len(str(tools))
     assert prompt_chars(messages) == len(str(messages))
-    assert _request_chars({"tools": tools}) > 0
+    assert _request_chars({"messages": messages, "tools": tools}, "messages") > 0
 
 
 @pytest.mark.parametrize("part", _INLINE_IMAGE_PARTS)
@@ -2001,14 +2021,38 @@ def test_prompt_chars_leaves_its_argument_unchanged() -> None:
 
 
 @pytest.mark.parametrize("part", _INLINE_MEDIA_PARTS)
-def test_an_inline_image_or_audio_part_counts_at_a_fixed_allowance(part: dict[str, Any]) -> None:
-    assert _request_chars([part]) < 10_000 < len(_BASE64)
+def test_a_later_round_counts_inline_media_at_a_fixed_allowance(part: dict[str, Any]) -> None:
+    kwargs: dict[str, Any] = {"messages": [{"role": "user", "content": [part]}]}
+
+    assert _request_chars(kwargs, "messages") < 10_000 < len(_BASE64)
 
 
 @pytest.mark.parametrize("part", _INLINE_FILE_PARTS)
-def test_text_and_inline_files_count_at_their_length(part: dict[str, Any]) -> None:
+def test_a_later_round_counts_text_and_inline_files_at_their_length(part: dict[str, Any]) -> None:
     """Text bills at its length and a PDF by its pages, which an image's allowance can understate many times over."""
-    assert _request_chars([part]) > len(_BASE64)
+    kwargs: dict[str, Any] = {"messages": [{"role": "user", "content": [part]}]}
+
+    assert _request_chars(kwargs, "messages") == len(str(kwargs)) > len(_BASE64)
+
+
+@pytest.mark.parametrize("part", _INLINE_IMAGE_PARTS)
+def test_a_later_round_counts_an_image_shaped_tool_use_input_in_full(part: dict[str, Any]) -> None:
+    """Admission counts a tool call's input at its length, so the round resending it must agree."""
+    messages: list[Any] = [
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "f", "input": part}]}
+    ]
+    kwargs: dict[str, Any] = {"messages": messages}
+
+    assert prompt_chars(messages) == len(str(messages)) > len(_BASE64)
+    assert _request_chars(kwargs, "messages") == len(str(kwargs))
+
+
+def test_a_later_round_counts_a_tool_schema_in_full() -> None:
+    """A tool's schema is not a content block, so an image shape in it keeps the length admission counts."""
+    tools = [{"name": "f", "input_schema": {"default": _INLINE_IMAGE_PARTS[2]}}]
+    kwargs: dict[str, Any] = {"messages": [{"role": "user", "content": "hi"}], "tools": tools}
+
+    assert _request_chars(kwargs, "messages") == len(str(kwargs)) > len(_BASE64)
 
 
 @pytest.mark.asyncio

@@ -64,7 +64,9 @@ resending the whole conversation so far. The hold above covers the loop's first
 round and its output limit. Every later round grows the hold by its own prompt
 before it is sent: the whole request it carries (the conversation, a system
 prompt or instructions, and the tools), at the same four characters per token,
-with inline images and audio at the same allowance.
+with inline images and audio at the same allowance and in the same positions:
+only a content block's payload takes the allowance, so a data URL's header, an
+image inside a tool call's input and a tool's schema keep their length.
 It grows it by what the round before wrote too, at the output rate, so the hold
 is always the output written so far plus one output limit for the round being
 sent. A round whose provider reported no usage is held at the output allowance
