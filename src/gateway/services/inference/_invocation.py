@@ -117,6 +117,13 @@ def _media(value: Any, *, content: bool) -> set[str]:
     return found
 
 
+def _references_stored_item(value: Any) -> bool:
+    """Whether a Responses ``input`` holds an ``item_reference``, which names an item the provider stored."""
+    return isinstance(value, list | tuple) and any(
+        isinstance(item, Mapping) and item.get("type") == "item_reference" for item in value
+    )
+
+
 class InvocationClassifier:
     """Classify protocol structures without interpreting prompt text or fetching URLs."""
 
@@ -136,6 +143,7 @@ class InvocationClassifier:
             fields.get("previous_response_id")
             or fields.get("conversation")
             or (isinstance(prompt, Mapping) and prompt.get("id"))
+            or _references_stored_item(fields.get("input"))
         ):
             kinds.add("unknown")
         if fields.get("container"):

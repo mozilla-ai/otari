@@ -212,6 +212,18 @@ def test_content_stored_at_the_provider_is_not_complete(reference: dict[str, Any
     assert not _classify({"input": "Hello", **reference}).complete
 
 
+@pytest.mark.parametrize(
+    "items",
+    [
+        [{"type": "item_reference", "id": "msg_1"}],
+        [{"role": "user", "content": "Hello"}, {"type": "item_reference", "id": "msg_1"}],
+    ],
+    ids=["alone", "among messages"],
+)
+def test_an_item_reference_names_content_stored_at_the_provider(items: list[dict[str, Any]]) -> None:
+    assert not _classify({"input": items}).complete
+
+
 def test_a_content_value_the_gateway_cannot_read_is_not_complete() -> None:
     assert not _classify({"messages": [object()]}).complete
 

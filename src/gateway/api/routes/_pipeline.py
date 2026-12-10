@@ -914,6 +914,8 @@ class RequestContext:
         # Serves a multi-candidate plan's candidate on the deployment's own
         # credential where nothing declared serves it; set in ``_prepare_for_dispatch``.
         self.credential_candidate: Callable[[Attempt], Awaitable[Attempt]] | None = None
+        # The port that served the request, kept so a sponsored claim prices every candidate as it will be served.
+        self.model_provider: ModelProviderPort | None = None
         # The workspace's code-execution policy, read in the
         # preamble when the request declares code execution on a deployment with
         # a sandbox, so the staging decision and admission read one row once.
@@ -950,8 +952,9 @@ class RequestContext:
     @property
     def selector(self) -> str:
         """The model selector the request is served under: the forced one on sponsored terms, else the caller's."""
-        if self.sponsorship is not None:
-            return self.sponsorship.model
+        terms = _terms_of(self)
+        if terms is not None:
+            return terms.model
         assert self.requested_model is not None
         return self.requested_model
 
@@ -1230,7 +1233,8 @@ async def _prepare_for_dispatch(
     defer_sponsorship_claim: bool = False,
 ) -> ResolvedProvider:
     """Prepare credentials and enforce admission, or pin the network client for an owned endpoint."""
-    if ctx.plan is not None and (len(ctx.plan.attempts) > 1 or ctx.plan.automatic is not None):
+    ctx.model_provider = port
+    if _walks_candidates(ctx):
         ctx.credential_candidate = _hosted_candidate(ctx, port=port, billing=billing)
     if resolved.owned_endpoint is not None:
         # The client re-checks and pins the endpoint's address on every request
@@ -1397,6 +1401,17 @@ async def _hold_at_deployment_paid_rate(
         raise adapter.error(exc.status_code, detail, kind, headers=headers) from exc
 
 
+def _terms_of(ctx: RequestContext) -> Sponsorship | None:
+    """The sponsored terms the request was offered, read as a value: only a ``Sponsorship`` puts a request on them."""
+    terms = ctx.sponsorship
+    return terms if isinstance(terms, Sponsorship) else None
+
+
+def _walks_candidates(ctx: RequestContext) -> bool:
+    """Whether the request resolves each candidate's credential as the walk reaches it."""
+    return ctx.plan is not None and (len(ctx.plan.attempts) > 1 or ctx.plan.automatic is not None)
+
+
 async def _admit_or_refuse(
     ctx: RequestContext,
     resolved: ResolvedProvider,
@@ -1416,9 +1431,12 @@ async def _admit_or_refuse(
     request meets the ordinary funding gate and is refused as any unfunded one is.
     """
     organization_id = ctx.organization_id
-    walking = ctx.plan is not None and len(ctx.plan.attempts) > 1
-    if ctx.sponsorship is not None and (resolved.deployment_paid or walking) and organization_id is not None:
-        # A walk resolves each candidate's credential as it reaches it, and arms the charge of the one it serves.
+    terms = _terms_of(ctx)
+    if terms is not None and organization_id is not None:
+        if _walks_candidates(ctx):
+            # A walk resolves each candidate's credential as it reaches it, and claims at the first one the
+            # deployment pays for, so a head it does not pay for takes no claim.
+            return
         if resolved.deployment_paid:
             ctx.deployment_charge = DeploymentCharge(
                 billing=billing,
@@ -1429,13 +1447,13 @@ async def _admit_or_refuse(
                 billed=billed_model(resolved.provider, resolved.model),
                 sponsored=True,
             )
-        if not defer_sponsorship_claim:
-            await _take_sponsorship_claim(ctx, resolved, adapter=adapter, billing=billing)
-        return
+            if not defer_sponsorship_claim:
+                await _take_sponsorship_claim(ctx, resolved, adapter=adapter, billing=billing)
+            return
     try:
         charge = await admit_deployment_paid(
             billing,
-            deployment_paid=resolved.deployment_paid or ctx.sponsorship is not None,
+            deployment_paid=resolved.deployment_paid or terms is not None,
             organization_id=organization_id,
             billed=billed_model(resolved.provider, resolved.model) if resolved.deployment_paid else None,
             api_key_id=ctx.api_key_id,
@@ -1492,63 +1510,75 @@ async def _admit_or_refuse(
     ctx.deployment_charge = charge
 
 
-async def _sponsored_worst_case(ctx: RequestContext, resolved: ResolvedProvider) -> Decimal:
+async def _sponsored_worst_case(ctx: RequestContext, served: ResolvedProvider) -> Decimal | None:
     """The most the request can cost on any candidate it could be served on, at the deployment-paid rate.
 
-    Priced over the plan's own attempts as well as the one resolved to serve, since a fallover
-    may reach a dearer offering than the head.
+    Each candidate is priced under the name it is served under: the hosted instance, which a walk's
+    attempts only take on once the port has resolved them. ``None`` where one has no price, or the
+    request's size is unknown, because a cost that cannot be bounded is not one to sponsor.
     """
     inputs = ctx.estimate_inputs
     if inputs is None:
-        return Decimal(0)
+        return None
+    candidates = [(served.instance, served.model, served.provider.value)]
+    port = ctx.model_provider
+    if _walks_candidates(ctx) and ctx.plan is not None and port is not None:
+        for attempt in ctx.plan.attempts:
+            try:
+                hosted = await serve_on_hosted_provider(
+                    ctx.config,
+                    port,
+                    ResolvedProvider(
+                        instance=attempt.instance, provider=attempt.provider, model=attempt.model, kwargs=attempt.kwargs
+                    ),
+                    organization_id=ctx.organization_id,
+                    workspace_id=ctx.workspace_id,
+                    country_gate=ctx.country_gate,
+                )
+            except Exception:
+                # A candidate the port refuses is skipped when the walk reaches it, so it is never served.
+                continue
+            if hosted is not None:
+                candidates.append((hosted.instance, hosted.model, hosted.provider.value))
     prices = ctx.prices if ctx.prices is not None else get_request_prices(ctx.db, ctx.organization_id)
-    candidates = [(resolved.instance, resolved.model, resolved.provider.value)]
-    if ctx.plan is not None:
-        candidates += [(attempt.instance, attempt.model, attempt.provider.value) for attempt in ctx.plan.attempts]
     costs: list[Decimal] = []
     for instance, model, provider_type in candidates:
         priced = await prices.resolve(ctx.db, instance, model, deployment_paid=True)
+        if priced is None:
+            return None
         sized = _with_candidate_output_limit(inputs, ctx.config, instance, model, ctx.organization_id, provider_type)
-        costs.append(sized.estimate(priced.pricing if priced is not None else None))
+        costs.append(sized.estimate(priced.pricing))
     return worst_case_total(costs)
 
 
-async def _take_sponsorship_claim(
-    ctx: RequestContext, resolved: ResolvedProvider, *, adapter: FormatAdapter[Any, Any], billing: BillingPort
-) -> None:
-    """Consume the port's claim on the request's terms, once, else refuse the request as an unfunded one.
+class _ClaimUnavailableError(Exception):
+    """The port could not be asked for, or could not land, the claim."""
 
-    The commit that lands the claim is what makes it consumed when the request is admitted, so a
-    second request on the same claim finds it taken. A walk's fallovers never claim again.
+
+async def _consume_claim(ctx: RequestContext, served: ResolvedProvider, *, billing: BillingPort) -> None:
+    """Consume the port's claim on the request's terms, once, and commit it.
+
+    The commit is what makes the claim consumed when the request is admitted, so a second request on
+    the same claim finds it taken.
+
+    Raises:
+        InsufficientFundsError: the port refused the claim, or the worst case cannot be bounded.
+        _ClaimUnavailableError: the port failed, or the claim did not commit.
     """
-    terms = ctx.sponsorship
+    terms = _terms_of(ctx)
     organization_id = ctx.organization_id
     if terms is None or ctx.sponsorship_claimed or organization_id is None:
         return
     try:
+        worst_case = await _sponsored_worst_case(ctx, served)
+        if worst_case is None:
+            # An unpriced candidate has no bound, so the port is not asked and the grant is not consumed.
+            raise InsufficientFundsError(Decimal(0))
         await billing.claim_sponsorship(
-            organization_id=organization_id,
-            claim=terms.claim,
-            request_id=ctx.request_id,
-            worst_case=await _sponsored_worst_case(ctx, resolved),
+            organization_id=organization_id, claim=terms.claim, request_id=ctx.request_id, worst_case=worst_case
         )
-    except InsufficientFundsError as exc:
-        logger.info(
-            "Sponsored request refused, its claim unavailable: organization=%s request_id=%s",
-            organization_id,
-            ctx.request_id,
-        )
-        detail = exc.public_message
-        await _record_funding_refusal(
-            ctx,
-            resolved,
-            adapter=adapter,
-            detail=detail,
-            status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            error_code=INSUFFICIENT_FUNDS,
-        )
-        headers = error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url)
-        raise adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers) from exc
+    except InsufficientFundsError:
+        raise
     except Exception as exc:
         logger.error(
             "BillingPort failed to claim sponsored terms: organization=%s request_id=%s: %s",
@@ -1557,27 +1587,52 @@ async def _take_sponsorship_claim(
             describe_port_error(exc),
         )
         await _discard_failed_funding_check(ctx.db)
-        raise await _funding_unavailable(ctx, resolved, adapter=adapter) from exc
+        raise _ClaimUnavailableError from exc
     ctx.sponsorship_claimed = True
     ctx.sponsorship_billing = billing
     if not await release_session(ctx.db):
         logger.error(
             "Could not commit a sponsored claim: organization=%s request_id=%s", organization_id, ctx.request_id
         )
-        raise await _funding_unavailable(ctx, resolved, adapter=adapter)
+        raise _ClaimUnavailableError
+
+
+async def _take_sponsorship_claim(
+    ctx: RequestContext, served: ResolvedProvider, *, adapter: FormatAdapter[Any, Any], billing: BillingPort
+) -> None:
+    """Consume the claim, else refuse the request as an unfunded one."""
+    try:
+        await _consume_claim(ctx, served, billing=billing)
+    except InsufficientFundsError as exc:
+        logger.info(
+            "Sponsored request refused, its claim unavailable: organization=%s request_id=%s",
+            ctx.organization_id,
+            ctx.request_id,
+        )
+        detail = exc.public_message
+        await _record_funding_refusal(
+            ctx,
+            served,
+            adapter=adapter,
+            detail=detail,
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            error_code=INSUFFICIENT_FUNDS,
+        )
+        headers = error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url)
+        raise adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers) from exc
+    except _ClaimUnavailableError as exc:
+        raise await _funding_unavailable(ctx, served, adapter=adapter) from exc
 
 
 async def claim_deferred_sponsorship(
-    ctx: RequestContext, *, adapter: FormatAdapter[Any, Any], billing: BillingPort
+    ctx: RequestContext, served: ResolvedProvider, *, adapter: FormatAdapter[Any, Any], billing: BillingPort
 ) -> None:
     """Take the claim :func:`resolve_dispatch_provider` left for a route that refuses more before it dispatches.
 
-    A no-op for a request on no terms, and for one already claimed.
+    ``served`` is what that returned. A no-op for a request on no terms, for one already claimed, and for
+    a walk, which claims as it reaches its first candidate the deployment pays for.
     """
-    if ctx.sponsorship is None or ctx.sponsorship_claimed:
-        return
-    served = ctx.resolved_provider
-    if served is None:
+    if _terms_of(ctx) is None or ctx.sponsorship_claimed or _walks_candidates(ctx) or not served.deployment_paid:
         return
     await _take_sponsorship_claim(ctx, served, adapter=adapter, billing=billing)
 
@@ -1589,14 +1644,15 @@ async def _hand_back_sponsorship(ctx: RequestContext) -> None:
     whether this request may release it, and how often a grant may be released.
     """
     billing = ctx.sponsorship_billing
-    if ctx.sponsorship is None or billing is None or not ctx.sponsorship_claimed or ctx.sponsorship_released:
+    terms = _terms_of(ctx)
+    if terms is None or billing is None or not ctx.sponsorship_claimed or ctx.sponsorship_released:
         return
     ctx.sponsorship_released = True
     if ctx.organization_id is None:
         return
     try:
         await billing.release_sponsorship(
-            organization_id=ctx.organization_id, claim=ctx.sponsorship.claim, request_id=ctx.request_id
+            organization_id=ctx.organization_id, claim=terms.claim, request_id=ctx.request_id
         )
     except Exception as exc:
         logger.error(
@@ -1840,9 +1896,25 @@ def _hosted_candidate(
             if error_code_of(exc.headers) == PRICING_REQUIRED:
                 raise CandidateCannotServe(exc) from exc
             raise
-        if ctx.sponsorship is not None and ctx.organization_id is not None:
-            # The request's one claim covers every candidate of its walk: a fallover is served on the
-            # same terms and claims nothing, so it cannot be refused for the claim its head consumed.
+        if _terms_of(ctx) is not None and ctx.organization_id is not None:
+            # The request's one claim is taken at the first candidate the deployment pays for and covers every
+            # candidate of the walk: a fallover is served on the same terms and claims nothing.
+            try:
+                await _consume_claim(ctx, served, billing=billing)
+            except InsufficientFundsError as exc:
+                raise CandidateCannotServe(
+                    HTTPException(
+                        status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                        detail=exc.public_message,
+                        headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                    )
+                ) from exc
+            except _ClaimUnavailableError as exc:
+                raise CandidateCannotServe(
+                    HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL
+                    )
+                ) from exc
             ctx.deployment_charge = DeploymentCharge(
                 billing=billing,
                 organization_id=ctx.organization_id,
@@ -4686,7 +4758,7 @@ async def prepare_gateway_tools(
             shared=shared,
             web_provider_client=backends.ports.web_provider_client,
             guardrails=guardrails,
-            output_cap=ctx.sponsorship.max_output_tokens if ctx.sponsorship is not None else None,
+            output_cap=terms.max_output_tokens if (terms := _terms_of(ctx)) is not None else None,
         )
 
     contexts = {claimed: _tool_context(answer) for claimed, answer in admitted.items()}

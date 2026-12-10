@@ -16,7 +16,7 @@ describe("setupFailureCopy", () => {
 
   it("says a request that needs funds needs funds, not that its model is unpriced", () => {
     expect(setupFailureCopy("funding").cause).toBe(
-      "This request needs funds. The free request covers one text-only request.",
+      "Your organization has no funds left to serve this request.",
     )
     expect(setupFailureCopy("funding").cause).not.toBe(
       setupFailureCopy("configuration").cause,

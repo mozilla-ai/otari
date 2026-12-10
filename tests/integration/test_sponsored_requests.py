@@ -55,6 +55,8 @@ STATE = {
     "max_output_tokens": 20000,
     "max_prompt_chars": 4000,
     "url": "https://billing.invalid/add",
+    "response_provider": "openai",
+    "implementation": None,
 }
 
 
@@ -65,7 +67,12 @@ class Fleet:
     async def resolve_hosted_credential(self, *, organization_id, workspace_id, provider, model):
         if provider != "openai":
             return None
-        return HostedCredential(api_key="fleet-key", api_base=None, response_provider="openai")
+        return HostedCredential(
+            api_key="fleet-key",
+            api_base=None,
+            response_provider=STATE["response_provider"],
+            implementation=STATE["implementation"],
+        )
 
     async def get_hosted_models(self, *, organization_id):
         return {"openai": None}
@@ -475,6 +482,15 @@ def _publish() -> None:
     set_selector_index(build_selector_index(rows, {"acme/gpt-pair": ("acme/gpt-pair", offerings)}))
 
 
+def _publish_offerings(*offerings: str) -> None:
+    """The catalog id over ``offerings``, the first the cheapest, so a walk tries them in the order given."""
+    rows = [
+        OfferingRow(selector, selector.split(":", 1)[0], selector.split(":", 1)[0], 1.0 + position)
+        for position, selector in enumerate(offerings)
+    ]
+    set_selector_index(build_selector_index(rows, {CATALOG_ID: (CATALOG_ID, offerings)}))
+
+
 def _failing(*failing: str) -> AsyncMock:
     async def acompletion(**kwargs: Any) -> Any:
         if kwargs["model"] in failing:
@@ -675,3 +691,107 @@ def test_a_playground_request_is_never_offered_terms(
     assert probe.OFFERED == []
     assert probe.CLAIM_CALLS == []
     assert probe.CHARGES == []
+
+
+def _served_as_openai_eu(probe: ModuleType) -> None:
+    """The port serves ``openai`` on a hosted instance of its own, which is the name a candidate is priced under."""
+    probe.STATE["response_provider"] = "openai-eu"
+    probe.STATE["implementation"] = "openai"
+
+
+def test_a_walk_is_priced_at_the_names_it_is_served_under(
+    sponsored: tuple[TestClient, ModuleType], two_offerings: Callable[[], None]
+) -> None:
+    client, probe = sponsored
+    probe.STATE["model"] = CATALOG_ID
+    probe.STATE["ceiling"] = Decimal("1")
+    _served_as_openai_eu(probe)
+    headers = _world(client)
+    # Only the hosted names are dear: the names the candidates carry before the port serves them are cheap.
+    for model, price in (("openai-eu:gpt-4o", 1.0), ("openai-eu:gpt-4o-mini", 2000.0)):
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={"model_key": model, "input_price_per_million": price, "output_price_per_million": price},
+            headers=MASTER,
+        )
+        assert priced.status_code == status.HTTP_200_OK, priced.text
+    two_offerings()
+
+    response, upstream = _chat(client, headers)
+
+    _assert_refused_as_unfunded(response, probe)
+    upstream.assert_not_awaited()
+    assert probe.CLAIMS == []
+    assert all(call["worst_case"] >= Decimal("40") for call in probe.CLAIM_CALLS)
+    assert probe.STATE["grants"] == 1
+
+
+def test_a_candidate_with_no_price_under_the_name_it_is_served_under_is_refused_not_counted_as_free(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    _served_as_openai_eu(probe)
+    headers = _world(client)
+
+    response, upstream = _chat(client, headers)
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    assert response.headers[ERROR_CODE_HEADER] == INSUFFICIENT_FUNDS
+    upstream.assert_not_awaited()
+    assert probe.CLAIM_CALLS == []
+    assert probe.STATE["grants"] == 1
+
+
+def test_a_walk_whose_head_the_deployment_does_not_pay_for_claims_nothing_while_the_head_serves(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    probe.STATE["model"] = CATALOG_ID
+    headers = _world(client)
+    cheaper = client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": "anthropic:claude-x", "input_price_per_million": 1.0, "output_price_per_million": 1.0},
+        headers=MASTER,
+    )
+    assert cheaper.status_code == status.HTTP_200_OK, cheaper.text
+    try:
+        # The head is served on the deployment's own configured key; only the second offering is hosted.
+        _publish_offerings("anthropic:claude-x", "openai:gpt-4o")
+
+        response, upstream = _chat(client, headers)
+
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert [call.kwargs["model"] for call in upstream.call_args_list] == ["anthropic:claude-x"]
+        assert probe.CLAIM_CALLS == []
+        assert probe.CHARGES == []
+
+        fallover, upstream = _chat(client, headers, provider=_failing("anthropic:claude-x"))
+
+        assert fallover.status_code == status.HTTP_200_OK, fallover.text
+        assert [call.kwargs["model"] for call in upstream.call_args_list] == ["anthropic:claude-x", "openai:gpt-4o"]
+        assert len(probe.CLAIMS) == 1
+        (charge,) = probe.CHARGES
+        assert charge["sponsored"] is True
+    finally:
+        reset_selector_index()
+
+
+def test_a_plan_the_key_leaves_one_offering_is_served_on_the_free_request_not_refused(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    probe.STATE["model"] = CATALOG_ID
+    headers = _world(client, allowed_models=[ASKED, FORCED])
+    try:
+        _publish_offerings(FORCED, "anthropic:claude-x")
+
+        response, upstream = _chat(client, headers)
+
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert [call.kwargs["model"] for call in upstream.call_args_list] == [FORCED]
+        assert len(probe.CLAIMS) == 1
+        assert probe.GATES == []
+        (charge,) = probe.CHARGES
+        assert charge["sponsored"] is True
+    finally:
+        reset_selector_index()

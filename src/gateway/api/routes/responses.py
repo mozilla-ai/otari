@@ -658,7 +658,7 @@ async def create_response(
         ),
     )
 
-    await claim_deferred_sponsorship(ctx, adapter=_ADAPTER, billing=billing)
+    await claim_deferred_sponsorship(ctx, resolved, adapter=_ADAPTER, billing=billing)
 
     def _request_fields(tools: ToolContext) -> dict[str, Any]:
         # Strip gateway-internal fields, flatten any caller-supplied function tools
