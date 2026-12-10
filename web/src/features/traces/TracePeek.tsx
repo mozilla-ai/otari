@@ -674,10 +674,7 @@ export function TracePeek({
             >
               {label}
               {id === "gates" && blockedChecks > 0 ? (
-                <>
-                  {" "}
-                  <span className="text-warning">{`· ${blockedChecks} blocked`}</span>
-                </>
+                <span className="text-warning">{`· ${blockedChecks} blocked`}</span>
               ) : null}
             </Tab>
           ))}

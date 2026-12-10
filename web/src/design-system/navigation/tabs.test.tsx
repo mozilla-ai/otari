@@ -219,6 +219,15 @@ describe("tabClassName", () => {
       expect(tabClassName(isActive).split(" ")).toContain("md:min-h-0")
     }
   })
+
+  it("spaces a tab's parts, which a flex row would otherwise jam together", () => {
+    // `inline-flex` drops the whitespace-only text node between two children,
+    // so a label written beside a count loses the space that separated them.
+    // The gap is the tab's own, which is why the caller writes no text space.
+    for (const isActive of [true, false]) {
+      expect(tabClassName(isActive).split(" ")).toContain("gap-1")
+    }
+  })
 })
 
 describe("TabRow", () => {

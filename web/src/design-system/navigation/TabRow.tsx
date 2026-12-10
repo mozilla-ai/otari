@@ -12,9 +12,13 @@ const EDGE_FADE_REM = 3
  * would put the same control at two widths on one page, and a wrapped label
  * would break the row's height. The row scrolls instead. 44px tall below `md`,
  * the touch floor, like `Segmented`.
+ *
+ * The `gap` is what spaces a tab's parts, since a flex container drops the
+ * whitespace-only text node between two children: a label beside a count would
+ * otherwise sit against it.
  */
 export function tabClassName(isActive: boolean): string {
-  return `inline-flex min-h-11 shrink-0 items-center justify-center px-2.5 py-[0.3125rem] text-sm whitespace-nowrap max-md:min-w-11 md:min-h-0 transition-colors motion-reduce:transition-none aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${
+  return `inline-flex min-h-11 shrink-0 items-center justify-center gap-1 px-2.5 py-[0.3125rem] text-sm whitespace-nowrap max-md:min-w-11 md:min-h-0 transition-colors motion-reduce:transition-none aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${
     isActive
       ? "bg-surface-subtle text-foreground"
       : "text-muted not-aria-disabled:hover:text-foreground"

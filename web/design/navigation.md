@@ -55,6 +55,11 @@ still never wraps.
 
 A tab is 44px tall below `md`, the touch floor; the desktop height is unchanged.
 
+A tab's parts are spaced by the tab itself, not by a text space between them: the
+tab is a flex row, and a flex row drops a whitespace-only text node between two
+children. So a label with a count beside it is written as two children, with no
+`{" "}` between them.
+
 ## Segmented
 
 The track is what says "these are the alternatives and there are no others". Native
