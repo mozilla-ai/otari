@@ -445,7 +445,10 @@ twice. Two filters leave those sessions out:
   Use each name exactly as `--dry-run` prints it: a bare `otari` matches nothing
   and is ignored, and the run says so. An excluded project suppresses a response
   everywhere: if a reply also appears in a kept project, no copy of it is sent,
-  so the result does not depend on which project directory sorts first.
+  so the result does not depend on which project directory sorts first. That
+  holds with `--since` too: an excluded project's transcript it skips is still
+  read for its response ids, which is what keeps the suppression independent of
+  file modification times.
 
 A session started from a subdirectory or a workspace worktree is its own
 project, so name it separately. The match is exact, because a dash in an encoded

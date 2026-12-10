@@ -154,7 +154,12 @@ def import_claude_code(
         )
 
     prefix = label_prefix or socket.gethostname().split(".")[0]
-    result = scan_transcripts(projects_dir, label_prefix=prefix, since=cutoff)
+    excluded_by_option = {project: project_label(project, prefix) for project in exclude_projects}
+    excluded_labels = frozenset(excluded_by_option.values())
+    # Resolved before the scan so an excluded project's transcripts are read for their
+    # response ids even when --since would skip them: a reply the excluded project
+    # carried is already recorded, so the kept project's copy must not be sent.
+    result = scan_transcripts(projects_dir, label_prefix=prefix, since=cutoff, provenance_labels=excluded_labels)
     if result.unparsable_lines:
         # Reported before the empty check: a truncated transcript is exactly the
         # case that finds nothing to import, and silence there reads as "no usage".
@@ -167,14 +172,12 @@ def import_claude_code(
             f"Warning: {result.empty_usage_skipped} line(s) carried no token counts this command could read "
             "and were skipped."
         )
-    excluded_by_option = {project: project_label(project, prefix) for project in exclude_projects}
     seen_labels = result.project_labels
     for project, label in excluded_by_option.items():
         if label not in seen_labels:
             click.echo(
                 f"Warning: --exclude-project {project!r} matched no project. Use a name exactly as --dry-run prints it."
             )
-    excluded_labels = frozenset(excluded_by_option.values())
     result.events, too_late, unreadable, excluded = exclude_events(
         result.events,
         labels_by_source_event_id=result.labels_by_source_event_id,

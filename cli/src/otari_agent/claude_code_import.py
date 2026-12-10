@@ -126,9 +126,9 @@ class ScanResult:
     synthetic_skipped: int = 0
     empty_usage_skipped: int = 0
     # Every project label a response id was read under, including the copies the
-    # deduplication dropped. --exclude-project needs the whole list: the copy a
-    # scan keeps is a matter of directory order, and an excluded project's copy
-    # has to suppress the response wherever else it also appears.
+    # deduplication dropped and the excluded projects --since skipped. --exclude-project
+    # needs the whole list: the copy a scan keeps is a matter of directory order, and
+    # an excluded project's copy has to suppress the response wherever else it also appears.
     labels_by_source_event_id: dict[str, set[str]] = field(default_factory=dict)
 
     @property
@@ -224,28 +224,30 @@ def _label(prefix: str, name: str) -> str:
     return label if len(label) <= _LABEL_MAX else label[:_LABEL_MAX].rstrip("-")
 
 
-def iter_transcripts(projects_dir: Path, since: datetime | None = None) -> Iterator[Path]:
-    """Yield every transcript under ``projects_dir``, optionally filtered by ``since``.
+def iter_transcripts(projects_dir: Path, since: datetime | None = None) -> Iterator[tuple[Path, bool]]:
+    """Yield every transcript under ``projects_dir``, each with whether ``since`` skips it.
 
     ``since`` is compared against file modification time rather than the timestamps
     inside, so a run can skip whole files without opening them. A session appended
     to after the cutoff is therefore read in full and its older events are
-    re-submitted, which the endpoint absorbs as duplicates.
+    re-submitted, which the endpoint absorbs as duplicates. The flag is reported
+    rather than acted on, because a skipped transcript in an excluded project still
+    says which response ids that project carried, and exclusion needs those.
     """
     if not projects_dir.is_dir():
         return
     cutoff = since.timestamp() if since is not None else None
     for path in sorted(projects_dir.rglob("*.jsonl")):
+        skipped = False
         if cutoff is not None:
             try:
-                if path.stat().st_mtime < cutoff:
-                    continue
+                skipped = path.stat().st_mtime < cutoff
             except OSError:
                 # Tolerated for the same reason the read loop tolerates one: a
                 # transcript that vanished or cannot be read is not a reason to
                 # abandon the scan.
                 continue
-        yield path
+        yield path, skipped
 
 
 def _usage_event(record: dict[str, Any], label: str) -> UsageEvent | None:
@@ -258,9 +260,9 @@ def _usage_event(record: dict[str, Any], label: str) -> UsageEvent | None:
     if not isinstance(message, dict):
         return None
     usage = message.get("usage")
-    response_id = message.get("id")
+    response_id = _response_id(record)
     timestamp = record.get("timestamp")
-    if not isinstance(usage, dict) or not isinstance(response_id, str) or not isinstance(timestamp, str):
+    if not isinstance(usage, dict) or response_id is None or not isinstance(timestamp, str):
         return None
     # ``cache_creation_input_tokens`` is the write total across both TTLs, and the
     # endpoint reads ``cache_write_1h_tokens`` as the share of it written for 1h.
@@ -290,6 +292,13 @@ def _usage_event(record: dict[str, Any], label: str) -> UsageEvent | None:
     )
 
 
+def _response_id(record: dict[str, Any]) -> str | None:
+    """The API response id a decoded line names, or None when it names none."""
+    message = record.get("message")
+    response_id = message.get("id") if isinstance(message, dict) else None
+    return response_id if isinstance(response_id, str) else None
+
+
 def _is_synthetic(record: dict[str, Any]) -> bool:
     """Whether a line is Claude Code's own text rather than a provider response."""
     message = record.get("message")
@@ -313,7 +322,13 @@ def _openai_counts(usage: dict[str, Any]) -> tuple[int, int, int]:
     return prompt - cached, _int(usage.get("completion_tokens")), cached
 
 
-def scan_transcripts(projects_dir: Path, *, label_prefix: str, since: datetime | None = None) -> ScanResult:
+def scan_transcripts(
+    projects_dir: Path,
+    *,
+    label_prefix: str,
+    since: datetime | None = None,
+    provenance_labels: frozenset[str] = frozenset(),
+) -> ScanResult:
     """Walk every transcript under ``projects_dir`` and collect its usage events.
 
     Deduplicated by response id across the whole scan, not per file: a resumed
@@ -322,12 +337,21 @@ def scan_transcripts(projects_dir: Path, *, label_prefix: str, since: datetime |
     duplicate. Doing it here keeps the batch honest and the summary accurate. The
     project labels each id was seen under are recorded alongside, because the
     copy this keeps is the first directory in sorted order rather than a choice.
+
+    ``provenance_labels`` names projects whose transcripts ``since`` skips that are
+    read anyway for their response ids and labels, with no events built from them.
+    The importer passes the labels ``--exclude-project`` names: a skipped copy of an
+    excluded project's reply is what decides that reply is left out, so reading it
+    is what keeps exclusion from depending on which files ``--since`` kept.
     """
     result = ScanResult()
     seen: set[str] = set()
-    for path in iter_transcripts(projects_dir, since):
-        result.files_scanned += 1
+    for path, skipped in iter_transcripts(projects_dir, since):
         label = session_label(path.relative_to(projects_dir).parts[0], label_prefix)
+        if skipped and label not in provenance_labels:
+            continue
+        provenance_only = skipped
+        result.files_scanned += 1
         try:
             with path.open(encoding="utf-8", errors="replace") as handle:
                 for line in handle:
@@ -343,14 +367,22 @@ def scan_transcripts(projects_dir: Path, *, label_prefix: str, since: datetime |
                     if _is_synthetic(record):
                         result.synthetic_skipped += 1
                         continue
+                    if provenance_only:
+                        response_id = _response_id(record)
+                        if response_id is not None:
+                            result.labels_by_source_event_id.setdefault(response_id, set()).add(label)
+                        continue
                     event = _usage_event(record, label)
                     if event is None:
                         continue
+                    # Recorded before the zero-token guard: an empty copy still names a project that
+                    # carried the reply, and it may be the excluded one. Deduplication stays after the
+                    # guard, so an empty record cannot hide a later billable one.
+                    result.labels_by_source_event_id.setdefault(event.source_event_id, set()).add(label)
                     if event.total_tokens == 0:
                         # Nothing to bill, and a later line of the same reply may carry the counts.
                         result.empty_usage_skipped += 1
                         continue
-                    result.labels_by_source_event_id.setdefault(event.source_event_id, set()).add(label)
                     if event.source_event_id in seen:
                         result.duplicates_skipped += 1
                         continue

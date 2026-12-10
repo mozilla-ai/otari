@@ -427,6 +427,27 @@ def test_since_skips_transcripts_by_modification_time(tmp_path: Path) -> None:
     assert result.files_scanned == 1
 
 
+def test_a_skipped_excluded_transcript_is_still_read_for_its_response_ids(tmp_path: Path) -> None:
+    """Exclusion is decided by every copy of a reply, so a file --since skips cannot be one it never saw."""
+    stale = _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_shared")])
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_shared")])
+    old = time.time() - timedelta(days=30).total_seconds()
+    os.utime(stale, (old, old))
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+
+    with_provenance = scan_transcripts(
+        tmp_path, label_prefix="box", since=since, provenance_labels=frozenset({"box:work-acme"})
+    )
+    without = scan_transcripts(tmp_path, label_prefix="box", since=since)
+
+    assert [event.source_event_id for event in with_provenance.events] == ["msg_shared"]
+    assert with_provenance.labels_by_source_event_id == {"msg_shared": {"box:work-acme", "box:Projects-otari"}}
+    assert with_provenance.project_labels == {"box:work-acme", "box:Projects-otari"}
+    # Without a label to read for, the mtime skip costs nothing: the file is not opened.
+    assert without.labels_by_source_event_id == {"msg_shared": {"box:Projects-otari"}}
+    assert without.files_scanned == 1
+
+
 def test_lines_without_usage_are_ignored_and_bad_json_is_counted(tmp_path: Path) -> None:
     """A transcript carries user turns and tool results too, and can be truncated mid-write."""
     _write_transcript(
@@ -1119,6 +1140,78 @@ def test_an_excluded_project_suppresses_a_shared_response_in_either_order(
     posted = [event["source_event_id"] for post in fake_httpx.posted for event in post["body"]["events"]]
     assert posted == ["msg_kept"]
     assert "1 repeated response id(s) collapsed" in result.output
+    assert "Left out 1 event(s): 1 from --exclude-project." in result.output
+
+
+@pytest.mark.parametrize(
+    ("kept_project", "excluded_project"),
+    [
+        # The excluded project sorts first, so its empty copy is the one read first.
+        ("-Users-alice-Projects-otari", "-Users-alice-Projects-acme"),
+        # The kept project sorts first, so the billable copy is the one read first.
+        ("-Users-alice-Projects-acme", "-Users-alice-Projects-otari"),
+    ],
+)
+def test_an_empty_copy_in_an_excluded_project_still_suppresses_the_billable_copy(
+    kept_project: str, excluded_project: str, tmp_path: Path, fake_httpx: type[_FakeClient]
+) -> None:
+    """A copy with no counts still names the excluded project that carried the reply, so none is sent."""
+    empty = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0}
+    _write_transcript(tmp_path, excluded_project, "session-a", [_assistant_line("msg_shared", usage=empty)])
+    _write_transcript(tmp_path, kept_project, "session-b", [_assistant_line("msg_shared")])
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--exclude-project",
+            excluded_project.removeprefix("-Users-alice-"),
+            "--label-prefix",
+            "box",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert fake_httpx.posted == []
+    assert "Left out 1 event(s): 1 from --exclude-project." in result.output
+
+
+def test_since_does_not_let_a_shared_response_from_an_excluded_project_through(
+    tmp_path: Path, fake_httpx: type[_FakeClient]
+) -> None:
+    """A skipped transcript in an excluded project still says the reply is already recorded."""
+    stale = _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_shared")])
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_shared")])
+    old = time.time() - timedelta(days=30).total_seconds()
+    os.utime(stale, (old, old))
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--since",
+            "7d",
+            "--exclude-project",
+            "work-acme",
+            "--label-prefix",
+            "box",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert fake_httpx.posted == []
+    # Its response ids are read even though --since skipped the file, so the name did match a project.
+    assert "matched no project" not in result.output
     assert "Left out 1 event(s): 1 from --exclude-project." in result.output
 
 
