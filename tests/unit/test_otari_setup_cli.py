@@ -300,25 +300,6 @@ def test_logout_does_not_claim_a_revoke_that_did_not_happen(
     assert not item.files[0].exists()
 
 
-def test_logout_keeps_a_working_key_when_routing_will_not_turn_off(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store = KeyStore(URL)
-    store.save(KEY)
-    otari_setup._write_manifest(URL, [], "vendor/model")  # noqa: SLF001
-    revoked: list[object] = []
-    monkeypatch.setattr(otari_setup, "_revoke_into", lambda *args: revoked.append(args))
-
-    def refuse(_say: object) -> list[str]:
-        raise otari_setup.SetupError("Removing the otari-router plugin failed")
-
-    monkeypatch.setattr(otari_routing, "routing_off_all", refuse)
-
-    result = CliRunner().invoke(cli, ["logout"])
-
-    assert result.exit_code != 0
-    assert revoked == []
-    assert store.load() == KEY
-
-
 class _BudgetClient:
     def __init__(self, remaining: float, limit: float) -> None:
         self._limits = [{"scope": "api_token", "remaining_usd": remaining, "limit_usd": limit}]

@@ -408,14 +408,30 @@ def _pi_off(recorded: dict[str, Any]) -> None:
 # --------------------------------------------------------------------------- commands
 
 
+def _teardown(tool: str, entry: dict[str, Any], say: Any) -> bool:
+    """Undo one tool's routing; a tool that is gone or will not cooperate is a warning, never a stop.
+
+    Returns False only when the tool is there but the teardown failed, so the record is worth keeping.
+    """
+    if shutil.which(_BINARIES[tool]) is None:
+        say(f"{_LABELS[tool]} is not installed, so its routing setup was left as it is.")
+        return True
+    try:
+        if tool == "claude-code":
+            _claude_off(entry)
+        else:
+            _pi_off(entry)
+    except (SetupError, OSError) as error:
+        say(f"Could not fully remove routing from {_LABELS[tool]}: {error}")
+        return False
+    return True
+
+
 def routing_off_all(say: Any) -> list[str]:
     """Undo every `routing on`; what `otari logout` calls. Returns the tools it was on for."""
     recorded = _read_manifest().get("routing") or {}
     for tool, entry in recorded.items():
-        if tool == "claude-code" and shutil.which("claude"):
-            _claude_off(entry)
-        elif tool == "pi":
-            _pi_off(entry)
+        _teardown(tool, entry, say)
     if recorded:
         update_manifest(routing=None)
         say(f"Subagent routing is off in {', '.join(_LABELS.get(tool, tool) for tool in recorded)}.")
@@ -535,11 +551,11 @@ def routing_off(tools: tuple[str, ...]) -> None:
     if not targets:
         click.echo("Subagent routing is not on.")
         return
+    cleared: list[str] = []
     for tool in targets:
-        if tool == "claude-code":
-            _claude_off(recorded[tool])
-        else:
-            _pi_off(recorded[tool])
-        del recorded[tool]
+        if _teardown(tool, recorded[tool], click.echo):
+            del recorded[tool]
+            cleared.append(tool)
     update_manifest(routing=recorded or None)
-    click.echo(f"Subagent routing is off in {', '.join(_LABELS[tool] for tool in targets)}.")
+    if cleared:
+        click.echo(f"Subagent routing is off in {', '.join(_LABELS[tool] for tool in cleared)}.")

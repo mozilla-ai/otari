@@ -362,6 +362,84 @@ def test_logout_turns_routing_off(home: Path, tools: Tools, serve: Callable[[Gat
     assert "Subagent routing is off in Claude Code." in result.output
 
 
+def _without(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: None if name in names else f"/usr/bin/{name}")
+
+
+def test_logout_still_revokes_when_pi_was_uninstalled(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "pi"]).exit_code == 0
+    _without(monkeypatch, "pi")
+    tools.calls.clear()
+
+    result = CliRunner().invoke(logout, [])
+
+    assert result.exit_code == 0, result.output
+    assert gateway.revoked == [KEY]
+    assert "pi is not installed" in result.output
+    assert not any(argv[0] == "pi" for argv in tools.argvs())
+    assert not (home / ".config" / "otari" / "setup.json").exists()
+
+
+def test_logout_still_revokes_when_pi_settings_are_not_json(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    gateway = serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "pi"]).exit_code == 0
+    (home / "pi" / "settings.json").write_text("{not json")
+
+    result = CliRunner().invoke(logout, [])
+
+    assert result.exit_code == 0, result.output
+    assert gateway.revoked == [KEY]
+    assert "Could not fully remove routing from pi" in result.output
+    assert "is not valid JSON" in result.output
+
+
+def test_logout_still_revokes_when_claude_code_was_uninstalled(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "claude-code"]).exit_code == 0
+    _without(monkeypatch, "claude")
+
+    result = CliRunner().invoke(logout, [])
+
+    assert result.exit_code == 0, result.output
+    assert gateway.revoked == [KEY]
+    assert "Claude Code is not installed" in result.output
+
+
+def test_off_skips_a_tool_that_is_no_longer_installed(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "pi"]).exit_code == 0
+    _without(monkeypatch, "pi")
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert result.exit_code == 0, result.output
+    assert "pi is not installed" in result.output
+    assert "routing" not in _manifest(home)
+
+
+def test_off_keeps_the_record_of_a_tool_it_could_not_clean(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "pi"]).exit_code == 0
+    (home / "pi" / "settings.json").write_text("{not json")
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert result.exit_code == 0, result.output
+    assert "Could not fully remove routing from pi" in result.output
+    assert "pi" in _manifest(home)["routing"]
+
+
 def test_status_names_where_routing_is_on(home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]) -> None:
     serve(Gateway())
     CliRunner().invoke(routing, ["on", "--tool", "pi"])

@@ -2509,7 +2509,7 @@ def logout(url: str | None) -> None:
             stopped = _stop_waiter()
     if stopped:
         click.echo(ui.done("Stopped the approval waiting in the background."))
-    # Can refuse (a plugin that will not uninstall), so it runs before the key is touched.
+    # A tool that is gone or will not uninstall only warns: the key is still revoked below.
     routing_off_all(click.echo)
     # The revoke round trip runs while the pi removals below wait on their own commands, which never raise.
     revoke_answers: list[bool] = []
