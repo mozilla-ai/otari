@@ -280,10 +280,13 @@ instead.
 These variables override any OpenTelemetry exporter Claude Code already has,
 such as one your company uses to monitor Claude Code usage, and for the
 sessions you start this way that backend stops receiving data without any
-error. Claude Code merges `env` across settings files one variable at a time,
-so a value that only your user-level file sets still applies. Check the `env`
-block of `~/.claude/settings.json` and your shell for `OTEL_` variables first.
-To send to both, point Claude Code at an
+error. Managed settings outrank the `--settings` file, so an `OTEL_` value
+your administrator set there wins and this file cannot change it; ask which
+exporter applies before you start Claude Code this way. Claude Code merges
+`env` across settings files one variable at a time, so a value that only your
+user-level file sets still applies. Check the `env` block of
+`~/.claude/settings.json` and your shell for `OTEL_` variables first. To send
+to both, point Claude Code at an
 [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) that
 exports to each backend, with Otari's endpoint and key on its Otari exporter.
 
