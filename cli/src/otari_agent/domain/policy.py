@@ -16,7 +16,7 @@ from typing import Any, Literal, cast
 
 import yaml
 
-from otari_agent.domain.evaluators import is_path_glob_token, tokenize_phrase
+from otari_agent.domain.evaluators import tokenize_phrase
 from otari_agent.domain.types import (
     GATE_TYPES,
     PATH_EVIDENCE_SOURCES,
@@ -289,7 +289,7 @@ def _parse_phrase_list(gate_id: str, field: str, phrases: list[str]) -> list[str
         for token in phrase_tokens:
             # A path-glob token is matched by the same segment-crossing
             # matcher a glob is, so it carries the same bound.
-            if is_path_glob_token(token) and _double_star_segment_count(token) > _MAX_DOUBLE_STAR_PER_GLOB:
+            if _double_star_segment_count(token) > _MAX_DOUBLE_STAR_PER_GLOB:
                 raise PolicyError(
                     f"Gate {gate_id!r}: {field} phrase {phrase!r} has a path glob {token!r} that uses '**' "
                     f"as its own path segment more than {_MAX_DOUBLE_STAR_PER_GLOB} time(s)."

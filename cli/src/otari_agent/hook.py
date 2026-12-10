@@ -340,12 +340,32 @@ def _phrase_fits_in_command_limit(phrase: str) -> bool:
     return len(_HOOK_COMMAND_PIECE_PREFIX) + len(shlex.join(tokens)) <= _HOOK_MAX_COMMAND_LENGTH
 
 
+def _head_piece(head: str, tail: list[str]) -> str:
+    """The longest piece that starts with `head` and then takes `tail` tokens."""
+    quoted_head = shlex.quote(head)
+    selected = [quoted_head]
+    total = len(quoted_head)
+    for token in tail:
+        quoted = shlex.quote(token)
+        if total + 1 + len(quoted) > _HOOK_MAX_COMMAND_LENGTH:
+            break
+        total += 1 + len(quoted)
+        selected.append(quoted)
+    return " ".join(selected)
+
+
 def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
     """Token runs of `tokens` that each fit the evaluator, covering every phrase that can.
 
     Use the executable's basename and give later pieces an empty head to
     preserve literal argument matching. Overlong arguments break the runs.
+
+    Also emit the head as typed when it differs from its basename: a
+    path-glob phrase in command position needs the full path, which the
+    basename-only form would no longer match.
     """
+    if not tokens:
+        return
     runs: list[list[str]] = []
     current: list[str] = []
     for index, token in enumerate(tokens):
@@ -362,6 +382,13 @@ def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
         current.append(token)
     if current:
         runs.append(current)
+
+    original_head = tokens[0]
+    if original_head != _basename(original_head):
+        quoted_original = shlex.quote(original_head)
+        representable = _command_segments(quoted_original) == [[original_head]]
+        if len(quoted_original) <= _HOOK_MAX_COMMAND_LENGTH and representable:
+            yield _head_piece(original_head, runs[0][1:])
 
     for run_index, run in enumerate(runs):
         quoted_run = [shlex.quote(token) for token in run]
@@ -3293,9 +3320,9 @@ def _starter_gates_yaml(repo_name: str) -> str:
         #
         # One bare token rather than a list of readers, because a phrase's
         # words must appear unbroken: `head .env` would miss `head -5 .env`,
-        # and the readers are unbounded anyway (`awk`, `xxd`, `source`,
-        # `python -c`). Naming the path catches every one of them, at the
-        # cost of also firing on a command that only mentions it.
+        # and the readers are unbounded anyway (`awk`, `xxd`, `source`).
+        # Naming the path catches the readers that take it as an argument, at
+        # the cost of also firing on a command that only mentions it.
         #
         # `**/.env` is a path glob, so the gate mirrors the read gate above:
         # it catches `./.env`, an absolute path and a subdirectory, which a

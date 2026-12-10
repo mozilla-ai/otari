@@ -23,8 +23,18 @@ from click.testing import CliRunner
 
 import otari_agent.hook as hook_cli
 from otari_agent.domain.check import PolicyCheckError, PolicyCheckResult
+from otari_agent.domain.evaluators import evaluate_command
 from otari_agent.domain.policy import parse_policy
-from otari_agent.domain.types import CheckVerdict, Enforcement, GateResult, JudgeVerdict, Outcome, PolicySpec
+from otari_agent.domain.types import (
+    CheckVerdict,
+    CommandEvidence,
+    CommandGate,
+    Enforcement,
+    GateResult,
+    JudgeVerdict,
+    Outcome,
+    PolicySpec,
+)
 
 pytestmark = pytest.mark.usefixtures("isolated_home", "no_otari_env")
 
@@ -426,6 +436,23 @@ def test_pretooluse_blocks_a_forbidden_command_past_the_length_cap(repo: Path, c
     result = _invoke(payload, harness="claude-code")
     assert result.exit_code == 2, result.output
     assert "no-force-push" in result.output
+
+
+def test_a_path_glob_phrase_still_matches_an_oversize_command_in_command_position() -> None:
+    """A long command keeps its head path, so a glob phrase in command position still matches."""
+    spec = parse_policy(
+        _FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps(["**/deploy.sh"])), source="test.yml"
+    )
+    command = "./scripts/deploy.sh " + "x" * 5000
+    assert len(command) > hook_cli._HOOK_MAX_COMMAND_LENGTH
+
+    prepared = hook_cli._prepare_hook_commands([command], spec)
+
+    assert prepared is not None
+    gate = spec.gates[0]
+    assert isinstance(gate, CommandGate)
+    result = evaluate_command(gate, CommandEvidence(commands=tuple(prepared)))
+    assert result.outcome is Outcome.FAIL
 
 
 def test_prepare_hook_commands_bounds_raw_length(
