@@ -1578,27 +1578,64 @@ def _serve_inline(monkeypatch: pytest.MonkeyPatch) -> _FakeSession:
     return fake
 
 
-def _inline_body(allowed_tools: list[str]) -> dict[str, Any]:
-    return {
-        "model": MODEL_NAME,
-        "messages": [{"role": "user", "content": "list the issues"}],
-        "mcp_servers": [{"name": "github", "url": PUBLIC_URL, "allowed_tools": allowed_tools}],
-    }
+_CALL_SITES = {
+    "chat": "gateway.services.mcp_loop.acompletion",
+    "messages": "gateway.services.mcp_loop_messages.amessages",
+    "responses": "gateway.services.mcp_loop_responses.aresponses",
+}
+_PATHS = {
+    "chat": f"{API_ROOT}/chat/completions",
+    "messages": f"{API_ROOT}/messages",
+    "responses": f"{API_ROOT}/responses",
+}
 
 
+def _inline_body(allowed_tools: list[str], dialect: str = "chat") -> dict[str, Any]:
+    """A body naming one server of the request's own, in the dialect's own fields."""
+    servers = [{"name": "github", "url": PUBLIC_URL, "allowed_tools": allowed_tools}]
+    if dialect == "chat":
+        return {
+            "model": MODEL_NAME,
+            "messages": [{"role": "user", "content": "list the issues"}],
+            "mcp_servers": servers,
+        }
+    if dialect == "messages":
+        return {
+            "model": MODEL_NAME,
+            "messages": [{"role": "user", "content": "list the issues"}],
+            "max_tokens": 100,
+            "mcp_servers": servers,
+        }
+    return {"model": MODEL_NAME, "input": "list the issues", "mcp_servers": servers}
+
+
+def _refusal_message(body: dict[str, Any]) -> str:
+    """The message a refusal carries, whichever envelope its dialect puts it in."""
+    error = body.get("error")
+    return str(error["message"]) if isinstance(error, dict) else str(body["detail"])
+
+
+@pytest.mark.parametrize("dialect", ["chat", "messages", "responses"])
 def test_an_allowed_tool_the_requests_server_does_not_offer_is_refused(
-    client: TestClient, api_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    client: TestClient, api_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch, dialect: str
 ) -> None:
-    """A typo in the allow-list would expose no tool and say nothing, so the request is refused instead."""
+    """A typo in the allow-list would expose no tool and say nothing, so every dialect refuses the request."""
     _serve_inline(monkeypatch)
 
-    with patch("gateway.services.mcp_loop.acompletion") as provider:
-        refused = client.post(f"{API_ROOT}/chat/completions", json=_inline_body(["list_issue"]), headers=api_key_header)
+    with patch(_CALL_SITES[dialect]) as provider:
+        refused = client.post(_PATHS[dialect], json=_inline_body(["list_issue"], dialect), headers=api_key_header)
 
     assert refused.status_code == 400, refused.text
-    detail = refused.json()["detail"]
-    assert "'list_issue'" in detail
-    assert "'github'" in detail
+    body = refused.json()
+    message = _refusal_message(body)
+    assert "'list_issue'" in message
+    assert "'github'" in message
+    if dialect == "messages":
+        # Anthropic's envelope, which its clients parse for the error type.
+        assert body["type"] == "error"
+        assert body["error"]["type"] == "invalid_request_error"
+    else:
+        assert set(body) == {"detail"}
     provider.assert_not_called()
 
 

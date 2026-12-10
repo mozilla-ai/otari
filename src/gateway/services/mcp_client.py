@@ -400,7 +400,7 @@ class MCPClientPool:
 
     def _connected(self, cfg: McpServerConfig, session: ClientSession, listed: ListToolsResult) -> _ConnectedServer:
         # One page is the whole catalog only when the server offered no more.
-        whole = getattr(listed, "next_cursor", None) is None
+        whole = listed.next_cursor is None
         if self._contacts is not None and cfg.stored_server_id is not None:
             self._contacts.reached(
                 cfg.stored_server_id,

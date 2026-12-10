@@ -94,7 +94,8 @@ async def test_empty_allowed_tools_exposes_no_discovered_tools(monkeypatch: pyte
                         description="List issues",
                         input_schema={"type": "object"},
                     )
-                ]
+                ],
+                next_cursor=None,
             )
 
     monkeypatch.setattr("gateway.services.mcp_client.streamable_http_client", fake_transport)
@@ -112,8 +113,8 @@ async def test_empty_allowed_tools_exposes_no_discovered_tools(monkeypatch: pyte
         assert (await pool.call_tool_outcome("list_issues", {})).is_error is True
 
 
-def _serve_catalog(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...]) -> None:
-    """Connect every pool in the test to a fake server listing ``names``."""
+def _serve_catalog(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...], next_cursor: str | None = None) -> None:
+    """Connect every pool in the test to a fake server listing ``names``, on one page unless a cursor says more."""
 
     @asynccontextmanager
     async def fake_transport(*args: Any, **kwargs: Any) -> AsyncIterator[tuple[object, object]]:
@@ -131,7 +132,8 @@ def _serve_catalog(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...]) -> N
 
         async def list_tools(self) -> SimpleNamespace:
             return SimpleNamespace(
-                tools=[SimpleNamespace(name=name, description=name, input_schema={"type": "object"}) for name in names]
+                tools=[SimpleNamespace(name=name, description=name, input_schema={"type": "object"}) for name in names],
+                next_cursor=next_cursor,
             )
 
         async def call_tool(self, name: str, arguments: dict[str, Any]) -> SimpleNamespace:
@@ -184,8 +186,37 @@ async def test_allowed_tools_naming_a_tool_the_server_does_not_offer_refuses_the
     _serve_catalog(monkeypatch, _CATALOG)
     config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issue"])
     with pytest.raises(McpServerDeclarationError) as refused:
-        await MCPClientPool([config]).__aenter__()
+        async with MCPClientPool([config]):
+            pass
     assert "'tools' does not offer 'list_issue'" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_names_each_unknown_tool_once_and_leaves_the_matched_ones_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One bad name among good ones refuses the request, and the message names only what it could not resolve."""
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(
+        name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issues", "list_issue", "list_issue"]
+    )
+    with pytest.raises(McpServerDeclarationError) as refused:
+        async with MCPClientPool([config]):
+            pass
+    detail = str(refused.value)
+    assert detail.count("'list_issue'") == 1
+    assert "'list_issues'" not in detail
+
+
+@pytest.mark.asyncio
+async def test_a_listing_with_another_page_is_not_checked_for_unknown_allowed_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One page does not say what the server offers, so a name missing from it is left to take effect as before."""
+    _serve_catalog(monkeypatch, _CATALOG, next_cursor="p2")
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", allowed_tools=["not_on_page_one"])
+    async with MCPClientPool([config]) as pool:
+        assert pool.openai_tools == []
 
 
 @pytest.mark.asyncio
@@ -489,7 +520,7 @@ class _FakeSession:
         return None
 
     async def list_tools(self) -> SimpleNamespace:
-        return SimpleNamespace(tools=[])
+        return SimpleNamespace(tools=[], next_cursor=None)
 
 
 def _capture_transport(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:

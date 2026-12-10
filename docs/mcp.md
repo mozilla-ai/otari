@@ -56,7 +56,7 @@ see [Caller-orchestrated MCP](#caller-orchestrated-mcp).
 - `url`: streamable HTTP MCP endpoint, reachable from the gateway
 - `authorization_token`: optional bearer token; when set, the `url` must use `https://`
 - `purpose_hint`: optional hint Otari prepends to the system message to help the model choose the tool
-- `allowed_tools`: optional allow-list with three states: omit it or send `null` to expose every listed tool, send `[]` to expose none, or send a non-empty list to expose only those named tools. A name the server does not offer refuses the request with a `400` naming the name and the server, rather than leaving the server with no tools
+- `allowed_tools`: optional allow-list with three states: omit it or send `null` to expose every listed tool, send `[]` to expose none, or send a non-empty list to expose only those named tools. A name the server does not offer refuses the request with a `400` naming each such name and the server, even when other names match. A server that splits its tool list across pages is not checked
 
 ## Workspace-scoped servers
 
@@ -656,16 +656,17 @@ default workspace an install migrates into, keeps it on. Change it with the
 **Allow servers outside this list** switch on the workspace's **MCP servers**
 card, or with `PATCH /api/v1/workspaces/{workspace_id}`.
 
+When a server named in `mcp_servers` lists a tool in `allowed_tools` that it does
+not offer, the request is refused with a `400`, naming each such name and the
+server. Without it a typo would turn the server into a silent no-op. The same
+list on a stored server is not refused for the caller, since it is workspace
+configuration they cannot fix: the server's health reports those names as
+`missing_allowed_tools` instead.
+
 The switch also covers asking a provider to dial a server itself: a Responses tool
 of `type: "mcp"`, or a Gemini tool with a non-empty `mcp_servers`
 (`mcpServers`). The master key may always name servers; a key or a dashboard
 session follows the workspace's switch.
-
-A name in such a server's `allowed_tools` that the server does not offer refuses
-the request with a `400`, naming the name and the server. Without it a typo would
-turn the server into a silent no-op. The same list on a stored server is not
-refused for the caller, since it is workspace configuration they cannot fix: the
-server's health reports those names as `missing_allowed_tools` instead.
 
 #### Managing the ACL
 
