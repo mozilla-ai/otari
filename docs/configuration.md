@@ -1415,6 +1415,7 @@ as a price per image, and a token price is never read as a price per request.
 | Audio transcription | `audio` input | The length the provider reports, else the length of the uploaded file, and tokens for a token-billed model such as `gpt-4o-transcribe` | `second` per second, `minute` per minute, `request`, or `token` |
 | Audio speech | `text` input | The characters of `input` | `character` per million characters, or `request` |
 | Moderations | `text` input | One request | `request`; a rate priced at zero settles free |
+| Batches | none | Each line's tokens, when its results are read | `token` only: a batch at a rate in any other unit is refused with a 402 (`pricing_required`) |
 | Videos | `video` output | The seconds the job reports, else the seconds asked for; a job neither gives a length is billed what the provider charged, else 8 seconds | `second` per second ([Videos](api-reference.md#videos)) |
 
 A rate that cannot price what an endpoint reports leaves the request unpriced:
@@ -1427,7 +1428,10 @@ A rate that cannot price what an endpoint reports leaves the request unpriced:
 
 With `require_pricing` on, speech, image generation, embeddings, rerank and
 direct search refuse such a rate (an `image` rate on embeddings, a `token`
-rate on speech) rather than serve unpriced. Audio transcription and
+rate on speech) rather than serve unpriced. Batches refuse an unpriced model,
+and a rate in any unit but `token` whether or not `require_pricing` is on; a
+key exempt from budget is let through only when the gateway's own credential
+serves the batch, not the deployment's hosted one. Audio transcription and
 moderations are still served, with no cost on the row. A missing cost is
 unknown, not free.
 

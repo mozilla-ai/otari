@@ -46,7 +46,13 @@ from gateway.api.routes._pipeline import (
 )
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, release_session
-from gateway.core.error_codes import INSUFFICIENT_FUNDS, MODEL_NOT_ALLOWED, USER_MISMATCH, error_headers
+from gateway.core.error_codes import (
+    INSUFFICIENT_FUNDS,
+    MODEL_NOT_ALLOWED,
+    PRICING_REQUIRED,
+    USER_MISMATCH,
+    error_headers,
+)
 from gateway.core.metered_pricing import allocate_rounded_total, calculate_token_cost
 from gateway.core.usage import cache_read_tokens_of
 from gateway.log_config import logger
@@ -91,7 +97,12 @@ from gateway.services.model_access import (
     unresolvable_selector_detail,
 )
 from gateway.services.pricing import PriceFacts, apply_rules
-from gateway.services.pricing_service import find_model_pricing
+from gateway.services.pricing_service import (
+    find_model_pricing,
+    no_pricing_error_detail,
+    pricing_required_but_missing,
+    unbillable_rate_detail,
+)
 from gateway.services.provider_kwargs import (
     MissingCredential,
     ResolvedProvider,
@@ -175,6 +186,29 @@ def batch_estimate(
             facts=PriceFacts(batch=True),
         )
     return total
+
+
+# What a 402 for a rate in another unit says a batch is billed on.
+_BATCH_BILLS = "each line's tokens: price it per million input and output tokens"
+
+
+def _batch_pricing_refusal(
+    pricing: ModelPricing | None, selector: str, *, owes_price: bool, require_pricing: bool
+) -> str | None:
+    """The 402 detail refusing a batch its results cannot be billed for, or None to accept it.
+
+    ``owes_price`` is the condition under which ``account_batch_results`` needs
+    a price before it accounts the results. A batch's lines are settled by the
+    token meters alone, so a rate in any other unit would bill them wrongly
+    and is refused whatever ``require_pricing`` says.
+    """
+    if not owes_price:
+        return None
+    if pricing is not None and (pricing.unit or "token") != "token":
+        return unbillable_rate_detail(selector, unit=pricing.unit, bills=_BATCH_BILLS)
+    if pricing_required_but_missing(pricing, require_pricing=require_pricing):
+        return no_pricing_error_detail(selector)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -495,37 +529,8 @@ async def create_batch(
         raise country_not_supported(exc.gate, request.model) from exc
     except Exception as exc:
         raise hosted_credential_unusable(resolved.instance, exc) from exc
-    deployment_charge: DeploymentCharge | None = None
     if served is not None:
         resolved, provider = served, served.provider
-        try:
-            # Gated at creation; the results are charged when they are accounted.
-            deployment_charge = await admit_deployment_paid(
-                billing_port_on(raw_request, db),
-                deployment_paid=True,
-                organization_id=organization_id,
-                billed=billed_model(served.provider, served.model),
-                api_key_id=api_key_id,
-                user_id=user_id,
-                request_id=None,
-            )
-        except InsufficientFundsError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                detail=exc.public_message,
-                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
-            ) from exc
-        except Exception as exc:
-            logger.error(
-                "BillingPort failed to admit a deployment-paid batch: organization=%s: %s",
-                organization_id,
-                describe_port_error(exc),
-            )
-            # Whatever the adapter wrote before failing is discarded.
-            await db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL
-            ) from exc
     provider_kwargs = resolved.kwargs
     try:
         require_declared_credential(config, resolved.instance, provider, provider_kwargs)
@@ -555,6 +560,76 @@ async def create_batch(
         organization_id=organization_id,
     )
 
+    # Priced under the key its results are settled at (see `account_batch_results`).
+    pricing = await find_model_pricing(
+        db,
+        resolved.instance,
+        model,
+        organization_id=organization_id,
+        deployment_paid=resolved.deployment_paid,
+    )
+    pricing_refusal = _batch_pricing_refusal(
+        pricing,
+        request.model,
+        owes_price=resolved.deployment_paid or not budget_exempt,
+        require_pricing=config.require_pricing,
+    )
+    if pricing_refusal is not None:
+        await refund_reservation(db, reservation)
+        logger.warning("Rejected a batch for model '%s' with 402: it has no price a batch can be billed at", model)
+        await log_writer.put(
+            await log_batch_usage(
+                db=db,
+                api_key_id=api_key_id,
+                model=model,
+                provider=resolved.instance,
+                endpoint=USAGE_ENDPOINT,
+                user_id=user_id,
+                error=pricing_refusal,
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                counts_toward_budget=not budget_exempt,
+                workspace_id=workspace_id,
+            )
+        )
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=pricing_refusal,
+            headers=error_headers(PRICING_REQUIRED),
+        )
+
+    deployment_charge: DeploymentCharge | None = None
+    if served is not None:
+        try:
+            # Gated at creation; the results are charged when they are accounted.
+            deployment_charge = await admit_deployment_paid(
+                billing_port_on(raw_request, db),
+                deployment_paid=True,
+                organization_id=organization_id,
+                billed=billed_model(served.provider, served.model),
+                api_key_id=api_key_id,
+                user_id=user_id,
+                request_id=None,
+            )
+        except InsufficientFundsError as exc:
+            await refund_reservation(db, reservation)
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail=exc.public_message,
+                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+            ) from exc
+        except Exception as exc:
+            logger.error(
+                "BillingPort failed to admit a deployment-paid batch: organization=%s: %s",
+                organization_id,
+                describe_port_error(exc),
+            )
+            # Whatever the adapter wrote before failing is discarded.
+            await db.rollback()
+            await refund_reservation(db, reservation)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL
+            ) from exc
+
     # The estimate is held on the organization's funds until the results are
     # charged, so batches created together cannot all pass on the same funds.
     held = Decimal("0")
@@ -562,9 +637,6 @@ async def create_batch(
     # Names the hold, which the batch's record keeps for whoever ends it.
     hold_id = str(uuid.uuid4())
     if deployment_charge is not None:
-        pricing = await find_model_pricing(
-            db, resolved.instance, model, organization_id=organization_id, deployment_paid=True
-        )
         estimate = batch_estimate(
             pricing, request.requests, default_output_tokens=config.budget_estimate_default_output_tokens
         )
