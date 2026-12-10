@@ -20,7 +20,7 @@ import re
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 import anyio.lowlevel
@@ -29,7 +29,11 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.types import ListToolsResult
 
-from gateway.exceptions.tools_exceptions import McpSessionsInterruptedError, McpSignInRequiredError
+from gateway.exceptions.tools_exceptions import (
+    McpServerDeclarationError,
+    McpSessionsInterruptedError,
+    McpSignInRequiredError,
+)
 from gateway.log_config import logger
 from gateway.models.mcp import AttachedTimeBudget
 from gateway.services.mcp_stateless import (
@@ -61,6 +65,47 @@ if TYPE_CHECKING:
 # to connecting (``AttachedTimeBudget``).
 ATTACHED_CONNECT_DEADLINE_S = 10.0
 ATTACHED_CONNECT_BUDGET_S = 15.0
+
+# 400 detail for a request's own server whose ``allowed_tools`` names a tool it does not offer. The name
+# matches nothing, so without this the server would contribute no tool and the request would not say why.
+# The catalog it read comes with it, so a caller that mistyped a name can see the one it meant.
+MCP_ALLOWED_TOOLS_NOT_OFFERED_DETAIL = (
+    "MCP server {server!r} does not offer {names}, listed in its allowed_tools. {offered} "
+    "Remove the name from allowed_tools, or use a tool the server offers."
+)
+
+# How many of a server's offered names the refusal lists; a longer catalog is counted instead.
+MCP_OFFERED_NAMES_SHOWN = 20
+
+
+def _offered_sentence(names: Iterable[str]) -> str:
+    """Say what a server does offer, capped, so a refusal naming a bad tool also names the good ones."""
+    offered = sorted(names)
+    listed = offered[:MCP_OFFERED_NAMES_SHOWN]
+    if not listed:
+        return "It offers no tools."
+    named = ", ".join(repr(name) for name in listed)
+    rest = len(offered) - len(listed)
+    return f"It offers {named}{f', and {rest} more' if rest else ''}."
+
+
+def _declaration_refusal(exc: BaseException) -> McpServerDeclarationError | None:
+    """The declaration refusal among ``exc``'s leaves, when a closing task group wrapped one.
+
+    A server that has joined the pool's stack closes through the transport's own anyio task
+    group, which wraps whatever ended the open around the group it raises. The routes answer a
+    refusal as a 400 and a group as a failed connection, so the pool names the refusal again.
+    """
+    if not isinstance(exc, BaseExceptionGroup):
+        return None
+    matches = exc.subgroup(McpServerDeclarationError)
+    if matches is None:
+        return None
+    # ``subgroup`` keeps the nesting a match arrived in, so the refusal is its first leaf.
+    found: BaseException = matches
+    while isinstance(found, BaseExceptionGroup):
+        found = found.exceptions[0]
+    return cast(McpServerDeclarationError, found)
 
 
 def _cancelling() -> bool:
@@ -234,7 +279,12 @@ class MCPClientPool:
             if owner.cancelled():
                 raise McpSessionsInterruptedError
             # The owner ends before opening only by raising, so this re-raises why.
-            owner.result()
+            try:
+                owner.result()
+            except BaseExceptionGroup as group:
+                if (refusal := _declaration_refusal(group)) is not None:
+                    raise refusal from group
+                raise
         return self
 
     async def __aexit__(
@@ -388,9 +438,9 @@ class MCPClientPool:
         self._contacts.failed(cfg.stored_server_id, cfg.url, exc, credential_mode=cfg.credential_mode)
 
     def _connected(self, cfg: McpServerConfig, session: ClientSession, listed: ListToolsResult) -> _ConnectedServer:
+        # One page is the whole catalog only when the server offered no more.
+        whole = listed.next_cursor is None
         if self._contacts is not None and cfg.stored_server_id is not None:
-            # One page is the whole catalog only when the server offered no more.
-            whole = getattr(listed, "next_cursor", None) is None
             self._contacts.reached(
                 cfg.stored_server_id,
                 cfg.url,
@@ -398,6 +448,20 @@ class MCPClientPool:
                 credential_mode=cfg.credential_mode,
             )
         allowed = set(cfg.allowed_tools) if cfg.allowed_tools is not None else None
+        offered = {tool.name for tool in listed.tools}
+        if allowed is not None and cfg.stored_server_id is None and whole:
+            # Only the request's own server, and only once its whole catalog is read. A stored server's
+            # allow-list is workspace configuration the caller cannot fix, and its health already reports
+            # the same names. A listing with more pages cannot say what the server offers.
+            not_listed = [name for name in dict.fromkeys(cfg.allowed_tools or ()) if name not in offered]
+            if not_listed:
+                raise McpServerDeclarationError(
+                    MCP_ALLOWED_TOOLS_NOT_OFFERED_DETAIL.format(
+                        server=cfg.name,
+                        names=", ".join(repr(name) for name in not_listed),
+                        offered=_offered_sentence(offered),
+                    )
+                )
         openai_tools: list[dict[str, Any]] = []
         not_granted: list[str] = []
         for tool in listed.tools:

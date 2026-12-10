@@ -6239,6 +6239,9 @@ async def _open_tool_backends(
             )
         except McpConnectionUnavailableError as exc:
             raise domain_error(adapter, exc) from exc
+        except McpServerDeclarationError as exc:
+            # A request's own server whose allowed_tools names a tool it does not offer.
+            raise domain_error(adapter, exc) from exc
         try:
             refuse_shadowed_builtin_tools(mcp, tool_ctx.reserved_tool_names)
         except McpServerDeclarationError as exc:
