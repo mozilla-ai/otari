@@ -2341,13 +2341,15 @@ body {
  *
  * A floor rather than a size, so it raises what is under it and leaves the
  * larger sizes alone, and it is `min-*` so an explicit `h-8` on a button still
- * decides the desktop height. `[data-slot="button"]` is only ever HeroUI's
- * Button, which is why the hook is narrow enough to be safe.
+ * decides the desktop height. `[data-slot="button"]` is HeroUI's Button, and
+ * `.button` is the class `buttonVariants()` gives a link or trigger drawn as
+ * one, so both are reached and nothing else is.
  *
  * 767px is the shell's own MOBILE_QUERY boundary (`AppShell`), so the rule
  * applies exactly where the sidebar has already become a drawer. */
 @media (max-width: 767px) {
-  [data-slot="button"] {
+  [data-slot="button"],
+  .button {
     min-height: 2.75rem;
     min-width: 2.75rem;
   }
