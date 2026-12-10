@@ -11,7 +11,7 @@ const STAR_PEAK = 1.3
 const STAR_DIP = 0.95
 const STAR_MS = 420
 
-/** One ring, leaving the glyph's centre. */
+/** One ring, leaving the glyph's center. */
 const RING_MS = 450
 const RING_FROM = 0.5
 const RING_TO = 2.2

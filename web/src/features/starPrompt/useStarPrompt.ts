@@ -61,7 +61,10 @@ export function useStarPrompt({
   // Taken at mount: the first run replaces the shell, and this load saw it.
   const [isFirstVisit] = useState(wasFirstRunShownThisLoad)
 
-  const ownRequests = useOwnRequestCount()
+  // A browser that can never show the prompt does not ask for the count.
+  const ownRequests = useOwnRequestCount(
+    stored !== null && retired === null && !isFirstVisit,
+  )
   const gatewayDown = useGatewayUnreachable()
   const bandUp = useShellBandUp()
   const questionOpen = useUpdateQuestionOpen()
@@ -70,8 +73,7 @@ export function useStarPrompt({
 
   // Everything the panel waits for except the rail's own room and the quiet
   // period. The fit is read once these hold, so it is measured against a rail
-  // that has settled: reading it while the rail was still filling made the panel
-  // dock for a frame and then leave.
+  // that has settled.
   const isReady =
     stored !== null &&
     retired === null &&

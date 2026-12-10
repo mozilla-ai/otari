@@ -15,10 +15,10 @@ const OWN_REQUESTS = "starPrompt.ownRequests"
  * date bound it counts all time.
  *
  * Read once at load: the query has no interval and the app does not refetch on
- * focus. Undefined while the read is in flight or after it failed, which keeps
- * the prompt hidden.
+ * focus. Undefined while the read is in flight, after it failed, or while
+ * `enabled` is false, which keeps the prompt hidden.
  */
-export function useOwnRequestCount(): number | undefined {
+export function useOwnRequestCount(enabled: boolean): number | undefined {
   const caller = useSessionCaller()
   const userId = caller?.user_id
   const query = useQuery({
@@ -27,7 +27,7 @@ export function useOwnRequestCount(): number | undefined {
       apiFetch<UsageCount>(
         `/organizations/me/usage/count?user_id=${encodeURIComponent(userId as string)}`,
       ),
-    enabled: userId !== undefined,
+    enabled: enabled && userId !== undefined,
     staleTime: Infinity,
   })
   return query.data?.total

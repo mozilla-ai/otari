@@ -253,6 +253,16 @@ describe("when the star prompt becomes eligible", () => {
     )
   })
 
+  it("does not ask for the count once the prompt is retired", async () => {
+    window.localStorage.setItem("otari.starPrompt.retired", "dismissed")
+    const { fetchMock } = await renderAndIdle({ count: 5 })
+    const askedForCount = fetchMock.mock.calls.some(([input]) =>
+      String(input).includes("/organizations/me/usage/count"),
+    )
+    expect(askedForCount).toBe(false)
+    expect(panel()).toBeNull()
+  })
+
   it("stays hidden when the count read fails", async () => {
     renderPrompt({ countFails: true })
     await flush()
@@ -367,6 +377,67 @@ describe("when the star prompt waits", () => {
   })
 })
 
+describe("the rail's room", () => {
+  // jsdom lays nothing out: the nav's box and scroll height are set by hand, and
+  // each row's height comes from its `data-h`.
+  function sizeNav(client: number) {
+    const nav = document.querySelector<HTMLElement>('nav[aria-label="Sidebar"]')
+    if (nav === null) throw new Error("no rail nav")
+    const size = { client, scroll: client }
+    Object.defineProperty(nav, "clientHeight", {
+      configurable: true,
+      get: () => size.client,
+    })
+    Object.defineProperty(nav, "scrollHeight", {
+      configurable: true,
+      get: () => size.scroll,
+    })
+    return { nav, size }
+  }
+
+  async function addRow(nav: HTMLElement, height: number) {
+    await act(async () => {
+      const row = document.createElement("div")
+      row.setAttribute("data-h", String(height))
+      nav.appendChild(row)
+    })
+  }
+
+  // A 400px nav leaves 400 - 153 - 12 = 235px of rows beside the panel.
+  it("does not dock when the rail fills during the quiet period", async () => {
+    renderPrompt({ count: 5 })
+    const { nav } = sizeNav(400)
+    await addRow(nav, 100)
+    await flush()
+
+    await advance(IDLE_MS - 1_000)
+    await addRow(nav, 200)
+    await advance(1_000)
+
+    expect(panel()).toBeNull()
+  })
+
+  it("gives up for the load once docking made the nav scroll", async () => {
+    renderPrompt({ count: 5 })
+    const { nav, size } = sizeNav(400)
+    await addRow(nav, 200)
+    await flush()
+    await advance(IDLE_MS)
+    expect(panel()).toBeInTheDocument()
+
+    // The panel came out taller than the estimate, and the nav now scrolls.
+    size.scroll = 450
+    await addRow(nav, 0)
+    expect(panel()).toBeNull()
+
+    // Without it the estimate fits again, which must not dock it a second time.
+    size.scroll = 400
+    await addRow(nav, 0)
+    await advance(IDLE_MS)
+    expect(panel()).toBeNull()
+  })
+})
+
 describe("retiring the star prompt", () => {
   it("retires on Dismiss and puts focus on the rail's current row", async () => {
     await renderAndIdle({ count: 5 })
@@ -387,6 +458,36 @@ describe("retiring the star prompt", () => {
     link.click()
     await advance(MOMENT_MS + HOLD_MS)
 
+    expect(panel()).toBeNull()
+    expect(readStoredStarPrompt()?.retired).toBe("starred")
+  })
+
+  it("leaves focus where the person put it while the panel was leaving", async () => {
+    await renderAndIdle({ count: 5 })
+    const link = screen.getByRole("link", { name: /Star on GitHub/ })
+    link.addEventListener("click", (event) => event.preventDefault())
+    link.focus()
+
+    link.click()
+    const elsewhere = screen.getByRole("button", { name: "fail" })
+    elsewhere.focus()
+    await advance(MOMENT_MS + HOLD_MS)
+
+    expect(panel()).toBeNull()
+    expect(elsewhere).toHaveFocus()
+  })
+
+  it("counts a middle click on Star as Star, and not a right click", async () => {
+    await renderAndIdle({ count: 5 })
+    const link = screen.getByRole("link", { name: /Star on GitHub/ })
+
+    fireEvent(link, new MouseEvent("auxclick", { bubbles: true, button: 2 }))
+    await advance(MOMENT_MS + HOLD_MS)
+    expect(panel()).toBeInTheDocument()
+    expect(readStoredStarPrompt()?.retired).toBeNull()
+
+    fireEvent(link, new MouseEvent("auxclick", { bubbles: true, button: 1 }))
+    await advance(MOMENT_MS + HOLD_MS)
     expect(panel()).toBeNull()
     expect(readStoredStarPrompt()?.retired).toBe("starred")
   })

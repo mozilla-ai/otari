@@ -77,7 +77,7 @@ export function StarPrompt({
       }
     }
     await playExit(panelRef.current)
-    focusAfterRemoval(mode)
+    focusAfterRemoval(mode, panelRef.current)
     setIsGone(true)
   }
 
@@ -89,6 +89,8 @@ export function StarPrompt({
   }
 
   const star = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+    // A middle click opens GitHub too, so it counts as Star.
+    if (event.type === "auxclick" && event.button !== 1) return
     if (leavingRef.current) {
       // Already on its way to GitHub: no second tab.
       event.preventDefault()
@@ -110,6 +112,7 @@ export function StarPrompt({
     <section
       ref={panelRef}
       aria-label="Star Otari on GitHub"
+      data-slot="star-prompt"
       className={isFloating ? FLOATING : DOCKED}
       inert={inert}
     >
@@ -137,6 +140,7 @@ export function StarPrompt({
         target="_blank"
         rel="noopener noreferrer"
         onClick={star}
+        onAuxClick={star}
         className={`${buttonVariants({ size: "sm", variant: "primary" })} w-full min-h-8 pointer-coarse:min-h-11 gap-1.5`}
       >
         <FiStar

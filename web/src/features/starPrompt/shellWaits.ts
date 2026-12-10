@@ -6,6 +6,8 @@ const BANDS_SLOT = "shell-bands"
 const UPDATE_QUESTION_SLOT = "update-check-prompt"
 /** The rail's navigation landmark, which the docked panel shares space with. */
 const SIDEBAR_NAV = 'nav[aria-label="Sidebar"]'
+/** The panel itself, on screen only once every wait has resolved. */
+export const STAR_PROMPT_SLOT = '[data-slot="star-prompt"]'
 /** The gap the rail column puts between the nav and the panel. */
 const RAIL_GAP_PX = 12
 
@@ -122,6 +124,10 @@ function navContentHeight(nav: HTMLElement): number {
  * own box does not change when its rows arrive, so a child-list observer reads
  * again when the rail settles.
  *
+ * A docked panel that made the nav scroll gives up for the rest of the load: the
+ * room it needs is an estimate, and docking again on the same estimate would
+ * leave and return every frame.
+ *
  * A nav that reports no height has not been laid out (a drawer, a test), and
  * there is nothing to overflow, so the panel is allowed.
  */
@@ -130,9 +136,13 @@ export function useNavFits(
   panelHeight: number,
 ): boolean | undefined {
   const [fits, setFits] = useState<boolean | undefined>(undefined)
+  const [overflowed, setOverflowed] = useState(false)
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || overflowed) {
+      setFits(undefined)
+      return
+    }
     const nav = document.querySelector<HTMLElement>(SIDEBAR_NAV)
     if (nav === null) return
 
@@ -141,11 +151,12 @@ export function useNavFits(
         setFits(true)
         return
       }
-      setFits((current) =>
-        current === true
-          ? nav.scrollHeight <= nav.clientHeight
-          : nav.clientHeight - panelHeight - RAIL_GAP_PX >=
-            navContentHeight(nav),
+      if (document.querySelector(STAR_PROMPT_SLOT) !== null) {
+        if (nav.scrollHeight > nav.clientHeight) setOverflowed(true)
+        return
+      }
+      setFits(
+        nav.clientHeight - panelHeight - RAIL_GAP_PX >= navContentHeight(nav),
       )
     }
 
@@ -166,9 +177,9 @@ export function useNavFits(
     return () => {
       for (const observer of observers) observer.disconnect()
     }
-  }, [enabled, panelHeight])
+  }, [enabled, overflowed, panelHeight])
 
-  return fits
+  return overflowed ? false : fits
 }
 
 /** How long the dashboard must be quiet before the prompt appears. */
@@ -246,10 +257,10 @@ export function useMeasuredHeight(
 /**
  * Keeps the page's end clear of the floating panel.
  *
- * Core publishes its own `--star-prompt-clearance` rather than
- * `--shell-corner-clearance`, which belongs to a superset's pinned corner
- * control: taking it over left a superset's value removed once the panel went.
- * The content area's bottom padding takes the larger of the two.
+ * Core publishes its own `--star-prompt-clearance` and leaves
+ * `--shell-corner-clearance` to a superset's pinned corner control, so the
+ * panel leaving never clears a superset's value. The content area's bottom
+ * padding takes the larger of the two.
  *
  * Released when `active` turns false, which is after the exit ends rather than
  * when it starts: dropping the reserve on the first frame would jump the page

@@ -67,8 +67,18 @@ export function whenVisible(): Promise<void> {
 /**
  * Puts focus where the panel was, once it is gone: the rail's current row on a
  * desk, the page's main region on a phone. Never leaves it on the document.
+ *
+ * Only when focus is still in the panel or already lost: the exit can end
+ * seconds after the press, once the person is back from GitHub, and by then
+ * focus they placed elsewhere is theirs.
  */
-export function focusAfterRemoval(mode: StarPromptMode): void {
+export function focusAfterRemoval(
+  mode: StarPromptMode,
+  panel: HTMLElement | null,
+): void {
+  const active = document.activeElement
+  const focusIsLost = active === null || active === document.body
+  if (!focusIsLost && !panel?.contains(active)) return
   if (mode === "docked") {
     const row = document.querySelector<HTMLElement>(SIDEBAR_ACTIVE_ROW)
     if (row !== null) {
