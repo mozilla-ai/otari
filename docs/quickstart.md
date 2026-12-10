@@ -73,8 +73,7 @@ tab copies a prompt for your own agent to send the request. It listens for the
 request the same way.
 
 When the first request arrives, the page says **It worked**, with the model, the
-latency and the cost, and the credit left when the request ran on the welcome
-credit.
+latency and the cost.
 
 **I'll do this later** leaves the page for the dashboard, and on a computer it
 does not open again. A window
