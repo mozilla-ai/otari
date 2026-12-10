@@ -13,9 +13,10 @@ const EDGE_FADE_REM = 3
  * would break the row's height. The row scrolls instead. 44px tall below `md`,
  * the touch floor, like `Segmented`.
  *
- * The `gap` is what spaces a tab's parts, since a flex container drops the
- * whitespace-only text node between two children: a label beside a count would
- * otherwise sit against it.
+ * The `gap` spaces a tab's parts on screen, since a flex container does not
+ * render the whitespace-only text node between two children. Keep that text
+ * space anyway when a label sits beside a count: it is what text content and
+ * the accessible name read as `Gates · 1 blocked`.
  */
 export function tabClassName(isActive: boolean): string {
   return `inline-flex min-h-11 shrink-0 items-center justify-center gap-1 px-2.5 py-[0.3125rem] text-sm whitespace-nowrap max-md:min-w-11 md:min-h-0 transition-colors motion-reduce:transition-none aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${

@@ -55,10 +55,10 @@ still never wraps.
 
 A tab is 44px tall below `md`, the touch floor; the desktop height is unchanged.
 
-A tab's parts are spaced by the tab itself, not by a text space between them: the
-tab is a flex row, and a flex row drops a whitespace-only text node between two
-children. So a label with a count beside it is written as two children, with no
-`{" "}` between them.
+A tab's parts are spaced on screen by the tab's own `gap`, because a flex row does not
+render a whitespace-only text node between two children. A label with a count beside
+it still keeps a real text space between the two children (`{" "}`), so the text
+content and the accessible name read `Gates · 1 blocked` and not `Gates· 1 blocked`.
 
 ## Segmented
 
