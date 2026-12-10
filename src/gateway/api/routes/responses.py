@@ -495,7 +495,7 @@ async def create_response(
         raw_request, lambda detail: _ADAPTER.error(400, detail, ErrorKind.INVALID_REQUEST)
     )
     # max_output_tokens comes from an extra="allow" body, so it may be absent,
-    # non-int, or negative — only trust a non-negative int for the estimate.
+    # non-int, or negative. Only trust a non-negative int for the estimate.
     raw_max_output = getattr(request_body, "max_output_tokens", None)
     max_output_tokens = raw_max_output if isinstance(raw_max_output, int) and raw_max_output >= 0 else None
 

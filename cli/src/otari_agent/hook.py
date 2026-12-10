@@ -1053,7 +1053,7 @@ def _hook_collect_codex_transcript_commands(transcript_path: Path) -> list[str] 
 # English-prose estimate `_hook_estimate_tokens` uses for its dry-run label:
 # a real `claude -p` call against a 501,517-char prompt (diff + this transcript
 # format) came back "Prompt is too long · the request is ~290,782 tokens
-# (limit 200000)" — a ratio of ~1.7 chars/token, not ~4, because a session
+# (limit 200000)", a ratio of ~1.7 chars/token, not ~4, because a session
 # transcript is JSONL (escaped strings, tool payloads), not prose. A second
 # real call at 100,505 chars consumed ~73,383 tokens total and succeeded with
 # comfortable headroom under the 200K limit. These two bounds keep the worst
@@ -1095,7 +1095,7 @@ _HOOK_GATE_MAX_WORKERS = 8
 # its own possible retry (_HOOK_JUDGE_PROMPT_TOO_LONG_MARKER), so 20 gates at
 # the ceiling are up to 12,000s of judge calls alone. Claude Code's own command-hook timeout
 # defaults to 600s, after which it kills the hook and discards its output
-# entirely (see the hooks reference) -- meaning the policy check itself never
+# entirely (see the hooks reference). That means the policy check itself never
 # gets run at all, and every gate in the policy, mechanical and required
 # ones included, goes unevaluated for that Stop event, not just the slow
 # judge gates. This is a *total* elapsed-time budget shared across every

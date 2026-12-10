@@ -474,7 +474,7 @@ class MCPClientPool:
                 continue
             if tool.name in self._tool_owner:
                 # Tool-name collision policy: **first server wins**. Subsequent servers'
-                # tools with the same name are dropped entirely — they're not added to
+                # tools with the same name are dropped entirely. They're not added to
                 # `_tool_owner` or `openai_tools`, so the model never sees them and the
                 # loop never tries to dispatch to them. Logged as a warning; not an error
                 # because legitimate setups can have overlapping tool names across servers

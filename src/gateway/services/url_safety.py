@@ -15,7 +15,7 @@ Five call sites with overlapping but not identical threat models:
   applies. TLS is enforced unconditionally for a stored definition, which holds
   a vendor credential beside its endpoint.
 
-* **Web-search result URLs** (:func:`validate_outbound_fetch_url`) — URL
+* **Web-search result URLs** (:func:`validate_outbound_fetch_url`): URL
   comes from a third-party search engine via the configured search backend.
   Tighter defaults: loopback is blocked too (the gateway has no legitimate
   reason to fetch search results from itself). Gated by
@@ -320,7 +320,7 @@ def _allow_web_search_private_hosts() -> bool:
 
 async def _resolve_all_async(host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
     """Async DNS resolution. Off-loads to the loop's default resolver so the
-    event loop isn't blocked while we wait — critical when the per-fetch
+    event loop isn't blocked while we wait, which matters when the per-fetch
     fan-out can trigger many lookups concurrently.
     """
     loop = asyncio.get_running_loop()
@@ -346,8 +346,8 @@ async def validate_outbound_fetch_url(url: str) -> None:
     because the gateway has no legitimate reason to fetch user-search results
     from itself.
 
-    Async to keep the event loop unblocked under fan-out — see
-    :func:`_resolve_all_async`. Raises :class:`UnsafeURLError` on rejection.
+    Async, so the event loop stays unblocked under fan-out (see
+    :func:`_resolve_all_async`). Raises :class:`UnsafeURLError` on rejection.
     """
     parsed = _parse_safe_url(url, label="fetch")
     scheme = parsed.scheme.lower()
