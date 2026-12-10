@@ -33,7 +33,7 @@ The release runs in two halves so the changelog is reviewable before the tag:
    **Otari Release (tag + publish)** (`otari-tag-release.yml`) then tags the
    squash commit `v0.4.0`, opens a draft GitHub Release with the git-cliff
    notes, attaches the Homebrew assets (`otari-homebrew-build.yml`: the
-   `otari-agent` sdist, its pinned requirements and `Formula/otari.rb`), and
+   `otari-cli` sdist, its pinned requirements and `Formula/otari.rb`), and
    publishes it. Releases are immutable once published, so a Release's assets
    and tag cannot change afterwards, which is why the assets are attached
    while it is a draft. If a run fails before publishing, re-run it: it reuses
@@ -50,7 +50,7 @@ so the event can arrive before or after the image is pushed.
 For a local preview of what the next release notes will look like, run
 `make changelog` (set `GITHUB_TOKEN` to resolve PR and author links).
 
-Five workflows react to the published Release:
+Six workflows react to the published Release:
 
 - **`otari-docker.yml`** builds and pushes the multi-arch image to Docker Hub,
   tagged `{{version}}` (e.g. `0.4.0`), `{{major}}.{{minor}}` (e.g. `0.4`), and the
@@ -60,13 +60,18 @@ Five workflows react to the published Release:
 - **`otari-sdk-codegen.yml`** regenerates each SDK's typed core, stamps the
   release version into the core, and opens a regeneration PR on each SDK repo.
 - **`otari-homebrew.yml`** ships the agent-side CLI (`cli/`, distribution
-  `otari-agent`) to `mozilla-ai/homebrew-tap`. The formula it ships was
+  `otari-cli`) to `mozilla-ai/homebrew-tap`. The formula it ships was
   attached to the Release before publishing: `otari-homebrew-build.yml` builds
   the sdist, whose version setuptools-scm takes from the tag being released,
   and renders `Formula/otari.rb` from `packaging/homebrew/otari.rb.tmpl` and
   the lock (`scripts/homebrew_formula.py`). This workflow installs and
   `brew test`s that formula on a macOS runner, then commits it to the tap, so
   `brew install mozilla-ai/tap/otari` follows every release.
+- **`otari-pypi.yml`** publishes the CLI to PyPI as `otari-cli`: the sdist
+  attached to the Release, the same one the Homebrew formula hashes, plus a
+  wheel built from it. It authenticates with PyPI trusted publishing (the
+  `pypi` environment), so no token is stored. Re-run it for a tag with
+  `gh workflow run otari-pypi.yml -f tag=<tag>`; an existing file is skipped.
 - **`otari-release-labels.yml`** labels every PR merged since the previous
   release with the release tag (for example `v0.4.0`), creating the label, so
   each PR shows the release it shipped in. A final release counts from the

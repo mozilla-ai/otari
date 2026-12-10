@@ -1,4 +1,4 @@
-# otari-agent
+# otari-cli
 
 The laptop-side half of Otari: the `otari` command a developer runs next to a
 coding agent. It talks HTTP to a running gateway and needs none of the server.
@@ -23,18 +23,22 @@ brew install mozilla-ai/tap/otari
 ```
 
 Every release publishes the formula to `mozilla-ai/homebrew-tap`
-(`otari-homebrew.yml`), together with the sdist and its pinned requirements as
-Release assets. Without Homebrew, install the sdist from a Release:
+(`otari-homebrew.yml`) and the CLI to PyPI (`otari-pypi.yml`), so without
+Homebrew, on Windows included:
 
 ```bash
-uv tool install https://github.com/mozilla-ai/otari/releases/download/vX.Y.Z/otari_agent-X.Y.Z.tar.gz
+uv tool install otari-cli
+# or
+pipx install otari-cli
 ```
+
+The Release also carries the sdist and its pinned requirements as assets.
 
 ## Layout
 
 This directory is a uv workspace member (`pyproject.toml` at the repository
-root lists it). Distribution `otari-agent`, import package `otari_agent`:
-the names `otari` and `otari-cli` on PyPI belong to other Mozilla AI projects.
+root lists it). Distribution `otari-cli`, import package `otari_agent`:
+`otari` on PyPI is the Otari client SDK, so the CLI publishes as `otari-cli`.
 
 It owns the `otari` console script. The gateway (`../src/gateway`) depends on
 this package for the Agent Guardrails evaluator (`otari_agent.domain`) and, when
@@ -51,8 +55,8 @@ importing the CLI loads none of it.
 ## Building it alone
 
 ```bash
-uv build --package otari-agent --sdist
-uv export --frozen --package otari-agent --no-dev --no-emit-workspace -o requirements.txt
+uv build --package otari-cli --sdist
+uv export --frozen --package otari-cli --no-dev --no-emit-workspace -o requirements.txt
 ```
 
 The version in `src/otari_agent/__init__.py` is `0.0.0` in the tree; a release

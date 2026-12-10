@@ -279,12 +279,11 @@ def _read_state(path: Path) -> dict[str, Any] | None:
     return loaded if isinstance(loaded, dict) else None
 
 
-# otari-agent is not on PyPI, and PyPI's otari-cli installs a different `otari`.
-_INSTALL_COMMAND = (
-    'uv tool install "git+https://github.com/mozilla-ai/otari#subdirectory=cli"'
-    if sys.platform == "win32"
-    else "brew install mozilla-ai/tap/otari"
-)
+def _install_command() -> str:
+    """How to install `otari` on this machine: Homebrew where there is one, PyPI otherwise."""
+    if sys.platform != "win32" and shutil.which("brew"):
+        return "brew install mozilla-ai/tap/otari"
+    return "uv tool install otari-cli"
 
 
 def _tilde(path: Path) -> str:
@@ -2280,7 +2279,7 @@ def _connect(
                 say()
                 say(ui.dim("  Your own settings for these tools were not changed."))
                 if otari != "otari":
-                    say(ui.dim("  To shorten those commands, install otari: ") + ui.accent(_INSTALL_COMMAND))
+                    say(ui.dim("  To shorten those commands, install otari: ") + ui.accent(_install_command()))
             say()
         _write_manifest(
             base,
@@ -2545,17 +2544,25 @@ def _revoke_into(answers: list[bool], base: str, key: str) -> None:
         answers.append(_revoke(client, base, key))
 
 
+def _installed_as(parts: tuple[str, ...], folder: str) -> str:
+    """The distribution an install is filed under: this one was called otari-agent before it reached PyPI."""
+    # The last one: the folder is the one the installer's own directory ends in, whatever a parent is called.
+    at = max((i for i, part in enumerate(parts) if part == folder), default=-1)
+    named = parts[at + 1] if 0 <= at < len(parts) - 1 else ""
+    return named if named in ("otari-cli", "otari-agent") else "otari-cli"
+
+
 def _uninstall_hint() -> str:
     """How to remove this install, judged from the interpreter that is running it. Never run."""
     # The venv path names the install; a uv tool's python is a link into uv's own runtimes.
     for path in (Path(sys.executable), Path(sys.executable).resolve()):
         parts = path.parts
         if "uv" in parts and "tools" in parts:
-            return "uv tool uninstall otari-agent"
+            return f"uv tool uninstall {_installed_as(parts, 'tools')}"
         if "Cellar" in parts:
             return "brew uninstall otari"
         if "pipx" in parts:
-            return "pipx uninstall otari-agent"
+            return f"pipx uninstall {_installed_as(parts, 'venvs')}"
     return "remove it the way you installed it"
 
 

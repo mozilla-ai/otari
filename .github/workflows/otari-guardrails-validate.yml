@@ -33,4 +33,4 @@ jobs:
         python-version: "3.14"
 
     - name: Validate the guardrails
-      run: uv run --frozen --no-dev --package otari-agent otari guardrails validate --repo-only --strict
+      run: uv run --frozen --no-dev --package otari-cli otari guardrails validate --repo-only --strict

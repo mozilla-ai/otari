@@ -1911,8 +1911,11 @@ def test_a_narrower_rerun_keeps_the_skill_record_of_the_tool_it_skipped(
 @pytest.mark.parametrize(
     ("executable", "command"),
     [
-        ("/home/u/.local/share/uv/tools/otari-agent/bin/python", "uv tool uninstall otari-agent"),
+        ("/home/u/.local/share/uv/tools/otari-cli/bin/python", "uv tool uninstall otari-cli"),
         ("/opt/homebrew/Cellar/otari/1.2.3/libexec/bin/python", "brew uninstall otari"),
+        ("/home/u/.local/pipx/venvs/otari-cli/bin/python", "pipx uninstall otari-cli"),
+        # Installed from git before the distribution was called otari-cli: the tool is filed under the old name.
+        ("/home/u/.local/share/uv/tools/otari-agent/bin/python", "uv tool uninstall otari-agent"),
         ("/home/u/.local/pipx/venvs/otari-agent/bin/python", "pipx uninstall otari-agent"),
         ("/usr/bin/python3", "remove it the way you installed it"),
     ],
@@ -1925,15 +1928,38 @@ def test_logout_names_how_to_remove_this_install(
     assert otari_setup._uninstall_hint() == command  # noqa: SLF001
 
 
+def test_the_install_folder_is_the_last_one_named_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "executable", "/srv/tools/home/.local/share/uv/tools/otari-agent/bin/python")
+
+    assert otari_setup._uninstall_hint() == "uv tool uninstall otari-agent"  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    ("platform", "brew", "command"),
+    [
+        ("darwin", "/opt/homebrew/bin/brew", "brew install mozilla-ai/tap/otari"),
+        ("linux", None, "uv tool install otari-cli"),
+        ("win32", "C:/brew.exe", "uv tool install otari-cli"),
+    ],
+)
+def test_the_install_command_is_homebrew_only_where_there_is_one(
+    monkeypatch: pytest.MonkeyPatch, platform: str, brew: str | None, command: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(shutil, "which", lambda name: brew if name == "brew" else None)
+
+    assert otari_setup._install_command() == command  # noqa: SLF001
+
+
 def test_logout_prints_the_uninstall_command_without_running_it(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "executable", "/home/u/.local/share/uv/tools/otari-agent/bin/python")
+    monkeypatch.setattr(sys, "executable", "/home/u/.local/share/uv/tools/otari-cli/bin/python")
     ran: list[list[str]] = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **_: ran.append(list(argv)))
 
     result = CliRunner().invoke(cli, ["logout"])
 
     assert result.exit_code == 0, result.output
-    assert "uv tool uninstall otari-agent" in result.output
+    assert "uv tool uninstall otari-cli" in result.output
     assert not any("uninstall" in argument for argv in ran for argument in argv)
 
 
@@ -1941,13 +1967,13 @@ def test_the_install_is_judged_before_the_interpreters_own_link_is_followed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A uv tool's bin/python is a link into uv's runtime directory, which names no tool.
-    venv = tmp_path / "uv" / "tools" / "otari-agent" / "bin"
+    venv = tmp_path / "uv" / "tools" / "otari-cli" / "bin"
     venv.mkdir(parents=True)
     python = venv / "python"
     python.symlink_to(sys.executable)
     monkeypatch.setattr(sys, "executable", str(python))
 
-    assert otari_setup._uninstall_hint() == "uv tool uninstall otari-agent"  # noqa: SLF001
+    assert otari_setup._uninstall_hint() == "uv tool uninstall otari-cli"  # noqa: SLF001
 
 
 # --------------------------------------------------------------------------- starting a tool on a key that can pay

@@ -347,7 +347,7 @@ def test_main_discovers_tests_root_and_fails_on_overlay_import(tmp_path: Path, m
 )
 def test_light_cli_importing_the_server_stack_is_flagged(tmp_path: Path, forbidden: str) -> None:
     file_path = _write(tmp_path, "otari_agent/hook.py", f"from {forbidden} import thing\n")
-    assert check.check_file(file_path, tmp_path) == [(1, forbidden, "Forbidden import in Light CLI (otari-agent)")]
+    assert check.check_file(file_path, tmp_path) == [(1, forbidden, "Forbidden import in Light CLI (otari-cli)")]
 
 
 def test_light_cli_may_import_its_own_dependencies(tmp_path: Path) -> None:
@@ -367,12 +367,12 @@ def test_the_light_cli_attach_point_may_name_the_gateway_cli(tmp_path: Path) -> 
 )
 def test_the_attach_point_may_not_import_the_rest_of_the_gateway(tmp_path: Path, statement: str, module: str) -> None:
     file_path = _write(tmp_path, "otari_agent/cli.py", f"{statement}\n")
-    assert check.check_file(file_path, tmp_path) == [(1, module, "Forbidden import in Light CLI (otari-agent)")]
+    assert check.check_file(file_path, tmp_path) == [(1, module, "Forbidden import in Light CLI (otari-cli)")]
 
 
 def test_the_light_cli_attach_point_still_may_not_import_the_server_stack(tmp_path: Path) -> None:
     file_path = _write(tmp_path, "otari_agent/cli.py", "import uvicorn\n")
-    assert check.check_file(file_path, tmp_path) == [(1, "uvicorn", "Forbidden import in Light CLI (otari-agent)")]
+    assert check.check_file(file_path, tmp_path) == [(1, "uvicorn", "Forbidden import in Light CLI (otari-cli)")]
 
 
 def test_light_cli_may_not_discover_entry_points(tmp_path: Path) -> None:

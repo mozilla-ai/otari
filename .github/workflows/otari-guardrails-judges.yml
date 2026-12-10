@@ -91,7 +91,10 @@ jobs:
       - name: Install the CLI and Claude Code
         if: steps.fetch.outputs.fetched == 'true'
         run: | # zizmor: ignore[adhoc-packages] see the note above
-          uv sync --frozen --no-dev --package otari-agent
+          # The base commit may predate the rename of this distribution from otari-agent.
+          PACKAGE=otari-cli
+          grep -q '^name = "otari-cli"$' uv.lock || PACKAGE=otari-agent
+          uv sync --frozen --no-dev --package "$PACKAGE"
           npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.292
 
       # A base commit from before the command existed, such as an old pull
