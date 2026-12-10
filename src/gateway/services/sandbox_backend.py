@@ -498,7 +498,7 @@ class SandboxBackend:
                     "sandbox output %r skipped: over the %d byte budget left for this call", filename, budget
                 )
                 continue
-            except Exception as exc:  # noqa: BLE001 — a storage failure must not fail the run
+            except Exception as exc:  # noqa: BLE001 - a storage failure must not fail the run
                 logger.warning("sandbox output %r could not be stored: %s", filename, exc)
                 continue
             if stored is None:

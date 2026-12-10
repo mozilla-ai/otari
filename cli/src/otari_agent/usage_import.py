@@ -4,7 +4,15 @@ from pathlib import Path
 
 import click
 
-from otari_agent.claude_code_import import parse_since, scan_transcripts
+from otari_agent.claude_code_import import (
+    ScanResult,
+    UsageEvent,
+    exclude_events,
+    label_host,
+    parse_since,
+    project_label,
+    scan_transcripts,
+)
 from otari_agent.claude_code_paths import claude_transcripts_dir
 
 # Mirrors gateway.core.config.API_ROOT. A literal rather than an import: this
@@ -17,6 +25,34 @@ API_ROOT = "/api/v1"
 # imports it from here, so the CLI's --batch-size check and the endpoint's own
 # validation cannot drift apart.
 MAX_EVENTS_PER_BATCH = 1000
+
+
+def _events_by_label(events: list[UsageEvent], host: str) -> dict[str, int]:
+    """Event counts per project name, for the projects a dry run lists."""
+    prefix = f"{host}:"
+    counts: dict[str, int] = {}
+    for event in events:
+        name = event.session_label.removeprefix(prefix)
+        counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+def _report_unreadable_excluded(result: ScanResult) -> None:
+    """Say why a run stops, naming every excluded transcript or directory it could not read.
+
+    Written out rather than counted, because the fix is per path: the reader has to
+    know which transcript to make readable. The response ids such a file carried are
+    unknown, so a kept project's copy of one cannot be told from new usage. A directory
+    that could not be listed hides every transcript under it, which is the same hole.
+    """
+    paths = "\n".join(f"  {path}" for path in result.unreadable_excluded)
+    click.echo(
+        "Error: --exclude-project cannot be guaranteed, because a transcript or directory in an excluded "
+        f"project could not be read:\n{paths}\n"
+        "Any response id it carried is unknown, so a copy of one in a kept project would be imported as new "
+        "usage. Nothing was sent: an import refuses to run until it can be read, or until it is "
+        "moved out of the excluded project."
+    )
 
 
 @click.group(name="import")
@@ -49,6 +85,26 @@ def import_group() -> None:
     help="Only read transcripts modified since this ISO date or duration (7d, 24h, 2w).",
 )
 @click.option(
+    "--before",
+    default=None,
+    help=(
+        "Only import calls made before this ISO date or duration (30d, 2w), by each call's own "
+        "timestamp. A bare date is midnight UTC; add a time and offset "
+        "(2026-07-15T08:00:00+09:00) for an exact cutoff. Pass the date you started routing "
+        "Claude Code through Otari or exporting it over OTLP: usage after it is already recorded."
+    ),
+)
+@click.option(
+    "--exclude-project",
+    "exclude_projects",
+    multiple=True,
+    help=(
+        "Skip a project whose sessions were routed through Otari. A directory path, or a project "
+        "name as --dry-run lists it. Repeatable. A name that matches no project is ignored, so "
+        "copy it exactly as --dry-run prints it."
+    ),
+)
+@click.option(
     "--user-id",
     default=None,
     help=(
@@ -73,6 +129,8 @@ def import_claude_code(
     api_key: str | None,
     projects_dir: Path,
     since: str | None,
+    before: str | None,
+    exclude_projects: tuple[str, ...],
     user_id: str | None,
     label_prefix: str | None,
     batch_size: int | None,
@@ -86,9 +144,12 @@ def import_claude_code(
     is idempotent on (source, source_event_id): re-running imports only what is
     new and reports the rest as duplicates.
 
-    Do not backfill sessions that were routed through Otari. Their usage is
-    already recorded, and the proxied and imported rows cannot be correlated, so
-    the cost would appear twice.
+    Sessions routed through Otari, or exported to it over OTLP, are already
+    recorded, and an imported copy cannot be matched to them, so the cost would
+    appear twice. Leave them out with --before (the date routing or exporting
+    started, read as midnight UTC when no time is given) or --exclude-project
+    (projects that are routed, named exactly as --dry-run prints them). --since
+    does not help here: it filters by file modification time.
     """
     import socket
 
@@ -98,6 +159,10 @@ def import_claude_code(
         cutoff = parse_since(since) if since is not None else None
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--since") from exc
+    try:
+        upper = parse_since(before) if before is not None else None
+    except ValueError as exc:
+        raise click.BadParameter(str(exc), param_hint="--before") from exc
 
     if batch_size is None:
         batch_size = MAX_EVENTS_PER_BATCH
@@ -108,7 +173,17 @@ def import_claude_code(
         )
 
     prefix = label_prefix or socket.gethostname().split(".")[0]
-    result = scan_transcripts(projects_dir, label_prefix=prefix, since=cutoff)
+    excluded_by_option = {project: project_label(project, prefix) for project in exclude_projects}
+    excluded_labels = frozenset(excluded_by_option.values())
+    # Resolved before the scan so an excluded project's transcripts are read for their
+    # response ids even when --since would skip them: a reply the excluded project
+    # carried is already recorded, so the kept project's copy must not be sent.
+    result = scan_transcripts(projects_dir, label_prefix=prefix, since=cutoff, provenance_labels=excluded_labels)
+    refusal_pending = bool(result.unreadable_excluded)
+    if refusal_pending:
+        _report_unreadable_excluded(result)
+        if not dry_run:
+            raise SystemExit(1)
     if result.unparsable_lines:
         # Reported before the empty check: a truncated transcript is exactly the
         # case that finds nothing to import, and silence there reads as "no usage".
@@ -116,8 +191,44 @@ def import_claude_code(
             f"Warning: {result.unparsable_lines} line(s) could not be decoded and were skipped. "
             "Any usage they carried was not imported."
         )
+    if result.empty_usage_skipped:
+        click.echo(
+            f"Warning: {result.empty_usage_skipped} line(s) carried no token counts this command could read "
+            "and were skipped."
+        )
+    seen_labels = result.project_labels
+    for project, label in excluded_by_option.items():
+        # An unreadable transcript in the project is the reason its label can be
+        # missing, and that refusal is the message to act on rather than this one.
+        if label not in seen_labels and not refusal_pending:
+            click.echo(
+                f"Warning: --exclude-project {project!r} matched no project. Use a name exactly as --dry-run prints it."
+            )
+    result.events, too_late, unreadable, excluded = exclude_events(
+        result.events,
+        labels_by_source_event_id=result.labels_by_source_event_id,
+        before=upper,
+        excluded_labels=excluded_labels,
+    )
+    left_out = too_late + unreadable + excluded
+    if left_out:
+        reasons = [
+            f"{count} {reason}"
+            for count, reason in (
+                (too_late, "from on or after --before"),
+                (unreadable, "with no readable timestamp"),
+                (excluded, "from --exclude-project"),
+            )
+            if count
+        ]
+        click.echo(f"Left out {left_out} event(s): {', '.join(reasons)}.")
     if not result.events:
-        click.echo(f"No usage found in {projects_dir}. Nothing to import.")
+        if left_out:
+            click.echo(f"Nothing to import: every event in {projects_dir} was left out.")
+        else:
+            click.echo(f"No usage found in {projects_dir}. Nothing to import.")
+        if refusal_pending:
+            raise SystemExit(1)
         return
 
     click.echo(
@@ -128,7 +239,12 @@ def import_claude_code(
     for model, tokens in sorted(result.tokens_by_model.items(), key=lambda item: -item[1]):
         click.echo(f"  {model}: {tokens:,} tokens")
     if dry_run:
+        click.echo("By project (pass one to --exclude-project to skip it):")
+        for name, count in sorted(_events_by_label(result.events, label_host(prefix)).items()):
+            click.echo(f"  {name}: {count} event(s)")
         click.echo("Dry run: nothing was sent.")
+        if refusal_pending:
+            raise SystemExit(1)
         return
 
     if not api_key:

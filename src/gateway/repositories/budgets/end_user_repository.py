@@ -2,9 +2,11 @@ from collections.abc import Collection
 from datetime import datetime
 from typing import Never
 
-from sqlalchemy import ColumnElement, func, or_, select, update
+from sqlalchemy import ColumnElement, delete, false, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.users import User
 from gateway.repositories.base_repository import BaseRepository
@@ -14,7 +16,7 @@ from gateway.repositories.users_repository import live_end_user_conditions
 class EndUserRepository(BaseRepository[User, Never, Never]):
     """Query and stage the end users a service key bills, in the open block of a Unit of Work."""
 
-    def __init__(self, uow: UnitOfWork) -> None:
+    def __init__(self, uow: AsyncSession | UnitOfWork) -> None:
         super().__init__(uow, User)
 
     async def find(self, owner_user_id: str, external_id: str) -> User | None:
@@ -83,10 +85,14 @@ class EndUserRepository(BaseRepository[User, Never, Never]):
         """Hold the owner's row until the Unit of Work ends, so one end user is admitted at a time.
 
         Serializes admissions under a cap across replicas: each counts with no
-        other one between its count and its insert. A no-op on SQLite, which
-        has one writer anyway.
+        other one between its count and its insert. SQLite has no row locks, so
+        this takes the one write lock there with a write that matches no row, and
+        every owner serializes against every other one.
         """
-        await self.db.execute(select(User.user_id).where(User.user_id == owner_user_id).with_for_update())
+        if dialect_name(self.db) == "postgresql":
+            await self.db.execute(select(User.user_id).where(User.user_id == owner_user_id).with_for_update())
+        else:
+            await self.db.execute(delete(User).where(false()))
 
     async def has_live(self, owner_user_id: str) -> bool:
         """Whether the owner has any live end user."""

@@ -335,6 +335,18 @@
       "ActivationApiKeyPublic": {
         "description": "The API key the guide hands out, with its plaintext.\n\nReturned once, on the press that asked for it, and never stored in\nplaintext, like every other key this gateway mints.",
         "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the key stops working, in UTC ISO-8601, or null for never. Where the deployment sets max_api_key_lifetime_days, a new key expires at that limit, the latest it allows.",
+            "title": "Expires At"
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -3860,6 +3872,11 @@
             "title": "Has Password",
             "type": "boolean"
           },
+          "signs_in_with_a_provider": {
+            "description": "Whether this identity signs in through Google, GitHub or an organization's own connection. PUT /api/v1/auth/password refuses a first password while this is true, because the account signs in through that provider; a password it already holds can still be replaced. It is the caller's own identity, so this discloses nothing to anyone else.",
+            "title": "Signs In With A Provider",
+            "type": "boolean"
+          },
           "user_id": {
             "format": "uuid",
             "title": "User Id",
@@ -3869,7 +3886,8 @@
         "required": [
           "user_id",
           "has_password",
-          "claims_deployment"
+          "claims_deployment",
+          "signs_in_with_a_provider"
         ],
         "title": "CallerIdentityPublic",
         "type": "object"
@@ -6918,7 +6936,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional expiration timestamp",
+            "description": "Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry is required and can be no later than the key's creation plus that many days; a later one, or none, is refused with 400.",
             "title": "Expires At"
           },
           "is_service_key": {
@@ -7296,7 +7314,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional expiration timestamp",
+            "description": "Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry is required and can be no later than the key's creation plus that many days; a later one, or none, is refused with 400.",
             "title": "Expires At"
           },
           "is_service_key": {
@@ -14537,6 +14555,31 @@
         "title": "KeyLimitPublic",
         "type": "object"
       },
+      "KeyLimitUpdate": {
+        "additionalProperties": false,
+        "description": "The spending limit a key sets on itself.",
+        "properties": {
+          "limit_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 999999999999.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The key's lifetime spending limit in USD. Null asks to remove it, which is refused: only lowering a limit, or setting one where there is none, needs no approval in the browser",
+            "title": "Limit Usd"
+          }
+        },
+        "required": [
+          "limit_usd"
+        ],
+        "title": "KeyLimitUpdate",
+        "type": "object"
+      },
       "KeyScope": {
         "description": "One group of endpoints an API key may be granted, named ``resource:action``.\n\nOrdered by resource, not A-Z: the order is what a stored list is normalized\nto and what the dashboard renders, and the end-user scopes come last because\nonly a service key may hold them.",
         "enum": [
@@ -20945,6 +20988,17 @@
             "default": false,
             "title": "Deployment Operator",
             "type": "boolean"
+          },
+          "max_api_key_lifetime_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Api Key Lifetime Days"
           },
           "organization": {
             "$ref": "#/components/schemas/OrganizationPublic"
@@ -30573,6 +30627,7 @@
                 "type": "null"
               }
             ],
+            "description": "New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. A key with no expiry may keep none, or be given one at most that many days from now. Anything else is refused with 400. The stored expiry sent back is always accepted.",
             "title": "Expires At"
           },
           "is_active": {
@@ -30757,6 +30812,7 @@
                 "type": "null"
               }
             ],
+            "description": "New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. A key with no expiry may keep none, or be given one at most that many days from now. Anything else is refused with 400. The stored expiry sent back is always accepted.",
             "title": "Expires At"
           },
           "is_active": {
@@ -37119,7 +37175,7 @@
     },
     "/api/v1/admin/users/{user_id}/password-link": {
       "post": {
-        "description": "Give an account a single-use link that sets its password, for someone who cannot sign in.\n\nWhere this deployment can mail links, the link goes to the account's address and is not returned, the\nsame as \"Forgot your password?\". Where it cannot, or the send fails, the response carries the link for\nyou to pass on, which is how a member who forgot their password gets back in on a deployment without\nmail. A password chosen through a link that was not mailed leaves the address verified rather\nthan proved. A new link replaces any earlier reset link for the account.\n\nRefused with 409 for a deactivated account, one with no address, one that has no password and signs in\nwith a provider or a passkey (its owner adds a password once signed in), and, where open_signup is\ndisabled, an unverified address no organization still has as a member or invitee. The bootstrap operator's\naccount is refused too unless the request carries the master key.",
+        "description": "Give an account a single-use link that sets its password, for someone who cannot sign in.\n\nWhere this deployment can mail links, the link goes to the account's address and is not returned, the\nsame as \"Forgot your password?\". Where it cannot, or the send fails, the response carries the link for\nyou to pass on, which is how a member who forgot their password gets back in on a deployment without\nmail. A password chosen through a link that was not mailed leaves the address verified rather\nthan proved. A new link replaces any earlier reset link for the account.\n\nRefused with 409 for a deactivated account, one with no address, one with a verified address and no\npassword, and, where open_signup is disabled, an unverified address no organization still has as a\nmember or invitee. The refusal for a missing password names Account settings for an account that can\nset one, and says a password cannot be added to an account a provider signs in. The bootstrap\noperator's account is refused too unless the request carries the master key.",
         "operationId": "admin-issue_password_link",
         "parameters": [
           {
@@ -38394,7 +38450,7 @@
     },
     "/api/v1/auth/password": {
       "put": {
-        "description": "Set or change the password the caller signs in to the dashboard with.\n\nAlways the caller's own identity. Supply ``email`` when it has no sign-in\naddress yet, which is the state first boot leaves the operator in, and\n``current_password`` when it already has a password and the request is\nauthenticated by the session cookie. The master key in a header is what\nexcuses ``current_password``, which is how a forgotten password is\nrecovered; it does not excuse ``email``, because an identity with no address\nhas nothing to sign in with whoever is asking. The operator setting a password\nfor the first time retires master-key sign-in on this deployment.\n\nWith the master key the caller is the deployment's operator, so an ``email``\nsent then is the operator's own sign-in address: on an unclaimed deployment it\nclaims the deployment with that address. This never sets another account's\npassword; an address another account holds is refused with 409. To help a\nmember who forgot their password, send them a link with\n``POST /api/v1/admin/users/{user_id}/password-link``.\n\nEvery other session this identity holds ends, the caller's own excepted, so\na cookie stolen before the change does not outlive it.",
+        "description": "Set or change the password the caller signs in to the dashboard with.\n\nAlways the caller's own identity. Supply ``email`` when it has no sign-in\naddress yet, which is the state first boot leaves the operator in, and\n``current_password`` when it already has a password and the request is\nauthenticated by the session cookie. The master key in a header is what\nexcuses ``current_password``, which is how a forgotten password is\nrecovered; it does not excuse ``email``, because an identity with no address\nhas nothing to sign in with whoever is asking. The operator setting a password\nfor the first time retires master-key sign-in on this deployment.\n\nWith the master key the caller is the deployment's operator, so an ``email``\nsent then is the operator's own sign-in address: on an unclaimed deployment it\nclaims the deployment with that address. This never sets another account's\npassword; an address another account holds is refused with 409. To help a\nmember who forgot their password, send them a link with\n``POST /api/v1/admin/users/{user_id}/password-link``.\n\nRefused with 409 for an account that signs in through a provider and holds no\npassword: the provider it names is how that account signs in, so this route\ndoes not give it a password as well. An account that holds both already can\nstill change the password it has.\n\nEvery other session this identity holds ends, the caller's own excepted, so\na cookie stolen before the change does not outlive it.",
         "operationId": "auth-set_dashboard_password",
         "requestBody": {
           "content": {
@@ -39360,7 +39416,7 @@
     },
     "/api/v1/batches": {
       "get": {
-        "description": "List batches for a provider.\n\nNon-master keys only see batches they own in their own workspace (plus\nlegacy batches without an ownership marker, or without a recorded\nworkspace); the page is filtered after the provider call, so a page may\ncontain fewer than ``limit`` items.",
+        "description": "List batches for a provider.\n\nA non-master key sees the batches it owns, decided by which ownership\nanchor the batch has: a batch with a stored record needs the same user and\nthe same recorded workspace, so a record with no workspace (one predating\nthe column, or its workspace since deleted) is listed for the master key\nonly; a batch with no stored record (created before the table existed)\nneeds a matching ``otari_user_id`` owner marker in the provider's\nmetadata, which names no workspace to match. The master key sees every\nbatch. The page is filtered after the provider call, so a page may contain\nfewer than ``limit`` items.\n\nUp to five provider pages are read while every page so far is entirely\nhidden. ``last_id`` is the cursor to pass as ``after`` on the next call; it\nmay name a batch that is not in ``data`` when the walk stopped with nothing\nvisible. It is null when the provider returned an empty page or cannot\ncontinue from this response, and a non-null value does not guarantee there\nare more batches.",
         "operationId": "batches-list_batches",
         "parameters": [
           {
@@ -39395,6 +39451,8 @@
             "schema": {
               "anyOf": [
                 {
+                  "maximum": 100,
+                  "minimum": 1,
                   "type": "integer"
                 },
                 {
@@ -44600,6 +44658,59 @@
         ]
       }
     },
+    "/api/v1/key/budget/limit": {
+      "put": {
+        "description": "Lower the calling key's own lifetime spending limit, or set one where it has none.\n\nA key may only tighten itself: a limit that would be higher than the key's current one, or no limit at all\n(``limit_usd`` null), is refused with 403 ``key_limit_needs_approval``. That change is its holder's, made\nin a browser with ``otari limit <usd>``, so a key that leaks, or an agent that holds one, cannot widen\nwhat it may spend. When the key's limit is a budget shared with other keys or members, the lower is refused\nwith 409 ``key_limit_shared`` and nothing changes: only an admin changes a shared budget, in the dashboard.\nAnswers with what ``GET /key/budget`` then reports.",
+        "operationId": "key-put_key_budget_limit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyLimitUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyBudgetPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Put Key Budget Limit",
+        "tags": [
+          "key"
+        ],
+        "x-otari-key-scopes": [
+          "usage:write"
+        ]
+      }
+    },
     "/api/v1/key/usage/series": {
       "get": {
         "description": "The calling key's own requests over time, split by one dimension.\n\nThe same series as ``GET /api/v1/usage/series``, over the rows this key wrote\nalone, kept in lockstep with the summary above.",
@@ -45416,7 +45527,7 @@
         ]
       },
       "post": {
-        "description": "Create a new API key in the caller's organization.\n\nRequires master key authentication.\n\nIf user_id is provided, the key will be associated with that user (creates user if it doesn't exist).\nIf user_id is not provided, the key is associated with the shared \"default\" user, which is created\non first use. Keys without an explicit owner therefore share one identity, and so share budget,\nusage, and files.\n\n``workspace_id`` names a workspace in the caller's organization, and omitting\nit mints into that organization's default workspace. A key resolves that\norganization's provider credentials and bills there, so minting into another\norganization's workspace would spend its budget on its credentials.",
+        "description": "Create a new API key in the caller's organization.\n\nRequires master key authentication.\n\nIf user_id is provided, the key will be associated with that user (creates user if it doesn't exist).\nIf user_id is not provided, the key is associated with the shared \"default\" user, which is created\non first use. Keys without an explicit owner therefore share one identity, and so share budget,\nusage, and files.\n\nWhere the deployment sets ``max_api_key_lifetime_days``, the key needs an expiry no later\nthan its creation plus that many days, and a later one, or none, is refused with 400.\n\n``workspace_id`` names a workspace in the caller's organization, and omitting\nit mints into that organization's default workspace. A key resolves that\norganization's provider credentials and bills there, so minting into another\norganization's workspace would spend its budget on its credentials.",
         "operationId": "keys-create_key",
         "requestBody": {
           "content": {
@@ -45557,7 +45668,7 @@
         ]
       },
       "patch": {
-        "description": "Update an API key in the caller's organization.\n\nRequires master key authentication.",
+        "description": "Update an API key in the caller's organization.\n\nRequires master key authentication. Where the deployment sets\n``max_api_key_lifetime_days``, an ``expires_at`` later than the key's creation plus that\nmany days, and later than the expiry it holds, is refused with 400, as is clearing an\nexpiry the key has. A key with no expiry may be given one at most that many days from now.",
         "operationId": "keys-update_key",
         "parameters": [
           {
@@ -49890,7 +50001,7 @@
         ]
       },
       "post": {
-        "description": "Create an API key owned by the caller, in a workspace they may see.\n\nThe member-scoped counterpart of ``POST /api/v1/keys``: the owner is always the\ncaller's own attribution user, the key is always budget-enforced, and the\nworkspace must be visible to the caller (a member of it, or an organization\nowner/admin, who see every workspace). A viewer of the workspace is refused\nwith 403. The secret is returned once.\n\nA service key is the organization's rather than the caller's: only an\norganization owner or admin may create one, its end-user budgets must be\nthis organization's, and it is owned by a user minted for it alone.",
+        "description": "Create an API key owned by the caller, in a workspace they may see.\n\nThe member-scoped counterpart of ``POST /api/v1/keys``: the owner is always the\ncaller's own attribution user, the key is always budget-enforced, and the\nworkspace must be visible to the caller (a member of it, or an organization\nowner/admin, who see every workspace). A viewer of the workspace is refused\nwith 403. The secret is returned once. Where the deployment sets\n``max_api_key_lifetime_days``, the key needs an expiry no later than its creation plus\nthat many days, and a later one, or none, is refused with 400.\n\nA service key is the organization's rather than the caller's: only an\norganization owner or admin may create one, its end-user budgets must be\nthis organization's, and it is owned by a user minted for it alone.",
         "operationId": "organization-keys-create_own_key",
         "requestBody": {
           "content": {
@@ -49982,7 +50093,7 @@
         ]
       },
       "patch": {
-        "description": "Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin.",
+        "description": "Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin.\n\nWhere the deployment sets ``max_api_key_lifetime_days``, an ``expires_at`` later than\nthe key's creation plus that many days, and later than the expiry it holds, is refused\nwith 400, as is clearing an expiry the key has. A key with no expiry may be given one at\nmost that many days from now.",
         "operationId": "organization-keys-update_own_key",
         "parameters": [
           {
@@ -51729,7 +51840,7 @@
         ]
       },
       "patch": {
-        "description": "Change a member's role or status. Organization owners and admins only.\n\nSetting ``status`` to ``active`` is refused with 409 for an invited\nmembership, whose holder accepts the invitation themselves, and for a\nsuspended membership that was invited and never accepted, such as one\nwhose offer was revoked.",
+        "description": "Change a member's role or status. Organization owners and admins only.\n\nSetting ``status`` to ``active`` is refused with 409 for an invited\nmembership, whose holder accepts the invitation themselves, and for a\nsuspended membership unless an owner or admin removed it and its holder has\nnot refused an offer since.",
         "operationId": "organizations-update_active_organization_member",
         "parameters": [
           {

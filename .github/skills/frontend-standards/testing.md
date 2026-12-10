@@ -9,7 +9,7 @@ Three suites, each with a different job:
 | Playwright screenshots | `pnpm --dir web run e2e:screenshots` | How every page renders, at three viewports in both themes. |
 
 Backend testing is a different world (PostgreSQL, Testcontainers, the OSS smoke gate) and
-lives in [AGENTS.md](../../../AGENTS.md) under "Test Notes".
+lives in [AGENTS.md](../../../AGENTS.md) under "Test notes".
 
 ## Vitest
 

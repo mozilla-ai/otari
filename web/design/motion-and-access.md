@@ -108,6 +108,10 @@ scan arc's entry is the model for stopping motion without removing meaning.
 an icon-only control), not as padding, so a longer label grows the target instead of
 breaking it.
 
+The phone floor in `globals.css` reaches `[data-slot="button"]` and `.button`, the
+class `buttonVariants()` gives a link or trigger drawn as a button, so a new one is
+44px without a per-site `max-md:min-h-11`.
+
 Two ways a small visual keeps a large target:
 - An icon glyph is 16px inside a 44x44 flex container.
 - A 24px toggle track grows its hit area with a `before:` pseudo-element

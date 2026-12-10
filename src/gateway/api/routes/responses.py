@@ -31,6 +31,7 @@ from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import responses_targets
 from gateway.api.routes._helpers import (
     USER_MISMATCH_METADATA_DETAIL,
+    InferenceBodyLimitRoute,
     opening_digest,
     routing_signal,
     with_retry_hint,
@@ -79,7 +80,7 @@ from gateway.services.inference import (
     with_upstream_user,
 )
 from gateway.services.log_writer import LogWriter
-from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend
+from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend, prompt_chars
 from gateway.services.mcp_loop_responses import (
     MAX_TOOL_ITERATIONS_CAP,
     responses_tool_loop,
@@ -103,7 +104,7 @@ from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
 from gateway.types.normalization_target import NormalizationTarget
 
-router = APIRouter(tags=["responses"])
+router = APIRouter(tags=["responses"], route_class=InferenceBodyLimitRoute)
 
 # See chat.USAGE_ENDPOINT.
 USAGE_ENDPOINT = "/v1/responses"
@@ -494,7 +495,7 @@ async def create_response(
         raw_request, lambda detail: _ADAPTER.error(400, detail, ErrorKind.INVALID_REQUEST)
     )
     # max_output_tokens comes from an extra="allow" body, so it may be absent,
-    # non-int, or negative — only trust a non-negative int for the estimate.
+    # non-int, or negative. Only trust a non-negative int for the estimate.
     raw_max_output = getattr(request_body, "max_output_tokens", None)
     max_output_tokens = raw_max_output if isinstance(raw_max_output, int) and raw_max_output >= 0 else None
 
@@ -535,7 +536,7 @@ async def create_response(
             ),
         )
         sandbox_inputs.extend(stats.sandbox_inputs)
-        chars = len(str(request_body.input)) + len(str(getattr(request_body, "instructions", "") or ""))
+        chars = prompt_chars(request_body.input) + len(str(getattr(request_body, "instructions", "") or ""))
         return chars, stats.vision_usage()
 
     declared = DeclaredTools(
@@ -564,7 +565,7 @@ async def create_response(
             user_id_from_request=request_body.user,
             safety_identifier=request_body.safety_identifier,
             price_facts=PriceFacts(service_tier=request_body.service_tier),
-            estimate_prompt_chars=len(str(request_body.input))
+            estimate_prompt_chars=prompt_chars(request_body.input)
             + len(str(getattr(request_body, "instructions", "") or "")),
             estimate_max_output_tokens=max_output_tokens,
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,

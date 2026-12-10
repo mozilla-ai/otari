@@ -236,6 +236,7 @@ from gateway.services.budgets import (
     ZERO,
     BudgetScopeRequest,
     EstimateInputs,
+    KeyRefusalHint,
     MissingUsageSettlement,
     PricingLookup,
     ReservationHandle,
@@ -288,7 +289,7 @@ from gateway.services.inference import (
     provider_failure,
     upstream_exception_shape,
 )
-from gateway.services.log_writer import LogWriter
+from gateway.services.log_writer import LogWriter, RequestOrigin, note_request_origin
 from gateway.services.mcp_client import MCPClientPool
 from gateway.services.mcp_loop import (
     DEFAULT_MAX_TOOL_ITERATIONS,
@@ -2183,6 +2184,14 @@ async def move_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) ->
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=BUDGETS_UNAVAILABLE_DETAIL) from exc
 
 
+def _key_refusal_hint(api_key: APIKey | None, config: GatewayConfig) -> KeyRefusalHint:
+    """How a refusal on this key's own spending limit tells its holder to raise it."""
+    return KeyRefusalHint.for_client(
+        (api_key.metadata_ or {}).get("oauth_client_id") if api_key is not None else None,
+        config.ui_link("/keys") if config.effective_ui_base_url else None,
+    )
+
+
 def spend_ceiling_refusal(exc: SpendCeilingExceededError) -> HTTPException:
     """Render a spend ceiling's refusal as the 403 a reservation it refuses answers with."""
     return HTTPException(
@@ -2755,6 +2764,21 @@ async def _budget_minute_limits(
     return await get_budget_service(uow, db).minute_limits(user_id, strategy=strategy)
 
 
+def _note_origin(config: GatewayConfig, api_key: APIKey | None, headers: Mapping[str, str]) -> None:
+    """Record which registered app's key sent the request and which client its headers name.
+
+    Only a registered app's client ID is kept: an open app's is its callback's origin, and a
+    key's metadata is otherwise its creator's to write.
+    """
+    client_id = (api_key.metadata_ or {}).get("oauth_client_id") if api_key is not None else None
+    note_request_origin(
+        RequestOrigin(
+            key_app=client_id if isinstance(client_id, str) and client_id in config.oauth_apps else None,
+            harness=RequestClient.of(headers).harness,
+        )
+    )
+
+
 def _session_trace_id(
     session: SessionRef | None, workspace_id: uuid.UUID, user_id: str | None, api_key_id: str | None
 ) -> str | None:
@@ -2882,8 +2906,10 @@ async def resolve_request_context(
         workspace_id = session_principal.workspace_id
         user_id = session_principal.user_id
         key_allowlist = session_principal.allowed_models
+        _note_origin(config, None, raw_request.headers)
     else:
         api_key, is_master_key = await verify_api_key_or_master_key(raw_request, db, config)
+        _note_origin(config, api_key, raw_request.headers)
         api_key_id = api_key.id if api_key else None
         # This check runs ahead of the reservation and the pricing gate, so a key that may
         # not run a declared tool is told that rather than what the deployment prices. It
@@ -3225,6 +3251,7 @@ async def resolve_request_context(
         estimated_tokens=estimated_tokens,
         budget_limits=None if budget_exempt else await _budget_minute_limits(uow, db, user_id, config.budget_strategy),
     ) or open_rate_limit_grant(raw_request)
+    key_refusal_hint = _key_refusal_hint(api_key, config)
     # Reserve first so user/blocked/budget rejections (404/403) take
     # precedence over the missing-pricing rejection (402); refund if we
     # then reject for missing pricing.
@@ -3253,7 +3280,9 @@ async def resolve_request_context(
                     model_is_free=is_free_pricing(gate_pricing) and estimate == 0,
                     reservation_ttl_sec=config.budget_reservation_ttl_sec,
                     reserved_output_tokens=estimate_inputs.get_reserved_output_tokens(gate_pricing),
+                    key_refusal_hint=key_refusal_hint,
                 )
+                reservation.key_refusal_hint = key_refusal_hint
                 break
             except HTTPException as budget_refusal:
                 if plan is None or plan.automatic is None or error_code_of(budget_refusal.headers) != BUDGET_EXCEEDED:
@@ -6209,6 +6238,9 @@ async def _open_tool_backends(
                 )
             )
         except McpConnectionUnavailableError as exc:
+            raise domain_error(adapter, exc) from exc
+        except McpServerDeclarationError as exc:
+            # A request's own server whose allowed_tools names a tool it does not offer.
             raise domain_error(adapter, exc) from exc
         try:
             refuse_shadowed_builtin_tools(mcp, tool_ctx.reserved_tool_names)

@@ -4,10 +4,9 @@ import type { CallerIdentity } from "@/client"
  * What the signed-in identity asks for, which is the whole of what the password
  * form has to render.
  *
- * Both flags are the caller's own state and neither is the deployment's, which
- * is the correction behind mozilla-ai/otari-ai#2099: `sign_in_methods` says
- * which credentials this gateway accepts, and the form turns on which one the
- * person reading it holds. They are also exactly the two conditions
+ * Every flag is the caller's own state and none is the deployment's:
+ * `sign_in_methods` says which credentials this gateway accepts, and the form
+ * turns on which one the person reading it holds. They are the conditions
  * `PUT /v1/auth/password` branches on, so a form built from them cannot ask for
  * a field the gateway ignores or omit one it requires.
  *
@@ -22,6 +21,8 @@ export interface PasswordFormShape {
   needsCurrentPassword: boolean
   /** Setting this identity's password stops the master key signing in. */
   claimsDeployment: boolean
+  /** A provider is how this identity signs in, so a password would be a second way in. */
+  signsInWithAProvider: boolean
   /** The address the identity already signs in with, if it has one. */
   email: string | undefined
 }
@@ -31,14 +32,29 @@ export function passwordFormShape(caller: CallerIdentity): PasswordFormShape {
     needsEmail: !caller.email,
     needsCurrentPassword: caller.has_password,
     claimsDeployment: caller.claims_deployment,
+    signsInWithAProvider: caller.signs_in_with_a_provider,
     email: caller.email ?? undefined,
   }
+}
+
+/**
+ * Whether there is a password for this identity to set at all.
+ *
+ * The gateway refuses a first password to an account a provider signs in. A password it already
+ * holds can still be replaced, which is why this reads both flags rather than the provider alone.
+ */
+export function canSetPassword({
+  needsCurrentPassword,
+  signsInWithAProvider,
+}: PasswordFormShape): boolean {
+  return needsCurrentPassword || !signsInWithAProvider
 }
 
 /** The card's line about what this account signs in with today. */
 export function passwordSummary({
   needsCurrentPassword,
   claimsDeployment,
+  signsInWithAProvider,
   email,
 }: PasswordFormShape): string {
   if (needsCurrentPassword) {
@@ -50,7 +66,10 @@ export function passwordSummary({
       : "Set an address and a password to sign in as yourself from now on."
     return `This gateway still signs in with its master key. ${action} The master key stays the credential for the management API, and it can still reset this password if you forget it.`
   }
-  return "You have no dashboard password. You signed in another way, through a connected account or a passkey, and that keeps working: a password is a second way in, and it is what lets you sign in where those are not available."
+  if (signsInWithAProvider) {
+    return "You sign in through a connected account. This gateway does not give such an account a password as well, so there is none to set here."
+  }
+  return "You have no dashboard password. However you signed in keeps working, and a password is what lets you sign in where that is not available."
 }
 
 /** The dialog's one line under its title: the consequence, not the title again. */

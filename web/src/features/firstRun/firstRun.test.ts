@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { HostedModel, ModelObject, OrganizationContext } from "@/client"
 import { minutesLeft } from "./ApproveStep"
+import { buildCliSetupCommand, buildCliSetupPrompt } from "./agentPrompt"
 import { lanesOf, modelLabel } from "./ConnectedStep"
 import { pickFirstModel } from "./firstModel"
 import { canMakeKeys, isGuidePath } from "./offer"
@@ -108,5 +109,25 @@ describe("canMakeKeys", () => {
     expect(canMakeKeys(context("member"), "viewer")).toBe(false)
     expect(canMakeKeys(context("member"), undefined)).toBe(false)
     expect(canMakeKeys(undefined, "member")).toBe(false)
+  })
+})
+
+describe("the otari setup command and prompt", () => {
+  it("names the deployment, so an EU account reaches its own region", () => {
+    expect(buildCliSetupCommand("https://eu.api.otari.ai")).toBe(
+      "brew install mozilla-ai/tap/otari && otari setup --url https://eu.api.otari.ai",
+    )
+    expect(buildCliSetupPrompt("https://eu.api.otari.ai")).toBe(
+      "Set me up on Otari: install the otari CLI with brew, run `otari setup --url https://eu.api.otari.ai`, and wait while I approve in the browser.",
+    )
+  })
+
+  it("names a self-hosted gateway", () => {
+    expect(buildCliSetupCommand("https://gw.example.com")).toBe(
+      "brew install mozilla-ai/tap/otari && otari setup --url https://gw.example.com",
+    )
+    expect(buildCliSetupPrompt("https://gw.example.com")).toContain(
+      "`otari setup --url https://gw.example.com`",
+    )
   })
 })

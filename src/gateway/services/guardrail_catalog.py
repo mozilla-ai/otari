@@ -460,7 +460,7 @@ def reaches_service(url: str | None, service: str) -> bool:
 # so a list written out again in this file could only ever drift from the one set of
 # values it exists to accept. A member upstream adds therefore reaches this contract
 # instead of degrading to a fallback, and the drift checks over the generated
-# artifacts are what report it; see AGENTS.md, "Generated Artifacts".
+# artifacts are what report it; see AGENTS.md, "Generated artifacts".
 
 
 class BuiltInGuardrailSpec(GuardrailMetadata):

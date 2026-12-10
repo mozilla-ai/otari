@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 # Gateway-internal fields the provider SDKs (any-llm, anthropic, openai, …)
 # don't accept as ``acompletion`` kwargs. Strip these from the model_dump
-# before forwarding to upstream — Anthropic in particular rejects unknown
+# before forwarding to upstream. Anthropic in particular rejects unknown
 # kwargs with a hard error.
 _GATEWAY_INTERNAL_FIELDS = (
     "mcp_servers",

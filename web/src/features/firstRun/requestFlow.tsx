@@ -12,6 +12,7 @@
 
 import { useNavigate } from "@tanstack/react-router"
 import { type ReactNode, useEffect, useRef, useState } from "react"
+import { keyExpirySentence } from "@/features/keys/expiryLimit"
 import { setupFailureCopy } from "@/features/onboarding/setupFailureCopy"
 import {
   useAcceptAnyUser,
@@ -20,6 +21,7 @@ import {
   useWatchedActivation,
 } from "@/shared/api/activation"
 import { useModels } from "@/shared/api/models"
+import { useCliSetupAvailable } from "@/shared/api/oauthApps"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import { resolveSnippetBaseUrl } from "@/shared/helpers/requestSnippets"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
@@ -110,6 +112,7 @@ export function useRequestFlow({
   const data = activation.data
   const models = useModels(true, workspaceId)
   const mint = useMintSetupKey()
+  const hasCli = useCliSetupAvailable()
   const acceptAnyUser = useAcceptAnyUser()
   const dismiss = useDismissActivation()
 
@@ -174,6 +177,10 @@ export function useRequestFlow({
         key: mint.data.key,
         prefix: mint.data.key_prefix ?? undefined,
         suffix: mint.data.key_suffix ?? undefined,
+        expiryNote: keyExpirySentence(
+          mint.data.expires_at ?? "",
+          context?.max_api_key_lifetime_days ?? 0,
+        ),
       }
     : workingSuffix !== undefined
       ? {
@@ -251,6 +258,7 @@ export function useRequestFlow({
     checkModels: () => void models.refetch(),
     picked,
     mint,
+    hasCli,
     acceptAnyUser,
     dismiss,
     source,
@@ -284,7 +292,7 @@ export function useRequestFlow({
 export type RequestFlow = ReturnType<typeof useRequestFlow>
 
 /**
- * What the flow does as the page moves: polls while a request is awaited,
+ * What the flow does as the page moves: polls while a request may land,
  * mints a key on arrival when none works, switches an issued key over for a
  * coding agent, and records the steps. `step` is whatever the page shows,
  * a journey's own included.
@@ -297,6 +305,7 @@ export function useRequestFlowEffects(
     workspaceId,
     isActivated,
     mint,
+    hasCli,
     acceptAnyUser,
     workingSuffix,
     source,
@@ -306,7 +315,11 @@ export function useRequestFlowEffects(
     wasShown,
   } = flow
   const { recordEvent } = useTelemetry()
-  const waitsForRequest = step === "request" || step === "handoff"
+  // The fork listens too: `otari setup` sends its approval tab back to the
+  // dashboard, where a browser that never chose a source opens on the fork
+  // while the CLI's test request is still on its way.
+  const waitsForRequest =
+    step === "source" || step === "request" || step === "handoff"
   if (flow.isListening !== waitsForRequest) flow.setIsListening(waitsForRequest)
 
   // The phone's choice, once shown, is where a later visit resumes.
@@ -342,7 +355,9 @@ export function useRequestFlowEffects(
     !mint.data &&
     workingSuffix === undefined &&
     // An issued key being switched over is not missing.
-    !(source === "agent" && issuedKey !== undefined)
+    !(source === "agent" && issuedKey !== undefined) &&
+    // `otari setup` asks for its own key; the key page mints one when chosen.
+    !(source === "agent" && hasCli !== false)
   useEffect(() => {
     if (!needsKey || mintedOnArrival.current) return
     mintedOnArrival.current = true

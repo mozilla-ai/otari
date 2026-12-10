@@ -10,6 +10,9 @@ from gateway.services.budgets._periods import seconds_until
 
 _MICRO_DOLLAR = Decimal("0.000001")
 
+# The OAuth app the Otari CLI registers as, whose keys their holders re-limit with ``otari limit``.
+_CLI_CLIENT_ID = "otari-cli"
+
 
 @dataclass(frozen=True)
 class BlockedAxis:
@@ -77,6 +80,68 @@ def user_subject(user_id: str, *, external_id: str | None = None) -> str:
 def end_user_fields(external_id: str | None) -> dict[str, str]:
     """The ``end_user`` a refusal's body names a service key's end user by, so a service routes it without parsing."""
     return {} if external_id is None else {"end_user": external_id}
+
+
+@dataclass(frozen=True)
+class KeyRefusalHint:
+    """What a refusal on a key's own spending limit tells its holder about raising it.
+
+    ``cli_key`` is a key the Otari CLI minted, whose holder raises the limit with ``otari limit``.
+    ``dashboard_url`` is the dashboard's keys page, None when the deployment does not know its own address.
+    """
+
+    cli_key: bool = False
+    dashboard_url: str | None = None
+
+    @classmethod
+    def for_client(cls, oauth_client_id: object, dashboard_url: str | None) -> KeyRefusalHint:
+        """The hint for a key minted through the OAuth app ``oauth_client_id`` (None for any other key)."""
+        return cls(cli_key=oauth_client_id == _CLI_CLIENT_ID, dashboard_url=dashboard_url)
+
+
+def key_limit_detail(
+    blocked: BlockedAxis,
+    *,
+    limit: Decimal | None,
+    new_request: bool,
+    hint: KeyRefusalHint | None,
+    shared: bool = False,
+    reserved_output_tokens: int | None = None,
+) -> str | None:
+    """The 403 ``detail`` for a request refused by its own key's dollar limit, or None to keep the generic wording.
+
+    It names the limit and says how to go on. It is a plain sentence because a coding agent
+    shows it to its user as the error. ``shared`` is a limit other keys or members count against: the
+    key's holder cannot raise it, so a CLI key is sent to an admin instead of to ``otari limit``.
+    ``reserved_output_tokens`` is the output allowance a new request's estimate was priced at; where the
+    request did not fit beside money still left, a lower one is named as the other way on.
+    """
+    if blocked.name != "budget" or limit is None:
+        return None
+    hint = hint or KeyRefusalHint()
+    cap = _usd(limit, ROUND_FLOOR)
+    if blocked.remaining is None or blocked.held is None:
+        detail = f"This API key reached its {cap} spending limit."
+    else:
+        left = _usd(blocked.remaining, ROUND_FLOOR)
+        estimate = _usd(blocked.held, ROUND_CEILING)
+        cost = (
+            f"the {estimate} this request's estimated cost grew by"
+            if not new_request
+            else (f"this request's estimated cost of {estimate}")
+        )
+        detail = f"This API key has {left} of its {cap} spending limit left, less than {cost}."
+        if new_request and reserved_output_tokens is not None and reserved_output_tokens > 0:
+            detail += (
+                f" The estimate assumes {reserved_output_tokens} output tokens; a lower output token limit on the"
+                " request may let it fit."
+            )
+    page = f" at {hint.dashboard_url}" if hint.dashboard_url else " in the dashboard"
+    if hint.cli_key and shared:
+        return f"{detail} This limit is shared with other keys or members, so an admin manages it{page}."
+    if hint.cli_key:
+        return f"{detail} Run `otari limit <usd>` to raise it, or raise it{page}."
+    return f"{detail} Raise or remove the limit{page}."
 
 
 def refusal_detail(

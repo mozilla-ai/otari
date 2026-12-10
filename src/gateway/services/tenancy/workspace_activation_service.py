@@ -77,7 +77,7 @@ from gateway.repositories.users_repository import (
     lock_live_users,
     provision_attribution_users,
 )
-from gateway.services.api_keys import key_refusal
+from gateway.services.api_keys import ApiKeyService, key_refusal
 from gateway.services.tenancy import authorization
 from gateway.services.tenancy.organization_service import OrganizationService
 from gateway.types.key_scope import DEFAULT_KEY_SCOPES, KeyScopeSet
@@ -257,6 +257,13 @@ class ActivationApiKeyPublic(BaseModel):
     key_prefix: str | None
     key_suffix: str | None
     key_name: str | None
+    expires_at: str | None = Field(
+        default=None,
+        description=(
+            "When the key stops working, in UTC ISO-8601, or null for never. Where the deployment sets "
+            "max_api_key_lifetime_days, a new key expires at that limit, the latest it allows."
+        ),
+    )
 
 
 class WorkspaceActivationService:
@@ -588,6 +595,7 @@ class WorkspaceActivationService:
                 user_id=user.id,
                 email=user.email,
                 organization_id=workspace.organization_id,
+                details={"origin": "dashboard"},
             )
         return ActivationApiKeyPublic(
             key=plaintext,
@@ -595,6 +603,7 @@ class WorkspaceActivationService:
             key_prefix=record.key_prefix,
             key_suffix=record.key_suffix,
             key_name=record.key_name,
+            expires_at=utc_iso(record.expires_at) if record.expires_at else None,
         )
 
     async def _is_eligible(self, *, user: User, workspace: Workspace, dismissed: bool) -> bool:
@@ -720,6 +729,10 @@ class WorkspaceActivationService:
         operator or a revocation; a service key is the organization's. Each is left
         as it stands, except that one an earlier guide switched back on despite its
         ``disabled_reason`` is switched off again.
+
+        A new key expires at the deployment's ``max_api_key_lifetime_days`` limit, the
+        latest it allows. A rotation changes only the secret, so the key keeps its
+        creation and expiry.
         """
         # Null after someone deleted it from the Keys page, which is a legitimate thing to do:
         # ``api_key_id`` is ``SET NULL``, so the next press mints a fresh row.
@@ -741,6 +754,8 @@ class WorkspaceActivationService:
             # Issued before the guide recorded it, or not: the caller made it.
             record.self_service = True
             return record, False
+        now = datetime.now(UTC)
+        expires_at = ApiKeyService.lifetime_limit(self.config, now)
         record = APIKey(
             id=str(uuid.uuid4()),
             workspace_id=workspace_id,
@@ -755,6 +770,8 @@ class WorkspaceActivationService:
             # Made by the caller for themselves, which is what a demotion to viewer and a
             # deactivation switch off.
             self_service=True,
+            created_at=now,
+            expires_at=expires_at,
         )
         self.db.add(record)
         # Written before the state row names it: nothing tells the flush that

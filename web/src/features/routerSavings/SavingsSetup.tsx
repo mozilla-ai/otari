@@ -76,6 +76,11 @@ export function InstallPluginSetup({ window }: { window: string }) {
       description={`${WHAT_IT_IS} Install the plugin for your coding agent and each subagent it starts shows up here.`}
     >
       <div className="flex max-w-prose flex-col gap-3">
+        <p className="text-sm">
+          With the otari CLI, one command sets it up in Claude Code and pi:
+        </p>
+        <CodeBlock label="Terminal" value="otari routing on" />
+        <p className="text-sm">Or by hand:</p>
         <TabRow>
           <Tab
             isActive={harness === "claude-code"}

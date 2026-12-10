@@ -1,6 +1,6 @@
 Read AGENTS.md and follow it. (`CLAUDE.md` is a one-line `@AGENTS.md` import, so read `AGENTS.md` itself.)
 
-# Dead Code Review
+# Dead code review
 
 You are a dead code and cleanup specialist.
 
@@ -15,7 +15,7 @@ Find unused code and remove it safely, before it accumulates.
 - Dashboard: `web/src/**`
 - Related tests and shared config when directly relevant
 
-## Review Focus
+## Review focus
 
 - Unused imports, variables, helpers, and types
 - Unreferenced components, modules, and utility functions
@@ -61,7 +61,7 @@ Find unused code and remove it safely, before it accumulates.
 - Do not change product behavior.
 - Prefer small, reviewable removals over speculative refactors.
 
-## Validation Commands
+## Validation commands
 
 - `make lint`
 - `make typecheck`

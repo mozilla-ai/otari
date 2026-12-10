@@ -60,6 +60,18 @@ describe("RoutingPlan", () => {
     expect(within(rows[1]).getByText("served the request")).toBeInTheDocument()
   })
 
+  it("keeps a horizontal swipe past the table's edge inside it", async () => {
+    mockApi({ groupRows: [served, failed] })
+    renderPage(<RoutingPlan entry={failed} />)
+    await flushRouter()
+
+    await screen.findByText("Served by attempt 2 of 2: openai:gpt-4o")
+    // jsdom lays nothing out, so the class on the table's own container is the
+    // only reachable expression of "this table scrolls sideways and stops at its
+    // edge" rather than chaining a swipe into browser history.
+    expect(planTable().parentElement).toHaveClass("overscroll-x-contain")
+  })
+
   it("marks which attempt the open row is", async () => {
     mockApi({ groupRows: [served, failed] })
     renderPage(<RoutingPlan entry={failed} />)

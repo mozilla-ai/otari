@@ -34,7 +34,7 @@ An invited row shows when its invitation has expired, and its menu offers:
   pending.
 - **Revoke**, which withdraws the invitation.
 
-Roles have predefined permissions. Owners and Admins can manage the organization, including its workspaces, provider keys, guardrails, pricing, and members, and have full access to usage data. Members and Viewers can access the workspaces they’ve been assigned to. See [Roles](workspaces.md#roles) for the full table.
+Roles have predefined permissions. Owners and Admins can manage the organization, including its workspaces, provider keys, guardrails, pricing, and members, and have full access to usage data. Members and Viewers can access the workspaces they've been assigned to. See [Roles](workspaces.md#roles) for the full table.
 
 ## Let colleagues join by email domain
 
@@ -145,13 +145,20 @@ API key until a manager gives them one from
 every workspace anyway, as
 [Who manages which keys](api-keys.md#who-manages-which-keys) describes.
 
-Reactivating a suspended member asks the same question: does anything on record
-show them agreeing to the membership? An invitation they accepted shows it, and
-so does joining without one, by auto-join or by founding the organization.
-Somebody whose only invitation was revoked or declined has nothing on record, so
-another invitation they accept is their way back, whatever the deployment's
-[signup setting](configuration.md#signup) and whoever asks. While a new
-invitation to them is pending, accepting it is what makes them active.
+Reactivating a suspended member asks a different question: what took the
+membership out of force? A removal by an owner or admin can be undone, so
+reactivating is how that member comes back. A refusal by the member, or an offer
+withdrawn before anybody answered it, cannot be undone by the side that did not
+make it, so another invitation they accept is their way back, whatever the
+deployment's [signup setting](configuration.md#signup) and whoever asks. While a
+new invitation to them is pending, accepting it is what makes them active.
+
+Inviting a member again does not change that answer. While that new invitation
+is pending the membership counts as invited, so accepting it is the only way in
+and reactivating is refused for the same reason it is for any invited member.
+Once the offer is withdrawn, reactivating works again for a member an owner or
+admin removed, and a member who has refused an offer since stays refused however
+many more follow.
 
 **Which organization you act in.** After signing in, it is the one you last used,
 or the oldest you still belong to if you were removed from it. Being removed,

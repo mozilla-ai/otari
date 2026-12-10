@@ -1,5 +1,8 @@
 """Errors that the api-keys domain may raise."""
 
+from datetime import datetime
+from typing import Literal
+
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyForbiddenError,
@@ -75,6 +78,34 @@ class FederationRuleNotFoundError(TenancyNotFoundError):
 
     def __init__(self, rule_id: str):
         super().__init__(f"Federation rule '{rule_id}' not found")
+
+
+class KeyExpiryPastLimitError(TenancyValidationError):
+    """A key expiry later than the deployment's ``max_api_key_lifetime_days`` allows, or none where it needs one.
+
+    ``bound`` names where ``latest`` comes from: ``"creation"``, the key's creation plus the
+    limit; ``"held"``, the later expiry the key already has; ``"now"``, now plus the limit,
+    for a key with no expiry that is given one.
+    """
+
+    def __init__(self, days: int, latest: datetime, *, bound: Literal["creation", "held", "now"] = "creation") -> None:
+        at = latest.isoformat(timespec="seconds")
+        if bound == "now":
+            message = (
+                f"This key has no expiry and can be given one no later than {at}: this deployment's "
+                f"max_api_key_lifetime_days lets an expiry be at most {days} days away."
+            )
+        elif bound == "held":
+            message = (
+                f"This key needs an expiry no later than {at}: it already expires later than this deployment's "
+                f"max_api_key_lifetime_days of {days} days allows, so its expiry can only move earlier."
+            )
+        else:
+            message = (
+                f"This key needs an expiry no later than {at}: this deployment's max_api_key_lifetime_days "
+                f"lets a key live at most {days} days from its creation."
+            )
+        super().__init__(message)
 
 
 class KeyEnableRefusedError(TenancyForbiddenError):

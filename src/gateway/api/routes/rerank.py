@@ -1,4 +1,4 @@
-"""Rerank endpoint — reorder documents by relevance to a query."""
+"""Rerank endpoint. Reorders documents by relevance to a query."""
 
 from decimal import Decimal
 from typing import Annotated, Any

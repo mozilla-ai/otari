@@ -36,11 +36,11 @@
 );
 
 /* =============================================================
- * Brand fonts — self-hosted woff2 (no runtime CDN request).
- *   Inter        — UI / body (variable)
- *   Mozilla Text — fallback for body (variable)
- *   Mozilla Headline — display / headings (variable)
- *   Fira Code    — mono / keys / IDs / code (variable)
+ * Brand fonts. Self-hosted woff2 (no runtime CDN request).
+ *   Inter:            UI / body (variable)
+ *   Mozilla Text:     fallback for body (variable)
+ *   Mozilla Headline: display / headings (variable)
+ *   Fira Code:        mono / keys / IDs / code (variable)
  *
  * The faces and their SIL OFL 1.1 license texts live in
  * web/public/fonts/; see the README there before adding one.
@@ -115,7 +115,7 @@
 }
 
 /* =============================================================
- * DESIGN TOKENS — single source of truth for the entire UI.
+ * DESIGN TOKENS. Single source of truth for the entire UI.
  *
  * Rehomed from otari-ai/frontend/src/index.css, which the
  * architecture charter settles as the canonical design
@@ -126,7 +126,7 @@
  *
  * Components consume these via Tailwind utilities (bg-background,
  * text-foreground, text-muted, border-border, bg-surface, etc.)
- * — those utilities resolve through HeroUI variables that we
+ * Those utilities resolve through HeroUI variables that we
  * alias to the --color-* tokens below.
  *
  * To redesign the theme, change values in this file ONLY.
@@ -156,7 +156,7 @@
   --color-trace-bar-ink: #08090a;
   --trace-switch-track: var(--color-surface-subtle);
   --trace-switch-thumb: var(--color-surface);
-  /* ── Surfaces — four levels, two families, staggered ──────────────────
+  /* ── Surfaces. Four levels, two families, staggered ──────────────────
      Four neutral levels, with the surface family sitting one rung ABOVE
      the background family rather than sharing rungs with it. Two pairs
      therefore hold the same value, which is the stagger working and not a
@@ -182,14 +182,14 @@
   --color-surface-muted: #f0f1f2; /* nested cards, hovered rows */
   --color-surface-subtle: #e8e9eb; /* dividers, subtle fills */
 
-  /* ── Text — three tiers on a neutral ramp ────────────────────────────── */
+  /* ── Text. Three tiers on a neutral ramp ────────────────────────────── */
   --color-text: #08090a; /* primary body and headings */
   --color-text-muted: #2c2e33; /* secondary text, labels, captions */
   --color-text-subtle: #5a5f6b; /* tertiary, timestamps, helper text */
   --color-text-on-primary: #ffffff; /* text on primary-colored bg */
   --color-text-on-inverse: #ffffff; /* text on inverse/dark surface */
 
-  /* ── Borders — translucent overlays, three tiers ─────────────────────
+  /* ── Borders. Translucent overlays, three tiers ─────────────────────
      Alpha rather than opaque hexes, so a border composites correctly on
      whichever of the four levels it lands on instead of being tuned to one
      of them. Measured: 0.06 black on white is dL* 2.77.                */
@@ -199,7 +199,7 @@
   ); /* form-field outlines, prominent borders */
   --color-border-subtle: rgb(0 0 0 / 0.03); /* faint internal dividers */
 
-  /* ── Controls — the outline and knob of a toggle or checkbox, which the
+  /* ── Controls. The outline and knob of a toggle or checkbox, which the
      border ramp above cannot supply. `--color-border` is a 0.06 alpha meant
      to divide two surfaces of nearly the same value; a control has to read as
      an object on the page ground, so it needs an opaque edge with real
@@ -332,7 +332,7 @@
      rehomed at, for the reason success is already where it is: a status
      word is normally set in its own color on its own `-subtle` fill, and
      `#B07D00` on `#FAF1DA` was 3.2:1 while `#CF2E3E` on `#FBE9EB` was
-     4.4:1 — both under WCAG AA for the small text these banners and pills
+     4.4:1, both under WCAG AA for the small text these banners and pills
      use. `#8A6200` and `#C22836` land at 4.9:1 on those fills and read the
      same hue, and both improve their solid-fill pairing too (white on
      either clears 5.4:1), which is why warning's foreground moves to white
@@ -350,7 +350,7 @@
   --color-info-subtle: #e8f3ff;
   --color-info-foreground: #ffffff;
 
-  /* ── Attention (warm accent) — see the @theme block for intent. Warm
+  /* ── Attention (warm accent). See the @theme block for intent. Warm
    *    amber-orange that pops against the cool UI; reserved for
    *    action-required banners + new/unread indicators. ─────────────── */
   /* One step darker than the rehomed swatch, for the same reason as warning
@@ -362,11 +362,11 @@
   --color-attention-foreground: #ffffff;
   --color-attention-border: #d76e26;
 
-  /* ── Backdrop — modal/popover dimming. Dark in both themes so a fixed
+  /* ── Backdrop. Modal/popover dimming. Dark in both themes so a fixed
    *   bg-backdrop/50 darkens the page rather than inverting in dark mode. */
   --color-backdrop: #000000;
 
-  /* ── Elevation — none. The surface is one plane, divided by hairlines
+  /* ── Elevation. None. The surface is one plane, divided by hairlines
    *   rather than stacked, so nothing casts. Kept as declared keys rather
    *   than deleted: `--shadow-elevation-sm|md|lg` and `--shadow-modal` are
    *   registered utilities with call sites, `--surface-shadow` and
@@ -379,7 +379,7 @@
   --shadow-lg: none;
   --shadow-modal: none;
 
-  /* ── Inverse code surface — dark in both themes, because a code block
+  /* ── Inverse code surface. Dark in both themes, because a code block
    *    reads as a terminal rather than as another card. The bundled user
    *    guide's fenced blocks and any copyable snippet use these. ────── */
   --color-code-surface: #20282d;
@@ -387,7 +387,7 @@
   --color-code-control: #2c363c; /* a control (copy button) on that surface */
   --color-code-foreground: #e8edf0;
 
-  /* ── Data visualization — otari's own family, with no counterpart in
+  /* ── Data visualization. otari's own family, with no counterpart in
    *    otari-ai/frontend yet; it is the one place this file deliberately
    *    grows past its source, because the dashboard charts and that repo
    *    has none. A series fill is read against a plot rather than against
@@ -399,7 +399,7 @@
    *    checked result, not a shade someone liked.
    *
    *    `cat-1` … `cat-8` are the categorical slots for grouped series.
-   *    Assign them in this fixed order and never cycle — the CVD margins
+   *    Assign them in this fixed order and never cycle. The CVD margins
    *    are computed on adjacent pairs in exactly this order, so re-ordering
    *    or wrapping around invalidates them. A ninth group folds into
    *    `cat-other`, the deliberately neutral slot, which is the one
@@ -433,8 +433,8 @@
   /* ── HeroUI variable mapping ───────────────────────────────
    * Internal plumbing, and the reason a HeroUI component picks
    * up this palette without a single className. Do NOT consume
-   * --background/--foreground from component code directly —
-   * use Tailwind utilities (bg-background, text-foreground,
+   * --background/--foreground from component code directly.
+   * Use Tailwind utilities (bg-background, text-foreground,
    * text-muted, border-border, bg-surface, bg-surface-alt,
    * bg-default, bg-accent, text-success, etc.).
    *
@@ -482,7 +482,7 @@
   /* The `@theme` block below declares `--color-background-alt` and
    * `--color-surface-alt` at `:root` so Tailwind v4 generates the
    * `bg-background-alt` / `bg-surface-alt` utilities. Re-declare them
-   * here as well so every theme block stays self-contained — each
+   * here as well so every theme block stays self-contained. Each
    * theme owns the complete set of variables it needs rather than
    * relying on inheritance from a sibling theme block. */
   --color-background-alt: var(--color-background-muted);
@@ -542,7 +542,7 @@
     var(--color-foreground) 20%,
     var(--color-surface)
   );
-  /* ── Surfaces — the light block's stagger, mirrored ─────────────────────
+  /* ── Surfaces. The light block's stagger, mirrored ─────────────────────
      The same four levels and the same one-rung offset between the two
      families, read the other way up:
        #08090a   background       (canvas, the deepest ground)
@@ -576,7 +576,7 @@
   --color-border-strong: rgb(255 255 255 / 0.14);
   --color-border-subtle: rgb(255 255 255 / 0.05);
 
-  /* ── Controls — see the light block. Same rung on this theme, which is why
+  /* ── Controls. See the light block. Same rung on this theme, which is why
      the edge and the off-state knob are one value here: the tertiary text step
      is light enough on this ground that a knob at it reads as an object rather
      than as a thickening of its own outline. ───────────────────────────── */
@@ -626,7 +626,7 @@
      Same hue, same ceiling fraction. */
   --color-primary-subtle-foreground: #00b3c1;
 
-  /* ── Link & focus — mirrors the light block's restraint ──────────────── */
+  /* ── Link & focus. Mirrors the light block's restraint ──────────────── */
   --color-link: #00a5b2;
   --color-link-hover: #00bac9;
   --color-focus: #00a5b2;
@@ -645,17 +645,17 @@
   --color-info-subtle: #151e2d;
   --color-info-foreground: #08090a;
 
-  /* ── Attention (warm accent) — brighter honey for dark surfaces.
+  /* ── Attention (warm accent). Brighter honey for dark surfaces.
    *    See the @theme block for what this token is for. ────────────── */
   --color-attention: #d16a25;
   --color-attention-subtle: #281910;
   --color-attention-foreground: #08090a;
   --color-attention-border: #a2511a;
 
-  /* ── Backdrop — dark in both themes (see light block comment) ────── */
+  /* ── Backdrop. Dark in both themes (see light block comment) ────── */
   --color-backdrop: #000000;
 
-  /* ── Elevation — none, mirroring the light block. Worth knowing what
+  /* ── Elevation. None, mirroring the light block. Worth knowing what
    *   this removes: on dark these were never drop shadows but 1px white
    *   rings, which is how a raised surface got an edge here. With them at
    *   `none` a dark surface is separated by `--color-border` alone, which
@@ -672,7 +672,7 @@
   --color-code-control: #2c363c;
   --color-code-foreground: #e8edf0;
 
-  /* Data visualization — the light block's slots re-derived for this
+  /* Data visualization. The light block's slots re-derived for this
      surface rather than reused: hue and slot order are held fixed (so a
      series keeps its identity across a theme switch) while chroma is lifted
      and lightness re-targeted into the dark band, then the whole set is put
@@ -725,13 +725,13 @@
   --overlay-foreground: var(--color-text);
   --overlay-shadow: var(--shadow-lg);
 
-  /* Form fields — lifted pill in dark mode rather than sunken. A
+  /* Form fields. Lifted pill in dark mode rather than sunken. A
      sunken value (darker than body) reads great on a card surface
      but disappears when the field is rendered directly on the page
      body. Pin a value clearly lighter than both body and surface so
      the field reads as a raised pill regardless of the surface it
      sits on. Field border softened for the same reason as light
-     mode — the lift comes from the `--field-background` step above
+     mode. The lift comes from the `--field-background` step above
      body/surface, not from the border weight. A 1px border (matching
      the light block; HeroUI defaults `--field-border-width` to 0)
      firms up the field edge for consistency across themes. */
@@ -761,7 +761,7 @@
 }
 
 /* =============================================================
- * Tailwind v4 utility extensions — expose semantic tokens that
+ * Tailwind v4 utility extensions, which expose semantic tokens that
  * HeroUI doesn't already provide as utilities. Generates
  * bg-background-alt / bg-surface-alt, text-link / text-link-hover,
  * bg-attention & friends, bg-code-surface & friends, and
@@ -771,7 +771,7 @@
  * the @theme block here is non-overlapping with HeroUI's tokens.
  * ============================================================= */
 @theme {
-  /* Brand font stacks — generate font-sans / font-mono / font-display
+  /* Brand font stacks, which generate font-sans / font-mono / font-display
    * utilities and back the typography roles + base resets below. */
   --font-sans: "Inter", "Inter Fallback", "Mozilla Text", Arial, sans-serif;
   --font-mono: "Fira Code", "SF Mono", Menlo, Consolas, monospace;
@@ -790,7 +790,7 @@
    * exist; a `--color-*` generates no utility until it is registered here. */
   --color-accent-glyph: var(--color-accent-glyph);
   --color-control-indicator: var(--color-control-indicator);
-  /* Attention — warm high-attention accent that pops against the cool UI.
+  /* Attention. Warm high-attention accent that pops against the cool UI.
    * Reserved for action-required banners and new/unread indicators; use it
    * sparingly so it keeps its pull. Distinct from --color-warning (caution):
    * attention means "look here / noteworthy", not "be careful". Generates
@@ -1065,7 +1065,7 @@
 }
 
 /* =============================================================
- * Typography scale — semantic, opinionated, role-named.
+ * Typography scale. Semantic, opinionated, role-named.
  *
  * Use these utilities for any text whose purpose maps to one of
  * the roles below. They enforce a small, deliberate hierarchy so
@@ -1079,13 +1079,13 @@
  * → caption → overline scale. Pick the one whose role matches the
  * meaning of the text, not its size:
  *
- *   text-display    — single biggest, page-defining text. One per route.
- *   text-heading    — major section heading.
- *   text-title      — card/widget/dialog title.
- *   text-body       — default readable body text (matches <body>).
- *   text-emphasis   — emphasized body text. Use rarely.
- *   text-caption    — supporting metadata (timestamps, helper text).
- *   text-overline   — small uppercase label above a group.
+ *   text-display:  single biggest, page-defining text. One per route.
+ *   text-heading:  major section heading.
+ *   text-title:    card/widget/dialog title.
+ *   text-body:     default readable body text (matches <body>).
+ *   text-emphasis: emphasized body text. Use rarely.
+ *   text-caption:  supporting metadata (timestamps, helper text).
+ *   text-overline: small uppercase label above a group.
  *
  * The shell chrome (the rails, the account menu, the top bar) reads a step
  * below the content scale, because it is furniture around a page rather than
@@ -1093,9 +1093,9 @@
  * size repeated inline in a component is a scale nobody can see the whole of,
  * and these were six arbitrary values across four nav files before.
  *
- *   text-shell-label     — a row label in the rail, the menu, or the top bar.
- *   text-shell-secondary — the second line under one of those labels.
- *   text-shell-monogram  — the initials in an avatar.
+ *   text-shell-label:     a row label in the rail, the menu, or the top bar.
+ *   text-shell-secondary: the second line under one of those labels.
+ *   text-shell-monogram:  the initials in an avatar.
  *
  * These three carry metrics only, no color and no weight: one menu row is
  * `text-foreground` resting and `text-muted` disabled, and an identity line is
@@ -1568,6 +1568,8 @@ main {
  * document's vertical overscroll (Android's pull-to-refresh, iOS's rubber band
  * on the whole frame) only ever reloads the page or moves the header. The
  * horizontal axis is left alone: it is a desktop trackpad's back and forward.
+ * An inner horizontal scroller carries `overscroll-x-contain` so its own
+ * end does not trigger that.
  * ============================================================= */
 html,
 body {
@@ -2339,13 +2341,15 @@ body {
  *
  * A floor rather than a size, so it raises what is under it and leaves the
  * larger sizes alone, and it is `min-*` so an explicit `h-8` on a button still
- * decides the desktop height. `[data-slot="button"]` is only ever HeroUI's
- * Button, which is why the hook is narrow enough to be safe.
+ * decides the desktop height. `[data-slot="button"]` is HeroUI's Button, and
+ * `.button` is the class `buttonVariants()` gives a link or trigger drawn as
+ * one, so both are reached and nothing else is.
  *
  * 767px is the shell's own MOBILE_QUERY boundary (`AppShell`), so the rule
  * applies exactly where the sidebar has already become a drawer. */
 @media (max-width: 767px) {
-  [data-slot="button"] {
+  [data-slot="button"],
+  .button {
     min-height: 2.75rem;
     min-width: 2.75rem;
   }
@@ -2372,7 +2376,7 @@ body {
   }
 }
 
-/* Backdrop dimming — HeroUI's default backdrop variant is `opaque`, and that
+/* Backdrop dimming. HeroUI's default backdrop variant is `opaque`, and that
  * modifier applies `bg-backdrop` at full strength. `--color-backdrop` is pure
  * black in both themes on purpose (see its comment above: a fixed alpha then
  * dims rather than inverting), so the default renders a solid black sheet that
@@ -2391,9 +2395,9 @@ body {
   background-color: color-mix(in srgb, var(--color-backdrop) 50%, transparent);
 }
 
-/* Card outlines — HeroUI v3 ships with shadow-only Cards. On a white
+/* Card outlines. HeroUI v3 ships with shadow-only Cards. On a white
  * body + white card surface the shadow alone reads as a faint blur,
- * not a clear section edge — reviewers flagged the dashboard widgets
+ * not a clear section edge. Reviewers flagged the dashboard widgets
  * as "merged and invisible". Add a 1px border-stroked outline by
  * default so every Card has a hard edge regardless of elevation. The
  * `--transparent` modifier (`<Card className="card--transparent">`)

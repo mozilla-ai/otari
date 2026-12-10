@@ -3,7 +3,33 @@
 Claude Code speaks the Anthropic Messages API, which Otari serves. Point it at
 Otari to put its requests under your budgets, usage tracking and traces.
 
-## Route Claude Code through Otari
+## Quickest way
+
+Install the CLI and run `otari setup`:
+
+```bash
+brew install mozilla-ai/tap/otari
+otari setup --tool claude-code
+```
+
+Your browser opens. Sign in or sign up, then click **Allow access** to approve a
+key. Setup stores the key, writes Claude Code's settings for Otari to
+`~/.claude/otari.json`, and sends one test request. Then start it through Otari:
+
+```bash
+otari claude
+```
+
+Anything after `otari claude` goes to Claude Code unchanged, and a plain
+`claude` behaves as before. On Windows, or without Homebrew, see [Set up coding
+tools with one command](setup-coding-tools.md). Leave out `--tool` to connect
+every supported tool on the machine.
+
+## Set it up by hand
+
+These steps do the same without the CLI.
+
+### Route Claude Code through Otari
 
 1. On the dashboard's **API keys** page, create a key. Under **More options**, set
    **Mismatched `user` field** to **Always accept**. Claude Code puts its own
@@ -38,9 +64,20 @@ Claude Code can add headers to every request through
 so one key can split its cost by agent, run or requester:
 
 ```bash
-export ANTHROPIC_CUSTOM_HEADERS="Otari-Tags: agent=bug-fix,run=1234"
-claude
+nl=$'\n'
+ANTHROPIC_CUSTOM_HEADERS="${ANTHROPIC_CUSTOM_HEADERS:+$ANTHROPIC_CUSTOM_HEADERS$nl}Otari-Tags: agent=bug-fix,run=1234" claude
 ```
+
+The variable holds every custom header, one per line, and a new value replaces
+the old one. You may already send headers through it, for a company proxy or
+an auth layer, so the command above keeps any value already set and adds the
+Otari header on a line of its own, for this one run of `claude`. Exporting
+`ANTHROPIC_CUSTOM_HEADERS="Otari-Tags: ..."` instead drops those headers, and
+requests can then fail or bypass the proxy. If the existing value comes from
+the `env` block of a Claude Code settings file, add the Otari header to that
+value after a `\n` escape (the JSON newline), so it reads
+`"X-Proxy: 1\nOtari-Tags: agent=bug-fix,run=1234"`, rather than setting the
+variable in the shell.
 
 Usage can then be filtered and grouped by those tags. Percent-encode a `,` or
 `=` inside a value. See [Request tags](api-reference.md#request-tags).
@@ -54,11 +91,11 @@ Two more headers are useful:
   allowed, tool output, if the deployment and the workspace keep content. See
   [Keeping what a span was about](sessions.md#keep-what-a-session-was-about).
 
-Setting `ANTHROPIC_CUSTOM_HEADERS` again replaces it, so put several headers in
-one value, one per line:
+To send several, put them in the same value, one per line:
 
 ```bash
-export ANTHROPIC_CUSTOM_HEADERS=$'Otari-Conversation-Id: bug-fix-1234\nOtari-Tags: agent=bug-fix,run=1234'
+nl=$'\n'
+ANTHROPIC_CUSTOM_HEADERS="${ANTHROPIC_CUSTOM_HEADERS:+$ANTHROPIC_CUSTOM_HEADERS$nl}Otari-Conversation-Id: bug-fix-1234${nl}Otari-Tags: agent=bug-fix,run=1234" claude
 ```
 
 ## Budgets
@@ -177,10 +214,10 @@ over between turns, and the codex and pro models are reachable; see
 
 ## Let Otari choose a subagent's model
 
-The `otari-router` plugin has Otari pick the model each new Claude Code subagent
-starts on. A new subagent has no prompt cache yet, so starting it on a cheaper
-model costs nothing in cache misses. The plugin works even when Claude Code's
-own requests go straight to Anthropic.
+The `otari-router` plugin has Otari pick the model of each new Claude Code
+subagent that was not given one. A new subagent has no prompt cache yet, so
+starting it on a cheaper model costs nothing in cache misses. The plugin works
+even when Claude Code's own requests go straight to Anthropic.
 
 Each recommendation is one decision call billed to your key. On otari.ai a
 managed router answers. On a gateway you run, an operator sets one up on the
@@ -202,10 +239,12 @@ Code's secure storage. The URL must be `https` unless the gateway runs on the
 same machine. The plugin stays active in every session after that; its
 [README](../plugins/otari-router/README.md) has the options and how to update.
 
-Each spawn then leaves a dim line in the transcript naming the model Otari chose
-and why. If Otari does not answer, the subagent starts on the model it would
-have had anyway, and the line says so. Forks always inherit their parent's
-model.
+Each spawn sent to Otari then leaves a dim line in the transcript naming the
+model Otari chose and why. If Otari does not answer, the subagent starts on the
+model it would have had anyway, and the line says so. Forks always inherit
+their parent's model. A subagent whose spawn request already carries a model
+keeps that model and Otari is not asked; this needs plugin version 0.3.0 or
+later.
 
 When a subagent Otari chose the model of finishes, the plugin (from version
 0.2.0) also sends Otari the models it ran on and its token counts, and no
@@ -228,8 +267,9 @@ instead.
 
 1. Have the operator create an import key. Traces must be on
    (`OTARI_TRACE_CAPTURE_ENABLED`, the default).
-2. Add the variables to the `env` block of `~/.claude/settings.json`, with your
-   gateway's URL:
+2. Save the variables in a JSON file that Claude Code reads only when you ask
+   it to, outside any repository, such as `~/.claude/otari-telemetry.json`,
+   with your gateway's URL:
 
    ```json
    {
@@ -245,7 +285,17 @@ instead.
    }
    ```
 
-3. Run Claude Code, ask for something that uses a tool or two, and open
+3. Start Claude Code in a project that should report to Otari with
+   `claude --settings ~/.claude/otari-telemetry.json`, or add the flag to the
+   alias or wrapper you start `claude` with in that project. These variables
+   reach Claude Code from managed settings, user settings, a `--settings` file
+   or the shell that launches it; it [ignores them in a repository's
+   `.claude/settings.json` and
+   `.claude/settings.local.json`](https://code.claude.com/docs/en/monitoring-usage),
+   because a cloned repository could otherwise turn telemetry on. Passing the
+   file is what limits reporting to that project.
+
+4. Run Claude Code, ask for something that uses a tool or two, and open
    **Traces** in the dashboard. A short `claude -p` run can exit before its
    last spans are sent.
 
@@ -255,20 +305,38 @@ instead.
 | `OTEL_LOGS_EXPORTER` | Each request's usage, which prices the session; without it there is no cost |
 | `OTEL_EXPORTER_OTLP_*` | Where both go: your Otari URL plus `/otlp`, over HTTP (not gRPC), with the key |
 
+These variables override any OpenTelemetry exporter Claude Code already has,
+such as one your company uses to monitor Claude Code usage, and for the
+sessions you start this way that backend stops receiving data without any
+error. Managed settings outrank the `--settings` file, so an `OTEL_` value
+your administrator set there wins and this file cannot change it; ask which
+exporter applies before you start Claude Code this way. Claude Code merges
+`env` across settings files one variable at a time, so a value that only your
+user-level file sets still applies. Check the `env` block of
+`~/.claude/settings.json` and your shell for `OTEL_` variables first. To send
+to both, point Claude Code at an
+[OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) that
+exports to each backend, with Otari's endpoint and key on its Otari exporter.
+
+If an earlier version of this guide had you put these variables in the `env`
+block of `~/.claude/settings.json`, delete the Otari entries from it and keep
+any `OTEL_` settings your own exporter needs. A value in that file applies to
+every project on the machine, and only the variables the `--settings` file
+sets are overridden for one run.
+
 To keep the key out of the settings file, Claude Code's `otelHeadersHelper`
 (see its [monitoring docs](https://code.claude.com/docs/en/monitoring-usage))
-can replace `OTEL_EXPORTER_OTLP_HEADERS`.
+can replace `OTEL_EXPORTER_OTLP_HEADERS`, in the same file.
 
 By default no span records what it was about (no prompt, command or file path).
 To keep that, the deployment needs `OTARI_TRACE_CONTENT_ENABLED=true` and
-`OTARI_SECRET_KEY`, and Claude Code must send it:
+`OTARI_SECRET_KEY`, and Claude Code must send it, by adding these to the
+`env` block of the file from step 2 (project settings ignore them too):
 
 ```json
 {
-  "env": {
-    "OTEL_LOG_USER_PROMPTS": "1",
-    "OTEL_LOG_TOOL_DETAILS": "1"
-  }
+  "OTEL_LOG_USER_PROMPTS": "1",
+  "OTEL_LOG_TOOL_DETAILS": "1"
 }
 ```
 
@@ -303,7 +371,8 @@ export a session you also route. See
 
 Claude Code keeps one transcript per session under `~/.claude/projects` (or
 under `CLAUDE_CONFIG_DIR`, if set). `otari import claude-code` imports them, so
-history from before you set up the exporter gets in too. It needs an
+history from before you started routing or exporting gets in too, with
+`--before` leaving out the sessions Otari already recorded. It needs an
 [import key](external-usage.md#create-an-import-key) (budget-exempt, with
 `usage:write`) or the master key, so it works on a gateway you run, not on
 otari.ai today.
@@ -323,9 +392,15 @@ otari import claude-code
 ```
 
 - `--since 7d` (or an ISO date) reads only recently modified transcripts.
+- `--before <date>` imports only calls made before that date, by each call's own
+  timestamp. A bare date means midnight UTC.
 - Re-running imports only what is new.
 - Only token counts and identifiers are read, never prompts, completions or tool
   payloads.
+- Usage is read in Anthropic's shape, or in OpenAI's (`prompt_tokens`,
+  `completion_tokens`) when a backend behind `ANTHROPIC_BASE_URL` writes that
+  instead. A line with no token counts the command can read is skipped, and the
+  run prints how many were.
 - Each session is labeled `<hostname>:<project>`, so the usage APIs can filter
   usage per repository by session label.
 - The first event is sent on its own, so a rejection (an unknown user, a key that
@@ -339,5 +414,51 @@ export OTARI_MASTER_KEY="your-master-key"
 otari import claude-code --user-id alice
 ```
 
-Do not import sessions that were routed through Otari. They are already
-recorded, and their cost would count twice.
+### Leave out sessions Otari already recorded
+
+A session routed through Otari, or exported to it over OTLP, is already recorded.
+An imported copy carries the transcript's own response id, which cannot be
+matched to the routed or exported row, so importing it would count the cost
+twice. Two filters leave those sessions out:
+
+- `--before <date>`: if you started routing or exporting on a date, pass it. A
+  bare date is midnight UTC, so add a time and offset when the switch happened
+  during the day. `--since` does not help here: it reads file modification time,
+  not when each call was made.
+
+  ```bash
+  # Midnight UTC on that date.
+  otari import claude-code --before 2026-07-15
+  # The exact moment routing started, in a local offset.
+  otari import claude-code --before 2026-07-15T08:00:00+09:00
+  ```
+
+- `--exclude-project <name or path>`: if you route only some projects, preview
+  the scan to list them, then exclude each one. The flag is repeatable, and it
+  accepts a directory path too, such as `~/work/acme`.
+
+  ```bash
+  otari import claude-code --dry-run
+  otari import claude-code --exclude-project work-acme --exclude-project Projects-otari
+  ```
+
+  Use each name exactly as `--dry-run` prints it: a bare `otari` matches nothing
+  and is ignored, and the run says so. An excluded project suppresses a response
+  everywhere: if a reply also appears in a kept project, no copy of it is sent,
+  so the result does not depend on which project directory sorts first. That
+  holds with `--since` too: an excluded project's transcript it skips is still
+  read for its response ids, which is what keeps the suppression independent of
+  file modification times. Because those ids are what the guarantee rests on, an
+  excluded project's transcript the scan cannot read stops the run before
+  anything is sent, naming the file: an unreadable one could hold a response id
+  that a kept project's copy would otherwise import as new usage. The same holds
+  for an excluded project's directory that the scan cannot list, since every
+  transcript under it goes unseen, and for an entry there whose type the scan
+  cannot read, since whatever is under such an entry goes unseen too. An entry
+  directly under the projects root cannot be named as a project, so while any
+  `--exclude-project` is set an unreadable one there stops the run as well: it
+  could be the excluded project itself.
+
+A session started from a subdirectory or a workspace worktree is its own
+project, so name it separately. The match is exact, because a dash in an encoded
+project name is indistinguishable from a path separator.

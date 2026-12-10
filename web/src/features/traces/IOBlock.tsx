@@ -36,7 +36,7 @@ function MessageContent({ message }: { message: unknown }) {
     return <p className="text-body whitespace-pre-wrap">{content}</p>
   }
   return (
-    <pre className="overflow-x-auto text-mono-caption whitespace-pre-wrap">
+    <pre className="overflow-x-auto overscroll-x-contain text-mono-caption whitespace-pre-wrap">
       {JSON.stringify(embedded ?? message, null, 2)}
     </pre>
   )
@@ -88,7 +88,7 @@ export function IOBlock({
       ) : format === "formatted" && text ? (
         <p className="text-body whitespace-pre-wrap">{text}</p>
       ) : (
-        <pre className="overflow-x-auto text-mono-caption whitespace-pre-wrap">
+        <pre className="overflow-x-auto overscroll-x-contain text-mono-caption whitespace-pre-wrap">
           {JSON.stringify(value, null, 2)}
         </pre>
       )}

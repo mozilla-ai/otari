@@ -66,6 +66,8 @@ from gateway.models.tenancy import (
     DOMAIN_PROOF_TTL,
     DOMAIN_VERIFICATION_TXT_PREFIX,
     MAX_ORGANIZATION_DOMAINS,
+    MEMBERSHIP_GRANTED_BY_DOMAIN,
+    MembershipGrant,
     OrganizationDomain,
     OrganizationDomainCreateRequest,
     OrganizationDomainPublic,
@@ -100,7 +102,12 @@ class AdmittedMemberships(Protocol):
     ) -> OrganizationMember | None: ...
 
     async def add_if_absent(
-        self, *, organization_id: uuid.UUID, user_id: uuid.UUID, role: str
+        self,
+        *,
+        organization_id: uuid.UUID,
+        user_id: uuid.UUID,
+        role: str,
+        granted_through: MembershipGrant,
     ) -> tuple[OrganizationMember, bool]: ...
 
 
@@ -193,7 +200,10 @@ class DomainAutoJoinListener:
             return existing
 
         membership, created = await self.members.add_if_absent(
-            organization_id=claim.organization_id, user_id=user.id, role=claim.default_role
+            organization_id=claim.organization_id,
+            user_id=user.id,
+            role=claim.default_role,
+            granted_through=MEMBERSHIP_GRANTED_BY_DOMAIN,
         )
         if created:
             await self.workspaces.grant_default_workspace(

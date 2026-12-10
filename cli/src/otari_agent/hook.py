@@ -1053,7 +1053,7 @@ def _hook_collect_codex_transcript_commands(transcript_path: Path) -> list[str] 
 # English-prose estimate `_hook_estimate_tokens` uses for its dry-run label:
 # a real `claude -p` call against a 501,517-char prompt (diff + this transcript
 # format) came back "Prompt is too long · the request is ~290,782 tokens
-# (limit 200000)" — a ratio of ~1.7 chars/token, not ~4, because a session
+# (limit 200000)", a ratio of ~1.7 chars/token, not ~4, because a session
 # transcript is JSONL (escaped strings, tool payloads), not prose. A second
 # real call at 100,505 chars consumed ~73,383 tokens total and succeeded with
 # comfortable headroom under the 200K limit. These two bounds keep the worst
@@ -1095,7 +1095,7 @@ _HOOK_GATE_MAX_WORKERS = 8
 # its own possible retry (_HOOK_JUDGE_PROMPT_TOO_LONG_MARKER), so 20 gates at
 # the ceiling are up to 12,000s of judge calls alone. Claude Code's own command-hook timeout
 # defaults to 600s, after which it kills the hook and discards its output
-# entirely (see the hooks reference) -- meaning the policy check itself never
+# entirely (see the hooks reference). That means the policy check itself never
 # gets run at all, and every gate in the policy, mechanical and required
 # ones included, goes unevaluated for that Stop event, not just the slow
 # judge gates. This is a *total* elapsed-time budget shared across every
@@ -3408,6 +3408,120 @@ def _refuse_write_outside_repo(root: Path, path: Path) -> None:
         )
 
 
+_HOOK_GIT_TIMEOUT_SECONDS = 10
+
+
+def _hook_git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """Run one Git command in `root`, or None when Git cannot run at all.
+
+    Inside a Git hook, Git exports `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, which override `cwd`.
+    They are dropped, as in `_hook_list_files`, so every answer is about the repository at `root`
+    and not about whichever repository ran the hook.
+
+    Unlike `_guardrails_git`, a failure to launch, or a timeout, is not a user
+    error here: the caller has a sensible fallback and says nothing.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
+    try:
+        return subprocess.run(  # noqa: S603 - fixed program, no shell, explicit cwd
+            ["git", *args],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_HOOK_GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+
+
+def _git_last_exclude_line(existing: bytes) -> bytes:
+    """The last line of an exclude file, read the way Git reads it.
+
+    Git ends a line at LF only, keeps leading spaces as part of the pattern, and
+    drops one trailing CR from a CRLF file. `str.splitlines` and `str.strip`
+    disagree on all three, and would call two different patterns the same rule.
+    """
+    for line in reversed(existing.split(b"\n")):
+        if line:
+            return line[:-1] if line.endswith(b"\r") else line
+    return b""
+
+
+def _hook_exclude_settings_file(root: Path, settings_path: Path) -> str | None:
+    """Keep a written settings file out of Git, through the repository's local exclude file.
+
+    The registration names the absolute path of the binary that ran setup, so
+    committing this file points every teammate's hook at a path that does not
+    exist on their machine (and leaks the author's directory layout).
+    `.git/info/exclude` is local and never committed, which is what a
+    per-machine path wants. A file Git already ignores, through `.gitignore`
+    or a global excludes file, is left alone. Otherwise the rule is appended,
+    and Git is asked again afterwards: a rule that negates the path keeps it
+    visible, and setup says so rather than report a file as excluded when it
+    is not. Returns the line to print, or None when Git cannot run here, `root`
+    is not the top level of a repository, or the file is already ignored.
+    """
+    # `root` is the first ancestor holding `.git`, which is not necessarily
+    # Git's top level, and a repo-relative path is only meaningful against the
+    # latter.
+    top = _hook_git(root, "rev-parse", "--show-toplevel")
+    top_level = top.stdout.strip() if top is not None and top.returncode == 0 else ""
+    if not top_level or Path(top_level).resolve() != root.resolve():
+        return None
+    relative = settings_path.relative_to(root).as_posix()
+    ignored = _hook_git(root, "check-ignore", "--quiet", "--", relative)
+    # 1 is Git's "no ignore rule covers this"; 0 means one already does, and
+    # anything else means Git could not answer (no repository, no git binary).
+    if ignored is None or ignored.returncode != 1:
+        return None
+    # An exclude rule does nothing to a file already in the index, so this case
+    # is worth saying out loud rather than appending a line that cannot help.
+    # `--error-unmatch` answers for a staged file too, hence the wording.
+    tracked = _hook_git(root, "ls-files", "--error-unmatch", "--", relative)
+    if tracked is not None and tracked.returncode == 0:
+        return (
+            f"{relative} is tracked by Git, so the machine-specific path in it will be committed. "
+            f"Run 'git rm --cached {relative}' to keep it per machine."
+        )
+    # Not `root / ".git"`: a worktree or submodule keeps that path elsewhere.
+    located = _hook_git(root, "rev-parse", "--git-path", "info/exclude")
+    if located is None or located.returncode != 0 or not located.stdout.strip():
+        return None
+    exclude_path = Path(located.stdout.strip())
+    if not exclude_path.is_absolute():
+        exclude_path = root / exclude_path
+    try:
+        # Raw bytes, because `read_text` translates a lone trailing CR to a newline and the
+        # separator decision below would then join the rule to the line above it.
+        existing = exclude_path.read_bytes() if exclude_path.is_file() else b""
+        # The file ends with the rule already: a later negation is what undid it, and appending
+        # another copy would not change that answer, so this run only reports what it finds.
+        if _git_last_exclude_line(existing) != relative.encode():
+            exclude_path.parent.mkdir(parents=True, exist_ok=True)
+            separator = b"" if not existing or existing.endswith(b"\n") else b"\n"
+            with exclude_path.open("ab") as handle:
+                handle.write(separator + f"{relative}\n".encode())
+    except OSError:
+        return None
+    # A negation in a `.gitignore` outranks this file however the two are ordered, and one in the
+    # exclude file itself unties only until the rule above is appended. Asking Git is what tells
+    # the two apart, and success is only claimed for the arrangement it reports as ignored.
+    verified = _hook_git(root, "check-ignore", "--quiet", "--", relative)
+    if verified is None:
+        return f"Could not confirm that Git now ignores {relative}, so check {exclude_path} by hand."
+    if verified.returncode != 0:
+        return (
+            f"{relative} is still visible to Git, so the machine-specific path in it is committable: "
+            f"a negated rule ('!{relative}') in a .gitignore file overrides {exclude_path}. "
+            "Remove that rule to let the exclude file keep the file out."
+        )
+    return f"Added {relative} to {exclude_path}, so the machine-specific path in it stays out of Git."
+
+
 class _HookSetup(NamedTuple):
     """Where one harness reads its own hook registration from, and the matcher vocabulary
     (see _HOOK_EDIT_TOOL_PATH_FIELDS, _CODEX_PATCH_TOOL_NAME, _HOOK_COMMAND_TOOL_FIELDS_BY_HARNESS)
@@ -3674,10 +3788,14 @@ def hook_setup(harness: str, repo_only: bool | None) -> None:
     """Register otari hook in this repository, in a supported agent's own settings.
 
     Writes or updates a PreToolUse hook entry and a Stop hook entry in the
-    harness's own personal, gitignored settings file so registering it is not
-    a manual JSON edit. Both point at the same otari hook invocation; the
-    harness passes its own hook_event_name in the payload, so one callback
-    serves either event. Offers to scaffold a starter .otari/guardrails.yml
+    harness's own settings file (`.claude/settings.local.json` for claude-code,
+    `.codex/hooks.json` for codex) so registering it is not a manual JSON edit.
+    Both point at the same otari hook invocation; the harness passes its own
+    hook_event_name in the payload, so one callback serves either event. It
+    records the absolute path of the binary that ran setup, and, when Git does
+    not already ignore it, setup adds it to the local exclude file (see
+    `_hook_exclude_settings_file`). Offers to scaffold a starter
+    .otari/guardrails.yml
     when this repo has no guardrail yet, and picks the PreToolUse matcher
     (whether it needs to cover the shell tool, the read tool, or both) from
     whatever gates the guardrail turns out to have; Stop needs no matcher.
@@ -3754,6 +3872,9 @@ def hook_setup(harness: str, repo_only: bool | None) -> None:
     # PreToolUse-only install left both silently unreachable.
     stop_created = _merge_hook_entry(settings_path, "Stop", command)
     click.echo(f"{'Added' if stop_created else 'Updated'} the Stop hook in {settings_path}.")
+    excluded = _hook_exclude_settings_file(root, settings_path)
+    if excluded is not None:
+        click.echo(excluded)
 
     if repo_only and harness == "claude-code":
         global_settings_path = _hook_global_registration_without_repo_only()

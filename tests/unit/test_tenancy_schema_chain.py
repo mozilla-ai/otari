@@ -26,6 +26,13 @@ The guardrail definitions revision is here for the same reason and one more: it
 is the first to put a *check constraint* and a *composite* foreign key on a
 table that already exists, neither of which SQLite can add without rebuilding
 it, and the table it rebuilds is one another table's foreign key points at.
+
+The revision that records what switched a membership off is here for a different
+reason: its backfill, not its schema. The rule reads the invitation table, which
+the invitation cutover retires, so this revision is the only one that can
+recover the cause of an existing suspension and there is no second chance to get
+it right. The cases below are the histories that decide a membership out of
+force, suspended or with an offer standing.
 """
 
 import json
@@ -33,6 +40,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -93,6 +101,10 @@ _TOKEN_COLUMNS = {
 }
 _VERIFICATION_TOKEN_HASH_INDEX = "ix_user_email_verification_token_hash"
 _RESET_TOKEN_HASH_INDEX = "ix_user_password_reset_token_hash"
+
+_MEMBERSHIP_CAUSE_REVISION = "e4a9c2f7b1d6"
+_REMOVED_BY_ADMIN = "removed_by_admin"
+_INVITATION_REVOKED = "invitation_revoked"
 
 
 def _alembic_config(database_url: str) -> Config:
@@ -1153,3 +1165,208 @@ def test_the_guardrail_definitions_revision_round_trips(sqlite_at_head: tuple[Co
     assert _DEFINITIONS_TABLE in set(inspector.get_table_names())
     assert "definition_id" in {column["name"] for column in inspector.get_columns(_MANDATES_TABLE)}
     assert _MANDATES_DEFINITION_FK in {fk["name"] for fk in inspector.get_foreign_keys(_MANDATES_TABLE)}
+
+
+# The rounds a seed offers are stamped an hour apart, in the order the tuple gives them, because the
+# backfill compares an acceptance against a cancellation. SQLite's CURRENT_TIMESTAMP resolves to one
+# second, so it would tie every round in a seed and the comparison would read no order at all.
+_GRANTED_AT = datetime(2026, 1, 1, 9, 0, tzinfo=UTC)
+_FIRST_ROUND_AT = _GRANTED_AT + timedelta(hours=1)
+
+
+def _stored(moment: datetime) -> str:
+    """A moment in the text form SQLAlchemy stores a ``DateTime`` as on SQLite."""
+    return moment.strftime("%Y-%m-%d %H:%M:%S.%f")
+
+
+def _seed_membership(
+    connection: Connection,
+    *,
+    addressed: bool,
+    invitation_statuses: tuple[str, ...],
+    status: str = "suspended",
+) -> str:
+    """One membership in ``status``, with an invitation per status given, and return its id.
+
+    Written against the schema the membership-cause revision's parent produced,
+    and shaped for SQLite as the other seeds here are: a UUID is CHAR(32) hex.
+    """
+    organization_id = uuid.uuid4().hex
+    user_id = uuid.uuid4().hex
+    membership_id = uuid.uuid4().hex
+    email = f"{user_id[:8]}@example.com" if addressed else None
+    connection.execute(
+        text("INSERT INTO organization (id, name, slug, created_at) VALUES (:id, :name, :slug, CURRENT_TIMESTAMP)"),
+        {"id": organization_id, "name": f"Org {organization_id[:6]}", "slug": organization_id[:6]},
+    )
+    connection.execute(
+        text(
+            'INSERT INTO "user" (id, email, is_active, is_superuser, full_name, created_at) '
+            "VALUES (:id, :email, 1, 0, 'Ada', CURRENT_TIMESTAMP)"
+        ),
+        {"id": user_id, "email": email},
+    )
+    connection.execute(
+        text(
+            "INSERT INTO organization_member (id, organization_id, user_id, role, status, created_at) "
+            "VALUES (:id, :org, :user, 'member', :status, :granted)"
+        ),
+        {
+            "id": membership_id,
+            "org": organization_id,
+            "user": user_id,
+            "status": status,
+            "granted": _stored(_GRANTED_AT),
+        },
+    )
+    for round_number, invitation_status in enumerate(invitation_statuses):
+        connection.execute(
+            text(
+                "INSERT INTO invitation (id, email, status, organization_id, organization_member_id, "
+                "token_hash, workspace_assignments, expires_at, created_at) "
+                "VALUES (:id, :email, :status, :org, :member, :hash, '[]', CURRENT_TIMESTAMP, :issued)"
+            ),
+            {
+                "id": uuid.uuid4().hex,
+                "email": email or "nobody@example.com",
+                "status": invitation_status,
+                "org": organization_id,
+                "member": membership_id,
+                "hash": uuid.uuid4().hex,
+                "issued": _stored(_FIRST_ROUND_AT + timedelta(hours=round_number)),
+            },
+        )
+    return membership_id
+
+
+def _cause_of(connection: Connection, membership_id: str) -> str | None:
+    row = connection.execute(
+        text("SELECT suspension_cause FROM organization_member WHERE id = :id"), {"id": membership_id}
+    ).one()
+    cause: str | None = row[0]
+    return cause
+
+
+# Each history a suspended membership can hold when the cause column arrives, against the cause the
+# backfill must give it. The statuses are in the order the rounds were issued, and the first argument
+# says whether the holder has an address at all. The last two differ only in that order: an acceptance
+# after every cancellation leaves a removal as the only way the membership can have gone out of force,
+# while a cancellation after the acceptance could be either a refusal or a withdrawal and is refused.
+_BACKFILL_CASES = [
+    pytest.param(False, (), _REMOVED_BY_ADMIN, id="no-address-joined-by-their-own-act"),
+    pytest.param(True, (), _REMOVED_BY_ADMIN, id="addressed-never-invited"),
+    pytest.param(True, ("accepted",), _REMOVED_BY_ADMIN, id="accepted-then-removed"),
+    pytest.param(True, ("cancelled",), _INVITATION_REVOKED, id="offer-withdrawn-or-refused"),
+    pytest.param(True, ("pending",), _INVITATION_REVOKED, id="never-answered"),
+    pytest.param(True, ("expired",), _INVITATION_REVOKED, id="link-lapsed-unanswered"),
+    pytest.param(True, ("accepted", "cancelled"), _INVITATION_REVOKED, id="accepted-then-refused-a-later-offer"),
+    pytest.param(True, ("cancelled", "accepted"), _REMOVED_BY_ADMIN, id="refused-then-joined-then-removed"),
+]
+
+
+@pytest.mark.parametrize(("addressed", "invitation_statuses", "expected"), _BACKFILL_CASES)
+def test_the_backfill_reads_each_suspension_cause_from_the_invitation_history(
+    tmp_path: Path, addressed: bool, invitation_statuses: tuple[str, ...], expected: str
+) -> None:
+    """The cause of an existing suspension, recovered from the table the cutover retires."""
+    database_url = f"sqlite:///{tmp_path / 'cause.db'}"
+    config = _alembic_config(database_url)
+    command.upgrade(config, parent_of(_MEMBERSHIP_CAUSE_REVISION, alembic_dir=_ALEMBIC_DIR))
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            membership_id = _seed_membership(connection, addressed=addressed, invitation_statuses=invitation_statuses)
+
+        command.upgrade(config, _MEMBERSHIP_CAUSE_REVISION)
+
+        with engine.connect() as connection:
+            assert _cause_of(connection, membership_id) == expected
+    finally:
+        engine.dispose()
+
+
+# Each history a membership with an offer standing can hold, against the cause the backfill records
+# for it, the statuses in the order the rounds were issued. An acceptance is the only proof such a
+# membership can carry that it once held the place, and a cancellation issued after that acceptance
+# withdraws the proof, so neither shape claims anything.
+_INVITED_BACKFILL_CASES = [
+    pytest.param(("accepted", "pending"), _REMOVED_BY_ADMIN, id="removed-then-invited-again"),
+    pytest.param(("accepted", "expired", "pending"), _REMOVED_BY_ADMIN, id="removed-then-offered-twice"),
+    pytest.param(("cancelled", "accepted", "pending"), _REMOVED_BY_ADMIN, id="refused-then-joined-then-removed"),
+    pytest.param(("accepted", "cancelled", "pending"), None, id="refused-an-offer-after-joining"),
+    pytest.param(("cancelled", "pending"), None, id="refused-before-ever-joining"),
+    pytest.param(("expired", "pending"), None, id="lapsed-then-offered-again"),
+    pytest.param(("pending",), None, id="first-offer-still-standing"),
+]
+
+
+@pytest.mark.parametrize(("invitation_statuses", "expected"), _INVITED_BACKFILL_CASES)
+def test_the_backfill_reads_a_standing_offer_from_the_same_history(
+    tmp_path: Path, invitation_statuses: tuple[str, ...], expected: str | None
+) -> None:
+    """The cause a membership with an offer standing keeps, which only an acceptance can prove."""
+    database_url = f"sqlite:///{tmp_path / 'invited.db'}"
+    config = _alembic_config(database_url)
+    command.upgrade(config, parent_of(_MEMBERSHIP_CAUSE_REVISION, alembic_dir=_ALEMBIC_DIR))
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            membership_id = _seed_membership(
+                connection, addressed=True, invitation_statuses=invitation_statuses, status="invited"
+            )
+
+        command.upgrade(config, _MEMBERSHIP_CAUSE_REVISION)
+
+        with engine.connect() as connection:
+            assert _cause_of(connection, membership_id) == expected
+    finally:
+        engine.dispose()
+
+
+# The accepted-only history is what holds rule 5 to a membership with an offer standing. Without
+# that predicate it would claim an active membership holding its own accepted invitation.
+_IN_FORCE_HISTORIES = [("accepted",), ("accepted", "cancelled"), ("cancelled",)]
+
+
+@pytest.mark.parametrize("invitation_statuses", _IN_FORCE_HISTORIES)
+def test_the_backfill_gives_a_membership_in_force_no_cause(
+    tmp_path: Path, invitation_statuses: tuple[str, ...]
+) -> None:
+    """Nothing has taken an active membership out of force, whatever its invitation history holds."""
+    database_url = f"sqlite:///{tmp_path / 'nocause.db'}"
+    config = _alembic_config(database_url)
+    command.upgrade(config, parent_of(_MEMBERSHIP_CAUSE_REVISION, alembic_dir=_ALEMBIC_DIR))
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            membership_id = _seed_membership(
+                connection, addressed=True, invitation_statuses=invitation_statuses, status="active"
+            )
+
+        command.upgrade(config, _MEMBERSHIP_CAUSE_REVISION)
+
+        with engine.connect() as connection:
+            assert _cause_of(connection, membership_id) is None
+    finally:
+        engine.dispose()
+
+
+def test_an_existing_membership_is_recorded_as_granted_by_nothing_known(tmp_path: Path) -> None:
+    """Nothing can recover how an existing membership was created, and the column says so."""
+    database_url = f"sqlite:///{tmp_path / 'granted_through.db'}"
+    config = _alembic_config(database_url)
+    command.upgrade(config, parent_of(_MEMBERSHIP_CAUSE_REVISION, alembic_dir=_ALEMBIC_DIR))
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            membership_id = _seed_membership(connection, addressed=True, invitation_statuses=(), status="active")
+
+        command.upgrade(config, _MEMBERSHIP_CAUSE_REVISION)
+
+        with engine.connect() as connection:
+            row = connection.execute(
+                text("SELECT granted_through FROM organization_member WHERE id = :id"), {"id": membership_id}
+            ).one()
+        assert row[0] == "unknown"
+    finally:
+        engine.dispose()

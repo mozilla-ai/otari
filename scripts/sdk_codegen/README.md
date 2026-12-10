@@ -26,11 +26,11 @@ the gateway validates them.
 Each SDK then **hand-writes a thin shell** over this generated core for the
 things OpenAPI Generator cannot emit:
 
-- **Streaming (SSE)** — the generator emits no server-sent-events consumption
+- **Streaming (SSE)**. The generator emits no server-sent-events consumption
   code, so the stream iterator is hand-written over the generated client.
-- **Typed error mapping** — turning HTTP error responses into the SDK's typed
+- **Typed error mapping**, turning HTTP error responses into the SDK's typed
   exception hierarchy.
-- **Ergonomic methods and auth modes** — friendly method names and the SDK's
+- **Ergonomic methods and auth modes**, friendly method names and the SDK's
   auth ergonomics on top of the raw generated calls.
 
 The shell is **not** regenerated; only the core is. Audio and images are left
@@ -168,13 +168,13 @@ in `generate.py`, so no per-repo hand-edits to generated code are required):
   regeneration starts using a new crate, add that dependency to the SDK
   `Cargo.toml` by hand; the endpoint-coverage drift gate will not catch a
   missing dependency.
-- **typescript** — the `mapValues` helper the models import is appended to
+- **typescript**. The `mapValues` helper the models import is appended to
   `runtime.ts` (this generator version omits it).
-- **go** — the generated `test/` dir is dropped (its unfilled
+- **go**. The generated `test/` dir is dropped (its unfilled
   `GIT_USER_ID`/`GIT_REPO_ID` import placeholders break `go vet`/`go test`) and
   the payload is run through `gofmt -w` (the generator emits un-gofmt'd Go, which
   fails the SDK repo's `gofmt -l` check).
-- **python** — output is collapsed to the package directory so the workflow drops
+- **python**. Output is collapsed to the package directory so the workflow drops
   `otari._client` directly into the SDK.
 
 The spec is also sanitized before generation (`sanitize_freeform_object_arrays`):

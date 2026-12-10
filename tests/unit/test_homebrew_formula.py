@@ -48,7 +48,7 @@ def lock() -> dict[str, object]:
 
 @pytest.fixture
 def sdist(tmp_path: Path) -> Path:
-    path = tmp_path / "otari_agent-1.2.3.tar.gz"
+    path = tmp_path / "otari_cli-1.2.3.tar.gz"
     path.write_bytes(b"not really a tarball")
     return path
 
@@ -63,7 +63,7 @@ def test_closure_covers_the_declared_dependencies_and_nothing_heavy(lock: dict[s
     members = formula.closure(lock)
     assert _direct_dependencies() <= set(members)
     assert not _SERVER_STACK & set(members), sorted(_SERVER_STACK & set(members))
-    assert "otari-agent" not in members
+    assert "otari-cli" not in members
     assert len(members) <= _MAX_CLOSURE, sorted(members)
 
 
@@ -77,7 +77,7 @@ def test_every_closure_member_has_a_pypi_sdist_with_a_sha256(lock: dict[str, obj
 def test_rendered_formula_has_one_resource_per_member(lock: dict[str, object], sdist: Path) -> None:
     text = formula.build_formula(version="1.2.3", sdist=sdist)
     assert "class Otari < Formula" in text
-    assert 'url "https://github.com/mozilla-ai/otari/releases/download/v1.2.3/otari_agent-1.2.3.tar.gz"' in text
+    assert 'url "https://github.com/mozilla-ai/otari/releases/download/v1.2.3/otari_cli-1.2.3.tar.gz"' in text
     assert f'sha256 "{formula.sha256_of(sdist)}"' in text
     assert re.findall(r'^  resource "([^"]+)" do$', text, re.MULTILINE) == sorted(formula.closure(lock))
     assert 'depends_on "python@3.14"' in text
@@ -91,7 +91,7 @@ def test_a_wheel_only_dependency_is_refused() -> None:
 
 
 def test_a_dependency_missing_from_the_lock_is_refused() -> None:
-    lock = {"package": [{"name": "otari-agent", "version": "0.0.0", "dependencies": [{"name": "ghost"}]}]}
+    lock = {"package": [{"name": "otari-cli", "version": "0.0.0", "dependencies": [{"name": "ghost"}]}]}
     with pytest.raises(formula.FormulaError, match="ghost is not in"):
         formula.closure(lock)
 
@@ -99,7 +99,7 @@ def test_a_dependency_missing_from_the_lock_is_refused() -> None:
 def test_a_forked_dependency_is_refused() -> None:
     lock = {
         "package": [
-            {"name": "otari-agent", "version": "0.0.0", "dependencies": [{"name": "dup"}]},
+            {"name": "otari-cli", "version": "0.0.0", "dependencies": [{"name": "dup"}]},
             {"name": "dup", "version": "1.0"},
             {"name": "dup", "version": "2.0"},
         ]
@@ -128,9 +128,9 @@ def test_a_prerelease_keeps_the_tag_in_the_url_and_the_normalized_name_in_the_as
     The URL needs both halves, each from its own source; otari-homebrew-build.yml's
     own smoke step compares against the file's spelling for the same reason.
     """
-    normalized = tmp_path / "otari_agent-1.2.3a1.tar.gz"
+    normalized = tmp_path / "otari_cli-1.2.3a1.tar.gz"
     normalized.write_bytes(b"not really a tarball")
 
     rendered = formula.build_formula(version="1.2.3-alpha1", sdist=normalized)
 
-    assert "/download/v1.2.3-alpha1/otari_agent-1.2.3a1.tar.gz" in rendered
+    assert "/download/v1.2.3-alpha1/otari_cli-1.2.3a1.tar.gz" in rendered

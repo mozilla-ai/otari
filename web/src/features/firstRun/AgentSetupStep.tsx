@@ -7,9 +7,12 @@ import {
 } from "@/design-system/actions/CopyField"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import type { SetupFailure } from "@/features/onboarding/setupFailureCopy"
+import { useCliSetupAvailable } from "@/shared/api/oauthApps"
 import { routeHref } from "@/shared/helpers/appLocation"
 import { SNIPPET_MODEL_PLACEHOLDER } from "@/shared/helpers/requestSnippets"
 import { usePrefersReducedMotion } from "@/shared/hooks/usePrefersReducedMotion"
+import { buildCliSetupCommand, buildCliSetupPrompt } from "./agentPrompt"
+import { CommandPanel } from "./CommandPanel"
 import {
   CODING_TOOLS,
   KEY_FROM_ENVIRONMENT,
@@ -33,6 +36,111 @@ const AGENT_CHECKS = [
   "Nothing in the tool yet? Start it again so it reads the setup.",
   "Seeing “command not found”? Install the tool first, then run the setup again.",
 ]
+
+/** What to check when `otari setup` stays quiet. */
+const CLI_CHECKS = [
+  "Waiting on the browser? Sign in or sign up there and approve the key. Setup waits fifteen minutes.",
+  "Seeing “brew: command not found”? Install Homebrew from brew.sh, then run the command again.",
+  "Run otari status to see whether it connected.",
+]
+
+type CliVersion = "command" | "prompt"
+
+/**
+ * The step where the gateway accepts `otari setup`: one command to run, or the
+ * same ask as a prompt for a coding agent. The CLI gets its own key in the
+ * browser, so no key is shown here.
+ */
+function CliSetup({
+  baseUrl,
+  copiedAt,
+  failure,
+  isLeaving,
+  onCopied,
+  onSwitchSource,
+  onLater,
+  onUseKey,
+}: {
+  baseUrl: string
+  copiedAt: number | undefined
+  failure: SetupFailure | undefined
+  isLeaving: boolean
+  onCopied: () => void
+  onSwitchSource: (() => void) | undefined
+  onLater: () => void
+  onUseKey: () => void
+}) {
+  const [version, setVersion] = useState<CliVersion>("command")
+  const elapsed = useElapsedSeconds(copiedAt)
+  const isStill = copiedAt !== undefined && elapsed >= STILL_LISTENING_SECONDS
+  const text =
+    version === "command"
+      ? buildCliSetupCommand(baseUrl)
+      : buildCliSetupPrompt(baseUrl)
+  return (
+    <>
+      <StepHead
+        title="Connect your coding tool to Otari"
+        sentence="Run one command. You sign in and approve a key in your browser, and Claude Code, Codex and OpenCode are set up."
+      />
+      <div className="flex w-full flex-col items-stretch gap-4 pt-6 text-left md:w-[40rem]">
+        <CommandPanel
+          label={
+            <select
+              aria-label="Version"
+              value={version}
+              onChange={(event) => setVersion(event.target.value as CliVersion)}
+              className="text-caption text-code-foreground/75 hover:text-code-foreground min-h-11 cursor-pointer bg-transparent pr-1 outline-none focus-visible:underline md:min-h-8"
+            >
+              <option value="command" className="bg-surface text-foreground">
+                Terminal command
+              </option>
+              <option value="prompt" className="bg-surface text-foreground">
+                Prompt for your coding agent
+              </option>
+            </select>
+          }
+          shown={text}
+          copied={text}
+          copyLabel={version === "command" ? "Copy command" : "Copy prompt"}
+          onCopied={onCopied}
+          footer={
+            <p className="border-code-border text-caption text-code-foreground/60 border-t px-5 py-3">
+              The key never appears here: setup keeps it in your Keychain.
+            </p>
+          }
+        />
+        <ListeningLine
+          suffix={undefined}
+          copiedAt={copiedAt}
+          elapsed={elapsed}
+          isStill={isStill}
+          failure={failure}
+          checks={CLI_CHECKS}
+        />
+        {isStill && onSwitchSource ? (
+          <div className="flex justify-center">
+            <Button
+              variant="ghost"
+              onPress={onSwitchSource}
+              className="border-control-border w-full border md:w-80"
+            >
+              Use Otari in my product instead
+            </Button>
+          </div>
+        ) : null}
+        <div className="flex flex-col items-center gap-1 pt-1">
+          <QuietAction onPress={onUseKey}>
+            Set up with an API key instead
+          </QuietAction>
+          <QuietAction onPress={onLater} isPending={isLeaving}>
+            I'll do this later
+          </QuietAction>
+        </div>
+      </div>
+    </>
+  )
+}
 
 /**
  * The coding-agent step: the setup key, the tool tabs and their paste, and the
@@ -79,6 +187,8 @@ export function AgentSetupStep({
   onLater: () => void
 }) {
   const [tab, setTab] = useState<ToolTab>("opencode")
+  const hasCli = useCliSetupAvailable()
+  const [usesKey, setUsesKey] = useState(false)
   const elapsed = useElapsedSeconds(copiedAt)
   const isStill = copiedAt !== undefined && elapsed >= STILL_LISTENING_SECONDS
   const prefersReducedMotion = usePrefersReducedMotion()
@@ -146,6 +256,9 @@ export function AgentSetupStep({
         API keys
       </a>{" "}
       page.
+      {commandKey.kind === "minted" && commandKey.expiryNote
+        ? ` ${commandKey.expiryNote}`
+        : ""}
     </p>
   )
   const keyLine =
@@ -169,6 +282,28 @@ export function AgentSetupStep({
       placement={placement}
     />
   )
+
+  // Until the gateway answers, either page could be the right one: showing the
+  // key page first swaps it out from under whoever starts reading or copying it.
+  if (hasCli === undefined) return null
+
+  if (hasCli && !usesKey) {
+    return (
+      <CliSetup
+        baseUrl={baseUrl}
+        copiedAt={copiedAt}
+        failure={failure}
+        isLeaving={isLeaving}
+        onCopied={() => onCopied(tab)}
+        onSwitchSource={onSwitchSource}
+        onLater={onLater}
+        onUseKey={() => {
+          setUsesKey(true)
+          if (commandKey.kind === "pending") onMint()
+        }}
+      />
+    )
+  }
 
   return (
     <>

@@ -17,7 +17,6 @@ from any_llm.types.messages import (
 )
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -38,7 +37,12 @@ from gateway.api.deps import (
 from gateway.api.error_body import BodyHTTPException
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import messages_targets
-from gateway.api.routes._helpers import opening_digest, routing_signal, with_retry_hint
+from gateway.api.routes._helpers import (
+    InferenceBodyLimitRoute,
+    opening_digest,
+    routing_signal,
+    with_retry_hint,
+)
 from gateway.api.routes._idempotency import IdempotencyGuardDep, IdempotentReplay
 from gateway.api.routes._normalize import (
     container_copies_step,
@@ -103,7 +107,7 @@ from gateway.services.inference import (
     with_upstream_user,
 )
 from gateway.services.log_writer import LogWriter
-from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend
+from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend, prompt_chars
 from gateway.services.mcp_loop_messages import (
     MAX_TOOL_ITERATIONS_CAP,
     MCP_ACTIVITY_ID_PREFIX,
@@ -133,7 +137,7 @@ from gateway.types.key_scope import KeyScope
 from gateway.types.normalization_target import NormalizationTarget
 
 
-class _AnthropicErrorRoute(APIRoute):
+class _AnthropicErrorRoute(InferenceBodyLimitRoute):
     """A route whose every error, a request that fails validation included, is answered in Anthropic's envelope.
 
     Anthropic's SDKs, and the clients built on them, read no other error body.
@@ -1063,7 +1067,7 @@ async def create_message(
         )
         container_inputs.extend(stats.container_inputs)
         sandbox_inputs.extend(stats.sandbox_inputs)
-        return len(str(request.messages)) + len(str(request.system or "")), stats.vision_usage()
+        return prompt_chars(request.messages) + len(str(request.system or "")), stats.vision_usage()
 
     declared = DeclaredTools(
         guardrails=request.guardrails,
@@ -1094,7 +1098,7 @@ async def create_message(
             log_writer=log_writer,
             model=request.model,
             user_id_from_request=str(user_from_metadata) if user_from_metadata else None,
-            estimate_prompt_chars=len(str(request.messages)) + len(str(request.system or "")),
+            estimate_prompt_chars=prompt_chars(request.messages) + len(str(request.system or "")),
             estimate_max_output_tokens=request.max_tokens,
             estimate_cache_write_ttl=_requested_cache_write_ttl(
                 request.cache_control,
@@ -1265,8 +1269,11 @@ _CHARS_PER_TOKEN = 4
 
 
 def _estimate_input_tokens(request: CountTokensRequest) -> int:
-    """Approximate the prompt's input-token count from its serialized length."""
-    chars = len(str(request.messages))
+    """Approximate the prompt's input-token count from its serialized length.
+
+    Each inline image in a message counts at a fixed allowance rather than at its encoded length.
+    """
+    chars = prompt_chars(request.messages)
     if request.system:
         chars += len(str(request.system))
     if request.tools:

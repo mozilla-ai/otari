@@ -126,18 +126,19 @@ assert set(_PROVIDERS) == set(OAUTH_PROVIDERS), "OAUTH_PROVIDERS and _PROVIDERS 
 
 
 def provider_label(provider: str) -> str:
-    """The provider's own name, cased the way it writes it, for a message.
+    """The provider's name as a person reading a message would recognize it.
 
-    An organization's own connection answers with what the person chose on the sign-in card, because
-    the value naming it is this deployment's key for an issuer and means nothing to whoever reads a
-    refusal. An otherwise unknown provider answers with the string it was given rather than raising:
-    the only caller is an error message, and a refusal that fails to render is worse than one naming
-    a provider nobody configured.
+    A provider this deployment configures answers with the name it writes itself. Every other
+    provider answers in domain terms: an organization's own connection is named for what a person
+    chose on the sign-in card, and anything else is named as a sign-in method. The value naming a
+    provider is this deployment's key for an issuer, so no answer carries it.
     """
     known = _PROVIDERS.get(provider)
     if known is not None:
         return known.label
-    return "company sign-in" if is_organization_connection_provider(provider) else provider
+    if is_organization_connection_provider(provider):
+        return "company sign-in"
+    return "another sign-in method"
 
 
 def trusts_email_claim(provider: str) -> bool:

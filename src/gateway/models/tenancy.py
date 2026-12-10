@@ -95,6 +95,28 @@ WorkspaceMemberRole = Literal["owner", "admin", "member", "viewer"]
 # hold: "invited" arrives beside an invitation rather than from an update.
 OrganizationMemberSettableStatus = Literal["active", "suspended"]
 
+# Two vocabularies no request schema carries, so neither needs the companion
+# set a ``field_validator`` above is fed from.
+MembershipSuspensionCause = Literal["invitation_declined", "invitation_revoked", "removed_by_admin"]
+MEMBERSHIP_INVITATION_DECLINED: MembershipSuspensionCause = "invitation_declined"
+MEMBERSHIP_INVITATION_REVOKED: MembershipSuspensionCause = "invitation_revoked"
+MEMBERSHIP_REMOVED_BY_ADMIN: MembershipSuspensionCause = "removed_by_admin"
+
+MembershipGrant = Literal[
+    "email_domain",
+    "founding",
+    "invitation",
+    "organization_connection",
+    "provisioning",
+    "unknown",
+]
+MEMBERSHIP_GRANTED_BY_CONNECTION: MembershipGrant = "organization_connection"
+MEMBERSHIP_GRANTED_BY_DOMAIN: MembershipGrant = "email_domain"
+MEMBERSHIP_GRANTED_BY_FOUNDING: MembershipGrant = "founding"
+MEMBERSHIP_GRANTED_BY_INVITATION: MembershipGrant = "invitation"
+MEMBERSHIP_GRANTED_BY_PROVISIONING: MembershipGrant = "provisioning"
+MEMBERSHIP_GRANT_UNKNOWN: MembershipGrant = "unknown"
+
 # One request may not carry an unbounded assignment list, matching the ceiling
 # the read endpoints put on repeatable filters (``MAX_FILTER_VALUES``).
 MAX_WORKSPACE_ASSIGNMENTS = 50
@@ -545,6 +567,34 @@ class CallerIdentityPublic(SQLModel):
             "holds a password, whether or not it already has an address; false for everybody else."
         ),
     )
+    # A fact rather than a verdict, like ``has_password``: the password endpoint's own refusal
+    # reads both, so a form built from them asks for nothing the gateway will refuse. Required
+    # for the same reason as the fields above, since False is the answer that offers the form.
+    signs_in_with_a_provider: bool = Field(
+        description=(
+            "Whether this identity signs in through Google, GitHub or an organization's own "
+            "connection. PUT /api/v1/auth/password refuses a first password while this is true, "
+            "because the account signs in through that provider; a password it already holds can "
+            "still be replaced. It is the caller's own identity, so this discloses nothing to "
+            "anyone else."
+        ),
+    )
+
+    @classmethod
+    def of(cls, identity: User, *, claims_deployment: bool) -> "CallerIdentityPublic":
+        """Publish an identity to itself.
+
+        ``claims_deployment`` is read from the database, so it is supplied rather than derived here.
+        """
+        return cls(
+            user_id=identity.id,
+            email=identity.email,
+            full_name=identity.full_name,
+            avatar_face=identity.avatar_face,
+            has_password=identity.hashed_password is not None,
+            claims_deployment=claims_deployment,
+            signs_in_with_a_provider=identity.oauth_provider is not None,
+        )
 
 
 class OrganizationMembershipContextPublic(SQLModel):
@@ -589,6 +639,12 @@ class OrganizationMembershipContextPublic(SQLModel):
     # (mozilla-ai/otari#839). Says whether a key is configured, never anything
     # about its value.
     provider_key_encryption_available: bool = False
+    # The longest lifetime an API key may be given, in days from its creation, or None
+    # for no limit. A deployment fact on the tenant's contract for the reason
+    # ``provider_key_encryption_available`` is: the key forms say what the latest
+    # expiry a key may have is, and ``GET /v1/settings``, the other endpoint that
+    # reports it, is operator-gated.
+    max_api_key_lifetime_days: int | None = None
 
 
 class ActiveOrganizationUpdateRequest(SQLModel):
@@ -821,6 +877,20 @@ class ActiveOrganizationMemberUpdateRequest(SQLModel):
 
 
 class OrganizationMember(OrganizationMemberBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
+    """A person's place in an organization, which outlives the access it grants.
+
+    ``suspension_cause`` names why the membership is out of force, from
+    ``MembershipSuspensionCause``, and ``granted_through`` names what granted it
+    most recently, from ``MembershipGrant``. The row records both rather than
+    deriving them, because the invitation history they would be read from does
+    not outlive the invitation cutover.
+
+    NOTE: ``suspension_cause`` must stay set while the membership is out of
+    force, across any number of invitations offered meanwhile, and only coming
+    into force may clear it. ``granted_through`` must be rewritten by every act
+    that grants the membership anew.
+    """
+
     __tablename__ = "organization_member"
     __table_args__ = (
         UniqueConstraint(
@@ -829,6 +899,9 @@ class OrganizationMember(OrganizationMemberBase, PrimaryKeyMixin, CreatedAtMixin
             name="uq_organization_member_organization_user",
         ),
     )
+
+    suspension_cause: str | None = Field(default=None, max_length=32)
+    granted_through: str = Field(default="unknown", max_length=32, sa_column_kwargs={"server_default": "unknown"})
 
 
 # =============================================================================
@@ -1867,10 +1940,21 @@ __all__ = [
     "INVITATION_STATUSES",
     "MAX_CREDENTIAL_ID_LENGTH",
     "MAX_WEBAUTHN_CREDENTIAL_NAME",
+    "MembershipGrant",
+    "MembershipSuspensionCause",
     "OAUTH_STATE_TTL_SECONDS",
     "MANAGEMENT_ROLES",
     "MAX_ORGANIZATION_DOMAINS",
     "MAX_WORKSPACE_ASSIGNMENTS",
+    "MEMBERSHIP_GRANTED_BY_CONNECTION",
+    "MEMBERSHIP_GRANTED_BY_DOMAIN",
+    "MEMBERSHIP_GRANTED_BY_FOUNDING",
+    "MEMBERSHIP_GRANTED_BY_INVITATION",
+    "MEMBERSHIP_GRANTED_BY_PROVISIONING",
+    "MEMBERSHIP_GRANT_UNKNOWN",
+    "MEMBERSHIP_INVITATION_DECLINED",
+    "MEMBERSHIP_INVITATION_REVOKED",
+    "MEMBERSHIP_REMOVED_BY_ADMIN",
     "ORGANIZATION_DOMAIN_ROLES",
     "ORGANIZATION_MEMBER_ROLES",
     "ORGANIZATION_MEMBER_STATUSES",

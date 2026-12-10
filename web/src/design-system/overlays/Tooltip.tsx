@@ -33,7 +33,7 @@ export const TOOLTIP_OPEN_DELAY_MS = 300
  * only it says is unsaid for a touch operator. That makes it right for a
  * *repetition* (spelling out an icon-only control that already has an
  * `aria-label`, giving an exact timestamp beside a relative one) and wrong for
- * anything an operator needs in order to act.
+ * anything an operator needs to act.
  *
  * Two shapes, and which one you want depends on whether the thing described is
  * itself a control:

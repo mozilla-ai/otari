@@ -190,13 +190,13 @@ class InvitedMembershipNeedsAcceptanceError(TenancyConflictError):
         )
 
 
-class MembershipNeverAcceptedError(TenancyConflictError):
-    """Making active a membership whose holder is not on record as agreeing to it."""
+class SuspendedMembershipNeedsInvitationError(TenancyConflictError):
+    """Making active a suspended membership that an admin did not remove, or whose holder refused since."""
 
     def __init__(self) -> None:
         super().__init__(
-            "Nothing records this member agreeing to join, and accepting an invitation is what records it. "
-            "Invite the address again instead."
+            "A membership is made active again only where an owner or admin removed it and its holder has "
+            "not refused an offer since. Invite the address again instead."
         )
 
 
@@ -615,7 +615,6 @@ __all__ = [
     "InvitedMembershipNeedsAcceptanceError",
     "LastOrganizationError",
     "LastWorkspaceError",
-    "MembershipNeverAcceptedError",
     "MembershipUpdateError",
     "NoActiveOrganizationError",
     "NotAnOrganizationMemberError",
@@ -637,6 +636,7 @@ __all__ = [
     "OrganizationSlugUnavailableError",
     "PublicEmailDomainError",
     "SignupRegistrationUnresolvedError",
+    "SuspendedMembershipNeedsInvitationError",
     "TooManyOrganizationDomainsError",
     "UnregistrableDomainError",
     "WorkspaceActivationUnavailableError",

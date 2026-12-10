@@ -13,6 +13,11 @@ import {
   OWN_LIMIT,
 } from "@/features/keys/ExistingBudgetSelect"
 import { ExpiryFields } from "@/features/keys/ExpiryFields"
+import {
+  expiryBoundError,
+  expiryBoundHint,
+  newKeyExpiryBound,
+} from "@/features/keys/expiryLimit"
 import { EMPTY_KEY_BUDGET, useKeyBudgets } from "@/features/keys/KeyBudgetField"
 import {
   DEFAULT_KEY_SCOPES,
@@ -48,7 +53,10 @@ import { ToolScopeControl } from "@/features/tools/ToolScopeControl"
 import { organizationUsers } from "@/features/users/organizationUsers"
 import { UserComboBox } from "@/features/users/UserComboBox"
 import { useCreateKey, useKeys } from "@/shared/api/apiKeys"
-import { useDeploymentOperator } from "@/shared/api/organizations"
+import {
+  useDeploymentOperator,
+  useKeyLifetimeDays,
+} from "@/shared/api/organizations"
 import { useUsers } from "@/shared/api/users"
 import {
   useNarrowingWorkspace,
@@ -169,6 +177,7 @@ export function CreateKeyDialog({
   onSecretShownChange?: (isShown: boolean) => void
 }) {
   const { isOperator } = useDeploymentOperator()
+  const lifetimeDays = useKeyLifetimeDays()
   const me = useCurrentOwnerId()
   const isManager = useIsOrganizationManager()
   const users = useUsers(isOperator && isOpen)
@@ -280,6 +289,14 @@ export function CreateKeyDialog({
     hasBudgetChoice || !hasLimit || (Number.isFinite(amount) && amount > 0)
   const expiresInPast =
     expiresAt !== "" && new Date(expiresAt).getTime() < Date.now()
+  const expiryBound = newKeyExpiryBound(lifetimeDays, Date.now())
+  const sentExpiry = expiresAt ? new Date(expiresAt).toISOString() : null
+  // A blank expiry under a limit shows no error: the hint and the required
+  // mark say a date is needed, and Create waits for one.
+  const expiryError = sentExpiry
+    ? expiryBoundError(expiryBound, sentExpiry)
+    : ""
+  const isExpiryMissing = expiryBound.kind !== "none" && sentExpiry === null
   const keyName = name.trim() || defaultName()
   // An operator may mint a key for anyone; unless they say otherwise it is
   // their own, as it is for everyone else.
@@ -289,7 +306,7 @@ export function CreateKeyDialog({
   const shared = {
     key_name: keyName,
     workspace_id: workspace?.workspace_id,
-    expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
+    expires_at: sentExpiry,
     allowed_models: allowedModels ?? null,
     allowed_tools: allowedTools ?? null,
     scopes,
@@ -373,6 +390,8 @@ export function CreateKeyDialog({
         !isToolScopeValid ||
         !isServiceKeyReady ||
         !isLimitValid ||
+        expiryError !== "" ||
+        isExpiryMissing ||
         (isOperator && keyOwner === "")
       }
       // A refused create is reported by the dialog from `create.error`.
@@ -445,10 +464,14 @@ export function CreateKeyDialog({
             <span className="text-danger">
               That time is in the past; the key would be rejected immediately.
             </span>
+          ) : expiryError ? (
+            <span className="text-danger">{expiryError}</span>
           ) : (
+            expiryBoundHint(expiryBound) ||
             "Optional. The key stops working at this time."
           )
         }
+        isRequired={expiryBound.kind !== "none"}
       />
       <Disclosure heading="More options" isFlush>
         <div className="flex flex-col gap-5">

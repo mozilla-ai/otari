@@ -24,7 +24,7 @@ members = [
     "any-fetch",
     "any-search",
     "gateway",
-    "otari-agent",
+    "otari-cli",
 ]
 constraints = [
     { name = "authlib", specifier = ">=1.7.2" },
@@ -1396,7 +1396,7 @@ dependencies = [
     { name = "mcp" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-proto" },
-    { name = "otari-agent" },
+    { name = "otari-cli" },
     { name = "pillow" },
     { name = "psycopg2-binary" },
     { name = "pydantic-settings" },
@@ -1495,7 +1495,7 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'ocr'", specifier = ">=2.5.4" },
     { name = "opentelemetry-api", specifier = ">=1.45.2" },
     { name = "opentelemetry-proto", specifier = ">=1.39.1" },
-    { name = "otari-agent", editable = "cli" },
+    { name = "otari-cli", editable = "cli" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "prometheus-client", marker = "extra == 'metrics'", specifier = ">=0.20.0" },
     { name = "psycopg2-binary", specifier = ">=2.9.9" },
@@ -3029,7 +3029,7 @@ wheels = [
 ]
 
 [[package]]
-name = "otari-agent"
+name = "otari-cli"
 source = { editable = "cli" }
 dependencies = [
     { name = "click" },

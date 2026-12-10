@@ -2,10 +2,39 @@
 
 Codex can use Otari as a custom model provider over the Responses API.
 
-## Route Codex through Otari
+## Quickest way
+
+Install the CLI and run `otari setup`:
+
+```bash
+brew install mozilla-ai/tap/otari
+otari setup --tool codex
+```
+
+Your browser opens. Sign in or sign up, then click **Allow access** to approve a
+key. Setup stores the key, writes a Codex profile for Otari to
+`~/.codex/otari.config.toml`, and sends one test request. Then start it through
+Otari:
+
+```bash
+otari codex
+```
+
+Anything after `otari codex` goes to Codex unchanged, so `otari codex exec "fix
+the tests"` works, and a plain `codex` behaves as before. On Windows, or without
+Homebrew, see [Set up coding tools with one command](setup-coding-tools.md).
+Leave out `--tool` to connect every supported tool on the machine.
+
+## Set it up by hand
+
+These steps do the same without the CLI.
+
+Otari's settings go in a profile file of their own, so your `~/.codex/config.toml`
+stays as it is. Started with `--profile <name>`, Codex layers `<name>.config.toml`
+from its home directory (`~/.codex` by default) over your user config.
 
 1. Create a key on the dashboard's **API keys** page.
-2. Add a provider to `~/.codex/config.toml`:
+2. Save this as `~/.codex/otari.config.toml` (a new file, not your `config.toml`):
 
    ```toml
    model_provider = "otari"
@@ -18,13 +47,24 @@ Codex can use Otari as a custom model provider over the Responses API.
    env_key = "OTARI_API_KEY"
    ```
 
-3. Export the key and start Codex:
+3. Export the key and start Codex with the profile:
 
    ```bash
    export OTARI_API_KEY="<your-otari-key>"
-   codex
+   codex --profile otari
    ```
 
+A plain `codex` keeps your own provider and model.
+
+- If `otari setup` already wrote `~/.codex/otari.config.toml`, that file holds a
+  command that supplies the key, not `OTARI_API_KEY`, and `otari codex` starts
+  Codex on it. Saving this snippet over the file replaces the command with
+  `env_key`, which `otari codex` does not set, so keep the file and use
+  `otari codex`, or save this snippet as `~/.codex/otari-env.config.toml` and
+  start Codex with `--profile otari-env`.
+- The `export` lasts for the shell you run it in. For later sessions, add that
+  line to your shell profile, such as `~/.zshrc`, or export the key in each new
+  shell before starting Codex.
 - `base_url` must end in `/api/v1`, because Codex adds `/responses`. EU accounts
   use `https://eu.api.otari.ai/api/v1`, and a gateway you run uses its URL plus
   `/api/v1`. See [Base URL](api-reference.md#base-url).
@@ -34,34 +74,25 @@ Codex can use Otari as a custom model provider over the Responses API.
 The [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference)
 lists every custom-provider option.
 
-## Keep your own Codex setup
+## Make Otari your default provider
 
-To use Otari only when you ask for it, put the provider in a profile file of
-its own instead of `config.toml`. Started with `--profile <name>`, Codex layers
-`<name>.config.toml` from its home directory (`~/.codex` by default) over your
-user config:
+To route every Codex session through Otari without `--profile`, copy the two
+top-level keys and the `[model_providers.otari]` table from the profile file
+above into `~/.codex/config.toml`. Edit that file carefully, because TOML is
+strict about where keys go:
 
-1. Save this as `~/.codex/otari.config.toml`:
+- Put `model_provider` and `model` above the first `[table]` header in the file. A
+  key written after a header such as `[mcp_servers.foo]` belongs to that table, so
+  Codex would not select Otari.
+- If the file already sets `model` or `model_provider`, change that line instead of
+  adding a second one. A repeated key is a TOML error, and Codex will not start.
+- Add the `[model_providers.otari]` table anywhere after the top-level keys. If
+  the file already has one, from an earlier version of this guide, change the
+  keys inside that table instead: a second table of that name is a TOML error.
+- `model` there is the default for every session, so every Codex session then uses
+  an Otari model.
 
-   ```toml
-   model_provider = "otari"
-   model = "openai:gpt-5.4"
-
-   [model_providers.otari]
-   name = "Otari"
-   base_url = "https://api.otari.ai/api/v1"
-   wire_api = "responses"
-   env_key = "OTARI_API_KEY"
-   ```
-
-2. Export the key and start Codex with the profile:
-
-   ```bash
-   export OTARI_API_KEY="<your-otari-key>"
-   codex --profile otari
-   ```
-
-A plain `codex` keeps your own provider.
+To go back, restore your previous `model_provider` and `model` lines.
 
 ## Choosing a model
 
@@ -86,8 +117,12 @@ describes, built for your Codex version.
 
 ## Troubleshooting
 
-- Set `model_provider = "otari"` in your user-level config. Codex ignores it in a
-  project-level config.
+- Start Codex with `--profile otari`, or set `model_provider = "otari"` in your
+  user-level config. Codex ignores `model_provider` in a project-level config.
+- Codex does not start, or still uses its own provider, after an edit to
+  `config.toml`: look for a second `model`, `model_provider` or
+  `[model_providers.otari]` entry, or a key written below a `[table]` header. See
+  [Make Otari your default provider](#make-otari-your-default-provider).
 - Include `/api/v1` in `base_url`.
 - Start a new Codex session after changing the provider.
 - Set provider credentials and pricing in Otari, not in Codex.
@@ -111,6 +146,9 @@ environment = "otari"
 log_user_prompt = false
 exporter = { otlp-http = { endpoint = "http://localhost:8000/otlp/v1/logs", protocol = "binary", headers = { "Authorization" = "Bearer tk-your-import-key" } } }
 ```
+
+If the file already has an `[otel]` table, merge these keys into it instead of
+adding a second one.
 
 - `binary` sends protobuf; `json` also works. gRPC does not.
 - `log_user_prompt = false` keeps prompts out of the export. Otari does not

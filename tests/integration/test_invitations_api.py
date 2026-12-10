@@ -26,6 +26,7 @@ from gateway.models.tenancy import Invitation, Organization, OrganizationMember,
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 from gateway.services.mail import MailEnvelope
 from gateway.services.mail.transports import SmtpTransport
+from gateway.services.tenancy.organization_service import OrganizationService
 
 
 def _invite(
@@ -335,6 +336,90 @@ def test_accepting_without_a_password_still_works_and_sets_none(
     assert signed_in.status_code == 401
 
 
+def test_accepting_without_a_password_still_names_the_invitee(
+    client: TestClient,
+    master_key_header: dict[str, str],
+) -> None:
+    """A name goes on the roster whether or not the same call sets a password."""
+    result = _invite(client, master_key_header, email="ada@example.com")
+
+    accept = client.post(
+        f"{API_ROOT}/invitations/accept",
+        json={"token": _token_from(result["accept_link"]), "full_name": "  Ada Example  "},
+    )
+
+    assert accept.status_code == 200, accept.text
+    row = _roster_row(client, master_key_header, "ada@example.com")
+    assert row["status"] == "active"
+    assert row["full_name"] == "Ada Example"
+
+
+def test_an_invitee_who_already_has_a_name_keeps_it(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    """A name already recorded wins, so accepting a link never renames an identity."""
+    result = _invite(client, master_key_header, email="katherine@example.com")
+    invitee = db_session.get(
+        User, uuid.UUID(_roster_row(client, master_key_header, "katherine@example.com")["user_id"])
+    )
+    assert invitee is not None
+    invitee.full_name = "Katherine Johnson"
+    db_session.add(invitee)
+    db_session.commit()
+
+    accept = client.post(
+        f"{API_ROOT}/invitations/accept",
+        json={"token": _token_from(result["accept_link"]), "full_name": "Someone Else"},
+    )
+
+    assert accept.status_code == 200, accept.text
+    db_session.refresh(invitee)
+    assert invitee.full_name == "Katherine Johnson"
+
+
+def test_a_name_committed_while_the_link_is_deciding_is_not_overwritten(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Signup locks the identity, not the organization, so it can name the invitee mid-accept.
+
+    The empty-name check runs before the claimability rule awaits, so the write that
+    follows decides against the row rather than the copy the accept loaded.
+    """
+    result = _invite(client, master_key_header, email="dorothy@example.com")
+    user_id = uuid.UUID(_roster_row(client, master_key_header, "dorothy@example.com")["user_id"])
+    deciding = OrganizationService._invitee_is_claimable
+
+    async def decide_after_a_signup_names_her(
+        service: OrganizationService, invitee: User | None, organization_id: uuid.UUID
+    ) -> bool:
+        answer = await deciding(service, invitee, organization_id)
+        # What a signup on the same address commits while the accept is deciding.
+        signup = db_session.get(User, user_id)
+        assert signup is not None
+        signup.full_name = "Dorothy Vaughan"
+        db_session.add(signup)
+        db_session.commit()
+        return answer
+
+    monkeypatch.setattr(OrganizationService, "_invitee_is_claimable", decide_after_a_signup_names_her)
+
+    accept = client.post(
+        f"{API_ROOT}/invitations/accept",
+        json={"token": _token_from(result["accept_link"]), "full_name": "Someone Else"},
+    )
+
+    assert accept.status_code == 200, accept.text
+    db_session.expire_all()
+    invitee = db_session.get(User, user_id)
+    assert invitee is not None
+    assert invitee.full_name == "Dorothy Vaughan"
+
+
 def test_accepting_after_an_unverified_signup_says_the_address_still_needs_verifying(
     client: TestClient,
     master_key_header: dict[str, str],
@@ -480,9 +565,12 @@ def test_a_link_from_another_organization_cannot_claim_an_address_already_on_a_r
     assert invitee.email_verified_at is None
     signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "kay@example.com", "password": PASSWORD})
     assert signed_in.status_code == 401
-    # Joining without a password still works; it claims nothing.
-    accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": token})
+    # Joining without a password still works; it claims nothing, and it cannot name an
+    # identity another organization already holds.
+    accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "full_name": "Mallory's pick"})
     assert accept.status_code == 200, accept.text
+    db_session.refresh(invitee)
+    assert invitee.full_name is None
 
 
 def test_an_address_another_organization_only_recorded_cannot_be_invited_until_it_is_proved(
@@ -632,7 +720,7 @@ def test_a_revoked_invitee_cannot_be_patched_active(
     client: TestClient,
     master_key_header: dict[str, str],
 ) -> None:
-    """Revoking an offer suspends the membership, and a suspended membership nobody accepted stays out.
+    """Withdrawing an offer suspends the membership, and no admin removed it, so it stays out.
 
     A caller here holds the master key, and the deployment's signup setting
     does not enter into it.
