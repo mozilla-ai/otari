@@ -36765,7 +36765,7 @@
   "info": {
     "description": "Otari, an OpenAI-compatible AI gateway with API key management",
     "title": "otari",
-    "version": "0.71.0"
+    "version": "0.72.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -39416,7 +39416,7 @@
     },
     "/api/v1/batches": {
       "get": {
-        "description": "List batches for a provider.\n\nNon-master keys only see batches they own in their own workspace (plus\nlegacy batches without an ownership marker, or without a recorded\nworkspace); the page is filtered after the provider call, so a page may\ncontain fewer than ``limit`` items.",
+        "description": "List batches for a provider.\n\nA non-master key sees the batches it owns, decided by which ownership\nanchor the batch has: a batch with a stored record needs the same user and\nthe same recorded workspace, so a record with no workspace (one predating\nthe column, or its workspace since deleted) is listed for the master key\nonly; a batch with no stored record (created before the table existed)\nneeds a matching ``otari_user_id`` owner marker in the provider's\nmetadata, which names no workspace to match. The master key sees every\nbatch. The page is filtered after the provider call, so a page may contain\nfewer than ``limit`` items.\n\nUp to five provider pages are read while every page so far is entirely\nhidden. ``last_id`` is the cursor to pass as ``after`` on the next call; it\nmay name a batch that is not in ``data`` when the walk stopped with nothing\nvisible. It is null when the provider returned an empty page or cannot\ncontinue from this response, and a non-null value does not guarantee there\nare more batches.",
         "operationId": "batches-list_batches",
         "parameters": [
           {
@@ -39451,6 +39451,8 @@
             "schema": {
               "anyOf": [
                 {
+                  "maximum": 100,
+                  "minimum": 1,
                   "type": "integer"
                 },
                 {
@@ -51838,7 +51840,7 @@
         ]
       },
       "patch": {
-        "description": "Change a member's role or status. Organization owners and admins only.\n\nSetting ``status`` to ``active`` is refused with 409 for an invited\nmembership, whose holder accepts the invitation themselves, and for a\nsuspended membership that was invited and never accepted, such as one\nwhose offer was revoked.",
+        "description": "Change a member's role or status. Organization owners and admins only.\n\nSetting ``status`` to ``active`` is refused with 409 for an invited\nmembership, whose holder accepts the invitation themselves, and for a\nsuspended membership unless an owner or admin removed it and its holder has\nnot refused an offer since.",
         "operationId": "organizations-update_active_organization_member",
         "parameters": [
           {

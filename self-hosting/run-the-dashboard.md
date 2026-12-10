@@ -211,7 +211,7 @@ You can add several; one serves at a time. The first one added serves, and the
 **Serving** switch moves it. With no router serving, no model is picked. See
 [Subagent routers](https://docs.otari.ai/reference/gateway/routing#subagent-routers).
 
-### Web search and Code execution pricing
+### Web search and code execution pricing
 
 **Web search** lists the search tools and the fetch tools (`builtin_fetch`
 first), each with its key's last four characters and its price per call. Each
@@ -363,4 +363,4 @@ service and privacy notice. The account menu links each one set; see
 The dashboard source is under `web/`, and the Docker image includes the
 bundle. From a source checkout, run `make dashboard` for the gateway to serve
 it, or `pnpm --dir web dev` for frontend development. See
-[web/README.md](https://github.com/mozilla-ai/otari/blob/v0.71.0/web/README.md).
+[web/README.md](https://github.com/mozilla-ai/otari/blob/v0.72.0/web/README.md).

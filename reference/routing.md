@@ -297,7 +297,8 @@ on the first attempt, given the harness, the subagent type, the parent's model,
 the task description and the task. The candidate it picks is the
 recommendation. The model the caller asked for is left out of the question, and
 only the task's first 32,000 characters are sent. The call is charged at the
-router's own rates.
+router's own rates. The Claude Code plugin does not ask at all when the
+subagent was given a model.
 
 Otari keeps a record of each recommendation it answers: the harness, the
 subagent type, the parent's model, the model the caller asked for, the model
@@ -356,6 +357,19 @@ The fields and errors are in the
 plugin that asks is in the
 [Claude Code guide](https://docs.otari.ai/guides/integrations/claude-code#let-otari-choose-a-subagents-model), and
 pi's extension is in the [pi guide](https://docs.otari.ai/guides/integrations/pi#what-else-it-does).
+
+### Turn the router on from the CLI
+
+`otari routing on` turns subagent routing on in Claude Code and pi, whichever
+are installed, and `otari routing off` removes what it added. It asks Otari for
+one recommendation per tool, Claude Code then pi, and installs each right after
+its own answer. If no router answers for a tool, that tool is not installed, and
+a tool already done stays on. If pi already has a `subagentRouting` setting,
+`routing on` overwrites it, and `routing off` deletes it rather than restoring it.
+For Claude Code it installs the `otari-router` plugin, and for pi it installs
+pi-otari and pi-subagents and names the models to choose among. Each pick is one
+decision call billed to the machine's key. See
+[Set up coding tools with one command](https://docs.otari.ai/guides/integrations/setup-coding-tools#let-otari-pick-each-subagents-model).
 
 ### Subagent routers
 
