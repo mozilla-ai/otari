@@ -2209,8 +2209,10 @@ class OrganizationService:
         else:
             name = (full_name or "").strip()
             if name and not invitee.full_name and await self._invitee_is_claimable(invitee, organization.id):
-                invitee.full_name = name
-                self.users.stage(invitee)
+                # Signup locks the identity, not the organization, so it can commit a
+                # name during the await above. The conditional write decides, and a
+                # name it finds already recorded wins.
+                await self.users.set_full_name_if_unset(invitee, name)
         accepted = await self._resolve_invitation_to_active_membership(
             invitation, membership, organization, blocked_addresses
         )

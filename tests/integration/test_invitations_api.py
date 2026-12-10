@@ -26,6 +26,7 @@ from gateway.models.tenancy import Invitation, Organization, OrganizationMember,
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 from gateway.services.mail import MailEnvelope
 from gateway.services.mail.transports import SmtpTransport
+from gateway.services.tenancy.organization_service import OrganizationService
 
 
 def _invite(
@@ -376,6 +377,47 @@ def test_an_invitee_who_already_has_a_name_keeps_it(
     assert accept.status_code == 200, accept.text
     db_session.refresh(invitee)
     assert invitee.full_name == "Katherine Johnson"
+
+
+def test_a_name_committed_while_the_link_is_deciding_is_not_overwritten(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Signup locks the identity, not the organization, so it can name the invitee mid-accept.
+
+    The empty-name check runs before the claimability rule awaits, so the write that
+    follows decides against the row rather than the copy the accept loaded.
+    """
+    result = _invite(client, master_key_header, email="dorothy@example.com")
+    user_id = uuid.UUID(_roster_row(client, master_key_header, "dorothy@example.com")["user_id"])
+    deciding = OrganizationService._invitee_is_claimable
+
+    async def decide_after_a_signup_names_her(
+        service: OrganizationService, invitee: User | None, organization_id: uuid.UUID
+    ) -> bool:
+        answer = await deciding(service, invitee, organization_id)
+        # What a signup on the same address commits while the accept is deciding.
+        signup = db_session.get(User, user_id)
+        assert signup is not None
+        signup.full_name = "Dorothy Vaughan"
+        db_session.add(signup)
+        db_session.commit()
+        return answer
+
+    monkeypatch.setattr(OrganizationService, "_invitee_is_claimable", decide_after_a_signup_names_her)
+
+    accept = client.post(
+        f"{API_ROOT}/invitations/accept",
+        json={"token": _token_from(result["accept_link"]), "full_name": "Someone Else"},
+    )
+
+    assert accept.status_code == 200, accept.text
+    db_session.expire_all()
+    invitee = db_session.get(User, user_id)
+    assert invitee is not None
+    assert invitee.full_name == "Dorothy Vaughan"
 
 
 def test_accepting_after_an_unverified_signup_says_the_address_still_needs_verifying(
