@@ -421,6 +421,7 @@ def test_the_approval_asks_for_no_limit_unless_one_is_given(monkeypatch: pytest.
                 expiration="30-days",
                 open_browser=False,
                 say=said.append,
+                issuer=None,
             )
         links = [line for line in said if "/oauth/apps/authorize?" in line]
         assert ("limit=5" in links[-1]) is (limit == "5")
@@ -449,6 +450,7 @@ def test_a_denied_approval_is_not_reported_as_a_timeout(monkeypatch: pytest.Monk
             expiration="30-days",
             open_browser=False,
             say=lambda *_: None,
+            issuer=None,
         )
 
 
@@ -674,6 +676,7 @@ def test_the_approval_accepts_its_gateway_named_with_the_default_port(monkeypatc
         expiration="30-days",
         open_browser=False,
         say=lambda *_: None,
+        issuer=None,
     )
 
     assert key == KEY
@@ -728,6 +731,9 @@ def test_a_named_issuer_replaces_the_gateway_as_the_expected_sender(monkeypatch:
     [
         ({"issuer": "https://otari.example"}, "https://otari.example"),
         ({"issuer": ""}, URL),
+        ({"issuer": "otari.example"}, URL),
+        ({"issuer": "http://otari.example"}, URL),
+        ({"issuer": 42}, URL),
         ({}, URL),
         (None, URL),
     ],
@@ -738,6 +744,15 @@ def test_the_app_check_reports_the_issuer_approvals_come_from(body: object, expe
             return httpx.Response(200, json=body) if body is not None else httpx.Response(200, text="not json")
 
     assert otari_setup._require_cli_app(Client(), URL) == expected  # type: ignore[arg-type]  # noqa: SLF001
+
+
+def test_a_local_gateway_may_name_an_http_issuer() -> None:
+    class Client:
+        def get(self, *_: object, **__: object) -> httpx.Response:
+            return httpx.Response(200, json={"issuer": "http://localhost:5173"})
+
+    issuer = otari_setup._require_cli_app(Client(), "http://localhost:8110")  # type: ignore[arg-type]  # noqa: SLF001
+    assert issuer == "http://localhost:5173"
 
 
 @pytest.mark.parametrize(
@@ -1525,6 +1540,7 @@ def test_the_approval_hands_its_link_and_expiry_to_the_recorder(monkeypatch: pyt
         open_browser=False,
         say=lambda *_: None,
         record_link=lambda link, expires: recorded.append((link, expires)),
+        issuer=None,
     )
 
     link, expires = recorded[0]
@@ -2276,6 +2292,7 @@ def test_a_waiter_that_was_replaced_never_exchanges_its_code(home: Path, monkeyp
             open_browser=False,
             say=lambda *_: None,
             record_link=record,
+            issuer=None,
         )
 
 
@@ -3221,6 +3238,7 @@ def _wait_out(monkeypatch: pytest.MonkeyPatch, said: list[str], **options: Any) 
             say=said.append,
             polished=True,
             **options,
+            issuer=None,
         )
 
 

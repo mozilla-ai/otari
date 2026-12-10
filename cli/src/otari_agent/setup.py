@@ -545,7 +545,7 @@ def _approve(
     record_link: Any = None,
     choosing: bool = False,
     polished: bool = False,
-    issuer: str | None = None,
+    issuer: str | None,
 ) -> tuple[str, list[str], str]:
     """Run the browser approval and return the key, its scopes and the page that manages it.
 
@@ -553,13 +553,13 @@ def _approve(
     `record_link`, when given, is called with the approval link and its expiry before the wait starts.
     `choosing` says a tool checklist follows in the terminal, which the callback page tells the person.
     `polished` prints the short local link and one live waiting line instead of the full link and a line per 30s.
-    `issuer` is the server the approval must come from, as `_require_cli_app` reports it; `url` when not given.
+    `issuer` is the server the approval must come from, as `_require_cli_app` reports it; None means `url`.
     """
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     state = secrets.token_urlsafe(24)
     approval = Approval()
-    server, redirect_uri = _serve_callback(approval, onward=_origin(url) + "/", choosing=choosing)
+    server, redirect_uri = _serve_callback(approval, onward=_origin(issuer or url) + "/", choosing=choosing)
     try:
         query = urllib.parse.urlencode(
             {
@@ -665,8 +665,13 @@ def _require_cli_app(client: httpx.Client, url: str) -> str:
     try:
         issuer = response.json().get("issuer")
     except (ValueError, AttributeError):
-        issuer = None
-    return issuer if isinstance(issuer, str) and issuer else url
+        return url
+    if not isinstance(issuer, str):
+        return url
+    named = urllib.parse.urlsplit(issuer)
+    # An http issuer only for an http gateway, which a local or test one is.
+    allowed = {"https", "http"} if urllib.parse.urlsplit(url).scheme == "http" else {"https"}
+    return issuer if named.scheme in allowed and named.hostname else url
 
 
 def _auth(key: str) -> dict[str, str]:
