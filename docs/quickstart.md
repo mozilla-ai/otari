@@ -4,43 +4,100 @@ icon: bolt
 
 # Quickstart
 
-This quickstart gets you to your first LLM request as fast as possible. You'll use your default workspace, generate a workspace token, choose a model, send one request, and confirm it appears in the workspace's Sessions.
+This quickstart gets you to your first LLM request as fast as possible. If you code with Claude Code, Codex, OpenCode or pi, one command connects them. If you call models from your own code, you'll generate a workspace token, choose a model, send one request, and confirm it appears in the workspace's Sessions.
 
 **Estimated time: 5 minutes.** All you need is an otari.ai account with some [balance](billing.md) or your own [provider key](model-providers.md).
 
 To run Otari on your own machine instead, follow the [Self-hosted quickstart](self-hosted-quickstart.md).
 
+## Connect a coding agent
+
+The quickest way to use Otari is to connect the coding tools you already run.
+Install the CLI and run `otari setup`:
+
+```bash
+brew install mozilla-ai/tap/otari
+otari setup
+```
+
+Bare `otari setup` reuses `OTARI_URL` or the last gateway you used. To pick
+otari.ai, pass `--url`; see
+[Set up coding tools with one command](setup-coding-tools.md).
+
+Your browser opens. Sign in or sign up, then click **Allow access** to approve a
+key. Setup stores the key, writes a settings file for each of Claude Code, Codex
+and OpenCode that it finds, adds the pi-otari extension if it finds pi, and
+sends one test request. Then start a tool
+through Otari:
+
+```bash
+otari claude
+```
+
+`otari codex`, `otari opencode` and `otari pi` work the same way. Your own
+settings for those tools are not changed, so a plain `claude` behaves as before.
+The files setup writes are listed in
+[Set up coding tools with one command](setup-coding-tools.md#the-files-it-writes).
+On Windows, or without Homebrew, and for every option, see
+[Set up coding tools with one command](setup-coding-tools.md). On the EU region
+or your own gateway, add `--url` with its address.
+
 ## The first-request page
 
 The first time you sign in to a new otari.ai account, a page opens in place of
-the dashboard and takes you to a first request:
+the dashboard and takes you to a first request. It goes in this order:
 
-- If the account has a welcome credit, the page shows it, and
-  **Get my API key** creates your key.
-- Choose where the request comes from: your coding agent, or your own code.
-- For your own code, copy one command (cURL, Python or TypeScript) with your
-  key already in it, and run it in a terminal. The Python and TypeScript
-  versions need nothing installed beyond the language itself. For a coding
-  agent, pick OpenCode, Pi, Hermes, Claude Code or Codex and paste the setup
-  it shows.
-- The page waits for the request, then shows **It worked** with the model,
-  the latency and the cost, and the credit left when the request ran on the
-  welcome credit.
+- **Create your workspace** asks for a name.
+- If the account has a welcome credit, **Your first requests are on us** shows
+  it. **Get my API key** continues.
+- **What will you use Otari for?** asks you to choose **Use Otari in my coding
+  agent** or **Use Otari in my product**.
+
+**Use Otari in my coding agent** opens **Connect your coding agent**, for Claude
+Code, Codex, OpenCode and pi. It has two tabs:
+
+- **Terminal**, the default, shows the command from above. **Copy command**
+  copies it, and a browser tab opens when you run it. Click **Allow access** and
+  you are done.
+- **Agent** shows a prompt that has your coding agent run the same command. **Copy
+  prompt** copies it. Your agent shows you a link; open it and click **Allow
+  access**.
+
+Once you copy either one, the page shows **Listening for your first request**.
+If you use another tool, or have no Homebrew, choose **Set it up by hand**. The
+page then asks you to pick your tool and paste the setup it shows, with an API key
+that appears once. **Back to the quick setup** returns to the command.
+
+**Use Otari in my product** opens **Make your first call with your API key**. Its
+**Code** tab copies one cURL command with your key already in it, and its **Agent**
+tab copies a prompt for your own agent to send the request. It listens for the
+request the same way.
+
+When the first request arrives, the page says **It worked**, with the model, the
+latency and the cost, and the credit left when the request ran on the welcome
+credit.
 
 **I'll do this later** leaves the page for the dashboard, and on a computer it
-does not open again; the credit offers it too if making the key fails. On a
-phone, the page asks you to continue on a computer, since the command needs a
-terminal, and leaving it there only hides it until you next sign in. Someone who joins an existing organization is
-offered the same steps while their workspace has served no request, after a
-short joining screen if they are new there; a viewer is not offered a key.
+does not open again; the credit offers it too if making the key fails. A window
+narrower than 768 pixels, such as a phone, has no terminal, so the page says
+**Your next step needs a computer** instead of the two choices. It can send you
+the link to open on a computer, where setup picks up, or open the Playground
+meanwhile. When the request then arrives from the computer, the phone shows **It
+worked on your computer**. Leaving it there only hides the page until you next
+sign in. Someone who joins an existing organization is offered the same steps
+while their workspace has served no request, after a short joining screen if they
+are new there; a viewer is not offered a key.
 
-The steps below do the same by hand, at any time.
+## Use Otari from your own code
+
+The steps below send a first request from your own code, by hand and at any
+time. The coding agent path above does not need them.
 
 ## 1. Open a workspace
 
 Use your default workspace for the first request.
 
-1. Log in to [otari.ai](https://otari.ai).
+1. Log in to [otari.ai](https://otari.ai/dashboard).
 2. Open your default workspace in the top-left corner.
 3. You will use the **API keys**, Models, and **Traces** pages in this guide.
 
