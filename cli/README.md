@@ -3,7 +3,7 @@
 The laptop-side half of Otari: the `otari` command a developer runs next to a
 coding agent. It talks HTTP to a running gateway and needs none of the server.
 
-> **Using a coding agent?** Install the CLI with `brew install mozilla-ai/tap/otari` and run `otari setup`. It connects Claude Code, Codex, OpenCode and pi in one step. See [Set up coding tools with one command](../docs/setup-coding-tools.md).
+> **Using a coding agent?** Install the CLI with `brew install mozilla-ai/tap/otari` and run `otari setup`. It connects Claude Code, Codex, OpenCode and pi in one step.
 
 | Command | What it does |
 |---|---|
