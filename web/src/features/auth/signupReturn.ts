@@ -88,8 +88,10 @@ function read(now: number): string | null {
  * Remember the page a sign-up route names, or forget whatever an earlier
  * sign-up left, when this one names none.
  *
- * Called when the page mounts rather than when the form is submitted, so a
- * sign-up that is never sent leaves nothing behind.
+ * Called when the page mounts rather than when the form is submitted, so the
+ * value is saved even for a sign-up that is never sent. It stays for up to
+ * RETURN_TO_LIFETIME_MS (30 minutes), or until the next visit to a sign-up
+ * route replaces or clears it.
  */
 export function rememberReturnTo(route: string, now = Date.now()): void {
   const path = returnToFromRoute(route)
