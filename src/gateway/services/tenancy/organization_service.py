@@ -2143,6 +2143,10 @@ class OrganizationService:
         (``claims``), a first password needs ``terms_accepted``, as signup and
         a reset claim do.
 
+        ``full_name`` names an invitee who has none yet and whom this
+        organization may claim (``_invitee_is_claimable``), with or without a
+        password, and never overwrites a name already recorded.
+
         ``next_step`` on the result says where this leaves the invitee.
         Accepting never verifies an address: whoever signed up may not be the
         person the invitation reached, so a password waiting on verification is
@@ -2202,6 +2206,11 @@ class OrganizationService:
                 raise InvitationPasswordNotAcceptedError(_way_in_without_the_link(claims))
             # The claim was a conditional UPDATE the session did not see, so this re-reads the row.
             claimed_identity = await self.users.reload(invitee)
+        else:
+            name = (full_name or "").strip()
+            if name and not invitee.full_name and await self._invitee_is_claimable(invitee, organization.id):
+                invitee.full_name = name
+                self.users.stage(invitee)
         accepted = await self._resolve_invitation_to_active_membership(
             invitation, membership, organization, blocked_addresses
         )
