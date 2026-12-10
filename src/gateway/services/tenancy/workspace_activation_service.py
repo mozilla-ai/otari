@@ -46,14 +46,14 @@ from typing import Literal
 
 from fastapi import BackgroundTasks
 from pydantic import BaseModel, Field
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import ColumnElement, delete, false, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.auth.models import hash_key, key_suffix
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import INSUFFICIENT_FUNDS
-from gateway.core.sql import utc_iso
+from gateway.core.sql import dialect_name, utc_iso
 from gateway.exceptions.organizations_exceptions import (
     NotAuthorizedError,
     WorkspaceActivationSpendIdentityRevokedError,
@@ -389,11 +389,12 @@ class WorkspaceActivationService:
             raise WorkspaceAlreadyActivatedError
 
         # The rows exist before a key is minted, never after, and that ordering is
-        # what makes "one setup key per manager" hold under concurrency. Two
-        # first-time calls both start with no row to lock, so the serialization
-        # point has to be the insert: the winner holds the row, the loser blocks
-        # on the primary key, adopts the committed row, and finds the key already
-        # named on it, so it rotates that one instead of minting a second.
+        # what makes "one setup key per manager" hold under concurrency. On
+        # PostgreSQL two first-time calls start with no row to lock, so the
+        # serialization point is the insert: the winner holds the row, the loser
+        # blocks on the primary key, adopts the committed row, and finds the key
+        # already named on it, so it rotates that one. On SQLite the loser is
+        # already held at the lock above and reaches the insert after it.
         if state is None:
             state = await self._create_state(workspace.id)
             # The row it adopted may have been dismissed by whoever created it.
@@ -644,11 +645,16 @@ class WorkspaceActivationService:
     async def _state_for_update(self, workspace_id: uuid.UUID) -> WorkspaceActivationState | None:
         """The workspace's row, locked for the rest of the transaction.
 
-        ``FOR UPDATE`` so two tabs opening the guide at once serialize on the
-        row rather than both rotating the key and leaving one of them holding a
-        plaintext that no longer authenticates. A no-op on SQLite, which has no
-        row locks and one writer anyway.
+        ``FOR UPDATE`` so one press at a time decides whether to rotate the key
+        this row names or mint one. Two deciding together, on a row that names
+        none, each mint a key, and the one the row does not end up naming is
+        offered back to nobody and retired by no later press while it still
+        authenticates. SQLite has no row locks, so the lock is taken there with a
+        write that matches no row, and a caller that waits out the driver's busy
+        timeout is refused rather than ordered behind the holder.
         """
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(WorkspaceActivationState).where(false()))
         statement = (
             select(WorkspaceActivationState)
             .where(WorkspaceActivationState.workspace_id == workspace_id)
