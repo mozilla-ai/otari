@@ -222,7 +222,7 @@ def _key_that_may_ask(
         return key
     say("This key was approved without access to the subagent router, so this asks for one that has it.")
     say()
-    _require_cli_app(client, base)
+    issuer = _require_cli_app(client, base)
     try:
         budget = client.get(f"{base}{API_ROOT}/key/budget", headers=_auth(key))
         limits = budget.json().get("limits", []) if budget.status_code == httpx.codes.OK else []
@@ -240,6 +240,7 @@ def _key_that_may_ask(
     new_key, scopes, manage_url = _approve(
         client,
         base,
+        issuer=issuer,
         limit=asked,
         expiration=_ROUTING_KEY_LIFETIME,
         open_browser=open_browser,

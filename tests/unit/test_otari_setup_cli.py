@@ -679,6 +679,67 @@ def test_the_approval_accepts_its_gateway_named_with_the_default_port(monkeypatc
     assert key == KEY
 
 
+def _approve_from(monkeypatch: pytest.MonkeyPatch, sender: str, issuer: str | None) -> str:
+    def approve(approval: otari_setup.Approval, onward: str, **_: object) -> tuple[object, str]:
+        approval.params = {"code": "c", "state": "", "iss": sender}
+        approval.done.set()
+
+        class Server:
+            def shutdown(self) -> None: ...
+            def server_close(self) -> None: ...
+
+        return Server(), "http://127.0.0.1:1/callback"
+
+    class Client:
+        def post(self, *_: object, **__: object) -> httpx.Response:
+            return httpx.Response(200, json={"access_token": KEY, "scope": "inference:run"})
+
+    monkeypatch.setattr(otari_setup, "_serve_callback", approve)
+    monkeypatch.setattr(secrets, "token_urlsafe", lambda *_: "")
+    key, _scopes, _manage = otari_setup._approve(  # noqa: SLF001
+        Client(),  # type: ignore[arg-type]
+        "https://api.otari.example",
+        limit=None,
+        expiration="30-days",
+        open_browser=False,
+        say=lambda *_: None,
+        issuer=issuer,
+    )
+    return key
+
+
+def test_an_approval_from_the_issuer_the_gateway_names_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    # otari.ai serves its US API at api.otari.ai and signs approvals as otari.ai.
+    assert _approve_from(monkeypatch, "https://otari.example", "https://otari.example") == KEY
+
+
+def test_an_approval_from_neither_the_issuer_nor_the_gateway_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(otari_setup.SetupError, match=r"came from https://evil\.example, not https://otari\.example"):
+        _approve_from(monkeypatch, "https://evil.example", "https://otari.example")
+
+
+def test_a_named_issuer_replaces_the_gateway_as_the_expected_sender(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(otari_setup.SetupError, match="Nothing was stored"):
+        _approve_from(monkeypatch, "https://api.otari.example", "https://otari.example")
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"issuer": "https://otari.example"}, "https://otari.example"),
+        ({"issuer": ""}, URL),
+        ({}, URL),
+        (None, URL),
+    ],
+)
+def test_the_app_check_reports_the_issuer_approvals_come_from(body: object, expected: str) -> None:
+    class Client:
+        def get(self, *_: object, **__: object) -> httpx.Response:
+            return httpx.Response(200, json=body) if body is not None else httpx.Response(200, text="not json")
+
+    assert otari_setup._require_cli_app(Client(), URL) == expected  # type: ignore[arg-type]  # noqa: SLF001
+
+
 @pytest.mark.parametrize(
     "issuer", ["", "http://api.otari.example", "https://api.otari.example:8443", "https://evil.example"]
 )
