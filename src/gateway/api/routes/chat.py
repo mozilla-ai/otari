@@ -89,6 +89,7 @@ from gateway.services.mcp_loop import (
     inject_purpose_hints,
     mcp_tool_loop,
     mcp_tool_loop_stream,
+    prompt_chars,
     reports_tool_activity,
 )
 from gateway.services.pricing import PriceFacts
@@ -661,7 +662,7 @@ async def run_chat_completion(
             ),
         )
         sandbox_inputs.extend(stats.sandbox_inputs)
-        return len(str(request.messages)), stats.vision_usage()
+        return prompt_chars(request.messages), stats.vision_usage()
 
     output_cap = _effective_output_cap(request.max_tokens, request.max_completion_tokens)
 
@@ -691,7 +692,7 @@ async def run_chat_completion(
             user_id_from_request=request.user,
             safety_identifier=request.safety_identifier,
             price_facts=PriceFacts(service_tier=request.service_tier),
-            estimate_prompt_chars=len(str(request.messages)),
+            estimate_prompt_chars=prompt_chars(request.messages),
             estimate_max_output_tokens=_held_output_tokens(
                 output_cap, request.n, config.budget_estimate_default_output_tokens
             ),

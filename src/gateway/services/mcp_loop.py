@@ -54,6 +54,7 @@ from gateway.services._tool_loop import (
     ToolBackend,
     log_tool_failure,
     parse_tool_arguments,
+    prompt_chars,
     run_tool_loop,
     run_tool_loop_stream,
     tool_failure_detail,
@@ -94,6 +95,7 @@ __all__ = [
     "inject_purpose_hints",
     "mcp_tool_loop",
     "mcp_tool_loop_stream",
+    "prompt_chars",
     "reports_tool_activity",
 ]
 

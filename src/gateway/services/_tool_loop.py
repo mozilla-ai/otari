@@ -451,8 +451,8 @@ def spent_tools_note(spent: frozenset[str]) -> str:
     return f"These tools have reached their limit for this request and are no longer available: {names}."
 
 
-# What one inline image or audio clip counts toward a round's size: about the
-# tokens an image costs, not its encoded length.
+# What one inline image or audio clip counts toward a request's or a round's size:
+# about the tokens an image costs, not its encoded length.
 _INLINE_MEDIA_CHARS = 6_000
 
 
@@ -495,6 +495,41 @@ def _request_chars(value: Any) -> int:
     if hasattr(value, "model_dump"):
         return _request_chars(value.model_dump(exclude_none=True))
     return len(str(value))
+
+
+def _without_inline_media(value: Any) -> tuple[Any, int]:
+    """``value`` with each inline image or audio part replaced by ``None``, and how many were replaced."""
+    if isinstance(value, dict):
+        if _is_inline_media(value):
+            return None, 1
+        stripped: dict[Any, Any] = {}
+        count = 0
+        for key, item in value.items():
+            stripped[key], found = _without_inline_media(item)
+            count += found
+        return stripped, count
+    if isinstance(value, (list, tuple)):
+        items: list[Any] = []
+        count = 0
+        for item in value:
+            kept, found = _without_inline_media(item)
+            items.append(kept)
+            count += found
+        return (items if isinstance(value, list) else tuple(items)), count
+    return value, 0
+
+
+def prompt_chars(value: Any) -> int:
+    """The characters a budget estimate counts for ``value``, a request's messages, input or system prompt.
+
+    Its serialized length, except that each inline image or audio part counts as
+    :data:`_INLINE_MEDIA_CHARS` rather than its base64 length, as a tool-loop round
+    does (see :func:`_request_chars`). A payload without one counts exactly ``len(str(value))``.
+    """
+    stripped, media = _without_inline_media(value)
+    if not media:
+        return len(str(value))
+    return len(str(stripped)) + media * _INLINE_MEDIA_CHARS
 
 
 async def _round_fits(

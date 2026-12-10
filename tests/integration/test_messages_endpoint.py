@@ -509,6 +509,38 @@ def test_count_tokens_basic(
     assert data["input_tokens"] > 0
 
 
+def test_count_tokens_counts_an_inline_image_at_an_allowance(
+    client: TestClient,
+    master_key_header: dict[str, str],
+) -> None:
+    """A 400,000 character image would count 100,000 tokens at four characters each.
+
+    The provider bills it a few thousand.
+    """
+    response = client.post(
+        f"{API_ROOT}/messages/count_tokens",
+        json={
+            "model": "anthropic:claude-3-5-sonnet",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {"type": "base64", "media_type": "image/png", "data": "A" * 400_000},
+                        },
+                        {"type": "text", "text": "hi"},
+                    ],
+                }
+            ],
+        },
+        headers=master_key_header,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["input_tokens"] < 2_500
+
+
 def test_count_tokens_accepts_context_management_and_betas(
     client: TestClient,
     master_key_header: dict[str, str],
