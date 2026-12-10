@@ -114,7 +114,7 @@ export function StarPrompt({
     >
       {/* `pr-10` keeps both lines clear of the close control's 44px fill. */}
       <div className="flex flex-col gap-0.5 pr-10">
-        <h2 className="text-title text-foreground">Enjoying Otari?</h2>
+        <h2 className="text-title">Enjoying Otari?</h2>
         <p className="text-caption [text-wrap:pretty]">
           It’s open source. A star on GitHub helps other teams find it.
         </p>
