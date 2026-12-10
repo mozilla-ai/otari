@@ -7,7 +7,7 @@ routing and usage tracking.
 
 ## Quickest way
 
-Install the CLI and run `otari setup`:
+pi must already be installed; setup skips it otherwise. Install the CLI and run `otari setup`:
 
 ```bash
 brew install mozilla-ai/tap/otari
@@ -22,7 +22,11 @@ missing, and sends one test request. Then start it through Otari:
 otari pi
 ```
 
-`otari pi` hands pi this machine's key. On Windows, or without Homebrew, see
+`otari pi` hands pi this machine's key but does not choose a model, so in pi run
+`/model` and pick an `otari` model. A key you saved in pi with `/login otari`
+takes precedence; run `/logout otari` to use the machine's key. On the EU region
+or your own gateway, pass `--url` to `otari setup`; see
+[Set up coding tools with one command](setup-coding-tools.md). On Windows, or without Homebrew, see
 [Set up coding tools with one command](setup-coding-tools.md). Leave out
 `--tool` to connect every supported tool on the machine.
 

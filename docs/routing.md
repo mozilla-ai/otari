@@ -361,7 +361,10 @@ pi's extension is in the [pi guide](pi.md#what-else-it-does).
 
 `otari routing on` turns subagent routing on in Claude Code and pi, whichever
 are installed, and `otari routing off` removes what it added. It asks Otari for
-one recommendation first, so nothing is installed when no router would answer.
+one recommendation per tool, Claude Code then pi, and installs each right after
+its own answer. If no router answers for a tool, that tool is not installed, and
+a tool already done stays on. If pi already has a `subagentRouting` setting,
+`routing on` overwrites it, and `routing off` deletes it rather than restoring it.
 For Claude Code it installs the `otari-router` plugin, and for pi it installs
 pi-otari and pi-subagents and names the models to choose among. Each pick is one
 decision call billed to the machine's key. See

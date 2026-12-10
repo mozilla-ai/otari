@@ -79,7 +79,7 @@ behaves as before. pi is the exception: it takes Otari as a provider only throug
 an extension, so pi-otari is added to pi's own extensions. No settings file holds
 the key.
 
-Running `otari setup` again keeps the stored key and says it checked it just now,
+Running `otari setup` again keeps a stored key that still works and says it checked it just now,
 then rewrites the tool files and sends the test request again. It asks for
 nothing in the browser.
 
@@ -114,7 +114,9 @@ works for 15 minutes)." The rest of setup finishes in a detached process.
 Approve the link, then run `otari status` to see the result. While an approval is
 pending it shows the same link, and afterwards it shows whether setup finished,
 or why it did not and which command to run next. In `--json`, a pending approval
-is `{"ok": false, "reason": "pending"}`, which is not a failure. `--wait` waits in
+is `{"ok": false, "reason": "pending"}`. `otari status` exits 1 while it is pending,
+so a script should keep polling while the reason is `pending`, not test the exit
+code. `--wait` waits in
 the foreground, which is the default when standard output is a terminal;
 `--no-wait` prints the link and returns, which is the default when it is not.
 
@@ -130,8 +132,8 @@ otari setup --model z-ai/glm-5.3
 
 sets the model the tools start on. To change it later, pass `--model` to a
 launcher, or run `otari setup --model <id>` again. The dashboard's Models page
-lists every model your workspace serves, and `otari opencode models` prints them
-from a terminal.
+lists every model your workspace serves. `otari opencode models` prints only the
+models setup gave OpenCode, at most 7.
 
 ## Check the connection
 
@@ -144,7 +146,9 @@ shows whether you are connected, the key's limit, what is left on it, what it
 spent and when it expires. It makes no paid request. It exits with 1 when you are
 not connected, including while an approval is pending or a background setup is
 still running, 5 when Otari is unreachable, and 7 when the limit is used up or
-the account has no funds, so a script can test it. A background setup or limit
+the last setup or limit change failed for insufficient funds, so a script can
+test it. Status does not check the current balance, so an account that runs out
+of funds later can still exit 0. A background setup or limit
 raise that ended badly also makes it fail, with that run's code (3 when the
 approval was denied, 4 when it timed out), until the next setup or limit change
 succeeds.
@@ -253,7 +257,9 @@ and one you edited.
 OpenCode and pi, so an agent session there can do the whole setup when you say
 "set me up on Otari", "remove Otari", "how much did I spend" or "switch model".
 To install the skill yourself, or into another agent, copy it from the
-repository:
+repository into that agent's skills folder from the list above. This example is
+for Claude Code; for Codex use `~/.codex/skills/otari-setup`, for OpenCode
+`~/.config/opencode/skills/otari-setup`, and for pi `~/.pi/agent/skills/otari-setup`:
 
 ```bash
 mkdir -p ~/.claude/skills/otari-setup
@@ -289,9 +295,10 @@ page revokes it.
 | 6 | Test request failed |
 | 7 | The key cannot pay for a request (limit used up, or no funds) |
 | 8 | Otari refused the change |
-| 130 | You cancelled the tool checklist |
+| 130 | You canceled the tool checklist |
 
-With `--json`, a failure prints `{"ok": false, "reason", "message", "next"}`.
+With `--json`, a failure prints an object such as
+`{"ok": false, "reason": "unreachable", "message": "Otari did not answer.", "next": "otari status"}`.
 `otari limit` uses the same codes except 6, 7 and 130: 1 is not set up or another
 failure, and a raise adds 3 and 4.
 
@@ -299,7 +306,7 @@ failure, and a raise adds 3 and 4.
 
 | Option | What it does |
 | --- | --- |
-| `--url` | The gateway's API address. Defaults to the last one used, else otari.ai in the US; pass `https://eu.api.otari.ai` for an EU account, or your own gateway's address. Also read from `OTARI_URL`. |
+| `--url` | The gateway's API address. Defaults to the last one used, else otari.ai in the US; pass the EU region's address for an EU account (see [Base URL](api-reference.md#base-url)), or your own gateway's address. Also read from `OTARI_URL`. |
 | `--limit` | Suggest a spending limit in USD for the new key. You can change it on the approval page. |
 | `--expiration` | Suggest the key's lifetime, from `1-hour` to `never`. Defaults to `30-days`. You can change it on the approval page. |
 | `--model` | The model the tools start on. Defaults to the first coding model your workspace serves. |
@@ -308,7 +315,7 @@ failure, and a raise adds 3 and 4.
 | `--new-key` | Ask for a new key even when a working one is stored. |
 | `--no-browser` | Print the approval link without opening it. |
 | `--no-test` | Skip the test request. |
-| `--yes` | Accepted for scripts and agents. The command never asks a question. |
+| `--yes` | Accepted and has no effect. To skip the tool checklist, name the tools with `--tool`. |
 | `--json` | Print one JSON object when done. It never contains the key. |
 | `--verbose` | Also list every file setup wrote. |
 | `--wait` | Wait here for the approval. Default when stdout is a terminal. |
@@ -345,8 +352,8 @@ and names the API keys page, where you can revoke it by hand.
 creates nothing. For a background setup, `otari status` reports the same code. Run `otari setup` again, and if the browser did
 not open, add `--no-browser` and open the printed link yourself.
 
-**Approval denied or cancelled.** Clicking deny in the browser ends setup with
-exit code 3, and nothing was created. Cancelling the tool checklist exits 130 and
+**Approval denied or canceled.** Clicking deny in the browser ends setup with
+exit code 3, and nothing was created. Canceling the tool checklist exits 130 and
 keeps the key, so `otari setup` again only asks which tools to configure.
 
 **Not enough credit.** A new account without funds connects, then the test

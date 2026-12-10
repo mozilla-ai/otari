@@ -72,11 +72,12 @@ there to disconnect the machine, or run `otari logout`.
 - The key holds the limit and lifetime you approved. `otari setup` only suggests
   them, and the approval page lets you change both.
 - A key can lower its own limit. `otari limit <usd>` does it straight away, with no
-  browser, and sets one where there was none. Raising a limit needs a new
+  browser when the key has the `usage:write` scope and the gateway supports it,
+  and sets one where there was none. Otherwise it asks for approval in the browser. Raising a limit needs a new
   approval in the browser, and replaces the key.
 - When the limit is a budget the key shares with other keys or members, only an
-  admin can change it, on the [Budgets](budgets.md) page. `otari limit` is refused
-  with exit code 8.
+  admin can change it, on the [Budgets](budgets.md) page. Lowering it with
+  `otari limit` is refused with exit code 8; raising it goes to browser approval.
 
 ## Mismatched `user` fields
 

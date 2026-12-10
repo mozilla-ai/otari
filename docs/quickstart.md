@@ -20,9 +20,14 @@ brew install mozilla-ai/tap/otari
 otari setup
 ```
 
+Bare `otari setup` reuses `OTARI_URL` or the last gateway you used. To pick
+otari.ai, pass `--url`; see
+[Set up coding tools with one command](setup-coding-tools.md).
+
 Your browser opens. Sign in or sign up, then click **Allow access** to approve a
-key. Setup stores the key, writes a settings file for each of Claude Code, Codex,
-OpenCode and pi that it finds, and sends one test request. Then start a tool
+key. Setup stores the key, writes a settings file for each of Claude Code, Codex
+and OpenCode that it finds, adds the pi-otari extension if it finds pi, and
+sends one test request. Then start a tool
 through Otari:
 
 ```bash
@@ -31,6 +36,8 @@ otari claude
 
 `otari codex`, `otari opencode` and `otari pi` work the same way. Your own
 settings for those tools are not changed, so a plain `claude` behaves as before.
+The files setup writes are listed in
+[Set up coding tools with one command](setup-coding-tools.md#the-files-it-writes).
 On Windows, or without Homebrew, and for every option, see
 [Set up coding tools with one command](setup-coding-tools.md). On the EU region
 or your own gateway, add `--url` with its address.
