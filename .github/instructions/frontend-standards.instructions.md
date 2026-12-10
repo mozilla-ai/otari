@@ -2,7 +2,7 @@
 applyTo: "web/src/**/*.{ts,tsx,css},web/e2e/**/*.{ts,tsx},web/index.html,web/*.ts"
 ---
 
-# Frontend Standards (dashboard)
+# Frontend standards (dashboard)
 
 These auto-apply when reviewing or editing the `web/` admin dashboard (React 19 with the React
 Compiler, TypeScript strict, HeroUI v3, Tailwind v4, TanStack Query, Vitest, Playwright). The

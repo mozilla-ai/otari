@@ -114,8 +114,8 @@ Through the API, this is the key's `reject_user_mismatch` field (`null`,
 ## Regenerate, disable or delete a key
 
 The **API keys** page lists the keys you can manage in the selected workspace,
-with each key’s state, when it was last used, when it expires, and what it spent
-this month. Switch workspaces in the top-left corner to see another workspace’s
+with each key's state, when it was last used, when it expires, and what it spent
+this month. Switch workspaces in the top-left corner to see another workspace's
 keys. If no workspace is selected, the page lists all keys available to you.
 
 The page opens on your own active keys. Above the list:

@@ -211,7 +211,7 @@ You can add several; one serves at a time. The first one added serves, and the
 **Serving** switch moves it. With no router serving, no model is picked. See
 [Subagent routers](routing.md#subagent-routers).
 
-### Web search and Code execution pricing
+### Web search and code execution pricing
 
 **Web search** lists the search tools and the fetch tools (`builtin_fetch`
 first), each with its key's last four characters and its price per call. Each

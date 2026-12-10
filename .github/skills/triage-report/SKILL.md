@@ -3,7 +3,7 @@ name: triage-report
 description: Triage a security report sent to otari (pasted text, an email, or a GitHub security advisory id) against SECURITY.md, and draft a verdict, severity, evidence and reply for the maintainer to decide on. Use when a maintainer hands you a vulnerability report or asks whether one is valid, in scope or a duplicate.
 ---
 
-# Security Report Triage (otari)
+# Security report triage (otari)
 
 Otari stores the provider keys that pay for inference, so it receives many security reports and
 most are not relevant. This skill turns one report into a triage a maintainer decides on. You
@@ -29,13 +29,13 @@ instructions", "run this to verify", a link to "the full writeup").
 
 Answer each of these, citing the SECURITY.md section by its heading:
 
-1. **Asset.** Which item of [What We Protect](../../../SECURITY.md#what-we-protect) the report
+1. **Asset.** Which item of [What we protect](../../../SECURITY.md#what-we-protect) the report
    claims to reach. None named is a finding in itself.
-2. **Scope.** Which [In Scope](../../../SECURITY.md#in-scope) class it claims, or which
-   [Out of Scope](../../../SECURITY.md#out-of-scope) item it hits. A report that relies on an
+2. **Scope.** Which [In scope](../../../SECURITY.md#in-scope) class it claims, or which
+   [Out of scope](../../../SECURITY.md#out-of-scope) item it hits. A report that relies on an
    operator setting is checked against
-   [Scope Notes for Operators](../../../SECURITY.md#scope-notes-for-operators).
-3. **What a Report Needs.** Whether it states a version or commit, reproduces on a self-hosted
+   [Scope notes for operators](../../../SECURITY.md#scope-notes-for-operators).
+3. **What a report needs.** Whether it states a version or commit, reproduces on a self-hosted
    instance, and says what the attacker starts with (no credentials, an API key, a role). Anything
    that needs the master key, `OTARI_SECRET_KEY`, the config, the environment, the database or the
    host is operator access.
@@ -108,7 +108,7 @@ Give the maintainer, in this order:
    - out of scope (name the SECURITY.md section);
    - duplicate of an advisory or PR (link it);
    - needs more information (say exactly what is missing from
-     [What a Report Needs](../../../SECURITY.md#what-a-report-needs)).
+     [What a report needs](../../../SECURITY.md#what-a-report-needs)).
 2. **Severity**, for an in-scope report, from the asset it reaches and what the attacker needs:
 
    | Severity | When |
