@@ -49,7 +49,9 @@ Otari header on a line of its own, for this one run of `claude`. Exporting
 `ANTHROPIC_CUSTOM_HEADERS="Otari-Tags: ..."` instead drops those headers, and
 requests can then fail or bypass the proxy. If the existing value comes from
 the `env` block of a Claude Code settings file, add the Otari header to that
-value, after a `\n`, rather than setting the variable in the shell.
+value after a `\n` escape (the JSON newline), so it reads
+`"X-Proxy: 1\nOtari-Tags: agent=bug-fix,run=1234"`, rather than setting the
+variable in the shell.
 
 Usage can then be filtered and grouped by those tags. Percent-encode a `,` or
 `=` inside a value. See [Request tags](api-reference.md#request-tags).
@@ -266,9 +268,11 @@ instead.
 | `OTEL_LOGS_EXPORTER` | Each request's usage, which prices the session; without it there is no cost |
 | `OTEL_EXPORTER_OTLP_*` | Where both go: your Otari URL plus `/otlp`, over HTTP (not gRPC), with the key |
 
-These variables replace any OpenTelemetry exporter Claude Code already has,
+These variables override any OpenTelemetry exporter Claude Code already has,
 such as one your company uses to monitor Claude Code usage, and that backend
-then stops receiving data without any error. Check the `env` blocks of
+then stops receiving data without any error. Claude Code merges `env` across
+settings files one key at a time, so a variable that only the user-level file
+sets still applies to the project. Check the `env` blocks of
 `~/.claude/settings.json` and the project's settings files, and your shell, for
 `OTEL_` variables first. To send to both, point Claude Code at an
 [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) that
