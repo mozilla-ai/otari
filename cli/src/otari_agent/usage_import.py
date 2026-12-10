@@ -175,11 +175,23 @@ def import_claude_code(
                 f"Warning: --exclude-project {project!r} matched no project. Use a name exactly as --dry-run prints it."
             )
     excluded_labels = frozenset(excluded_by_option.values())
-    result.events, too_late, excluded = exclude_events(result.events, before=upper, excluded_labels=excluded_labels)
-    if too_late or excluded:
-        click.echo(f"Left out {too_late} event(s) from on or after --before and {excluded} from --exclude-project.")
+    result.events, too_late, unreadable, excluded = exclude_events(
+        result.events, before=upper, excluded_labels=excluded_labels
+    )
+    left_out = too_late + unreadable + excluded
+    if left_out:
+        reasons = [
+            f"{count} {reason}"
+            for count, reason in (
+                (too_late, "from on or after --before"),
+                (unreadable, "with no readable timestamp"),
+                (excluded, "from --exclude-project"),
+            )
+            if count
+        ]
+        click.echo(f"Left out {left_out} event(s): {', '.join(reasons)}.")
     if not result.events:
-        if too_late or excluded:
+        if left_out:
             click.echo(f"Nothing to import: every event in {projects_dir} was left out.")
         else:
             click.echo(f"No usage found in {projects_dir}. Nothing to import.")

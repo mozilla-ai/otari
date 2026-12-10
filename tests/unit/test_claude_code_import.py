@@ -826,10 +826,10 @@ def test_before_keeps_only_events_earlier_than_the_cutoff(tmp_path: Path) -> Non
     )
     events = scan_transcripts(tmp_path, label_prefix="host").events
 
-    kept, too_late, excluded = exclude_events(events, before=datetime(2026, 7, 10, tzinfo=timezone.utc))
+    kept, too_late, unreadable, excluded = exclude_events(events, before=datetime(2026, 7, 10, tzinfo=timezone.utc))
 
     assert [event.source_event_id for event in kept] == ["msg_early"]
-    assert (too_late, excluded) == (2, 0)
+    assert (too_late, unreadable, excluded) == (2, 0, 0)
 
 
 def test_an_unreadable_timestamp_is_left_out_when_before_is_set(tmp_path: Path) -> None:
@@ -839,11 +839,11 @@ def test_an_unreadable_timestamp_is_left_out_when_before_is_set(tmp_path: Path) 
     )
     events = scan_transcripts(tmp_path, label_prefix="host").events
 
-    kept, too_late, _ = exclude_events(events, before=datetime(2026, 7, 10, tzinfo=timezone.utc))
-    unfiltered, _, _ = exclude_events(events)
+    kept, too_late, unreadable, _ = exclude_events(events, before=datetime(2026, 7, 10, tzinfo=timezone.utc))
+    unfiltered, _, _, _ = exclude_events(events)
 
     assert kept == []
-    assert too_late == 1
+    assert (too_late, unreadable) == (0, 1)
     assert [event.source_event_id for event in unfiltered] == ["msg_01"]
 
 
@@ -852,10 +852,10 @@ def test_excluded_projects_are_left_out_by_label(tmp_path: Path) -> None:
     _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_otari")])
     events = scan_transcripts(tmp_path, label_prefix="box").events
 
-    kept, too_late, excluded = exclude_events(events, excluded_labels=frozenset({"box:work-acme"}))
+    kept, too_late, unreadable, excluded = exclude_events(events, excluded_labels=frozenset({"box:work-acme"}))
 
     assert [event.source_event_id for event in kept] == ["msg_otari"]
-    assert (too_late, excluded) == (0, 1)
+    assert (too_late, unreadable, excluded) == (0, 0, 1)
 
 
 def test_an_event_that_is_both_late_and_excluded_is_counted_once(tmp_path: Path) -> None:
@@ -868,12 +868,12 @@ def test_an_event_that_is_both_late_and_excluded_is_counted_once(tmp_path: Path)
     )
     events = scan_transcripts(tmp_path, label_prefix="box").events
 
-    kept, too_late, excluded = exclude_events(
+    kept, too_late, unreadable, excluded = exclude_events(
         events, before=datetime(2026, 7, 10, tzinfo=timezone.utc), excluded_labels=frozenset({"box:work-acme"})
     )
 
     assert kept == []
-    assert (too_late, excluded) == (0, 1)
+    assert (too_late, unreadable, excluded) == (0, 0, 1)
 
 
 @pytest.mark.parametrize(
@@ -910,6 +910,22 @@ def test_project_label_follows_a_symlinked_directory(tmp_path: Path) -> None:
     assert label == project_label(str(real), "box")
 
 
+def test_a_path_with_an_underscore_names_the_project_claude_code_names() -> None:
+    """Claude Code writes an underscore as a dash, so both spellings have to reach one label."""
+    scanned = session_label("-Users-alice-my-project-app", "box", home=_HOME)
+
+    assert project_label("/Users/alice/my_project/app", "box") == scanned == "box:my-project-app"
+
+
+def test_a_listed_project_name_is_not_stripped_of_the_home_prefix_twice() -> None:
+    """A listed name has the prefix gone already, so passing it back must not shorten it again."""
+    path = str(_HOME / "Users" / "alice" / "work" / "acme")
+    listed = project_label(path, "box").removeprefix("box:")
+
+    assert listed == "Users-alice-work-acme"
+    assert project_label(path, "box") == project_label(listed, "box") == f"box:{listed}"
+
+
 def test_before_filters_what_a_run_sends(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
     _write_transcript(
         tmp_path,
@@ -929,6 +945,28 @@ def test_before_filters_what_a_run_sends(tmp_path: Path, fake_httpx: type[_FakeC
     assert result.exit_code == 0, result.output
     assert [event["source_event_id"] for post in fake_httpx.posted for event in post["body"]["events"]] == ["msg_early"]
     assert "Left out 1 event(s)" in result.output
+
+
+def test_a_timestamp_that_cannot_be_read_is_not_called_late(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
+    """The event is left out either way, but its time is unknown, so the cutoff cannot be the reason."""
+    _write_transcript(
+        tmp_path,
+        "-Users-alice-Projects-otari",
+        "session-a",
+        [
+            _assistant_line("msg_unreadable", timestamp="not a time"),
+            _assistant_line("msg_late", timestamp="2026-07-20T12:00:00.000Z"),
+        ],
+    )
+
+    result = CliRunner().invoke(
+        cli,
+        ["import", "claude-code", "--projects-dir", str(tmp_path), "--before", "2026-07-15", "--api-key", "gw-test"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Left out 2 event(s): 1 from on or after --before, 1 with no readable timestamp." in result.output
+    assert fake_httpx.posted == []
 
 
 def test_exclude_project_filters_what_a_run_sends(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:

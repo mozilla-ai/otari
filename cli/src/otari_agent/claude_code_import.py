@@ -42,10 +42,10 @@ _IDENT_ALLOWED = re.compile(r"[^A-Za-z0-9._:/\-]")
 # priced model, so it is stripped: keeping it would leave every such event
 # unpriced under a model id no price list has.
 _CONTEXT_TAG = re.compile(r"\[[^\]]*\]")
-# A project directory is the session's working directory with separators and dots
-# replaced by dashes ("-Users-alice-Projects-otari"). Reconstructing the original
-# path is impossible, because a dash in a real directory name is
-# indistinguishable from a separator.
+# A project directory is the session's working directory with separators, dots
+# and underscores replaced by dashes ("-Users-alice-Projects-otari").
+# Reconstructing the original path is impossible, because a dash in a real
+# directory name is indistinguishable from a separator.
 _LEADING_DASH = re.compile(r"^-+")
 # Claude Code writes an assistant line with this model for text it produced
 # locally rather than fetched, most often an API error notice shown in the
@@ -169,12 +169,13 @@ def mangle_path(path: Path) -> str:
     """Encode a path the way Claude Code names its project directories.
 
     Not a path operation, which is why pathlib cannot do it: the encoding flattens
-    a path into one directory name, replacing dots as well as separators, so
-    ``~/.claude/worktrees`` arrives as ``-Users-alice--claude-worktrees``. Only the
-    separators are pathlib's business, and ``as_posix`` is what makes them one
-    character to replace on Windows too.
+    a path into one directory name, replacing dots and underscores as well as
+    separators, so ``~/.claude/worktrees`` arrives as
+    ``-Users-alice--claude-worktrees`` and ``~/my_project`` as
+    ``-Users-alice-my-project``. Only the separators are pathlib's business, and
+    ``as_posix`` is what makes them one character to replace on Windows too.
     """
-    return path.as_posix().replace("/", "-").replace(".", "-")
+    return path.as_posix().replace("/", "-").replace(".", "-").replace("_", "-")
 
 
 def label_host(prefix: str) -> str:
@@ -195,8 +196,12 @@ def session_label(project_dir: str, prefix: str, *, home: Path | None = None) ->
     home_prefix = _LEADING_DASH.sub("", mangle_path(home if home is not None else Path.home()))
     if home_prefix and trimmed.startswith(f"{home_prefix}-"):
         trimmed = trimmed[len(home_prefix) + 1 :]
-    name = _IDENT_ALLOWED.sub("-", trimmed).strip("-") or "unknown"
-    return f"{label_host(prefix)}:{name}"[:256]
+    return _label(prefix, trimmed)
+
+
+def _label(prefix: str, name: str) -> str:
+    """``<prefix>:<name>``, each half folded into the endpoint's grammar and length bound."""
+    return f"{label_host(prefix)}:{_IDENT_ALLOWED.sub('-', name).strip('-') or 'unknown'}"[:256]
 
 
 def iter_transcripts(projects_dir: Path, since: datetime | None = None) -> Iterator[Path]:
@@ -341,38 +346,48 @@ def project_label(project: str, prefix: str, *, home: Path | None = None) -> str
 
     A value containing a path separator or starting with ``~`` is the directory a
     session was started in, encoded the way Claude Code names its project
-    directories. Anything else is taken as that encoded name already, or as the
-    project half of a label ``--dry-run`` printed: both reduce to the same label.
+    directories; one starting with a dash is that encoded name. Either carries the
+    home directory's prefix, which is dropped. Anything else is the project half
+    of a label ``--dry-run`` printed, which has been stripped of it already: doing
+    that again would shorten a project whose own path repeats the home directory.
     """
     if "/" in project or "\\" in project or project.startswith("~"):
         # resolve() rather than absolute(): Claude Code names the project from the
         # real working directory, so a symlinked path has to follow its links.
-        project = mangle_path(Path(project).expanduser().resolve())
-    return session_label(project, prefix, home=home)
+        return session_label(mangle_path(Path(project).expanduser().resolve()), prefix, home=home)
+    if project.startswith("-"):
+        return session_label(project, prefix, home=home)
+    return _label(prefix, project)
 
 
 def exclude_events(
     events: list[UsageEvent], *, before: datetime | None = None, excluded_labels: frozenset[str] = frozenset()
-) -> tuple[list[UsageEvent], int, int]:
+) -> tuple[list[UsageEvent], int, int, int]:
     """Drop events at or after ``before`` and events from excluded projects.
 
-    Returns the kept events, the count dropped by ``before`` and the count dropped
-    by project. An event whose timestamp cannot be read is dropped when ``before``
-    is set: counting it twice is the failure this filter exists to prevent.
+    Returns the kept events and one count per reason an event was dropped: on or
+    after ``before``, a timestamp that cannot be read, and an excluded project. An
+    unreadable timestamp is dropped rather than kept when ``before`` is set, and
+    counted on its own, because counting it as too late would claim a time nothing
+    in the event says: counting it twice is the failure this filter exists to
+    prevent.
     """
     kept: list[UsageEvent] = []
-    too_late = excluded = 0
+    too_late = unreadable = excluded = 0
     for event in events:
         if event.session_label in excluded_labels:
             excluded += 1
             continue
         if before is not None:
             stamp = _event_time(event.timestamp)
-            if stamp is None or stamp >= before:
+            if stamp is None:
+                unreadable += 1
+                continue
+            if stamp >= before:
                 too_late += 1
                 continue
         kept.append(event)
-    return kept, too_late, excluded
+    return kept, too_late, unreadable, excluded
 
 
 def _event_time(value: str) -> datetime | None:
