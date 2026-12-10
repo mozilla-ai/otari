@@ -5,8 +5,9 @@ deployment operator the API tests act as. Four rules:
 
 - an invited membership becomes active when its holder accepts, so an update
   does not set it active;
-- a membership nobody is on record as accepting is not made active by an update
-  either;
+- a suspended membership is not made active by an update unless an owner or
+  admin removed it and its holder has not refused an offer since, because an
+  admin cannot undo what the other side did;
 - neither of those two rules reads the caller or the signup setting;
 - an address at a domain another organization has proven is refused, whether
   invited or reinvited, and under ``open_signup`` an accept link that was not
@@ -21,8 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.organizations_exceptions import (
     InvitedMembershipNeedsAcceptanceError,
-    MembershipNeverAcceptedError,
     OrganizationMemberDomainClaimedError,
+    SuspendedMembershipNeedsInvitationError,
 )
 from gateway.models.tenancy import (
     DOMAIN_PROOF_TTL,
@@ -223,7 +224,7 @@ async def test_an_owner_cannot_activate_a_removed_invitee(async_db: AsyncSession
         user=owner, organization_member_id=invited.organization_member_id
     )
 
-    with pytest.raises(MembershipNeverAcceptedError):
+    with pytest.raises(SuspendedMembershipNeedsInvitationError):
         await service.update_active_organization_member_for_user(
             user=owner,
             organization_member_id=invited.organization_member_id,
@@ -246,7 +247,7 @@ async def test_an_owner_cannot_activate_a_revoked_invitee_with_signup_closed(asy
     )
     await service.revoke_organization_member_invitation_for_user(user=owner, invitation_id=invited.invitation_id)
 
-    with pytest.raises(MembershipNeverAcceptedError):
+    with pytest.raises(SuspendedMembershipNeedsInvitationError):
         await service.update_active_organization_member_for_user(
             user=owner,
             organization_member_id=invited.organization_member_id,
@@ -441,7 +442,7 @@ async def test_a_deployment_operator_cannot_activate_a_revoked_invitee(async_db:
     )
     await service.revoke_organization_member_invitation_for_user(user=operator, invitation_id=invited.invitation_id)
 
-    with pytest.raises(MembershipNeverAcceptedError):
+    with pytest.raises(SuspendedMembershipNeedsInvitationError):
         await service.update_active_organization_member_for_user(
             user=operator,
             organization_member_id=invited.organization_member_id,

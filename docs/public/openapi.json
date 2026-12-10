@@ -51838,7 +51838,7 @@
         ]
       },
       "patch": {
-        "description": "Change a member's role or status. Organization owners and admins only.\n\nSetting ``status`` to ``active`` is refused with 409 for an invited\nmembership, whose holder accepts the invitation themselves, and for a\nsuspended membership that was invited and never accepted, such as one\nwhose offer was revoked.",
+        "description": "Change a member's role or status. Organization owners and admins only.\n\nSetting ``status`` to ``active`` is refused with 409 for an invited\nmembership, whose holder accepts the invitation themselves, and for a\nsuspended membership unless an owner or admin removed it and its holder has\nnot refused an offer since.",
         "operationId": "organizations-update_active_organization_member",
         "parameters": [
           {

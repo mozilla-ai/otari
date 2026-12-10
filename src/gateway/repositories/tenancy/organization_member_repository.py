@@ -13,6 +13,8 @@ from gateway.core.addresses import stored_address
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.budgets import Budget, ScopedBudget
 from gateway.models.tenancy import (
+    MEMBERSHIP_GRANT_UNKNOWN,
+    MembershipGrant,
     Organization,
     OrganizationMember,
     OrganizationMemberCreate,
@@ -312,13 +314,19 @@ class OrganizationMemberRepository(
         user_id: uuid.UUID,
         role: str,
         status: str = "active",
+        granted_through: MembershipGrant = MEMBERSHIP_GRANT_UNKNOWN,
     ) -> OrganizationMember:
-        """Stage a new membership."""
+        """Stage a new membership, recording what granted it.
+
+        NOTE: ``granted_through`` defaults to the value that claims nothing, so a
+        caller that omits it records no claim rather than a wrong one.
+        """
         member = OrganizationMember(
             organization_id=organization_id,
             user_id=user_id,
             role=role,
             status=status,
+            granted_through=granted_through,
         )
         self.db.add(member)
         await self.db.flush()
@@ -326,16 +334,31 @@ class OrganizationMemberRepository(
         return member
 
     async def add_if_absent(
-        self, *, organization_id: uuid.UUID, user_id: uuid.UUID, role: str
+        self,
+        *,
+        organization_id: uuid.UUID,
+        user_id: uuid.UUID,
+        role: str,
+        granted_through: MembershipGrant = MEMBERSHIP_GRANT_UNKNOWN,
     ) -> tuple[OrganizationMember, bool]:
         """Stage an active membership unless one exists, and say whether this call created it.
 
         A concurrent insert of the same membership is settled in a savepoint, so the loser's conflict
         does not end the caller's transaction.
+
+        NOTE: An existing membership is returned untouched, so ``granted_through``
+        records what granted a membership this call creates and never restates
+        what granted one it found.
         """
         try:
             async with self.db.begin_nested():
-                return await self.create_membership(organization_id=organization_id, user_id=user_id, role=role), True
+                created = await self.create_membership(
+                    organization_id=organization_id,
+                    user_id=user_id,
+                    role=role,
+                    granted_through=granted_through,
+                )
+                return created, True
         except IntegrityError:
             existing = await self.get_by_organization_and_user(organization_id, user_id)
             if existing is None:

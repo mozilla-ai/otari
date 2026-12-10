@@ -128,7 +128,7 @@ import re
 import sys
 from collections.abc import Callable, Container, Iterable, Iterator
 from pathlib import Path
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
@@ -3240,9 +3240,33 @@ def _ambiguous_model_names(
 # Deliberately not a baseline: a baseline records debt and only shrinks, and this records the
 # design, which changes when the design does. Freezing it would block the move DOMAINS.md
 # schedules for these modules.
-COLUMN_WRITERS: dict[str, tuple[str, ...]] = {
-    "email_proven_at": ("gateway/core/address_proof.py",),
-    "email_verified_at": ("gateway/core/address_proof.py",),
+class ColumnOwners(NamedTuple):
+    """The modules that may write one column, and what keeping them few protects."""
+
+    modules: tuple[str, ...]
+    reason: str
+
+
+COLUMN_WRITERS: dict[str, ColumnOwners] = {
+    "email_proven_at": ColumnOwners(
+        ("gateway/core/address_proof.py",), "so that what an address proves is decided in one place"
+    ),
+    "email_verified_at": ColumnOwners(
+        ("gateway/core/address_proof.py",), "so that what an address proves is decided in one place"
+    ),
+    "granted_through": ColumnOwners(
+        (
+            "gateway/repositories/tenancy/organization_member_repository.py",
+            "gateway/services/tenancy/organization_domain_service.py",
+            "gateway/services/tenancy/organization_service.py",
+            "gateway/services/tenancy/provisioning_service.py",
+        ),
+        "so that what granted a membership is recorded only where one is granted",
+    ),
+    "suspension_cause": ColumnOwners(
+        ("gateway/services/tenancy/organization_service.py",),
+        "so that why a membership is out of force is decided where its status changes",
+    ),
 }
 
 
@@ -3282,7 +3306,7 @@ def _assigned_column_names(node: ast.AST) -> Iterator[str]:
 
 
 def check_column_writers(src_root: Path) -> list[str]:
-    """Check that only the listed modules write each address-proof column.
+    """Check that only the listed modules write each column the map names.
 
     What counts as a write is in :func:`_assigned_column_names`. Reading a column, naming it
     in a docstring and comparing against it are not writes.
@@ -3298,17 +3322,17 @@ def check_column_writers(src_root: Path) -> list[str]:
                 if column not in COLUMN_WRITERS:
                     continue
                 seen[column].add(relative_path)
-                if relative_path not in COLUMN_WRITERS[column]:
+                if relative_path not in COLUMN_WRITERS[column].modules:
                     line = getattr(node, "lineno", 0)
                     violations.append(
                         f"{relative_path}:{line} assigns {column}; "
-                        f"only {', '.join(COLUMN_WRITERS[column])} may, so that what an address "
-                        f"proves is decided in one place"
+                        f"only {', '.join(COLUMN_WRITERS[column].modules)} may, "
+                        f"{COLUMN_WRITERS[column].reason}"
                     )
-    for column, writers in COLUMN_WRITERS.items():
+    for column, owners in COLUMN_WRITERS.items():
         # A listed module that is gone wrote nothing because it does not exist, which is a
         # different thing from one that stopped, and is plain in the diff that removed it.
-        still_there = {writer for writer in writers if (src_root / writer).is_file()}
+        still_there = {writer for writer in owners.modules if (src_root / writer).is_file()}
         violations.extend(
             f"{stale} no longer assigns {column}; remove it from COLUMN_WRITERS"
             for stale in sorted(still_there - seen[column])

@@ -35,6 +35,7 @@ from gateway.models.tenancy import (
     DOMAIN_PROOF_TTL,
     DOMAIN_VERIFICATION_TXT_PREFIX,
     MAX_ORGANIZATION_DOMAINS,
+    MEMBERSHIP_GRANTED_BY_DOMAIN,
     Organization,
     OrganizationDomain,
     OrganizationDomainCreateRequest,
@@ -379,6 +380,7 @@ async def test_a_verified_address_joins_the_organization_that_proved_its_domain(
     assert membership.organization_id == organization.id
     assert membership.role == "viewer"
     assert membership.status == "active"
+    assert membership.granted_through == MEMBERSHIP_GRANTED_BY_DOMAIN
 
 
 @pytest.mark.asyncio
