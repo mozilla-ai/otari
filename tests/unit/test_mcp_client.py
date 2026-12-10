@@ -146,6 +146,28 @@ def _serve_catalog(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...], next
 _CATALOG = ("list_issues", "delete_issue", "get_repo")
 
 
+class _CatalogSession:
+    """A session that lists ``_CATALOG``, for a refusal raised after a real task group joined."""
+
+    def __init__(self, *args: Any) -> None:
+        pass
+
+    async def __aenter__(self) -> _CatalogSession:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def initialize(self) -> None:
+        return None
+
+    async def list_tools(self) -> SimpleNamespace:
+        return SimpleNamespace(
+            tools=[SimpleNamespace(name=name, description=name, input_schema={"type": "object"}) for name in _CATALOG],
+            next_cursor=None,
+        )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("allowed_tools", "caller_patterns", "exposed"),
@@ -192,10 +214,10 @@ async def test_allowed_tools_naming_a_tool_the_server_does_not_offer_refuses_the
 
 
 @pytest.mark.asyncio
-async def test_the_refusal_names_each_unknown_tool_once_and_leaves_the_matched_ones_out(
+async def test_the_refusal_names_each_unknown_tool_once_apart_from_the_ones_it_offers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One bad name among good ones refuses the request, and the message names only what it could not resolve."""
+    """One bad name among good ones refuses the request, and what it could not resolve is named once."""
     _serve_catalog(monkeypatch, _CATALOG)
     config = McpServerConfig(
         name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issues", "list_issue", "list_issue"]
@@ -204,8 +226,54 @@ async def test_the_refusal_names_each_unknown_tool_once_and_leaves_the_matched_o
         async with MCPClientPool([config]):
             pass
     detail = str(refused.value)
-    assert detail.count("'list_issue'") == 1
-    assert "'list_issues'" not in detail
+    unoffered, _, offered = detail.partition(", listed in its allowed_tools.")
+    assert unoffered.count("'list_issue'") == 1
+    # The names it does offer come with the refusal, so the caller can pick the one it meant.
+    assert "'list_issues'" in offered
+    assert "'delete_issue'" in offered
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_lists_what_the_server_offers_up_to_a_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long catalog is counted rather than listed, so the detail stays readable."""
+    _serve_catalog(monkeypatch, tuple(f"tool_{n:02d}" for n in range(25)))
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", allowed_tools=["tool_99"])
+    with pytest.raises(McpServerDeclarationError) as refused:
+        async with MCPClientPool([config]):
+            pass
+    detail = str(refused.value)
+    assert "'tool_00'" in detail
+    assert "'tool_19'" in detail
+    assert "'tool_20'" not in detail
+    assert "and 5 more" in detail
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_says_when_the_server_offers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server with an empty catalog leaves the offered sentence with nothing to list."""
+    _serve_catalog(monkeypatch, ())
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issues"])
+    with pytest.raises(McpServerDeclarationError) as refused:
+        async with MCPClientPool([config]):
+            pass
+    assert "It offers no tools." in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_reaches_the_caller_unwrapped_from_the_transports_task_group(
+    transport: TaskGroupMcpTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The joined session closes through an anyio task group, which wraps the refusal, so the pool names it again."""
+    monkeypatch.setattr("gateway.services.mcp_client.ClientSession", _CatalogSession)
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issue"])
+
+    with pytest.raises(McpServerDeclarationError) as refused:
+        async with MCPClientPool([config]):
+            pass
+
+    assert "'tools' does not offer 'list_issue'" in str(refused.value)
+    # The group the transport raised around it is its cause, not what the caller sees.
+    assert isinstance(refused.value.__cause__, BaseExceptionGroup)
 
 
 @pytest.mark.asyncio

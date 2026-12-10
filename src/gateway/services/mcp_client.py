@@ -20,7 +20,7 @@ import re
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 import anyio.lowlevel
@@ -68,10 +68,44 @@ ATTACHED_CONNECT_BUDGET_S = 15.0
 
 # 400 detail for a request's own server whose ``allowed_tools`` names a tool it does not offer. The name
 # matches nothing, so without this the server would contribute no tool and the request would not say why.
+# The catalog it read comes with it, so a caller that mistyped a name can see the one it meant.
 MCP_ALLOWED_TOOLS_NOT_OFFERED_DETAIL = (
-    "MCP server {server!r} does not offer {names}, listed in its allowed_tools. "
+    "MCP server {server!r} does not offer {names}, listed in its allowed_tools. {offered} "
     "Remove the name from allowed_tools, or use a tool the server offers."
 )
+
+# How many of a server's offered names the refusal lists; a longer catalog is counted instead.
+MCP_OFFERED_NAMES_SHOWN = 20
+
+
+def _offered_sentence(names: Iterable[str]) -> str:
+    """Say what a server does offer, capped, so a refusal naming a bad tool also names the good ones."""
+    offered = sorted(names)
+    listed = offered[:MCP_OFFERED_NAMES_SHOWN]
+    if not listed:
+        return "It offers no tools."
+    named = ", ".join(repr(name) for name in listed)
+    rest = len(offered) - len(listed)
+    return f"It offers {named}{f', and {rest} more' if rest else ''}."
+
+
+def _declaration_refusal(exc: BaseException) -> McpServerDeclarationError | None:
+    """The declaration refusal among ``exc``'s leaves, when a closing task group wrapped one.
+
+    A server that has joined the pool's stack closes through the transport's own anyio task
+    group, which wraps whatever ended the open around the group it raises. The routes answer a
+    refusal as a 400 and a group as a failed connection, so the pool names the refusal again.
+    """
+    if not isinstance(exc, BaseExceptionGroup):
+        return None
+    matches = exc.subgroup(McpServerDeclarationError)
+    if matches is None:
+        return None
+    # ``subgroup`` keeps the nesting a match arrived in, so the refusal is its first leaf.
+    found: BaseException = matches
+    while isinstance(found, BaseExceptionGroup):
+        found = found.exceptions[0]
+    return cast(McpServerDeclarationError, found)
 
 
 def _cancelling() -> bool:
@@ -245,7 +279,12 @@ class MCPClientPool:
             if owner.cancelled():
                 raise McpSessionsInterruptedError
             # The owner ends before opening only by raising, so this re-raises why.
-            owner.result()
+            try:
+                owner.result()
+            except BaseExceptionGroup as group:
+                if (refusal := _declaration_refusal(group)) is not None:
+                    raise refusal from group
+                raise
         return self
 
     async def __aexit__(
@@ -418,7 +457,9 @@ class MCPClientPool:
             if not_listed:
                 raise McpServerDeclarationError(
                     MCP_ALLOWED_TOOLS_NOT_OFFERED_DETAIL.format(
-                        server=cfg.name, names=", ".join(repr(name) for name in not_listed)
+                        server=cfg.name,
+                        names=", ".join(repr(name) for name in not_listed),
+                        offered=_offered_sentence(offered),
                     )
                 )
         openai_tools: list[dict[str, Any]] = []

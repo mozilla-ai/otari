@@ -1630,6 +1630,8 @@ def test_an_allowed_tool_the_requests_server_does_not_offer_is_refused(
     message = _refusal_message(body)
     assert "'list_issue'" in message
     assert "'github'" in message
+    # The tools it does offer come with the refusal, so the caller can correct the typo from it.
+    assert "'list_issues'" in message
     if dialect == "messages":
         # Anthropic's envelope, which its clients parse for the error type.
         assert body["type"] == "error"
