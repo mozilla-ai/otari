@@ -1,9 +1,10 @@
-"""Persistence for batch jobs: ownership records and idempotent accounting.
+"""Batch job persistence: ownership records, the rule over them, and idempotent accounting.
 
 The gateway stores one row per created batch (:class:`BatchRecord`). That record
-is the durable anchor the route uses to enforce strict ownership and to bill and
-log a completed batch's usage exactly once. Batches created before this table
-existed carry no record; the route keeps the metadata-anchored fallback for them.
+is the durable anchor strict ownership is enforced from (:func:`record_visible_to`)
+and a completed batch's usage is billed and logged exactly once. Batches created
+before this table existed carry no record; the route keeps the metadata-anchored
+fallback for them.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from sqlalchemy import select
 
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.log_config import logger
+from gateway.models.api_keys import APIKey
 from gateway.models.inference import BatchRecord
 
 if TYPE_CHECKING:
@@ -102,3 +104,18 @@ async def get_batch_records(db: AsyncSession, batch_ids: Iterable[str]) -> dict[
         return {}
     rows = (await db.execute(select(BatchRecord).where(BatchRecord.id.in_(ids)))).scalars().all()
     return {row.id: row for row in rows}
+
+
+def record_visible_to(record: BatchRecord, api_key: APIKey | None) -> bool:
+    """Whether a non-master key owns ``record``: same user and same, recorded, workspace.
+
+    A NULL ``workspace_id`` names no workspace to match, so it admits no key.
+    It is the one rule lifecycle authorization and list filtering both apply.
+    """
+    if api_key is None or not api_key.user_id:
+        return False
+    return (
+        record.user_id == str(api_key.user_id)
+        and record.workspace_id is not None
+        and record.workspace_id == api_key.workspace_id
+    )

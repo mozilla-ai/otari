@@ -39416,7 +39416,7 @@
     },
     "/api/v1/batches": {
       "get": {
-        "description": "List batches for a provider.\n\nNon-master keys only see batches they own in their own workspace; a batch\nwith no recorded owner or workspace is listed for the master key only. The\npage is filtered after the provider call, so a page may contain fewer than\n``limit`` items.",
+        "description": "List batches for a provider.\n\nA non-master key sees the batches it owns, decided by which ownership\nanchor the batch has: a batch with a stored record needs the same user and\nthe same recorded workspace, so a record with no workspace (one predating\nthe column, or its workspace since deleted) is listed for the master key\nonly; a batch with no stored record (created before the table existed)\nneeds a matching ``otari_user_id`` owner marker in the provider's\nmetadata, which names no workspace to match. The master key sees every\nbatch. The page is filtered after the provider call, so a page may contain\nfewer than ``limit`` items.",
         "operationId": "batches-list_batches",
         "parameters": [
           {

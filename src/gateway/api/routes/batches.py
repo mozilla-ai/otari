@@ -68,6 +68,7 @@ from gateway.services.batch_service import (
     get_batch_record,
     get_batch_records,
     record_batch,
+    record_visible_to,
 )
 from gateway.services.budgets import (
     BudgetScopeRequest,
@@ -317,20 +318,6 @@ def _owns_batch(batch: Batch, api_key: APIKey | None, is_master_key: bool) -> bo
     return owner is not None and owner == requester
 
 
-def _record_visible_to(record: BatchRecord, api_key: APIKey | None) -> bool:
-    """Whether a non-master key owns ``record``: same user and same, recorded, workspace.
-
-    A NULL ``workspace_id`` names no workspace to match, so it admits no key.
-    """
-    if api_key is None or not api_key.user_id:
-        return False
-    return (
-        record.user_id == str(api_key.user_id)
-        and record.workspace_id is not None
-        and record.workspace_id == api_key.workspace_id
-    )
-
-
 def _authorize_record(
     record: BatchRecord,
     batch_id: str,
@@ -363,7 +350,7 @@ def _authorize_record(
     """
     if is_master_key:
         return
-    if not _record_visible_to(record, api_key):
+    if not record_visible_to(record, api_key):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Batch '{batch_id}' not found",
@@ -976,10 +963,15 @@ async def list_batches(
 ) -> dict[str, Any]:
     """List batches for a provider.
 
-    Non-master keys only see batches they own in their own workspace; a batch
-    with no recorded owner or workspace is listed for the master key only. The
-    page is filtered after the provider call, so a page may contain fewer than
-    ``limit`` items.
+    A non-master key sees the batches it owns, decided by which ownership
+    anchor the batch has: a batch with a stored record needs the same user and
+    the same recorded workspace, so a record with no workspace (one predating
+    the column, or its workspace since deleted) is listed for the master key
+    only; a batch with no stored record (created before the table existed)
+    needs a matching ``otari_user_id`` owner marker in the provider's
+    metadata, which names no workspace to match. The master key sees every
+    batch. The page is filtered after the provider call, so a page may contain
+    fewer than ``limit`` items.
     """
     api_key, is_master_key = auth_result
     workspace_id = await resolve_workspace_id(db, api_key)
@@ -1019,7 +1011,7 @@ async def list_batches(
             return True
         record = records.get(batch.id)
         if record is not None:
-            return _record_visible_to(record, api_key)
+            return record_visible_to(record, api_key)
         return _owns_batch(batch, api_key, is_master_key)
 
     return {"data": [{**batch.model_dump(), "provider": provider} for batch in batches if _visible(batch)]}
