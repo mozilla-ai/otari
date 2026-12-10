@@ -4,6 +4,28 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.72.0](https://github.com/mozilla-ai/otari/releases/tag/v0.72.0) - 2026-12-10
+
+
+
+### Bug Fixes
+
+- **data:** Take SQLite's write lock where a lock guards a read-then-write in [#3933](https://github.com/mozilla-ai/otari/pull/3933) by [@peteski22](https://github.com/peteski22) ([`7a3b8e3`](https://github.com/mozilla-ai/otari/commit/7a3b8e30e4225364f030faa3b0c420804083c517))
+- **otari-router:** Keep a subagent's explicitly chosen model in [#3941](https://github.com/mozilla-ai/otari/pull/3941) by [@tbille](https://github.com/tbille) ([`a275afe`](https://github.com/mozilla-ai/otari/commit/a275afeea9fa87aa450d81a0a9339184e1169d44))
+- **web:** Stop a horizontal swipe past a table's edge from navigating back in [#3943](https://github.com/mozilla-ai/otari/pull/3943) by [@tbille](https://github.com/tbille) ([`f665ca6`](https://github.com/mozilla-ai/otari/commit/f665ca6e129088ccc5b25b80e2a0dac32fe95619))
+- **web:** Give tabs and button-styled links the 44px touch floor on phones in [#3944](https://github.com/mozilla-ai/otari/pull/3944) by [@tbille](https://github.com/tbille) ([`1b27bad`](https://github.com/mozilla-ai/otari/commit/1b27bad05ee54cd1e38a95663a470b44a952d603))
+- **budgets:** Hold an inline image at an allowance, not its base64 length in [#3946](https://github.com/mozilla-ai/otari/pull/3946) by [@tbille](https://github.com/tbille) ([`07bdc8b`](https://github.com/mozilla-ai/otari/commit/07bdc8bcb2ae3123074245e2847335a81a07f166))
+- **batches:** Refuse a batch with no recorded owner or workspace to non-master keys in [#3948](https://github.com/mozilla-ai/otari/pull/3948) by [@tbille](https://github.com/tbille) ([`ce1b5ce`](https://github.com/mozilla-ai/otari/commit/ce1b5ce9a74e1e4655a2e12a1ba18ebe87b6a84c))
+- **cli:** Read OpenAI-shaped usage in otari import claude-code in [#3939](https://github.com/mozilla-ai/otari/pull/3939) by [@tbille](https://github.com/tbille) ([`a5a0777`](https://github.com/mozilla-ai/otari/commit/a5a0777918d61a37d641e5385c4d964437ad76f1))
+
+
+### Features
+
+- **BREAKING:** **organizations:** Decide a reinstatement from why the membership went out of force in [#3907](https://github.com/mozilla-ai/otari/pull/3907) by [@peteski22](https://github.com/peteski22) ([`b0e4873`](https://github.com/mozilla-ai/otari/commit/b0e4873992d72432205e550a324d66fb0dbaaf61))
+- **cli:** Publish the otari CLI to PyPI as otari-cli in [#3923](https://github.com/mozilla-ai/otari/pull/3923) by [@jigjigjig](https://github.com/jigjigjig) ([`aa201dd`](https://github.com/mozilla-ai/otari/commit/aa201dd9d130443e12a1a0c4c70e94343df2c9ee))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.71.1...v0.72.0
 ## [0.71.1](https://github.com/mozilla-ai/otari/releases/tag/v0.71.1) - 2026-12-10
 
 
