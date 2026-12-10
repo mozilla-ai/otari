@@ -114,8 +114,8 @@ Through the API, this is the key's `reject_user_mismatch` field (`null`,
 ## Regenerate, disable or delete a key
 
 The **API keys** page lists the keys you can manage in the selected workspace,
-with each key’s state, when it was last used, when it expires, and what it spent
-this month. Switch workspaces in the top-left corner to see another workspace’s
+with each key's state, when it was last used, when it expires, and what it spent
+this month. Switch workspaces in the top-left corner to see another workspace's
 keys. If no workspace is selected, the page lists all keys available to you.
 
 The page opens on your own active keys. Above the list:
@@ -204,7 +204,7 @@ Membership changes switch keys off:
 
 Overlapping role updates apply these rules to the member's latest committed role.
 
-The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/b0e4873992d72432205e550a324d66fb0dbaaf61/docs/public/openapi.json).
+The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/b9056e9e82fc0512af3b399947614387b0517a23/docs/public/openapi.json).
 
 ### Model and search tool access
 
@@ -319,7 +319,7 @@ answer rather than the caller's. A call that attaches a stored file by its
 container, because the container still holds what earlier runs staged into it.
 A key without `files:read` can still open a fresh container; only resuming an
 existing one is refused. The master key holds
-every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/b0e4873992d72432205e550a324d66fb0dbaaf61/docs/public/openapi.json)
+every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/b9056e9e82fc0512af3b399947614387b0517a23/docs/public/openapi.json)
 lists the scope it asks of every caller in `x-otari-key-scopes`, empty where
 every key may call it. A scope a request needs only for something it asked for,
 such as `files:read` for a `file_id` or a container, is named in this page

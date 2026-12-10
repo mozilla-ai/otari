@@ -3,7 +3,7 @@
 The rules of Otari's Tinfoil relay: its endpoints, the headers it reads, how a
 request is held and charged, the attestation it records, and what each refusal
 means. [Private inference with Tinfoil](https://docs.otari.ai/guides/build/private-inference-with-tinfoil) sets
-it up, and [Private Inference](https://docs.otari.ai/privacy/private-inference) explains what it
+it up, and [Private inference](https://docs.otari.ai/privacy/private-inference) explains what it
 protects.
 
 ## Endpoints

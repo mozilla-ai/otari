@@ -4,7 +4,7 @@
 Otari, your client encrypts each request for the enclave, and Otari
 authenticates, budgets and records it without being able to read it. For what
 that protects and what Otari still sees, see
-[Private Inference](https://docs.otari.ai/privacy/private-inference).
+[Private inference](https://docs.otari.ai/privacy/private-inference).
 
 You need a deployment you run, a Tinfoil API key from the
 [Tinfoil dashboard](https://dash.tinfoil.sh), and a client that encrypts for

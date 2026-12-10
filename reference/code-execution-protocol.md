@@ -15,7 +15,7 @@ second, pool-backed backend for [otari.ai](https://otari.ai). Both implement thi
 contract, and Otari cannot tell which one answered.
 
 The contract is HTTP/JSON, described by OpenAPI. Its machine-readable form is
-[`public/code-execution-openapi.yaml`](https://github.com/mozilla-ai/otari/blob/b0e4873992d72432205e550a324d66fb0dbaaf61/docs/public/code-execution-openapi.yaml),
+[`public/code-execution-openapi.yaml`](https://github.com/mozilla-ai/otari/blob/b9056e9e82fc0512af3b399947614387b0517a23/docs/public/code-execution-openapi.yaml),
 which a backend implementer can generate a server stub or a client from
 directly. The two are normative in different registers, and neither is
 redundant: the OpenAPI document is normative for shapes, paths, and status
@@ -25,8 +25,8 @@ policy. `tests/unit/test_code_execution_contract.py` fails when they disagree.
 
 > **Why HTTP, and when that gets revisited.** A transport-neutral IDL (proto,
 > serving gRPC and HTTP/JSON alike) was weighed and declined: it would be a
-> second contract paradigm in a house whose SDKs are already generated from
-> OpenAPI, with no workload today to pay for it. Server-streamed output
+> second way to specify the contract in a house whose SDKs are already generated
+> from OpenAPI, with no workload today to pay for it. Server-streamed output
 > (incremental `stdout` and `stderr` while code runs) rides HTTP over SSE or
 > chunked responses, so streaming did not decide it. Two triggers reopen the
 > question: the first backend that is not reachable over HTTP, and the first
@@ -424,7 +424,7 @@ restart, or `E2B_API_KEY`), and so does `boxd` (`uv sync --extra boxd`, then a
 key stored the same way or `BOXD_API_KEY`). Everything above the seam is the same whichever runs the code, including the
 per-workspace policy, the usage tally, and seeding and collecting files, so the
 choice is about what you run, not about what a request can do. The seam itself
-is `CodeExecutionPort` (see [ARCHITECTURE.md](https://github.com/mozilla-ai/otari/blob/b0e4873992d72432205e550a324d66fb0dbaaf61/ARCHITECTURE.md)); a provider
+is `CodeExecutionPort` (see [ARCHITECTURE.md](https://github.com/mozilla-ai/otari/blob/b9056e9e82fc0512af3b399947614387b0517a23/ARCHITECTURE.md)); a provider
 Otari does not ship is an adapter, and `scripts/check_code_execution_conformance.py`
 certifies a backend rather than an adapter.
 
