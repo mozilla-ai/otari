@@ -67,8 +67,18 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'otari_cli-*.tar.gz' --dir dist
 
+      # Only pyproject.toml, which names the uv release to install.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.tag }}
+          persist-credentials: false
+          sparse-checkout: pyproject.toml
+          sparse-checkout-cone-mode: false
+
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
+          version-file: pyproject.toml
+          resolution-strategy: lowest
           python-version: "3.14"
 
       # PyPI wants a wheel next to the sdist so installers do not build on the
