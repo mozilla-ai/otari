@@ -3046,6 +3046,7 @@ def _reused_setup(home: Path, monkeypatch: pytest.MonkeyPatch, *args: str, reply
     KeyStore(URL).save(KEY)
     _use_gateway(monkeypatch)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr(
         otari_setup, "_test_request", lambda *a, **k: otari_setup.TestResult(ok=True, model="m", reply=reply)
     )
@@ -3164,7 +3165,7 @@ def test_a_terminal_setup_prints_files_only_when_asked(home: Path, monkeypatch: 
     _terminal(monkeypatch)
     verbose = _reused_setup(home, monkeypatch, "--verbose")
     assert "Files rewritten" in verbose
-    assert "  ~/.claude/otari.json" in verbose
+    assert "  " + os.path.join("~", ".claude", "otari.json") in verbose
     assert str(home) not in verbose
 
 
@@ -3250,6 +3251,7 @@ def test_the_approved_line_keeps_the_stored_path_on_a_line_of_its_own(
 ) -> None:
     _terminal(monkeypatch, columns=60)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     _use_gateway(monkeypatch, key=NEW_KEY)
     monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
     monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: (NEW_KEY, [], f"{URL}/keys"))
@@ -3258,7 +3260,8 @@ def test_the_approved_line_keeps_the_stored_path_on_a_line_of_its_own(
 
     lines = click.unstyle(result.output).splitlines()
     approved = lines.index("✓ Approved. The key ending in -key")
-    assert lines[approved + 1] == "  Stored in ~/.config/otari/keys/api.otari.example.key"
+    stored = os.path.join("~", ".config", "otari", "keys", "api.otari.example.key")
+    assert lines[approved + 1] == f"  Stored in {stored}"
     assert otari_setup._read_manifest()["manage_url"] == f"{URL}/keys"  # noqa: SLF001
 
 
