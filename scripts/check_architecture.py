@@ -2819,6 +2819,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/identity/dashboard_session_repository.py",
         "baseline": ("gateway/services/dashboard_session_service.py",),
     },
+    "gateway.models.tenancy.DepartedWorkspaceMember": {
+        "repository": "gateway/repositories/tenancy/workspace_repository.py",
+        "baseline": (),
+    },
     "gateway.models.tenancy.Invitation": {
         "repository": "gateway/repositories/tenancy/invitation_repository.py",
         "baseline": (),
