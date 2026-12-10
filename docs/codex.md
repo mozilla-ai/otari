@@ -42,9 +42,10 @@ lists every custom-provider option.
 
 ## Make Otari your default provider
 
-To route every Codex session through Otari without `--profile`, put the same
-settings in `~/.codex/config.toml` itself. Edit that file carefully, because TOML
-is strict about where keys go:
+To route every Codex session through Otari without `--profile`, copy the two
+top-level keys and the `[model_providers.otari]` table from the profile file
+above into `~/.codex/config.toml`. Edit that file carefully, because TOML is
+strict about where keys go:
 
 - Put `model_provider` and `model` above the first `[table]` header in the file. A
   key written after a header such as `[mcp_servers.foo]` belongs to that table, so
@@ -82,8 +83,9 @@ describes, built for your Codex version.
 
 - Start Codex with `--profile otari`, or set `model_provider = "otari"` in your
   user-level config. Codex ignores `model_provider` in a project-level config.
-- Codex fails to load its config after an edit to `config.toml`: look for a second
-  `model` or `model_provider` line, or one written below a `[table]` header. See
+- Codex does not start, or still uses its own provider, after an edit to
+  `config.toml`: look for a second `model` or `model_provider` line, or one
+  written below a `[table]` header. See
   [Make Otari your default provider](#make-otari-your-default-provider).
 - Include `/api/v1` in `base_url`.
 - Start a new Codex session after changing the provider.
