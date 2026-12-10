@@ -239,10 +239,9 @@ instead.
 
 1. Have the operator create an import key. Traces must be on
    (`OTARI_TRACE_CAPTURE_ENABLED`, the default).
-2. Add the variables to the `env` block of the settings file of each project
-   that should report to Otari, `.claude/settings.local.json` in the project
-   (kept out of version control, so the key stays yours), with your
-   gateway's URL:
+2. Save the variables in a JSON file that Claude Code reads only when you ask
+   it to, outside any repository, such as `~/.claude/otari-telemetry.json`,
+   with your gateway's URL:
 
    ```json
    {
@@ -258,7 +257,17 @@ instead.
    }
    ```
 
-3. Run Claude Code, ask for something that uses a tool or two, and open
+3. Start Claude Code in a project that should report to Otari with
+   `claude --settings ~/.claude/otari-telemetry.json`, or add the flag to the
+   alias or wrapper you start `claude` with in that project. These variables
+   reach Claude Code from managed settings, user settings, a `--settings` file
+   or the shell that launches it; it [ignores them in a repository's
+   `.claude/settings.json` and
+   `.claude/settings.local.json`](https://code.claude.com/docs/en/monitoring-usage),
+   because a cloned repository could otherwise turn telemetry on. Passing the
+   file is what limits reporting to that project.
+
+4. Run Claude Code, ask for something that uses a tool or two, and open
    **Traces** in the dashboard. A short `claude -p` run can exit before its
    last spans are sent.
 
@@ -269,31 +278,34 @@ instead.
 | `OTEL_EXPORTER_OTLP_*` | Where both go: your Otari URL plus `/otlp`, over HTTP (not gRPC), with the key |
 
 These variables override any OpenTelemetry exporter Claude Code already has,
-such as one your company uses to monitor Claude Code usage, and that backend
-then stops receiving data without any error. Claude Code merges `env` across
-settings files one key at a time, so a variable that only the user-level file
-sets still applies to the project. Check the `env` blocks of
-`~/.claude/settings.json` and the project's settings files, and your shell, for
-`OTEL_` variables first. To send to both, point Claude Code at an
+such as one your company uses to monitor Claude Code usage, and for the
+sessions you start this way that backend stops receiving data without any
+error. Claude Code merges `env` across settings files one variable at a time,
+so a value that only your user-level file sets still applies. Check the `env`
+block of `~/.claude/settings.json` and your shell for `OTEL_` variables first.
+To send to both, point Claude Code at an
 [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) that
 exports to each backend, with Otari's endpoint and key on its Otari exporter.
-Putting the variables in `~/.claude/settings.json` instead sends every project
-on the machine to Otari.
+
+If an earlier version of this guide had you put these variables in the `env`
+block of `~/.claude/settings.json`, delete the Otari entries from it and keep
+any `OTEL_` settings your own exporter needs. A value in that file applies to
+every project on the machine, and only the variables the `--settings` file
+sets are overridden for one run.
 
 To keep the key out of the settings file, Claude Code's `otelHeadersHelper`
 (see its [monitoring docs](https://code.claude.com/docs/en/monitoring-usage))
-can replace `OTEL_EXPORTER_OTLP_HEADERS`.
+can replace `OTEL_EXPORTER_OTLP_HEADERS`, in the same file.
 
 By default no span records what it was about (no prompt, command or file path).
 To keep that, the deployment needs `OTARI_TRACE_CONTENT_ENABLED=true` and
-`OTARI_SECRET_KEY`, and Claude Code must send it:
+`OTARI_SECRET_KEY`, and Claude Code must send it, by adding these to the
+`env` block of the file from step 2 (project settings ignore them too):
 
 ```json
 {
-  "env": {
-    "OTEL_LOG_USER_PROMPTS": "1",
-    "OTEL_LOG_TOOL_DETAILS": "1"
-  }
+  "OTEL_LOG_USER_PROMPTS": "1",
+  "OTEL_LOG_TOOL_DETAILS": "1"
 }
 ```
 
