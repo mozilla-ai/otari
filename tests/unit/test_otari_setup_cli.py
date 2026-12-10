@@ -3272,3 +3272,24 @@ def test_the_checklist_collapses_to_its_answer(home: Path, pi: _Pi, monkeypatch:
     output = click.unstyle(_setup_run().output)
 
     assert "✓ Which coding tools should use Otari?  Claude Code, OpenCode, Pi\n\nCoding tools" in output
+
+
+def test_windows_runs_the_tool_and_exits_with_its_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[list[str]] = []
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        ran.append(argv)
+        assert kwargs["env"]["X"] == "1"
+        return subprocess.CompletedProcess(argv, 3)
+
+    monkeypatch.setattr(otari_setup.sys, "platform", "win32")
+    monkeypatch.setattr(otari_setup.shutil, "which", lambda binary, path=None: f"C:/bin/{binary}.cmd")  # noqa: ARG005
+    monkeypatch.setattr(otari_setup.subprocess, "run", run)
+    monkeypatch.setattr(otari_setup.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(otari_setup.os, "execvpe", lambda *a: pytest.fail("exec on Windows"))
+
+    with pytest.raises(SystemExit) as exited:
+        otari_setup._exec("claude", ["claude", "-p", "hi"], {"X": "1", "PATH": ""})  # noqa: SLF001
+
+    assert exited.value.code == 3
+    assert ran == [["C:/bin/claude.cmd", "-p", "hi"]]

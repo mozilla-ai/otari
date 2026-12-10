@@ -2332,7 +2332,18 @@ def _invocation() -> str:
 
 
 # Replaced in tests: the launch commands hand the process over to the coding tool.
-_exec = os.execvpe
+def _exec(binary: str, argv: list[str], env: dict[str, str]) -> None:
+    """Replace this process with the tool, or on Windows run it and exit with its code.
+
+    Windows has no exec: ``os.execvpe`` there spawns the tool and ends this process at once, and it can crash
+    outright on an npm ``.cmd`` shim. Ctrl+C reaches the tool, which owns it, so this process ignores it.
+    """
+    if sys.platform != "win32":
+        os.execvpe(binary, argv, env)  # noqa: S606 - the tool's own argv, no shell
+    path = shutil.which(binary, path=env.get("PATH")) or binary
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    code = subprocess.run([path, *argv[1:]], env=env, check=False).returncode  # noqa: S603 - no shell
+    raise SystemExit(code)
 
 
 def _refuse_an_unpayable_key(base: str, key: str) -> None:
