@@ -17,7 +17,7 @@ from any_llm import AnyLLM, LLMProvider
 from any_llm.api import acancel_batch, acreate_batch, alist_batches, aretrieve_batch, aretrieve_batch_results
 from any_llm.exceptions import AnyLLMError, BatchNotCompleteError, MissingApiKeyError
 from any_llm.types.batch import Batch, BatchResult
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -945,7 +945,7 @@ async def list_batches(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     after: str | None = None,
-    limit: int | None = None,
+    limit: Annotated[int | None, Query(ge=1, le=100)] = None,
 ) -> dict[str, Any]:
     """List batches for a provider.
 
@@ -959,12 +959,10 @@ async def list_batches(
     batch. The page is filtered after the provider call, so a page may contain
     fewer than ``limit`` items.
 
-    A page whose every batch is hidden is walked forward through up to five
-    provider pages until one contributes a visible batch, so a caller with the
-    next page's batch does not have to guess. ``last_id`` names the provider's
-    last batch of the page the response was built from, including when that
-    batch was hidden; it is an opaque ``after`` cursor and carries no batch
-    content. A null ``last_id`` means the provider returned no further items.
+    Up to five provider pages are read while every page so far is entirely
+    hidden. ``last_id`` is the cursor to pass as ``after`` on the next call; it
+    may name a batch that is not in ``data`` when the walk stopped with nothing
+    visible, and it is null when the provider has no further items.
     """
     api_key, is_master_key = auth_result
     workspace_id = await resolve_workspace_id(db, api_key)
@@ -986,9 +984,6 @@ async def list_batches(
             return record_visible_to(record, api_key)
         return owns_batch(batch.metadata, api_key.user_id if api_key else None)
 
-    # A page can filter down to nothing, and then the caller has no cursor. Walk
-    # on through the provider's pages, bounded so one request cannot fetch an
-    # unbounded number of them, and keep the provider's last id as the cursor.
     visible: list[Batch] = []
     last_id: str | None = None
     cursor: str | None = after
@@ -1007,7 +1002,6 @@ async def list_batches(
             if not page:
                 last_id = None
                 break
-            last_id = page[-1].id
 
             # Prefer the local records (strict) and fall back to the metadata
             # marker for legacy batches. One bulk lookup per page avoids a
@@ -1015,7 +1009,11 @@ async def list_batches(
             records = {} if is_master_key else await get_batch_records(db, [batch.id for batch in page])
             visible = [batch for batch in page if _visible(batch, records)]
             if visible:
+                last_id = visible[-1].id
                 break
+            # Nothing visible: continue after the whole page, and expose the
+            # provider's last id only if the walk ends here.
+            last_id = page[-1].id
             cursor = last_id
     except HTTPException:
         raise
