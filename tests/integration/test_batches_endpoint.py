@@ -15,6 +15,8 @@ from any_llm.utils.exception_handler import convert_exception
 from fastapi.testclient import TestClient
 from openai.types.batch import Batch
 from openai.types.batch_request_counts import BatchRequestCounts
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.error_codes import ERROR_CODE_HEADER, PROVIDER_CREDENTIAL_REJECTED
@@ -335,9 +337,10 @@ def test_create_batch_temp_file_cleanup(
 def test_retrieve_batch(
     client: TestClient,
     api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
 ) -> None:
     """GET /api/v1/batches/{batch_id} retrieves batch status."""
-    mock_batch = _mock_batch(status="in_progress")
+    mock_batch = _mock_batch(status="in_progress", metadata={"otari_user_id": api_key_obj["user_id"]})
 
     with patch("gateway.api.routes.batches.aretrieve_batch", new_callable=AsyncMock, return_value=mock_batch):
         resp = client.get(f"{API_ROOT}/batches/batch_abc123?provider=openai", headers=api_key_header)
@@ -366,15 +369,17 @@ def test_retrieve_batch_missing_provider(
 def test_cancel_batch(
     client: TestClient,
     api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
 ) -> None:
     """POST /api/v1/batches/{batch_id}/cancel cancels a batch."""
-    mock_batch = _mock_batch(status="cancelling")
+    owner_metadata = {"otari_user_id": api_key_obj["user_id"]}
+    mock_batch = _mock_batch(status="cancelling", metadata=owner_metadata)
 
     with (
         patch(
             "gateway.api.routes.batches.aretrieve_batch",
             new_callable=AsyncMock,
-            return_value=_mock_batch(status="in_progress"),
+            return_value=_mock_batch(status="in_progress", metadata=owner_metadata),
         ),
         patch("gateway.api.routes.batches.acancel_batch", new_callable=AsyncMock, return_value=mock_batch),
     ):
@@ -395,9 +400,14 @@ def test_cancel_batch(
 def test_list_batches(
     client: TestClient,
     api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
 ) -> None:
     """GET /api/v1/batches lists batches for a provider."""
-    mock_batches = [_mock_batch(id="batch_1"), _mock_batch(id="batch_2")]
+    metadata = {"otari_user_id": api_key_obj["user_id"]}
+    mock_batches = [
+        _mock_batch(id="batch_1", metadata=metadata),
+        _mock_batch(id="batch_2", metadata=metadata),
+    ]
 
     with patch(
         "gateway.api.routes.batches.alist_batches", new_callable=AsyncMock, return_value=mock_batches
@@ -426,6 +436,7 @@ def test_list_batches(
 def test_retrieve_batch_results(
     client: TestClient,
     api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
 ) -> None:
     """GET /api/v1/batches/{batch_id}/results returns per-request results."""
     completion = ChatCompletion.model_validate(
@@ -464,7 +475,7 @@ def test_retrieve_batch_results(
         patch(
             "gateway.api.routes.batches.aretrieve_batch",
             new_callable=AsyncMock,
-            return_value=_mock_batch(status="completed"),
+            return_value=_mock_batch(status="completed", metadata={"otari_user_id": api_key_obj["user_id"]}),
         ),
         patch("gateway.api.routes.batches.aretrieve_batch_results", new_callable=AsyncMock, return_value=mock_result),
     ):
@@ -488,13 +499,14 @@ def test_retrieve_batch_results(
 def test_retrieve_batch_results_not_complete(
     client: TestClient,
     api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
 ) -> None:
     """GET /api/v1/batches/{batch_id}/results returns 409 when batch is not complete."""
     with (
         patch(
             "gateway.api.routes.batches.aretrieve_batch",
             new_callable=AsyncMock,
-            return_value=_mock_batch(status="in_progress"),
+            return_value=_mock_batch(status="in_progress", metadata={"otari_user_id": api_key_obj["user_id"]}),
         ),
         patch(
             "gateway.api.routes.batches.aretrieve_batch_results",
@@ -525,7 +537,7 @@ def test_retrieve_batch_results_logs_usage(
         patch(
             "gateway.api.routes.batches.aretrieve_batch",
             new_callable=AsyncMock,
-            return_value=_mock_batch(status="completed"),
+            return_value=_mock_batch(status="completed", metadata={"otari_user_id": user_id}),
         ),
         patch("gateway.api.routes.batches.aretrieve_batch_results", new_callable=AsyncMock, return_value=mock_result),
     ):
@@ -815,7 +827,7 @@ def test_list_batches_filters_foreign_batches(
     api_key_header: dict[str, str],
     api_key_obj: dict[str, Any],
 ) -> None:
-    """GET /api/v1/batches hides other users' batches but keeps own and legacy ones."""
+    """GET /api/v1/batches hides other users' batches and marker-less ones."""
     own = _mock_batch(id="batch_own", metadata={"otari_user_id": api_key_obj["user_id"]})
     foreign = _mock_batch(id="batch_foreign", metadata={"otari_user_id": "someone-else"})
     legacy = _mock_batch(id="batch_legacy")
@@ -830,8 +842,117 @@ def test_list_batches_filters_foreign_batches(
     assert resp.status_code == 200
     ids = [item["id"] for item in resp.json()["data"]]
     assert "batch_own" in ids
-    assert "batch_legacy" in ids
+    assert "batch_legacy" not in ids
     assert "batch_foreign" not in ids
+
+
+def test_retrieve_batch_without_owner_marker_is_404_for_an_api_key(
+    client: TestClient,
+    api_key_header: dict[str, str],
+) -> None:
+    """A batch naming no owner is reachable by the master key only (otari#787)."""
+    unmarked = _mock_batch(metadata={"team": "ml-ops"})
+
+    with patch("gateway.api.routes.batches.aretrieve_batch", new_callable=AsyncMock, return_value=unmarked):
+        resp = client.get(f"{API_ROOT}/batches/batch_abc123?provider=openai", headers=api_key_header)
+
+    assert resp.status_code == 404
+    assert "not found" in resp.json()["detail"].lower()
+
+
+def test_retrieve_batch_without_owner_marker_is_open_to_the_master_key(
+    client: TestClient,
+    master_key_header: dict[str, str],
+) -> None:
+    unmarked = _mock_batch(metadata={"team": "ml-ops"})
+
+    with patch("gateway.api.routes.batches.aretrieve_batch", new_callable=AsyncMock, return_value=unmarked):
+        resp = client.get(f"{API_ROOT}/batches/batch_abc123?provider=openai", headers=master_key_header)
+
+    assert resp.status_code == 200
+    assert resp.json()["id"] == "batch_abc123"
+
+
+def test_cancel_batch_without_owner_marker_is_404_and_never_cancels(
+    client: TestClient,
+    api_key_header: dict[str, str],
+) -> None:
+    """The refusal runs after the retrieve it needs, so the cancel itself never happens."""
+    unmarked = _mock_batch(metadata={"team": "ml-ops"})
+
+    with (
+        patch("gateway.api.routes.batches.aretrieve_batch", new_callable=AsyncMock, return_value=unmarked),
+        patch("gateway.api.routes.batches.acancel_batch", new_callable=AsyncMock) as mock_cancel,
+    ):
+        resp = client.post(f"{API_ROOT}/batches/batch_abc123/cancel?provider=openai", headers=api_key_header)
+
+    assert resp.status_code == 404
+    mock_cancel.assert_not_awaited()
+
+
+def test_retrieve_batch_results_without_owner_marker_is_404(
+    client: TestClient,
+    api_key_header: dict[str, str],
+) -> None:
+    unmarked = _mock_batch(status="completed", metadata={"team": "ml-ops"})
+
+    with (
+        patch("gateway.api.routes.batches.aretrieve_batch", new_callable=AsyncMock, return_value=unmarked),
+        patch("gateway.api.routes.batches.aretrieve_batch_results", new_callable=AsyncMock) as mock_results,
+    ):
+        resp = client.get(f"{API_ROOT}/batches/batch_abc123/results?provider=openai", headers=api_key_header)
+
+    assert resp.status_code == 404
+    mock_results.assert_not_awaited()
+
+
+def test_list_batches_hides_marker_less_batches_from_an_api_key_but_not_the_master_key(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+) -> None:
+    unmarked = _mock_batch(id="batch_unmarked", metadata={"team": "ml-ops"})
+
+    with patch("gateway.api.routes.batches.alist_batches", new_callable=AsyncMock, return_value=[unmarked]):
+        by_key = client.get(f"{API_ROOT}/batches?provider=openai", headers=api_key_header)
+        by_master = client.get(f"{API_ROOT}/batches?provider=openai", headers=master_key_header)
+
+    assert by_key.status_code == 200
+    assert by_key.json()["data"] == []
+    assert by_master.status_code == 200
+    assert [item["id"] for item in by_master.json()["data"]] == ["batch_unmarked"]
+
+
+def test_recorded_batch_with_no_workspace_is_master_key_only(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    test_db: Session,
+) -> None:
+    """A record with no workspace names nothing to match, so no key matches it (otari#787)."""
+    batch_id = _create_recorded_batch(client, api_key_header)
+    test_db.execute(text("UPDATE batches SET workspace_id = NULL WHERE id = :id"), {"id": batch_id})
+    test_db.commit()
+
+    unmarked = _mock_batch(id=batch_id, status="completed")
+    marked = _mock_batch(id=batch_id, status="completed", metadata={"otari_user_id": api_key_obj["user_id"]})
+
+    # The record check runs before dispatch, so an API key never reaches the provider.
+    with patch("gateway.api.routes.batches.aretrieve_batch", new_callable=AsyncMock) as mock_retrieve:
+        owner = client.get(f"{API_ROOT}/batches/{batch_id}?provider=openai", headers=api_key_header)
+    assert owner.status_code == 404
+    mock_retrieve.assert_not_awaited()
+
+    # Not even when the provider still carries the owner marker: the record decides.
+    with patch("gateway.api.routes.batches.alist_batches", new_callable=AsyncMock, return_value=[marked]):
+        listed = client.get(f"{API_ROOT}/batches?provider=openai", headers=api_key_header)
+    assert listed.status_code == 200
+    assert listed.json()["data"] == []
+
+    with patch("gateway.api.routes.batches.aretrieve_batch", new_callable=AsyncMock, return_value=unmarked):
+        by_master = client.get(f"{API_ROOT}/batches/{batch_id}?provider=openai", headers=master_key_header)
+    assert by_master.status_code == 200
 
 
 def test_retrieve_batch_results_master_key_logs_batch_owner(
@@ -893,7 +1014,7 @@ def test_retrieve_batch_results_records_tokens_and_cost(
         patch(
             "gateway.api.routes.batches.aretrieve_batch",
             new_callable=AsyncMock,
-            return_value=_mock_batch(status="completed"),
+            return_value=_mock_batch(status="completed", metadata={"otari_user_id": api_key_obj["user_id"]}),
         ),
         patch("gateway.api.routes.batches.aretrieve_batch_results", new_callable=AsyncMock, return_value=mock_result),
     ):
@@ -917,12 +1038,17 @@ def test_retrieve_batch_results_records_tokens_and_cost(
 # ---------------------------------------------------------------------------
 
 
-def _completed_results_patches(tokens: CompletionUsage | None = None, count: int = 1) -> tuple[Any, Any]:
+def _completed_results_patches(
+    tokens: CompletionUsage | None = None, count: int = 1, *, owner: str | None = None
+) -> tuple[Any, Any]:
     """Patches returning a completed batch plus ``count`` successful results.
 
     ``count`` exists because a batch is priced one line at a time: a test that
-    cares which rate a line attracts needs more than one of them.
+    cares which rate a line attracts needs more than one of them. ``owner``
+    stamps the caller's ownership marker on the provider-side batch, which a
+    record-less batch needs to be reachable by an API key.
     """
+    metadata = {"team": "ml-ops", "otari_user_id": owner} if owner else {"team": "ml-ops"}
     mock_completion = MagicMock()
     mock_completion.model = "gpt-4o-mini"
     mock_completion.usage = tokens
@@ -936,7 +1062,7 @@ def _completed_results_patches(tokens: CompletionUsage | None = None, count: int
         patch(
             "gateway.api.routes.batches.aretrieve_batch",
             new_callable=AsyncMock,
-            return_value=_mock_batch(status="completed"),
+            return_value=_mock_batch(status="completed", metadata=metadata),
         ),
         patch("gateway.api.routes.batches.aretrieve_batch_results", new_callable=AsyncMock, return_value=mock_result),
     )
@@ -1367,9 +1493,9 @@ def test_unrecorded_batch_results_logs_every_retrieval(
     """Legacy batches with no record keep the prior log-every-retrieval behavior."""
     user_id = api_key_obj["user_id"]
 
-    # No create call -> no batches-table record; falls to the metadata fallback.
+    # No create call -> no batches-table record; falls to the metadata marker.
     retrieve_patch, results_patch = _completed_results_patches(
-        CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)
+        CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15), owner=user_id
     )
     with retrieve_patch, results_patch:
         first = client.get(f"{API_ROOT}/batches/legacy_batch/results?provider=openai", headers=api_key_header)
@@ -1407,7 +1533,8 @@ def test_an_unrecorded_batch_is_priced_at_the_time_the_provider_created_it(
     assert pricing_resp.status_code == 200, pricing_resp.text
 
     retrieve_patch, results_patch = _completed_results_patches(
-        CompletionUsage(prompt_tokens=1_000_000, completion_tokens=0, total_tokens=1_000_000)
+        CompletionUsage(prompt_tokens=1_000_000, completion_tokens=0, total_tokens=1_000_000),
+        owner=api_key_obj["user_id"],
     )
     with retrieve_patch, results_patch:
         resp = client.get(f"{API_ROOT}/batches/legacy_batch/results?provider=openai", headers=api_key_header)
@@ -1439,7 +1566,8 @@ def test_a_batch_line_is_priced_at_the_batch_price(
     assert pricing_resp.status_code == 200, pricing_resp.text
 
     retrieve_patch, results_patch = _completed_results_patches(
-        CompletionUsage(prompt_tokens=1_000_000, completion_tokens=0, total_tokens=1_000_000)
+        CompletionUsage(prompt_tokens=1_000_000, completion_tokens=0, total_tokens=1_000_000),
+        owner=api_key_obj["user_id"],
     )
     with retrieve_patch, results_patch:
         resp = client.get(f"{API_ROOT}/batches/legacy_batch/results?provider=openai", headers=api_key_header)

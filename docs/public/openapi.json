@@ -39416,7 +39416,7 @@
     },
     "/api/v1/batches": {
       "get": {
-        "description": "List batches for a provider.\n\nNon-master keys only see batches they own in their own workspace (plus\nlegacy batches without an ownership marker, or without a recorded\nworkspace); the page is filtered after the provider call, so a page may\ncontain fewer than ``limit`` items.",
+        "description": "List batches for a provider.\n\nNon-master keys only see batches they own in their own workspace; a batch\nwith no recorded owner or workspace is listed for the master key only. The\npage is filtered after the provider call, so a page may contain fewer than\n``limit`` items.",
         "operationId": "batches-list_batches",
         "parameters": [
           {

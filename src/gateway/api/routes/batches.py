@@ -294,9 +294,7 @@ async def _lifecycle_workspace_id(db: AsyncSession, record: BatchRecord | None, 
     (the workspace it was *created* in), so a master-key or legitimately
     cross-workspace retrieve/cancel/results still resolves the right
     organization's key. Falls back to the caller's own workspace only for
-    legacy batches with no record, or one predating this column -- the same
-    fallback shape ``_owns_batch``/``_authorize_legacy_batch`` already use for
-    ownership.
+    legacy batches with no record, or one predating this column.
     """
     if record is not None and record.workspace_id is not None:
         return record.workspace_id
@@ -307,17 +305,30 @@ def _owns_batch(batch: Batch, api_key: APIKey | None, is_master_key: bool) -> bo
     """Whether the requester may access ``batch``.
 
     Ownership is anchored on the :data:`_OWNER_METADATA_KEY` metadata entry
-    stamped at creation time. Batches without the marker (created before
-    stamping existed, or via providers that do not round-trip metadata) remain
-    accessible to any authenticated key. The master key may access any batch.
+    stamped at creation time. A batch without it (created before stamping
+    existed, created outside Otari, or served by a provider that does not
+    round-trip metadata) names no owner, so only the master key may access it.
+    The master key may access any batch.
     """
     if is_master_key:
         return True
     owner = (batch.metadata or {}).get(_OWNER_METADATA_KEY)
-    if owner is None:
-        return True
     requester = str(api_key.user_id) if api_key and api_key.user_id else None
-    return owner == requester
+    return owner is not None and owner == requester
+
+
+def _record_visible_to(record: BatchRecord, api_key: APIKey | None) -> bool:
+    """Whether a non-master key owns ``record``: same user and same, recorded, workspace.
+
+    A NULL ``workspace_id`` names no workspace to match, so it admits no key.
+    """
+    if api_key is None or not api_key.user_id:
+        return False
+    return (
+        record.user_id == str(api_key.user_id)
+        and record.workspace_id is not None
+        and record.workspace_id == api_key.workspace_id
+    )
 
 
 def _authorize_record(
@@ -343,20 +354,16 @@ def _authorize_record(
     half is what stops a key in one workspace reaching a batch created in
     another by the same user, which the user check alone allows and which would
     then dispatch the lifecycle call against the creating workspace's
-    organization credential. ``record.workspace_id`` is NULL on a batch created
-    before the column existed; those fall through to the user check alone, the
-    same tolerance the metadata-anchored fallback already extends them.
+    organization credential. A record with no ``workspace_id`` (predating the
+    column and not backfillable, or its workspace since deleted) matches no key
+    and is master-key-only.
 
     Raises 404 (not 403) on denial so a foreign key cannot probe which batch
     ids exist.
     """
     if is_master_key:
         return
-    requester = str(api_key.user_id) if api_key and api_key.user_id else None
-    denied = record.user_id != requester or (
-        record.workspace_id is not None and api_key is not None and record.workspace_id != api_key.workspace_id
-    )
-    if denied:
+    if not _record_visible_to(record, api_key):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Batch '{batch_id}' not found",
@@ -969,10 +976,10 @@ async def list_batches(
 ) -> dict[str, Any]:
     """List batches for a provider.
 
-    Non-master keys only see batches they own in their own workspace (plus
-    legacy batches without an ownership marker, or without a recorded
-    workspace); the page is filtered after the provider call, so a page may
-    contain fewer than ``limit`` items.
+    Non-master keys only see batches they own in their own workspace; a batch
+    with no recorded owner or workspace is listed for the master key only. The
+    page is filtered after the provider call, so a page may contain fewer than
+    ``limit`` items.
     """
     api_key, is_master_key = auth_result
     workspace_id = await resolve_workspace_id(db, api_key)
@@ -1006,18 +1013,13 @@ async def list_batches(
     # Prefer the local records (strict) and fall back to the metadata marker for
     # legacy batches. One bulk lookup avoids a per-batch query.
     records = {} if is_master_key else await get_batch_records(db, [batch.id for batch in batches])
-    requester = str(api_key.user_id) if api_key and api_key.user_id else None
 
     def _visible(batch: Batch) -> bool:
         if is_master_key:
             return True
         record = records.get(batch.id)
         if record is not None:
-            # Same pair as `_authorize_record`, and tolerant of a NULL workspace
-            # for the same reason: a batch created before the column existed has
-            # no workspace to compare against.
-            in_workspace = record.workspace_id is None or api_key is None or record.workspace_id == api_key.workspace_id
-            return record.user_id == requester and in_workspace
+            return _record_visible_to(record, api_key)
         return _owns_batch(batch, api_key, is_master_key)
 
     return {"data": [{**batch.model_dump(), "provider": provider} for batch in batches if _visible(batch)]}
@@ -1072,7 +1074,7 @@ async def retrieve_batch_results(
 
     # Attribute usage to the batch owner: the stored record when present (strict,
     # so a master-key retrieval bills the true owner), else the metadata marker
-    # stamped at creation, else the key's own user for legacy batches with neither.
+    # stamped at creation.
     metadata_owner = (batch.metadata or {}).get(_OWNER_METADATA_KEY)
     user_id = (record.user_id if record else None) or metadata_owner or (api_key.user_id if api_key else None)
 

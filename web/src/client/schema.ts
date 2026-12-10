@@ -1154,10 +1154,10 @@ export interface paths {
          * List Batches
          * @description List batches for a provider.
          *
-         *     Non-master keys only see batches they own in their own workspace (plus
-         *     legacy batches without an ownership marker, or without a recorded
-         *     workspace); the page is filtered after the provider call, so a page may
-         *     contain fewer than ``limit`` items.
+         *     Non-master keys only see batches they own in their own workspace; a batch
+         *     with no recorded owner or workspace is listed for the master key only. The
+         *     page is filtered after the provider call, so a page may contain fewer than
+         *     ``limit`` items.
          */
         get: operations["batches-list_batches"];
         put?: never;
