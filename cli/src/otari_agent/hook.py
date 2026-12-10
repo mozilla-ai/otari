@@ -341,15 +341,15 @@ def _phrase_fits_in_command_limit(phrase: str) -> bool:
     return len(_HOOK_COMMAND_PIECE_PREFIX) + len(shlex.join(tokens)) <= _HOOK_MAX_COMMAND_LENGTH
 
 
-def _head_piece(head: str, tail: list[str]) -> str:
-    """The longest piece that starts with `head` and then takes `tail` tokens."""
+def _head_piece(head: str, tail: list[str]) -> str | None:
+    """The piece that starts with `head` and then takes every `tail` token, or None if it cannot fit."""
     quoted_head = shlex.quote(head)
     selected = [quoted_head]
     total = len(quoted_head)
     for token in tail:
         quoted = shlex.quote(token)
         if total + 1 + len(quoted) > _HOOK_MAX_COMMAND_LENGTH:
-            break
+            return None
         total += 1 + len(quoted)
         selected.append(quoted)
     return " ".join(selected)
@@ -365,7 +365,9 @@ def _pieces_of_segment(tokens: list[str], *, overlap: int, needs_original_head: 
     emit the head as typed when it differs from its basename: such a phrase in
     command position needs the full path, which the basename-only form would no
     longer match. That extra piece roughly doubles the evidence for a long
-    command, so it is emitted only when a phrase can use it.
+    command, so it is emitted only when a phrase can use it, and never without
+    the tokens that follow the head: the basename-only pieces cannot stand in
+    for a run that would not fit, so such a run is unrepresentable instead.
     """
     if not tokens:
         return
@@ -389,9 +391,12 @@ def _pieces_of_segment(tokens: list[str], *, overlap: int, needs_original_head: 
     original_head = tokens[0]
     if needs_original_head and original_head != _basename(original_head):
         quoted_original = shlex.quote(original_head)
-        representable = _command_segments(quoted_original) == [[original_head]]
-        if len(quoted_original) <= _HOOK_MAX_COMMAND_LENGTH and representable:
-            yield _head_piece(original_head, runs[0][1:])
+        if len(quoted_original) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted_original) != [[original_head]]:
+            raise _UnrepresentableCommandToken("an executable path head cannot fit as a command token")
+        head_piece = _head_piece(original_head, runs[0][1:])
+        if head_piece is None:
+            raise _UnrepresentableCommandToken("an executable path head cannot keep the tokens that follow it")
+        yield head_piece
 
     for run_index, run in enumerate(runs):
         quoted_run = [shlex.quote(token) for token in run]

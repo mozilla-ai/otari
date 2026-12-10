@@ -9,6 +9,7 @@ tests/unit/agent_gates/.
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -458,6 +459,35 @@ def test_a_path_glob_phrase_still_matches_an_oversize_command_in_command_positio
     assert isinstance(gate, CommandGate)
     result = evaluate_command(gate, CommandEvidence(commands=tuple(prepared)))
     assert result.outcome is Outcome.FAIL
+
+
+def test_a_glob_headed_run_that_will_not_fit_beside_its_head_submits_no_evidence(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A head emitted without the tokens following it is not the evidence a path-glob phrase needs.
+
+    The basename-headed pieces cannot match a path-glob phrase in command position,
+    so a forbidden gate would pass and a required one would fail on a command that
+    does match.
+    """
+    phrase = "**/deploy.sh **"
+    spec = parse_policy(_FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps([phrase])), source="test.yml")
+    command = "./scripts/deploy.sh " + "x" * 4077
+    assert len(command) > hook_cli._HOOK_MAX_COMMAND_LENGTH
+
+    assert hook_cli._prepare_hook_commands([command], spec) is None
+    assert "executable path head" in capsys.readouterr().err
+
+
+def test_an_original_head_that_does_not_fit_submits_no_evidence(capsys: pytest.CaptureFixture[str]) -> None:
+    """A head that quotes past the cap is unrepresentable rather than silently dropped."""
+    spec = parse_policy(_FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps(["**/.env"])), source="test.yml")
+    head = "./" + "/".join(["a'" * 100] * 7) + "/.env"
+    quoted_head = shlex.quote(head)
+    assert len(quoted_head) > hook_cli._HOOK_MAX_COMMAND_LENGTH
+
+    assert hook_cli._prepare_hook_commands([quoted_head + " " + "x" * 200], spec) is None
+    assert "executable path head" in capsys.readouterr().err
 
 
 def test_a_literal_only_policy_gains_no_pieces_from_a_path_head() -> None:
