@@ -58,6 +58,7 @@ describe("nav registry", () => {
       "/models",
       "/tools",
       "/mcp-servers",
+      "/files",
       "/keys",
     ])
     expect(items.flatMap((item) => item.children ?? [])).toEqual([])
@@ -98,6 +99,7 @@ describe("nav registry", () => {
       "Models",
       "Tools",
       "MCP servers",
+      "Files",
       "API keys",
       "Workspaces",
       "Members & roles",
@@ -338,6 +340,10 @@ describe("nav registry", () => {
     expect(routing?.capability).toBeUndefined()
   })
 
+  it("gates Files on the surface a gateway with Files enabled publishes", () => {
+    expect(navItemForPath("/files")?.surface).toBe("files")
+  })
+
   it("leaves the index ungated on both axes", () => {
     const overview = NAV_ITEMS.find((item) => item.label === "Activity")
     // The deployment's own front page: it reads whatever it is allowed to, so
@@ -483,6 +489,7 @@ describe("nav registry", () => {
       "Models",
       "Tools",
       "MCP servers",
+      "Files",
       "API keys",
     ])
     const general = ORG_NAV_SECTIONS.find(
@@ -998,6 +1005,7 @@ const WORKSPACE = [
   "/models",
   "/tools",
   "/mcp-servers",
+  "/files",
   "/keys",
   "/members",
 ]

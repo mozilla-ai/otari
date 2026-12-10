@@ -893,6 +893,11 @@ export type PlaygroundMessages = Schemas["PlaygroundMessagesPublic"]
 export type PlaygroundFile = Schemas["OpenAIFileObject"]
 export type PlaygroundFiles = Schemas["OpenAIFileList"]
 
+// Otari Files: the signed-in person's own files in a workspace, addressed by path.
+export type WorkspaceFileEntry = Schemas["FileTreeEntry"]
+export type WorkspaceFileList = Schemas["FileTreeList"]
+export type WorkspaceFileText = Schemas["FileTreeText"]
+
 // A rated A/B exchange. The summary deliberately carries no answer bodies;
 // there is no endpoint that reads one back, because a comparison is a recorded
 // judgment rather than a transcript to resume.

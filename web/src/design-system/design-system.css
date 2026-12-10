@@ -290,10 +290,10 @@
   max-height: calc(var(--visual-viewport-height, 100dvh) - 15rem);
 }
 
-/* The four sizes, as modifiers rather than a value the component sets inline:
+/* The sizes, as modifiers rather than a value the component sets inline:
  * what the unlayered rule above beats is a `width`, and nothing declares these,
  * so a class here has nothing to lose to. The phone block below is later still,
- * which is what lets a sheet ignore all four. */
+ * which is what lets a sheet ignore every one. */
 .otari-form-dialog--sm,
 .otari-dialog--sm {
   width: 27.5rem;
@@ -305,6 +305,10 @@
 .otari-form-dialog--lg,
 .otari-dialog--lg {
   width: 40rem;
+}
+.otari-form-dialog--xl,
+.otari-dialog--xl {
+  width: 56rem;
 }
 
 /* A field fills this dialog. `Field` and `SecretField` cap themselves at

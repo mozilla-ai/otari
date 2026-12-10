@@ -6,6 +6,7 @@ import {
   FiCode,
   FiCpu,
   FiDollarSign,
+  FiFolder,
   FiGlobe,
   FiGrid,
   FiKey,
@@ -112,6 +113,9 @@ const BASE_NAV_SECTIONS = [
         surface: "tools",
         icon: FiServer,
       },
+      // The person's own skills and files, which every harness pointed
+      // at Otari reads. Published only where Files is enabled.
+      { to: "/files", label: "Files", surface: "files", icon: FiFolder },
       // Create API key above the rail starts one; this lists and edits them.
       { to: "/keys", label: "API keys", surface: "keys", icon: FiKey },
     ],
