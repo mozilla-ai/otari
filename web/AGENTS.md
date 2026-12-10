@@ -153,6 +153,9 @@ One seam is a CSS custom property rather than a module: `--shell-corner-clearanc
 (`styles/globals.css`, zero here) is added to the bottom padding of the shell's
 content area, so a superset that fixes a control to the bottom-right corner sets
 it on the root and the end of every page still scrolls clear of that control.
+The shell's own floating star prompt publishes `--star-prompt-clearance` the
+same way, and the padding takes the larger of the two, so neither takes the
+other's room.
 
 ## Icons
 
