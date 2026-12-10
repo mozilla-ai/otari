@@ -33,7 +33,7 @@ from gateway.log_config import logger as gateway_logger
 from gateway.models.pricing import ModelPricing
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.services import pricing_service
-from gateway.services.budgets import ReservationHandle, estimate_tokens
+from gateway.services.budgets import KeyRefusalHint, ReservationHandle, estimate_tokens
 from gateway.services.catalog import ModelLimits
 from gateway.services.pricing_service import ResolvedPricing
 from gateway.services.routing import CompiledPlan
@@ -77,6 +77,7 @@ class _Recorder:
                 is_service_key=False,
                 workspace_id=uuid.uuid4(),
                 scopes=KeyScopeSet.unscoped(is_service_key=False),
+                metadata_=None,
             ), False
 
         async def fake_find_pricing(*args: Any, **kwargs: Any) -> None:
@@ -285,6 +286,8 @@ async def test_reservation_uses_the_resolved_provider_for_pricing(monkeypatch: p
         # hand, so it is the one that passes the deployment's own reservation TTL
         # rather than letting the ledger fall back to its module default.
         "reservation_ttl_sec": 900,
+        # Neither a CLI key nor a deployment that knows its dashboard address.
+        "key_refusal_hint": KeyRefusalHint(cli_key=False, dashboard_url=None),
         # The token hold, built from the same prompt size and output bound the
         # dollar estimate is priced from, so the two describe one request.
         "estimated_tokens": estimate_tokens(

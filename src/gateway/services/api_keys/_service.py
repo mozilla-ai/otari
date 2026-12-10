@@ -1,6 +1,6 @@
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from gateway.auth.models import hash_key, key_suffix
@@ -16,6 +16,7 @@ from gateway.exceptions.api_keys_exceptions import (
     FederationRuleLimitError,
     FederationRuleNotFoundError,
     KeyEnableRefusedError,
+    KeyExpiryPastLimitError,
 )
 from gateway.log_config import logger
 from gateway.models.api_keys import MAX_FEDERATION_RULES_PER_KEY, APIKey
@@ -38,6 +39,21 @@ from gateway.services.model_access import (
 )
 from gateway.services.organizations import AccessLists, UserAccess
 from gateway.types.key_scope import KeyScope, KeyScopeSet
+
+
+def _as_utc(moment: datetime) -> datetime:
+    """``moment`` as an aware instant, an offset-less one read as UTC, the zone expiries are written in."""
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def _at_utc(moment: datetime | None) -> datetime | None:
+    """``moment`` on the UTC clock; SQLite stores a datetime's wall clock and drops its offset."""
+    return None if moment is None else _as_utc(moment).astimezone(UTC)
+
+
+def _lifetime_limit(created_at: datetime, days: int) -> datetime:
+    """``created_at`` plus ``days``, on the UTC clock."""
+    return _as_utc(created_at).astimezone(UTC) + timedelta(days=days)
 
 
 class KeySummary(NamedTuple):
@@ -72,6 +88,71 @@ class ApiKeyService:
         """Return the ID of the workspace that owns a key, or None when no key has that ID."""
         return await self._keys.get_workspace_id_for_key(key_id)
 
+    @staticmethod
+    def lifetime_limit(config: GatewayConfig, created_at: datetime) -> datetime | None:
+        """The latest expiry ``max_api_key_lifetime_days`` allows a key created at ``created_at``, or None.
+
+        The limit is ``created_at`` plus that many days, on the UTC clock. None is no limit.
+        """
+        days = config.max_api_key_lifetime_days
+        return None if days is None else _lifetime_limit(created_at, days)
+
+    @staticmethod
+    def check_new_key_expiry(
+        config: GatewayConfig, requested: datetime | None, *, created_at: datetime
+    ) -> datetime | None:
+        """``requested`` on the UTC clock, once checked as the expiry of a key created at ``created_at``.
+
+        Where the deployment sets ``max_api_key_lifetime_days``, a new key needs an expiry
+        no later than :meth:`lifetime_limit`.
+
+        Raises:
+            KeyExpiryPastLimitError: the deployment sets a limit, and ``requested`` is None or later than it.
+        """
+        requested = _at_utc(requested)
+        days = config.max_api_key_lifetime_days
+        if days is None:
+            return requested
+        limit = _lifetime_limit(created_at, days)
+        if requested is None or requested > limit:
+            raise KeyExpiryPastLimitError(days, limit)
+        return requested
+
+    @staticmethod
+    def check_expiry_update(config: GatewayConfig, key: APIKey, requested: datetime | None) -> datetime | None:
+        """``requested`` on the UTC clock, once checked as ``key``'s new expiry.
+
+        Where the deployment sets ``max_api_key_lifetime_days``, the latest expiry a key may
+        be given is the later of :meth:`lifetime_limit` and the expiry it holds. So a key
+        whose expiry is past its limit may only move it earlier, and a key that has one
+        cannot have it cleared. A key with no expiry may keep none, or be given one no later
+        than that many days from now, as a new key may. A key's stored expiry sent back
+        changes nothing, so it is always allowed.
+
+        Raises:
+            KeyExpiryPastLimitError: ``requested`` is later than the latest expiry allowed, or
+                None on a key that has an expiry.
+        """
+        requested = _at_utc(requested)
+        days = config.max_api_key_lifetime_days
+        current = _at_utc(key.expires_at)
+        if days is None or (requested is None and current is None):
+            return requested
+        if current is None:
+            latest = _lifetime_limit(datetime.now(UTC), days)
+            if requested is not None and requested > latest:
+                raise KeyExpiryPastLimitError(days, latest, bound="now")
+            return requested
+        limit = _lifetime_limit(key.created_at, days)
+        latest = max(limit, current)
+        if requested is None or requested > latest:
+            raise KeyExpiryPastLimitError(days, latest, bound="held" if latest > limit else "creation")
+        return requested
+
+    async def owner_holds_any_key(self, user_id: uuid.UUID) -> bool:
+        """Whether any key, in any state, is billed to this person, read inside the caller's transaction."""
+        return await self._keys.owner_holds_any(str(user_id))
+
     async def issue_app_key(
         self,
         *,
@@ -82,6 +163,7 @@ class ApiKeyService:
         scopes: Iterable[KeyScope],
         key_format: ApiKeyFormatPort,
         expires_at: datetime | None = None,
+        accept_client_user: bool = False,
     ) -> tuple[str, str]:
         """Mint a budget-enforced app credential inside the caller's authority transaction.
 
@@ -107,6 +189,8 @@ class ApiKeyService:
             client_id=client_id,
             scopes=held,
             expires_at=expires_at,
+            # Only ever an explicit "accept": an app that does not ask inherits the deployment's setting.
+            reject_user_mismatch=False if accept_client_user else None,
         )
         return key, key_id
 
@@ -275,11 +359,14 @@ class ApiKeyService:
 
         Re-reads the key under its row lock first, so a switch-off or a narrowing an
         operator committed after the caller loaded it is decided on and kept rather
-        than written over. A changed access list must fit the owner's own, and new
-        ``scopes`` may keep an operator-only scope only if the key still holds it.
+        than written over. A changed access list must fit the owner's own, new
+        ``scopes`` may keep an operator-only scope only if the key still holds it, and a
+        changed expiry is checked by :meth:`check_expiry_update` against the expiry the
+        locked row holds.
 
         Raises:
             KeyEnableRefusedError: the changes enable a key disabled for a reason the owner cannot clear.
+            KeyExpiryPastLimitError: the changed expiry is later than the deployment's key lifetime limit allows.
             ValueError: a changed access list names something unknown, or grants more than the owner's, or
                 ``scopes`` adds an operator-only scope.
         """
@@ -289,6 +376,8 @@ class ApiKeyService:
                 raise KeyEnableRefusedError(key.disabled_reason)
             if "scopes" in changes:
                 changes["scopes"].member_grantable(key.scopes)
+            if "expires_at" in changes:
+                changes = {**changes, "expires_at": self.check_expiry_update(config, key, changes["expires_at"])}
             stored = AccessLists(key.allowed_models, key.allowed_tools)
             access = await self.check_access_lists(
                 config,

@@ -894,10 +894,12 @@ class TestProviderLabel:
         assert oauth_service.provider_label("google") == "Google"
         assert oauth_service.provider_label("github") == "GitHub"
 
-    def test_falls_back_rather_than_raising_inside_an_error_message(self) -> None:
-        # The only caller is a refusal, and one that fails to render is worse
-        # than one naming a provider nobody configured.
-        assert oauth_service.provider_label("acme-oidc") == "acme-oidc"
+    def test_an_unknown_provider_is_named_in_domain_terms_rather_than_echoed(self) -> None:
+        """A stored provider value is an implementation identifier, so no answer may carry one."""
+        label = oauth_service.provider_label("acme-oidc")
+
+        assert "acme-oidc" not in label
+        assert label == "another sign-in method"
 
     def test_an_organizations_own_connection_is_named_for_what_a_person_chose(self) -> None:
         """The value carries this deployment's key for an issuer, which a refusal must not read out."""

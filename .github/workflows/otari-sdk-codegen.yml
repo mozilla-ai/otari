@@ -59,9 +59,13 @@ jobs:
     steps:
       - name: Checkout Otari
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
+          version-file: pyproject.toml
+          resolution-strategy: lowest
           python-version: 3.14
           activate-environment: true
 
@@ -75,14 +79,15 @@ jobs:
           java-version: '17'
 
       - name: Install OpenAPI Generator CLI
-        run: npm install -g @openapitools/openapi-generator-cli
+        run: npm install -g @openapitools/openapi-generator-cli # zizmor: ignore[adhoc-packages] no lockfile covers it
 
       - name: Install rustfmt (rust core is inlined and formatted in place)
         if: matrix.language == 'rust'
-        # Pinned to the stable branch tip (immutable SHA); the action still
-        # installs the latest stable toolchain at runtime.
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        # Pinned to the v1 tag rather than the `stable` branch, which is
+        # regenerated on each release and leaves an old pin unreachable.
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: rustfmt
 
       - name: Generate ${{ matrix.language }} client (full typed core)
@@ -113,6 +118,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Checkout ${{ matrix.sdk_repo }}
+        # zizmor: ignore[artipacked] create-pull-request pushes with these credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ matrix.sdk_repo }}

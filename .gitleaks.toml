@@ -1,0 +1,170 @@
+title = "otari"
+
+[extend]
+useDefault = true
+
+# Credentials the gateway itself mints. Each body is `secrets.token_urlsafe`, so
+# a run of URL-safe base64 after the prefix, and an entropy floor keeps a
+# placeholder such as `tk-xxxx...` out.
+
+[[rules]]
+id = "otari-api-key"
+description = "An Otari virtual API key (`tk-` plus token_urlsafe(48))."
+regex = '''\b(tk-[A-Za-z0-9_-]{47,})(?:[^A-Za-z0-9_-]|$)'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["tk-"]
+
+[[rules]]
+id = "otari-legacy-api-key"
+description = "An Otari virtual API key in the legacy `gw-` format."
+regex = '''\b(gw-[A-Za-z0-9_-]{47,})(?:[^A-Za-z0-9_-]|$)'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["gw-"]
+
+[[rules]]
+id = "otari-master-key"
+description = "An Otari generated master key."
+regex = '''\b(otari-mk-[A-Za-z0-9_-]{43})(?:[^A-Za-z0-9_-]|$)'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["otari-mk-"]
+
+[[rules]]
+id = "otari-personal-access-token"
+description = "An Otari personal access token."
+regex = '''\b(otari-pat-[A-Za-z0-9_-]{43})(?:[^A-Za-z0-9_-]|$)'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["otari-pat-"]
+
+[[rules]]
+id = "otari-mcp-token"
+description = "An Otari MCP access or refresh token."
+regex = '''\b(otari-mcp-(?:at|rt)-[A-Za-z0-9_-]{43})(?:[^A-Za-z0-9_-]|$)'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["otari-mcp-"]
+
+[[rules]]
+id = "otari-session-token"
+description = "An Otari dashboard session token."
+regex = '''\b(otari-sess-[A-Za-z0-9_-]{43})(?:[^A-Za-z0-9_-]|$)'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["otari-sess-"]
+
+[[rules]]
+id = "otari-secret-key"
+description = "A Fernet key assigned to OTARI_SECRET_KEY, which decrypts every stored provider credential."
+regex = '''OTARI_SECRET_KEY\s*[=:]\s*["']?([A-Za-z0-9_-]{43}=)'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["otari_secret_key"]
+
+# Provider keys the gateway masks (src/gateway/secret_shapes.py) that the
+# default rules do not cover.
+
+[[rules]]
+id = "groq-api-key"
+description = "A Groq API key."
+regex = '''\b(gsk_[A-Za-z0-9]{52})(?:[^A-Za-z0-9]|$)'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["gsk_"]
+
+[[rules]]
+id = "xai-api-key"
+description = "An xAI API key."
+regex = '''\b(xai-[A-Za-z0-9]{80})(?:[^A-Za-z0-9]|$)'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["xai-"]
+
+
+# Allowlists. Each one matches the whole extracted secret against a shape no
+# real credential has, so a real key that shares a line with a fixture, or
+# merely contains a fixture-like substring, is still reported. The two that
+# match a line anchor the entire line and a path, so the line can hold nothing
+# else. Each names the rules it relaxes, so the prefixed provider rules, the
+# private key rule and the Otari rules above stay strict.
+
+[[allowlists]]
+description = "Made-up fixture values, built entirely from short segments, one of them a fixture word."
+targetRules = ["generic-api-key", "curl-auth-header", "aws-access-token", "gcp-api-key"]
+regexTarget = "secret"
+regexes = [
+  # `brave-sentinel-key`, `tvly-SECRET42`: every segment is short, so a random body never matches.
+  # A trailing `\n` is an escaped newline in a string literal.
+  '''^(?i)(?:[a-z0-9]{1,16}[-_.])*(?:fake|test|dummy|demo|sentinel|secret|region|placeholder|example|rotated)\d{0,8}(?:[-_.][a-z0-9]{1,16})*(?:\\n)?$''',
+]
+
+[[allowlists]]
+description = "Made-up fixture values built from counting runs, such as `gw-abc123` or `AKIAABCDEFGHIJKLMNOP`."
+targetRules = ["generic-api-key", "curl-auth-header", "aws-access-token", "gcp-api-key"]
+regexTarget = "secret"
+regexes = [
+  # An optional key prefix and short segments, then only runs that count up from `abc` or `123`.
+  '''^(?:AKIA|ASIA|AIzaSy)?(?:[A-Za-z0-9]{1,12}[-_.])*(?:(?:(?i:abcd?e?f?g?h?i?j?k?l?m?n?o?p?q?r?s?t?u?v?w?x?y?z?)|0?123(?:4?5?6?7?8?9?0?))[-_.]?)+(?:[-_.][a-z]{1,12})*$''',
+]
+
+[[allowlists]]
+description = "Docs placeholders: an elided value (`otari-pat-...`) or an all-caps name (`YOUR_API_KEY`)."
+targetRules = ["generic-api-key", "curl-auth-header"]
+regexTarget = "secret"
+regexes = ['''^[A-Za-z0-9_-]*\.\.\.$''', '''^_?[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$''']
+
+[[allowlists]]
+description = "An Otari key shorter than any the gateway mints (MIN_API_KEY_LENGTH is 50), as a docs or story example."
+targetRules = ["generic-api-key", "curl-auth-header"]
+regexTarget = "secret"
+regexes = ['''^(?:tk|gw)-[A-Za-z0-9_-]{0,46}$''']
+
+[[allowlists]]
+description = "Values the generic rule reads as a credential that are none: identifiers, hostnames, version strings."
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = [
+  # Alembic revision ids, which schema-chain tests pin.
+  '''^[0-9a-f]{12}$''',
+  # A dated feature flag, such as an `anthropic-beta` value.
+  '''^[a-z]+(?:-[a-z]+)*-\d{4}-\d{2}-\d{2}$''',
+  # A session id prefix lifted from a harness header.
+  '''^[0-9a-f]{8}-[0-9a-f]{4}$''',
+  # A keyword argument bound to a constant or a boolean, such as `scopes=_VERTEX_SCOPES`.
+  '''^[a-z_]+=(?:_?[A-Z][A-Z_]*|True|False)?$''',
+  # A hostname, such as a guardrail provider's API host.
+  '''^(?:[a-z0-9-]+\.)+[a-z]{2,}$''',
+  '''^anthropic/claude$''',
+  '''^budget/reservation$''',
+]
+
+[[allowlists]]
+description = "Short fixtures in the credential-field and error-redaction tests, each on a line of a fixed form."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/unit/(?:test_secret_fields|test_gateway_model_discovery)\.py$''']
+regexTarget = "line"
+regexes = [
+  # Shorter than the 40 characters AWS issues.
+  '''^\s*"aws_secret_access_key": "[A-Za-z0-9/+]{1,39}",?\s*$''',
+  '''^\s*exc = ValueError\("\[openai\] Incorrect API key provided: [a-z0-9-]{1,32}"\)\s*$''',
+]
+
+[[allowlists]]
+description = "Usage rows in dashboard tests, keyed by an id or a model name such as `gpt-4o`."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^web/src/(?:components|features/usage)/(?:ShareDialog|UsagePage)\.test\.tsx$''']
+regexTarget = "secret"
+# Lower-case words joined by `-`, `.` or `:`, which also covers a UUID.
+regexes = ['''^[a-z0-9]+(?:[-.:][a-z0-9]+)+$''']
+
+[[allowlists]]
+description = "Storybook stories show a sample key labeled as Otari's own."
+targetRules = ["generic-api-key", "curl-auth-header"]
+condition = "AND"
+paths = ['''^web/src/design-system/.+\.stories\.tsx$''']
+regexTarget = "secret"
+regexes = ['''^(?i)(?:[a-z0-9]{1,24}[-_.])*otari(?:[-_.][a-z0-9]{1,40})*$''']

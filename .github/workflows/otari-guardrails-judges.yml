@@ -10,7 +10,7 @@ name: Otari Guardrails Judges
 # base commit, the pull request is fetched as Git objects alone, and every
 # value it controls reaches the shell through `env`.
 on:
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] runs no PR code, see above
     branches: [ main ]
 
 permissions: {}
@@ -81,6 +81,8 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         if: steps.fetch.outputs.fetched == 'true'
         with:
+          version-file: pyproject.toml
+          resolution-strategy: lowest
           python-version: 3.14
           enable-cache: false
 
@@ -88,7 +90,7 @@ jobs:
       # download against an integrity hash, because no lockfile covers it.
       - name: Install the CLI and Claude Code
         if: steps.fetch.outputs.fetched == 'true'
-        run: |
+        run: | # zizmor: ignore[adhoc-packages] see the note above
           uv sync --frozen --no-dev --package otari-agent
           npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.292
 

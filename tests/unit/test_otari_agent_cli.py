@@ -14,13 +14,14 @@ from click.testing import CliRunner
 import gateway.cli as gateway_cli
 import otari_agent
 import otari_agent.hook as hook_cli
-from otari_agent.cli import SERVER_COMMANDS, OtariGroup, cli
+import otari_agent.routing as otari_routing
+from otari_agent.cli import SERVER_COMMANDS, SERVER_SUBCOMMANDS, OtariGroup, cli
 
 # Spelled out rather than read from either side, so a command dropped from
 # SERVER_COMMANDS or from the gateway group fails here instead of vanishing.
-_EXPECTED_SERVER_COMMANDS = frozenset(
-    {"serve", "init-db", "migrate", "gen-secret-key", "gen-provider-account-pepper", "routing"}
-)
+_EXPECTED_SERVER_COMMANDS = frozenset({"serve", "init-db", "migrate", "gen-secret-key", "gen-provider-account-pepper"})
+# The gateway's `routing` group shares its name with the light CLI's, which merges the two.
+_GATEWAY_COMMANDS = _EXPECTED_SERVER_COMMANDS | {"routing"}
 
 # What a Homebrew install of the light CLI does not have. The gateway is the
 # reason the split exists; the rest is what gateway.core.config drags in.
@@ -133,7 +134,46 @@ def test_version_prefers_the_deployment_version() -> None:
 def test_register_attaches_every_server_command() -> None:
     group = click.Group("probe")
     gateway_cli.register(group)
-    assert set(group.commands) == _EXPECTED_SERVER_COMMANDS
+    assert set(group.commands) == _GATEWAY_COMMANDS
+
+
+@pytest.mark.parametrize("gateway_first", [False, True])
+def test_routing_answers_both_clis_subcommands_whichever_loads_first(gateway_first: bool) -> None:
+    group = OtariGroup(lazy_commands={"routing": ("otari_agent.routing", "routing")})
+    if gateway_first:
+        group.list_commands(click.Context(group))
+
+    explained = CliRunner().invoke(group, ["routing", "explain", "--help"])
+    listed = CliRunner().invoke(group, ["routing", "--help"])
+
+    assert explained.exit_code == 0, explained.output
+    assert all(f"  {name} " in listed.output for name in ("on", "off", "explain")), listed.output
+
+
+def test_a_light_install_says_routing_explain_needs_the_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda module, *args: None if module == "gateway" else find_spec(module, *args)
+    )
+    group = OtariGroup(lazy_commands={"routing": ("otari_agent.routing", "routing")})
+    # An earlier test in this process merged the gateway's subcommand into the shared light group.
+    monkeypatch.delitem(otari_routing.routing.commands, "explain", raising=False)
+
+    explained = CliRunner().invoke(group, ["routing", "explain"])
+    unknown = CliRunner().invoke(group, ["routing", "nonsense"])
+
+    assert explained.exit_code == 2
+    assert "'routing explain' is a server command" in explained.output
+    assert "does not include the otari gateway" in explained.output
+    assert "No such command 'nonsense'" in unknown.output
+
+
+def test_the_light_cli_names_every_gateway_only_routing_subcommand() -> None:
+    group = click.Group("probe")
+    gateway_cli.register(group)
+    routing_group = group.commands["routing"]
+    assert isinstance(routing_group, click.Group)
+    assert set(routing_group.commands) == SERVER_SUBCOMMANDS["routing"]
 
 
 def test_the_light_cli_names_every_server_command() -> None:

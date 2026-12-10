@@ -102,7 +102,7 @@ and overlays. If no row fits, open an issue and ask.
 
 ## Dev setup
 
-**Prerequisites:** Python 3.13+, `uv` within the `required-version` range in `pyproject.toml` (uv refuses every command outside it; `uv self update <version>` moves an installer-managed uv), Docker (for integration tests).
+**Prerequisites:** Python 3.13+, `uv` 0.13.7, the floor of `required-version` in `pyproject.toml` and the release CI and the Docker images install (uv refuses every command outside that range, and `make check-uv`, also a pre-commit hook, refuses any other release inside it; `uv self update <version>` moves an installer-managed uv), Docker (for integration tests).
 
 ```bash
 git clone https://github.com/mozilla-ai/otari
@@ -155,7 +155,7 @@ make openapi-check
 ## Dependencies
 
 Most dependencies are floored (`>=`) rather than pinned, and `uv.lock` is committed
-because CI and the Docker image both install from it with `--frozen`. Two mechanisms
+because CI and the Docker image both install from it with `--frozen`. Three mechanisms
 keep it current, and they cover different things:
 
 - **Dependabot** (`.github/dependabot.yml`) opens monthly version-update PRs for the
@@ -170,6 +170,13 @@ keep it current, and they cover different things:
   on every PR that changes the dashboard's dependencies and weekly, failing on a
   high or critical advisory, and keeps a tracking issue open while one remains.
   Run it locally with `pnpm --dir web audit`.
+- **`.github/workflows/otari-osv-scanner.yml`** fails on any known advisory in
+  `uv.lock` or `integrations/e2e/uv.lock`. It runs on every PR that changes either,
+  on `main` and weekly, and it also catches a version that an override in
+  `pyproject.toml` holds where a security update cannot move it. An advisory that
+  cannot be fixed yet goes in `osv-scanner.toml` with a reason and an
+  `effectiveUntil` at most 60 days out. Run it locally with
+  `osv-scanner scan --config=osv-scanner.toml -L uv.lock -L integrations/e2e/uv.lock`.
 
 Dependabot moves a direct dependency by raising its floor, and an indirect one only
 when an advisory names it. An indirect dependency with no advisory stays at the
@@ -180,6 +187,17 @@ uv lock --upgrade --dry-run                    # what would move, and to where
 uv lock --upgrade-package httpx                # refresh one package
 uv lock --upgrade                              # refresh everything
 ```
+
+Neither ecosystem resolves a release younger than 7 days (`exclude-newer` in
+`pyproject.toml`, `minimumReleaseAge` in `web/pnpm-workspace.yaml`), and Dependabot
+waits as long before a version update. Dependabot's security updates skip that wait
+but uv and pnpm do not, so a fix published today fails to resolve. Exempt that one
+package for the bump, then remove the entry once the release is a week old:
+
+- Python: add `name = false` to `exclude-newer-package` in `pyproject.toml`, then
+  `uv lock --upgrade-package name`.
+- Dashboard: add the package to `minimumReleaseAgeExclude` in
+  `web/pnpm-workspace.yaml`, then update it.
 
 A change to dependency resolution also owes the OSS-edition smoke gate, which boots
 the packaged CLI with no dev dependencies:

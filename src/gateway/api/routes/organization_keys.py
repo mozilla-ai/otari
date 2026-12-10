@@ -45,7 +45,7 @@ exactly as it does on the operator surface.
 """
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
@@ -91,6 +91,7 @@ from gateway.schemas.budgets import EndUserPublic, KeyEndUsersPublic
 from gateway.services.api_keys import (
     DEFAULT_ORGANIZATION_MAX_END_USERS,
     END_USER_SETTINGS,
+    ApiKeyService,
     admit_organization_key,
     organization_key_changes,
     refuse_service_key_flag_change,
@@ -132,7 +133,14 @@ class CreateOwnKeyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     key_name: str | None = Field(default=None, description="Optional name for the key")
-    expires_at: datetime | None = Field(default=None, description="Optional expiration timestamp")
+    expires_at: datetime | None = Field(
+        default=None,
+        description=(
+            "Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry "
+            "is required and can be no later than the key's creation plus that many days; a later one, or "
+            "none, is refused with 400."
+        ),
+    )
     allowed_models: list[str] | None = Field(
         default=None,
         description="Model allow-list: null = any model your user default allows, [] = deny all, "
@@ -210,7 +218,16 @@ class UpdateOwnKeyRequest(BaseModel):
 
     key_name: str | None = None
     is_active: bool | None = None
-    expires_at: datetime | None = None
+    expires_at: datetime | None = Field(
+        default=None,
+        description=(
+            "New expiration timestamp, or null to clear it. Where the deployment sets "
+            "max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, "
+            "or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. "
+            "A key with no expiry may keep none, or be given one at most that many days from now. Anything "
+            "else is refused with 400. The stored expiry sent back is always accepted."
+        ),
+    )
     reject_user_mismatch: bool | None = None
     capture_agent_telemetry: bool | None = None
     # Tri-state via model_fields_set: absent = unchanged, null = clear to
@@ -291,7 +308,9 @@ async def create_own_key(
     caller's own attribution user, the key is always budget-enforced, and the
     workspace must be visible to the caller (a member of it, or an organization
     owner/admin, who see every workspace). A viewer of the workspace is refused
-    with 403. The secret is returned once.
+    with 403. The secret is returned once. Where the deployment sets
+    ``max_api_key_lifetime_days``, the key needs an expiry no later than its creation plus
+    that many days, and a later one, or none, is refused with 400.
 
     A service key is the organization's rather than the caller's: only an
     organization owner or admin may create one, its end-user budgets must be
@@ -407,6 +426,9 @@ async def create_own_key(
         owner = add_service_key_owner(db, alias=request.key_name or "Service key", creator=owner)
 
     api_key = key_format.mint()
+    # The deployment's key lifetime limit, if set, is measured from the ``created_at`` stored.
+    created_at = datetime.now(UTC)
+    expires_at = ApiKeyService.check_new_key_expiry(config, request.expires_at, created_at=created_at)
     db_key = APIKey(
         id=str(uuid.uuid4()),
         workspace_id=workspace_id,
@@ -415,7 +437,8 @@ async def create_own_key(
         key_suffix=key_suffix(api_key),
         key_name=request.key_name,
         user_id=owner.user_id,
-        expires_at=request.expires_at,
+        created_at=created_at,
+        expires_at=expires_at,
         allowed_models=allowed_models,
         allowed_tools=allowed_tools,
         scopes=scopes,
@@ -443,6 +466,7 @@ async def create_own_key(
             user_id=identity.id,
             email=identity.email,
             organization_id=organization.id,
+            details={"origin": "dashboard"},
         )
     if first_key and growth is not None and identity.email is not None:
         # Skipped for an identity with no address, which is the bootstrap
@@ -512,7 +536,13 @@ async def update_own_key(
     budgets: BudgetServiceDep,
     org_provider_keys: OrgProviderKeyServiceDep,
 ) -> KeyInfo:
-    """Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin."""
+    """Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin.
+
+    Where the deployment sets ``max_api_key_lifetime_days``, an ``expires_at`` later than
+    the key's creation plus that many days, and later than the expiry it holds, is refused
+    with 400, as is clearing an expiry the key has. A key with no expiry may be given one at
+    most that many days from now.
+    """
     fields = request.model_fields_set
     switching_off = fields == {"is_active"} and request.is_active is False
     organization, key = await _load_own_writable_key(db, organizations, identity, key_id, revoking=switching_off)

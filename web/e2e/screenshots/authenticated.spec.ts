@@ -761,7 +761,7 @@ test("OAuth app consent", async ({ page }) => {
     "/oauth/authorize?client_id=thunderbolt&redirect_uri=http%3A%2F%2Flocalhost%3A5199%2Foauth%2Fotari",
   )
   await expect(
-    page.getByRole("heading", { name: "Connect to Thunderbolt" }),
+    page.getByRole("heading", { name: "Connect Thunderbolt" }),
   ).toBeVisible()
   await expect(page.getByRole("button", { name: "Allow access" })).toBeVisible()
   await captureScreenshot(page, "oauth-app-consent")

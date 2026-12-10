@@ -92,14 +92,7 @@ WorkspaceActivationClassification = Literal["eligible", "internal", "automated",
 OrganizationMemberRole = Literal["owner", "admin", "member", "viewer"]
 WorkspaceMemberRole = Literal["owner", "admin", "member", "viewer"]
 # What a member's status may be *set* to, which is narrower than what one may
-# hold. "invited" stays a valid stored status because the invitation flow
-# produces it and will rehome, but nothing in this edition can create or accept
-# an invitation, so offering it here would advertise a state with no producer
-# and no exit. (A convergence backfill would not produce it either: the mapping
-# it describes sends a blocked gateway user to "suspended" and every other one
-# to "active".)
-# Widening this back when invitations rehome is additive; narrowing later would
-# not be.
+# hold: "invited" arrives beside an invitation rather than from an update.
 OrganizationMemberSettableStatus = Literal["active", "suspended"]
 
 # One request may not carry an unbounded assignment list, matching the ceiling
@@ -552,6 +545,34 @@ class CallerIdentityPublic(SQLModel):
             "holds a password, whether or not it already has an address; false for everybody else."
         ),
     )
+    # A fact rather than a verdict, like ``has_password``: the password endpoint's own refusal
+    # reads both, so a form built from them asks for nothing the gateway will refuse. Required
+    # for the same reason as the fields above, since False is the answer that offers the form.
+    signs_in_with_a_provider: bool = Field(
+        description=(
+            "Whether this identity signs in through Google, GitHub or an organization's own "
+            "connection. PUT /api/v1/auth/password refuses a first password while this is true, "
+            "because the account signs in through that provider; a password it already holds can "
+            "still be replaced. It is the caller's own identity, so this discloses nothing to "
+            "anyone else."
+        ),
+    )
+
+    @classmethod
+    def of(cls, identity: User, *, claims_deployment: bool) -> "CallerIdentityPublic":
+        """Publish an identity to itself.
+
+        ``claims_deployment`` is read from the database, so it is supplied rather than derived here.
+        """
+        return cls(
+            user_id=identity.id,
+            email=identity.email,
+            full_name=identity.full_name,
+            avatar_face=identity.avatar_face,
+            has_password=identity.hashed_password is not None,
+            claims_deployment=claims_deployment,
+            signs_in_with_a_provider=identity.oauth_provider is not None,
+        )
 
 
 class OrganizationMembershipContextPublic(SQLModel):
@@ -596,6 +617,12 @@ class OrganizationMembershipContextPublic(SQLModel):
     # (mozilla-ai/otari#839). Says whether a key is configured, never anything
     # about its value.
     provider_key_encryption_available: bool = False
+    # The longest lifetime an API key may be given, in days from its creation, or None
+    # for no limit. A deployment fact on the tenant's contract for the reason
+    # ``provider_key_encryption_available`` is: the key forms say what the latest
+    # expiry a key may have is, and ``GET /v1/settings``, the other endpoint that
+    # reports it, is operator-gated.
+    max_api_key_lifetime_days: int | None = None
 
 
 class ActiveOrganizationUpdateRequest(SQLModel):

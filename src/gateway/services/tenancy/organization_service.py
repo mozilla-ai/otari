@@ -39,8 +39,9 @@ from gateway.exceptions.organizations_exceptions import (
     InvitationExpiredError,
     InvitationNotFoundError,
     InvitationPasswordNotAcceptedError,
+    InvitedMembershipNeedsAcceptanceError,
     LastOrganizationError,
-    MembershipActivationNeedsAcceptanceError,
+    MembershipNeverAcceptedError,
     MembershipUpdateError,
     NoActiveOrganizationError,
     NotAuthorizedError,
@@ -243,11 +244,10 @@ def _way_in_without_the_link(settings: "InvitationClaimSettings") -> str:
     return ", or ".join(ways)
 
 
-def _admits_without_acceptance(*, operator: bool, open_signup: bool) -> bool:
-    """Whether a caller may give an address an active membership that its holder has not accepted.
+def _may_share_accept_link(*, operator: bool, open_signup: bool) -> bool:
+    """Whether the response hands a caller the unsent accept link, which accepts for the invitee when opened.
 
     Where ``open_signup`` is on, anyone can create an organization, so only a deployment operator may.
-    Holding an unsent accept link counts, because opening the link accepts for the invitee.
     """
     return operator or not open_signup
 
@@ -450,13 +450,16 @@ class OrganizationService:
         *,
         membership_listener: MembershipListener | None,
         uow: UnitOfWork | None = None,
+        max_api_key_lifetime_days: int | None = None,
     ):
         """Build the service on a session.
 
         A service that changes workspace membership needs a listener and a Unit of Work over the same session,
         because the listener writes through that Unit of Work's open block. A read-only service needs neither.
+        ``max_api_key_lifetime_days`` is the deployment's setting, which the caller's context reports.
         """
         self.db = db
+        self._max_api_key_lifetime_days = max_api_key_lifetime_days
         self._membership_listener = membership_listener
         self._uow = uow
         self.organizations = OrganizationRepository(db)
@@ -860,16 +863,10 @@ class OrganizationService:
             status=membership.status,
             organization=OrganizationPublic.model_validate(organization),
             workspace_memberships=workspace_memberships,
-            caller=CallerIdentityPublic(
-                user_id=user.id,
-                email=user.email,
-                full_name=user.full_name,
-                avatar_face=user.avatar_face,
-                has_password=user.hashed_password is not None,
-                claims_deployment=await password_claims_deployment(self.db, user),
-            ),
+            caller=CallerIdentityPublic.of(user, claims_deployment=await password_claims_deployment(self.db, user)),
             deployment_operator=await self._deployment_access().has_administration_access(user),
             provider_key_encryption_available=secret_box_configured(),
+            max_api_key_lifetime_days=self._max_api_key_lifetime_days,
         )
 
     async def _caller_workspace_memberships(
@@ -1090,9 +1087,8 @@ class OrganizationService:
                 user_id=identity.id,
                 role=default_role,
             )
-            # The request-plane owner every other membership path mints beside the membership,
-            # without which this account carries no attribution id and could never be offered as
-            # the owner of a key.
+            # The request-plane owner, without which this account carries no attribution id and
+            # could never be offered as the owner of a key.
             await ensure_attribution_user(self.db, user_id=str(identity.id), alias=full_name)
             await self.grant_default_workspace(user_id=identity.id, organization_id=organization_id, role=default_role)
             return identity
@@ -1731,7 +1727,7 @@ class OrganizationService:
             raise MembershipUpdateError("Only organization owners can grant the owner role")
         # Before the commit, so a failed read cannot leave a committed invitation unmailed.
         operator = await self.is_deployment_operator(user)
-        share_link = _admits_without_acceptance(operator=operator, open_signup=config.open_signup)
+        share_link = _may_share_accept_link(operator=operator, open_signup=config.open_signup)
 
         try:
             async with self._require_unit_of_work():
@@ -1809,7 +1805,7 @@ class OrganizationService:
 
         # Before the commit, and once, since the emails go out concurrently on one session.
         operator = await self.is_deployment_operator(user)
-        share_link = _admits_without_acceptance(operator=operator, open_signup=config.open_signup)
+        share_link = _may_share_accept_link(operator=operator, open_signup=config.open_signup)
         staged: list[tuple[Invitation, OrganizationMember, str]] = []
         failed: list[BulkInvitationFailurePublic] = []
         seen: set[str] = set()
@@ -2680,7 +2676,7 @@ class OrganizationService:
             token=token,
             config=config,
             mail_limit=mail_limit,
-            share_link=_admits_without_acceptance(operator=operator, open_signup=config.open_signup),
+            share_link=_may_share_accept_link(operator=operator, open_signup=config.open_signup),
         )
 
     async def _update_membership(
@@ -2799,14 +2795,14 @@ class OrganizationService:
         organization_member_id: uuid.UUID,
         request: ActiveOrganizationMemberUpdateRequest,
         sso_enforcement: SsoEnforcement,
-        open_signup: bool,
     ) -> ActiveOrganizationMemberPublic:
         """Change a member's role or status.
 
-        Under ``open_signup``, only a deployment operator may make active a membership
-        whose holder never accepted it. Anyone can create an organization there, so
-        otherwise a stranger could put any address into one. Reactivating someone who
-        once accepted is anyone's.
+        An invited membership becomes active when its holder accepts the invitation,
+        which is also what grants the workspaces it offers, so no update sets one
+        active. A suspended membership is set active again only where its holder is
+        on record as having agreed to it. An invitation that was revoked or declined
+        is no such record, so inviting the address again is their way back.
 
         NOTE: A role or status this organization's own enforcement refuses also ends the member's
         live session, because no later request re-asks and the session was minted while it admitted
@@ -2833,15 +2829,11 @@ class OrganizationService:
             update_data=update_data,
             organization_id=organization.id,
         )
-        if (
-            update_data.get("status") == "active"
-            and target.status != "active"
-            and not await self._membership_was_accepted(target)
-            and not _admits_without_acceptance(
-                operator=await self.is_deployment_operator(user), open_signup=open_signup
-            )
-        ):
-            raise MembershipActivationNeedsAcceptanceError
+        if update_data.get("status") == "active" and target.status != "active":
+            if target.status == "invited":
+                raise InvitedMembershipNeedsAcceptanceError
+            if not await self._membership_was_accepted(target):
+                raise MembershipNeverAcceptedError
 
         async with self._require_unit_of_work():
             # Suspension may move the identity's active-organization pointer.

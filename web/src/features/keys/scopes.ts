@@ -68,7 +68,10 @@ export const SCOPE_INFO: Record<KeyScope, ScopeInfo> = {
     group: "agents",
   },
   "usage:read": { label: "Read its own budget and usage", group: "usage" },
-  "usage:write": { label: "Report usage observed elsewhere", group: "usage" },
+  "usage:write": {
+    label: "Report usage observed elsewhere and lower its own limit",
+    group: "usage",
+  },
   "metrics:read": {
     label: "Scrape Prometheus metrics",
     group: "metrics",

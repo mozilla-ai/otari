@@ -40,6 +40,7 @@ from gateway.exceptions.budget_exceptions import OrganizationScopeNotFoundError
 from gateway.exceptions.identity_exceptions import (
     CurrentPasswordIncorrectError,
     EmailAlreadyInUseError,
+    FirstPasswordNotAcceptedError,
     OAuthAccountSignsInAnotherWayError,
     ResetTokenInvalidError,
     VerificationTokenInvalidError,
@@ -50,6 +51,7 @@ from gateway.exceptions.organizations_exceptions import (
     InvitationAlreadyUsedError,
     InvitationClosedError,
     InvitationPasswordNotAcceptedError,
+    InvitedMembershipNeedsAcceptanceError,
     LastWorkspaceError,
     MembershipUpdateError,
     NotAuthorizedError,
@@ -544,7 +546,6 @@ async def test_concurrent_demotions_cannot_strip_the_last_owner(
                 organization_member_id=target_membership_id,
                 request=ActiveOrganizationMemberUpdateRequest(role="member"),
                 sso_enforcement=NO_SSO_ENFORCEMENT,
-                open_signup=False,
             )
 
         return attempt
@@ -571,6 +572,83 @@ async def test_concurrent_demotions_cannot_strip_the_last_owner(
     refused = [outcome for outcome in outcomes if isinstance(outcome, MembershipUpdateError | NotAuthorizedError)]
     assert len(refused) == 1
     assert await OrganizationMemberRepository(async_db).count_active_owners(organization.id) == 1
+
+
+async def test_an_activation_sees_an_invitation_that_arrives_while_it_waits(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reinstating a suspended member must not run on the status it read before the lock.
+
+    The membership here was never invited, which counts as its holder's own act
+    and leaves the reinstatement allowed. Reinviting the address revives the same
+    membership as ``invited`` with a fresh link, and deciding on the earlier read
+    would write ``active`` over that, cancelling the new invitation and losing the
+    workspaces it offers.
+    """
+    organization, owner = await _seed_owner(async_db)
+    organization_id, owner_id = organization.id, owner.id
+    member = await _seed_member(async_db, organization, email="grace@example.com", status="suspended")
+    membership = await OrganizationMemberRepository(async_db).get_by_organization_and_user(organization_id, member.id)
+    assert membership is not None
+    membership_id = membership.id
+    reached_lock, resume = asyncio.Event(), asyncio.Event()
+    original_lock = OrganizationRepository.lock
+
+    async def activate(db: AsyncSession) -> object:
+        actor = await UserRepository(db).get(owner_id)
+        assert actor is not None
+        return await OrganizationService(db, **membership_writes(db)).update_active_organization_member_for_user(
+            user=actor,
+            organization_member_id=membership_id,
+            request=ActiveOrganizationMemberUpdateRequest(status="active"),
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+        )
+
+    async def reinvite(db: AsyncSession) -> object:
+        actor = await UserRepository(db).get(owner_id)
+        assert actor is not None
+        return await OrganizationService(db, **membership_writes(db)).invite_active_organization_member_for_user(
+            user=actor,
+            request=InviteOrganizationMemberRequest(email="grace@example.com"),
+            config=GatewayConfig(),
+            mail_limit=NO_MAIL_LIMIT,
+            blocked_addresses=NO_BLOCKED_ADDRESSES,
+        )
+
+    async with sessions() as delayed:
+
+        async def hold_before_lock(repository: OrganizationRepository, organization_id: uuid.UUID) -> None:
+            if repository.db is delayed:
+                reached_lock.set()
+                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                    await resume.wait()
+            await original_lock(repository, organization_id)
+
+        monkeypatch.setattr(OrganizationRepository, "lock", hold_before_lock)
+        pending_activation = asyncio.create_task(activate(delayed))
+        try:
+            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                await reached_lock.wait()
+            async with sessions() as inviter:
+                await reinvite(inviter)
+            resume.set()
+            with pytest.raises(InvitedMembershipNeedsAcceptanceError):
+                await pending_activation
+        finally:
+            # Reached unfinished only when the body raised, and that failure is the one to report.
+            resume.set()
+            if not pending_activation.done():
+                pending_activation.cancel()
+                with contextlib.suppress(BaseException):
+                    await pending_activation
+
+    async_db.expire_all()
+    reread = await OrganizationMemberRepository(async_db).get(membership_id)
+    assert reread is not None
+    assert reread.status == "invited"
+    assert len(await InvitationRepository(async_db).get_pending_by_organization_members([membership_id])) == 1
 
 
 @pytest.mark.parametrize("stale_snapshot", [False, True], ids=["fresh-read", "concurrent-promotion"])
@@ -613,7 +691,6 @@ async def test_a_role_update_uses_the_membership_committed_before_its_lock(
             organization_member_id=membership_id,
             request=ActiveOrganizationMemberUpdateRequest(role=role),
             sso_enforcement=NO_SSO_ENFORCEMENT,
-            open_signup=False,
         )
 
     async with sessions() as delayed:
@@ -706,7 +783,6 @@ async def test_a_member_update_is_refused_once_its_actor_stops_managing_before_t
             organization_member_id=membership_id,
             request=ActiveOrganizationMemberUpdateRequest.model_validate(data),
             sso_enforcement=NO_SSO_ENFORCEMENT,
-            open_signup=False,
         )
 
     async with sessions() as delayed:
@@ -2287,6 +2363,62 @@ async def test_a_password_change_refuses_a_recovery_that_landed_after_its_proof(
     assert await verify_password_async("the-recovered-password", account.hashed_password or "")
 
 
+async def test_a_provider_sign_in_and_a_first_password_leave_one_kind_either_way_round(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """Whichever of the two commits first, the account comes out with one kind of credential.
+
+    The sign-in refuses an account that holds a password and the password path refuses one that
+    names a provider, so each order is caught by the other's door. The lock is what makes the
+    second read see the first writer: the password path re-reads under it, and the sign-in holds it
+    across its own checks.
+
+    This drives the order the lock alone cannot settle. The sign-in commits inside the window the
+    enforcement check opens, so the password path's own pre-lock read saw no provider, and only the
+    read under the lock can refuse it.
+    """
+    account_id = await _claimable_member(async_db)
+
+    async def sign_in() -> None:
+        """A first provider sign-in, committed in the window the enforcement check opens."""
+        async with sessions() as signing_in:
+            await DeploymentIdentityProviderAdapter(
+                UserRepository(signing_in),
+                OrganizationService(signing_in, **membership_writes(signing_in)),
+                functools.partial(user_service.forget_unproven_access, signing_in),
+                open_signup=False,
+            ).resolve(
+                ProviderIdentity(
+                    provider="google",
+                    subject="ada-subject",
+                    email="ada@example.com",
+                    full_name=None,
+                    email_verified=EmailAssertion.VERIFIED,
+                )
+            )
+            await signing_in.commit()
+
+    async with sessions() as caller:
+        copy = await UserRepository(caller).get(account_id)
+        assert copy is not None
+
+        with pytest.raises(FirstPasswordNotAcceptedError):
+            await set_password(
+                caller,
+                copy,
+                new_password="a-first-password",  # noqa: S106 - the password under test
+                sso_enforcement=_CommittingEnforcement(caller, sign_in),
+                authority=AddressAuthority.SESSION,
+            )
+
+    async_db.expire_all()
+    account = await UserRepository(async_db).get(account_id)
+    assert account is not None
+    assert account.oauth_provider == "google"
+    assert account.hashed_password is None
+
+
 async def test_a_first_password_decides_from_the_account_and_not_from_its_callers_copy(
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
@@ -3483,7 +3615,6 @@ async def test_a_key_write_during_a_membership_change_waits_for_it_and_is_refuse
                     organization_member_id=membership.id,
                     request=ActiveOrganizationMemberUpdateRequest(role="viewer"),
                     sso_enforcement=NO_SSO_ENFORCEMENT,
-                    open_signup=False,
                 )
 
     assert isinstance(await writing, NotAuthorizedError)

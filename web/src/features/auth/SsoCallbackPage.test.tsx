@@ -277,6 +277,14 @@ describe("SsoCallbackPage", () => {
         /the password set on this account before then was removed/,
       ),
     ).toBeInTheDocument()
+    // No link to the account page: the connection is this account's way in now,
+    // so the password form there would refuse it.
+    expect(
+      screen.queryByRole("link", { name: "Set a new password" }),
+    ).toBeNull()
+    expect(
+      screen.getByText(/That connection is how you sign in to this account/),
+    ).toBeInTheDocument()
   })
 
   describe("on a deployment that publishes terms", () => {

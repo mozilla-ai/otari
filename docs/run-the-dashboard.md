@@ -139,12 +139,15 @@ someone else:
 
 1. Make sure their account is active, has a password and an email address it
    verified by email (not one an organization supplied through a passed-on link), and is not
-   blocked.
+   blocked. A candidate with no password sets one in **Account settings** first,
+   unless they sign in through Google, GitHub or an organization's own
+   connection, which cannot be given a password; pick someone else in that case.
+   An account that signs in through a provider and already holds a password can
+   take the role.
 2. On **Accounts**, choose **Make operator** from the menu on their row if they
    are not an operator yet.
 3. Signed in as the bootstrap operator, click **Make bootstrap operator** on
-   their row, enter your current password, and confirm. An account with no
-   password sets one in **Account settings** first, or uses the command below.
+   their row, enter your current password, and confirm.
 
    Or, wherever the master key is at hand, run:
 
@@ -274,6 +277,11 @@ own, and the first one keeps working. Making someone a viewer, or deactivating
 their account, switches their key off. A key that is switched off or has
 expired stays that way: asked again, the page issues a new one. No key is
 issued to someone whose user an operator deleted.
+
+Where the deployment sets `max_api_key_lifetime_days` (see
+[Configuration](configuration.md)), the key expires at that limit, the latest
+date it allows, and the page says when. Asking again for a key that still works
+gives it a new secret and keeps its expiry.
 
 **I'll do this later** retires the page for that workspace (for a member, for
 that member) and lands on the dashboard; it does not come back. Reloading in

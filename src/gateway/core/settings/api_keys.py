@@ -201,6 +201,25 @@ class FederationIssuer(BaseModel):
 class ApiKeySettings(BaseModel):
     """API keys a deployment declares rather than mints."""
 
+    # The bound keeps ``created_at + timedelta(days=...)`` in ``ApiKeyService.lifetime_limit``
+    # inside ``datetime.max``, so no key write overflows.
+    max_api_key_lifetime_days: Annotated[int | None, Shown(SettingsGroup.GENERAL)] = Field(
+        default=None,
+        ge=1,
+        le=36500,
+        description=(
+            "Longest lifetime an API key may be given, in days from the key's creation. A new key needs an "
+            "expiry within it, and a later expiry, or none, is refused. An update may move a key's expiry up "
+            "to the limit, or only earlier where the key already expires later, and an expiry cannot be "
+            "cleared. A key with no expiry may keep none, or be given one at most that many days from now. "
+            "Null, the default, is no limit; a set value is "
+            "between 1 and 36500 (a hundred years). The "
+            "dashboard's setup guide gives its key the longest expiry allowed. Keys a deployment mints at "
+            "startup or through other flows (the bootstrap key, keys declared in config.yml, OAuth app keys) "
+            "are created without the limit."
+        ),
+    )
+
     api_keys: Annotated[dict[str, ApiKeyConfig], SECRET] = Field(
         default_factory=dict,
         description=(

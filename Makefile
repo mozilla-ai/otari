@@ -1,4 +1,4 @@
-.PHONY: help dev dashboard test test-unit test-integration test-libs test-frameworks lint lint-python lint-web check-architecture check-baselines typecheck typecheck-python typecheck-web openapi-check changelog check-migrations
+.PHONY: help dev dashboard test test-unit test-integration test-libs test-frameworks lint lint-python lint-web lint-workflows check-architecture check-baselines check-uv typecheck typecheck-python typecheck-web openapi-check changelog check-migrations
 
 help:
 	@printf "Available targets:\n"
@@ -14,8 +14,10 @@ help:
 	@printf "  lint Run every linter, fixing what it can (lint-python + lint-web)\n"
 	@printf "  lint-python Run the pre-commit hooks: architecture, migrations, Ruff lint and format\n"
 	@printf "  lint-web Run Biome over the dashboard\n"
+	@printf "  lint-workflows Run zizmor over the GitHub workflows and actions\n"
 	@printf "  check-architecture Enforce gateway layer rules (also run by lint)\n"
 	@printf "  check-baselines Check no architecture baseline gains room since the branch point\n"
+	@printf "  check-uv Check the installed uv is the release pyproject.toml pins (also run by lint)\n"
 	@printf "  typecheck Run every type checker (typecheck-python + typecheck-web)\n"
 	@printf "  typecheck-python Run mypy\n"
 	@printf "  typecheck-web Run tsc over the dashboard\n"
@@ -104,6 +106,12 @@ lint-python:
 lint-web: web/node_modules/.install-stamp
 	pnpm --dir web run lint:fix
 
+# Audit the GitHub workflows for unsafe patterns; otari-zizmor.yml runs it. It
+# is offline unless GH_TOKEN is set, which adds the audits that ask GitHub about
+# each pinned action.
+lint-workflows:
+	uvx zizmor@1.33.1 .github/workflows .github/actions
+
 # Enforce gateway layer rules with the standard library only.
 # `make lint-python` runs it, and otari-lint.yml runs it as its own step instead, so a failure is named on the PR.
 check-architecture:
@@ -125,6 +133,14 @@ check-baselines:
 	[ -n "$$branch_point" ] && \
 	git show "$$branch_point:scripts/check_architecture.py" | \
 	uv run python scripts/check_no_baseline_regression.py --base - --head scripts/check_architecture.py
+
+# uv refuses a version outside required-version, but any release inside the range
+# can still rewrite the lock, so this holds the installed uv to the floor CI and the
+# images install. --no-project: a check of the toolchain should not sync the project.
+# --no-config: uv would otherwise refuse a release outside the range before this can
+# name the pinned one; the script needs tomllib, hence the Python floor.
+check-uv:
+	uv run --no-project --no-config --python ">=3.11" python scripts/check_uv_version.py
 
 # Refuse a branched revision graph. Cheap, and it runs before the suites so a
 # rebase-away-from-correct branch says so in one line instead of failing every

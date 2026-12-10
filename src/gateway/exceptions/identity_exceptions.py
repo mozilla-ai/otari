@@ -671,6 +671,18 @@ class EmailAlreadyInUseError(TenancyConflictError):
         )
 
 
+class FirstPasswordNotAcceptedError(TenancyConflictError):
+    """A first password refused for an account that already signs in another way.
+
+    ``provider`` is the provider's label rather than the value the account names, because an
+    organization's own connection is keyed by an issuer that means nothing to whoever reads a
+    refusal.
+    """
+
+    def __init__(self, provider: str) -> None:
+        super().__init__(f"This account signs in with {provider}. A password cannot be added to it.")
+
+
 class PasswordLinkUnavailableError(TenancyConflictError):
     """An account cannot be given a usable password right now."""
 
@@ -821,6 +833,7 @@ __all__ = [
     "BlockedEmailEntryNotFoundError",
     "BlockedEmailError",
     "BootstrapHandoverRefusedError",
+    "FirstPasswordNotAcceptedError",
     "MasterKeyRotationRefusedError",
     "BootstrapOperatorProtectedError",
     "CurrentPasswordIncorrectError",
