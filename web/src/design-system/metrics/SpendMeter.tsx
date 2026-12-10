@@ -76,7 +76,7 @@ export function SpendMeter({
       aria-valuenow={Math.min(100, Math.round(share * 100))}
       aria-valuetext={
         state === "over"
-          ? `${Math.round(share * 100)}% of limit — over budget`
+          ? `${Math.round(share * 100)}% of limit, over budget`
           : `${Math.round(share * 100)}% of limit`
       }
       aria-valuemin={0}
