@@ -522,6 +522,54 @@ def test_an_original_head_that_does_not_fit_submits_no_evidence(capsys: pytest.C
     assert "executable path head" in capsys.readouterr().err
 
 
+def test_an_oversized_argument_a_path_glob_could_match_submits_no_evidence(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A path glob matches an argument, so an argument the cap cannot hold is not silently dropped.
+
+    The literal-only skip is safe because the whole phrase has to fit in one piece,
+    so no phrase token can ever equal a command token longer than the cap. A path
+    glob is short enough to sit in the policy while matching a path of any length,
+    and dropping this argument would leave `**/.env` unmatched: the starter gate
+    would pass on a command that reads the file.
+    """
+    spec = parse_policy(_FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps(["**/.env"])), source="test.yml")
+    path = "./" + "/".join(["a'" * 100] * 7) + "/.env"
+    quoted = shlex.quote(path)
+    assert len(path) < hook_cli._HOOK_MAX_COMMAND_LENGTH < len(quoted)
+
+    assert hook_cli._prepare_hook_commands(["cat " + quoted], spec) is None
+    assert "a path glob could match" in capsys.readouterr().err
+
+
+def test_pretooluse_does_not_pass_an_oversized_argument_a_path_glob_matches(repo: Path) -> None:
+    """The starter `**/.env` gate resolves unresolved rather than passing on that command."""
+    _guardrail_path(repo).write_text(
+        _FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps(["**/.env"])), encoding="utf-8"
+    )
+    path = "./" + "/".join(["a'" * 100] * 7) + "/.env"
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": "cat " + shlex.quote(path)},
+    }
+
+    result = _invoke(payload, harness="claude-code")
+
+    assert result.exit_code == 2, result.output
+    assert "a path glob could match" in result.output
+
+
+def test_a_literal_only_policy_still_skips_an_oversized_argument() -> None:
+    """No path glob can match it, so the literal-only skip keeps dropping an overlong argument."""
+    spec = parse_policy(_FORCE_PUSH_GATE, source="test.yml")
+
+    prepared = hook_cli._prepare_hook_commands(["echo " + "x" * 5000], spec)
+
+    assert prepared == ["echo"]
+
+
 def test_a_literal_only_policy_gains_no_pieces_from_a_path_head() -> None:
     """With no path-glob phrase, a path head costs no extra evidence."""
     spec = parse_policy(_FORCE_PUSH_GATE, source="test.yml")
@@ -673,9 +721,13 @@ def test_prepare_hook_commands_stops_generating_pieces_at_budget(
     produced = 0
     max_pieces = min(hook_cli._HOOK_MAX_COMMANDS, hook_cli._HOOK_MAX_TOTAL_COMMAND_CHARS // len(phrase))
 
-    def counted_pieces(tokens: list[str], *, overlap: int, needs_original_head: bool = False) -> Iterator[str]:
+    def counted_pieces(
+        tokens: list[str], *, overlap: int, needs_original_head: bool = False, path_glob_tokens: tuple[str, ...] = ()
+    ) -> Iterator[str]:
         nonlocal produced
-        for piece in pieces_of_segment(tokens, overlap=overlap, needs_original_head=needs_original_head):
+        for piece in pieces_of_segment(
+            tokens, overlap=overlap, needs_original_head=needs_original_head, path_glob_tokens=path_glob_tokens
+        ):
             produced += 1
             assert produced <= max_pieces + 1
             yield piece
