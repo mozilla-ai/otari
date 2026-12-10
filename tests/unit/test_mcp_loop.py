@@ -1822,13 +1822,16 @@ async def test_a_round_counts_an_inline_image_by_what_it_costs_not_its_encoded_l
 
 _BASE64 = "iVBORw0K" * 131_072
 
-# The same part in each dialect: Chat Completions, Responses, Messages, and an audio clip.
-_INLINE_MEDIA_PARTS = [
+# The same inline image in each dialect: Chat Completions, Responses, Messages.
+_INLINE_IMAGE_PARTS = [
     {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_BASE64}"}},
     {"type": "input_image", "image_url": f"data:image/png;base64,{_BASE64}"},
     {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": _BASE64}},
-    {"type": "input_audio", "input_audio": {"data": _BASE64, "format": "wav"}},
 ]
+_INLINE_AUDIO_PART = {"type": "input_audio", "input_audio": {"data": _BASE64, "format": "wav"}}
+
+# A round counts an audio clip at the image allowance, as the tool loop has since it gained one.
+_INLINE_MEDIA_PARTS = [*_INLINE_IMAGE_PARTS, _INLINE_AUDIO_PART]
 
 # Text that looks encoded, and the file shapes: each is billed by what it holds, not as an image.
 _INLINE_FILE_PARTS = [
@@ -1851,16 +1854,43 @@ def test_prompt_chars_of_a_text_only_payload_is_its_serialized_length() -> None:
         assert prompt_chars(payload) == len(str(payload))
 
 
-@pytest.mark.parametrize("part", _INLINE_MEDIA_PARTS)
-def test_prompt_chars_counts_an_inline_image_or_audio_part_at_a_fixed_allowance(part: dict[str, Any]) -> None:
+@pytest.mark.parametrize("part", _INLINE_IMAGE_PARTS)
+def test_prompt_chars_counts_an_inline_image_at_a_fixed_allowance(part: dict[str, Any]) -> None:
     messages = [{"role": "user", "content": [part, {"type": "text", "text": "hi"}]}]
 
     assert prompt_chars(messages) < 10_000 < len(_BASE64)
 
 
+def test_prompt_chars_counts_inline_audio_at_its_length() -> None:
+    """Audio bills by its duration, so a flat allowance would hold far less than the provider charges."""
+    assert prompt_chars([_INLINE_AUDIO_PART]) == len(str([_INLINE_AUDIO_PART]))
+
+
+def test_prompt_chars_counts_a_key_beside_a_payload() -> None:
+    """Only the payload is replaced, so a prompt hidden in a sibling key still holds its length."""
+    part = {
+        "type": "image_url",
+        "image_url": {"url": f"data:image/png;base64,{_BASE64}"},
+        "extra": "x" * 1_000_000,
+    }
+
+    messages = [{"role": "user", "content": [part]}]
+
+    assert prompt_chars(messages) >= 1_000_000
+
+
+def test_prompt_chars_counts_a_base64_source_that_is_not_an_image() -> None:
+    """A source labelled text is billed as text, so it keeps its encoded length."""
+    part = {"type": "image", "source": {"type": "base64", "media_type": "text/plain", "data": "x" * 1_000_000}}
+
+    messages = [{"role": "user", "content": [part]}]
+
+    assert prompt_chars(messages) >= 1_000_000
+
+
 def test_prompt_chars_finds_an_image_inside_a_tool_result() -> None:
     """A tool result nests its content one level deeper, and the walker recurses into it."""
-    anthropic_image_part = _INLINE_MEDIA_PARTS[2]
+    anthropic_image_part = _INLINE_IMAGE_PARTS[2]
     messages = [
         {
             "role": "user",
@@ -1887,7 +1917,7 @@ def test_prompt_chars_counts_inline_files_at_their_length(part: dict[str, Any]) 
 
 def test_prompt_chars_leaves_its_argument_unchanged() -> None:
     """The routes forward the same messages to the provider after admitting against them."""
-    payload: list[Any] = [{"role": "user", "content": [_INLINE_MEDIA_PARTS[0], {"type": "text", "text": "hi"}]}]
+    payload: list[Any] = [{"role": "user", "content": [_INLINE_IMAGE_PARTS[0], {"type": "text", "text": "hi"}]}]
     before = copy.deepcopy(payload)
 
     prompt_chars(payload)
@@ -1895,28 +1925,12 @@ def test_prompt_chars_leaves_its_argument_unchanged() -> None:
     assert payload == before
 
 
-@pytest.mark.parametrize(
-    "part",
-    [
-        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_BASE64}"}},
-        {"type": "input_image", "image_url": f"data:image/png;base64,{_BASE64}"},
-        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": _BASE64}},
-        {"type": "input_audio", "input_audio": {"data": _BASE64, "format": "wav"}},
-    ],
-)
+@pytest.mark.parametrize("part", _INLINE_MEDIA_PARTS)
 def test_an_inline_image_or_audio_part_counts_at_a_fixed_allowance(part: dict[str, Any]) -> None:
     assert _request_chars([part]) < 10_000 < len(_BASE64)
 
 
-@pytest.mark.parametrize(
-    "part",
-    [
-        {"type": "text", "text": f"data:text/plain;base64,{_BASE64}"},
-        {"type": "file", "file": {"file_data": f"data:application/pdf;base64,{_BASE64}"}},
-        {"type": "input_file", "file_data": f"data:application/pdf;base64,{_BASE64}"},
-        {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": _BASE64}},
-    ],
-)
+@pytest.mark.parametrize("part", _INLINE_FILE_PARTS)
 def test_text_and_inline_files_count_at_their_length(part: dict[str, Any]) -> None:
     """Text bills at its length and a PDF by its pages, which an image's allowance can understate many times over."""
     assert _request_chars([part]) > len(_BASE64)

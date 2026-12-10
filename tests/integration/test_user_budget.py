@@ -539,10 +539,7 @@ _IMAGE_BASE64 = "A" * 3_000_000
 def test_an_inline_image_is_held_at_an_allowance_not_its_encoded_length(
     client: TestClient, master_key_header: dict[str, str], path: str, model_key: str, body: dict[str, Any]
 ) -> None:
-    """A 3,000,000 character image would hold $2.25 at four characters a token.
-
-    The provider bills it a few thousand tokens.
-    """
+    """A 3,000,000 character image would hold $2.25 at four characters a token, where it bills a few thousand."""
     user_id = f"inline-image-{path.replace('/', '-')}"
     _too_large_setup(client, master_key_header, user_id, model_key, (3.0, 15.0))
     identity = {"metadata": {"user_id": user_id}} if path == "messages" else {"user": user_id}

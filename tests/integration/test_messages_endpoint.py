@@ -513,10 +513,7 @@ def test_count_tokens_counts_an_inline_image_at_an_allowance(
     client: TestClient,
     master_key_header: dict[str, str],
 ) -> None:
-    """A 400,000 character image would count 100,000 tokens at four characters each.
-
-    The provider bills it a few thousand.
-    """
+    """A 400,000 character image would count 100,000 tokens at four characters each, where it bills a few thousand."""
     response = client.post(
         f"{API_ROOT}/messages/count_tokens",
         json={

@@ -45,12 +45,13 @@ released.
 The hold is the request's worst case: its prompt at roughly four characters per
 token, plus its whole output token limit (`max_tokens` or `max_completion_tokens`
 on Chat Completions, `max_output_tokens` on Responses, `max_tokens` on Messages; a
-deployment default of 1024 tokens when the request sets none). An image or audio
-clip sent inline as base64 counts as 6,000 characters (about 1,500 tokens)
-however long its encoding, since providers bill an image by its size in pixels
-rather than its bytes; a file such as a PDF counts at its encoded length. A Chat
-Completions request with `n` above 1 holds that output limit once for each choice,
-and its prompt once. A request with `max_tokens: 8192` holds the price of 8192 output tokens however few
+deployment default of 1024 tokens when the request sets none). An image sent
+inline as base64 counts as 6,000 characters (about 1,500 tokens) however long its
+encoding, since providers bill an image by its size in pixels rather than its
+bytes. An audio clip counts at its encoded length, because providers bill it by
+its duration rather than by a per-clip cost, and so does a file such as a PDF.
+A Chat Completions request with `n` above 1 holds that output limit once for each
+choice, and its prompt once. A request with `max_tokens: 8192` holds the price of 8192 output tokens however few
 the model writes, so a user near the cap is refused once that hold no longer
 fits. A client that sends a realistic output limit keeps more of its allowance
 usable near the cap.

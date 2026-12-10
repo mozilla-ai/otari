@@ -451,30 +451,38 @@ def spent_tools_note(spent: frozenset[str]) -> str:
     return f"These tools have reached their limit for this request and are no longer available: {names}."
 
 
-# What one inline image or audio clip counts toward a request's or a round's size:
-# about the tokens an image costs, not its encoded length.
+# What one inline image counts toward a request's size, and one image or audio clip
+# toward a round's: about the tokens an image costs, not its encoded length. Audio
+# bills by its duration, so a request counts it at that length instead.
 _INLINE_MEDIA_CHARS = 6_000
 
 
-def _is_inline_media(part: dict[str, Any]) -> bool:
-    """Whether a content part is an image or audio clip sent inline as base64.
+def _inline_media_kind(part: dict[str, Any]) -> str | None:
+    """Which kind of inline media a content part is, ``"image"`` or ``"audio"``, or ``None``.
 
-    A file such as a PDF is not: it bills by its pages, which its encoded length
-    overstates but an image's allowance can understate many times over.
+    A file such as a PDF is not inline media: it bills by its pages, which its
+    encoded length overstates but an image's allowance can understate many times
+    over. Nor is a base64 source labelled with a media type that is not an image,
+    which keeps its encoded length, since a provider that accepts one bills it as
+    what it says it holds.
     """
     kind = part.get("type")
     if kind == "input_audio":
-        return True
+        return "audio"
     if kind == "image":
         source = part.get("source")
-        return isinstance(source, dict) and source.get("type") == "base64"
+        if isinstance(source, dict) and source.get("type") == "base64":
+            media_type = source.get("media_type")
+            if isinstance(media_type, str) and media_type.startswith("image/"):
+                return "image"
+        return None
     if kind in {"image_url", "input_image"}:
         # Chat Completions nests the URL in an object; Responses gives it as a string.
         url = part.get("image_url")
         if isinstance(url, dict):
             url = url.get("url")
-        return isinstance(url, str) and url.startswith("data:image/")
-    return False
+        return "image" if isinstance(url, str) and url.startswith("data:image/") else None
+    return None
 
 
 def _request_chars(value: Any) -> int:
@@ -487,7 +495,7 @@ def _request_chars(value: Any) -> int:
     if isinstance(value, str):
         return len(value)
     if isinstance(value, dict):
-        if _is_inline_media(value):
+        if _inline_media_kind(value) is not None:
             return _INLINE_MEDIA_CHARS
         return sum(len(str(key)) + _request_chars(item) for key, item in value.items())
     if isinstance(value, (list, tuple)):
@@ -497,22 +505,39 @@ def _request_chars(value: Any) -> int:
     return len(str(value))
 
 
-def _without_inline_media(value: Any) -> tuple[Any, int]:
-    """``value`` with each inline image or audio part replaced by ``None``, and how many were replaced."""
+def _without_image_payload(part: dict[str, Any]) -> dict[str, Any]:
+    """A copy of an inline image part with only its base64 payload emptied, so every other key still counts."""
+    kept = dict(part)
+    if part.get("type") == "image":
+        kept["source"] = {**part["source"], "data": None}
+    else:
+        # Chat Completions nests the URL in an object; Responses gives it as a string.
+        url = part.get("image_url")
+        kept["image_url"] = {**url, "url": None} if isinstance(url, dict) else None
+    return kept
+
+
+def _without_inline_images(value: Any) -> tuple[Any, int]:
+    """``value`` with each inline image's payload emptied, and how many payloads were emptied.
+
+    Only the payload goes: a key beside it, or the image's own ``media_type``, still
+    counts at its length as text does, since a caller controls every key. Audio is
+    left alone, because :func:`prompt_chars` counts it at its length.
+    """
     if isinstance(value, dict):
-        if _is_inline_media(value):
-            return None, 1
+        if _inline_media_kind(value) == "image":
+            return _without_image_payload(value), 1
         stripped: dict[Any, Any] = {}
         count = 0
         for key, item in value.items():
-            stripped[key], found = _without_inline_media(item)
+            stripped[key], found = _without_inline_images(item)
             count += found
         return stripped, count
     if isinstance(value, (list, tuple)):
         items: list[Any] = []
         count = 0
         for item in value:
-            kept, found = _without_inline_media(item)
+            kept, found = _without_inline_images(item)
             items.append(kept)
             count += found
         return (items if isinstance(value, list) else tuple(items)), count
@@ -522,14 +547,17 @@ def _without_inline_media(value: Any) -> tuple[Any, int]:
 def prompt_chars(value: Any) -> int:
     """The characters a budget estimate counts for ``value``, a request's messages, input or system prompt.
 
-    Its serialized length, except that each inline image or audio part counts as
+    Its serialized length, except that each inline image counts as
     :data:`_INLINE_MEDIA_CHARS` rather than its base64 length, as a tool-loop round
-    does (see :func:`_request_chars`). A payload without one counts exactly ``len(str(value))``.
+    does (see :func:`_request_chars`). Everything else counts at its length, an audio
+    clip too: audio bills by its duration, which its encoded size follows, so a flat
+    allowance would hold far less than it costs. A payload without an inline image
+    counts exactly ``len(str(value))``.
     """
-    stripped, media = _without_inline_media(value)
-    if not media:
+    stripped, images = _without_inline_images(value)
+    if not images:
         return len(str(value))
-    return len(str(stripped)) + media * _INLINE_MEDIA_CHARS
+    return len(str(stripped)) + images * _INLINE_MEDIA_CHARS
 
 
 async def _round_fits(
