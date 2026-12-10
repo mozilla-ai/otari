@@ -7,26 +7,42 @@ A lock that compiles to nothing there therefore leaves open the window it exists
 test proves is the behavior rather than the intent: while the lock is held, no other session commits.
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
 import gateway.models  # noqa: F401  (registers every table on the metadata)
+from gateway.adapters.api_key_format_adapter import DefaultApiKeyFormatAdapter
+from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.models.api_keys import APIKey
 from gateway.models.identity import BlockedEmail
 from gateway.models.tenancy import User as Identity
+from gateway.models.tenancy import WorkspaceActivationState
 from gateway.models.traces import TraceGuardrailDefinition
 from gateway.models.users import User
 from gateway.repositories.budgets import EndUserRepository
 from gateway.repositories.identity import BlockedEmailRepository
-from gateway.repositories.tenancy import UserRepository
+from gateway.repositories.tenancy import (
+    OrganizationMemberRepository,
+    OrganizationRepository,
+    UserRepository,
+    WorkspaceMemberRepository,
+    WorkspaceRepository,
+)
 from gateway.repositories.traces.definition_repository import GuardrailDefinitionRepository
+from gateway.services.tenancy.workspace_activation_service import WorkspaceActivationService
+
+# The open-source format, which is what a service built outside a request gets.
+_KEY_FORMAT = DefaultApiKeyFormatAdapter(session=None)
 
 pytestmark = pytest.mark.asyncio
 
@@ -41,6 +57,51 @@ async def sessions(tmp_path: Path) -> AsyncIterator[async_sessionmaker[AsyncSess
         yield async_sessionmaker(engine, expire_on_commit=False)
     finally:
         await engine.dispose()
+
+
+def _activation_config() -> GatewayConfig:
+    return GatewayConfig(activation_guide=True, master_key="test-master-key", auto_migrate=False)
+
+
+async def _a_workspace_whose_guide_names_no_key(
+    sessions: async_sessionmaker[AsyncSession],
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """The owner and the workspace, with an activation row whose key was deleted from the Keys page."""
+    async with sessions() as db:
+        organization = await OrganizationRepository(db).create_organization(
+            name="Acme", slug="acme", created_by_user_id=None
+        )
+        owner = await UserRepository(db).create_local_identity(
+            full_name="Owner", active_organization_id=organization.id
+        )
+        await OrganizationMemberRepository(db).create_membership(
+            organization_id=organization.id, user_id=owner.id, role="owner"
+        )
+        workspace = await WorkspaceRepository(db).create_workspace(
+            name="Engineering", organization_id=organization.id, created_by_user_id=owner.id
+        )
+        await WorkspaceMemberRepository(db).create(workspace_id=workspace.id, user_id=owner.id, role="owner")
+        await db.commit()
+        owner_id, workspace_id = owner.id, workspace.id
+
+    issued = await _press_the_guide(sessions, user_id=owner_id, workspace_id=workspace_id)
+    async with sessions() as db:
+        key = await db.get(APIKey, issued)
+        assert key is not None
+        await db.delete(key)
+        await db.commit()
+    return owner_id, workspace_id
+
+
+async def _press_the_guide(
+    sessions: async_sessionmaker[AsyncSession], *, user_id: uuid.UUID, workspace_id: uuid.UUID
+) -> str:
+    """Take the setup key as the dashboard does, on a session of this press's own."""
+    async with sessions() as db:
+        user = await db.get(Identity, user_id)
+        assert user is not None
+        service = WorkspaceActivationService(db, _activation_config(), _KEY_FORMAT)
+        return (await service.issue_api_key(user=user, workspace_id=workspace_id)).key_id
 
 
 async def test_the_blocklist_lock_holds_off_a_block(sessions: async_sessionmaker[AsyncSession]) -> None:
@@ -92,3 +153,50 @@ async def test_the_identity_lock_holds_off_an_identity_write(sessions: async_ses
             writing.add(Identity(email="ada@example.com", full_name="Ada"))
             with pytest.raises(OperationalError):
                 await writing.commit()
+
+
+async def test_the_activation_state_lock_holds_off_a_state_write(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """The setup guide decides whether to rotate a key or mint one from this row.
+
+    NOTE: Reaches the private method deliberately, so this says the lock holds whatever a caller
+    does around it. What it buys over the press is the family's own assertion, that a second writer
+    cannot commit while the lock is held.
+    """
+    async with sessions() as holder, sessions() as pressing:
+        service = WorkspaceActivationService(holder, _activation_config(), _KEY_FORMAT)
+        await service._state_for_update(uuid.uuid4())
+
+        pressing.add(WorkspaceActivationState(workspace_id=uuid.uuid4()))
+        with pytest.raises(OperationalError):
+            await pressing.commit()
+
+
+async def test_two_presses_of_the_setup_guide_leave_one_key(sessions: async_sessionmaker[AsyncSession]) -> None:
+    """A second key row would be a live credential the guide cannot account for.
+
+    The activation row names one key, so a row minted beside it is offered back to nobody and
+    retired by no later press, while it still authenticates and bills the workspace. Reached where
+    the row names no key, which is every workspace whose setup key was deleted from the Keys page.
+    """
+    user_id, workspace_id = await _a_workspace_whose_guide_names_no_key(sessions)
+
+    pressed = await asyncio.gather(
+        _press_the_guide(sessions, user_id=user_id, workspace_id=workspace_id),
+        _press_the_guide(sessions, user_id=user_id, workspace_id=workspace_id),
+        return_exceptions=True,
+    )
+    # Collected rather than raised: a press that waits out the driver's busy timeout is refused, which
+    # is a legitimate outcome of the lock. Any other failure is not, and would otherwise read the same.
+    assert [type(outcome) for outcome in pressed if isinstance(outcome, BaseException)] in (
+        [],
+        [OperationalError],
+    )
+
+    async with sessions() as reading:
+        keys = (await reading.execute(select(APIKey).where(APIKey.workspace_id == workspace_id))).scalars().all()
+        state = await reading.get(WorkspaceActivationState, workspace_id)
+    assert len(keys) == 1
+    assert state is not None
+    assert state.api_key_id == keys[0].id
