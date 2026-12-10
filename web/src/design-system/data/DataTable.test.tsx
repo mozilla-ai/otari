@@ -68,6 +68,14 @@ describe("DataTable", () => {
     expect(scroller).toHaveClass("overscroll-x-contain")
   })
 
+  it("keeps that swipe inside a resizable table too", () => {
+    const { container } = render(<DataTable {...base({ isResizable: true })} />)
+    const scroller = container.querySelector(
+      '[data-slot="table-resizable-container"]',
+    )
+    expect(scroller).toHaveClass("overscroll-x-contain")
+  })
+
   it("names each body cell's column the way its header is named", () => {
     // The pair a stylesheet pins a lane with: `.table__column[data-key]` and
     // `.table__cell[data-column]`. The selection cell belongs to no column.
