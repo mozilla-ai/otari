@@ -2323,12 +2323,32 @@ def _connect(
     return f"Already connected to {base}." if reused else f"Connected to {base}."
 
 
+def _ephemeral_env(prefix: Path) -> bool:
+    """Whether an environment is one uvx unpacks into its cache for a single run."""
+    return any(part.startswith("archive-v") for part in prefix.parts)
+
+
+def _quoted(path: str) -> str:
+    if sys.platform == "win32":
+        return f'"{path}"' if " " in path else path
+    return shlex.quote(path)
+
+
 def _invocation() -> str:
-    """How this machine runs `otari`: by name when it is installed, through uvx when it is not."""
+    """How this machine runs `otari`: by name when it stays on PATH, otherwise by this script's own path."""
     found = shutil.which("otari")
-    # Under uvx the command is on PATH only while this run lasts, from its own environment.
-    installed = found is not None and Path(found).parent != Path(sys.prefix) / "bin"
-    return "otari" if installed else "uvx --from otari-agent otari"
+    # Under uvx the command is on PATH only while this run lasts, from the cache's own environment.
+    if found is not None and not _ephemeral_env(Path(found).parent.parent):
+        return "otari"
+    script = Path(sys.argv[0]) if sys.argv and Path(sys.argv[0]).stem == "otari" else None
+    if script is None:
+        script = next(
+            (c for c in (Path(sys.prefix) / "bin" / "otari", Path(sys.prefix) / "Scripts" / "otari.exe") if c.exists()),
+            None,
+        )
+    if script is None:
+        return " ".join([_quoted(sys.executable), "-m", "otari_agent.cli"])
+    return _quoted(os.path.abspath(script))
 
 
 # Replaced in tests: the launch commands hand the process over to the coding tool.

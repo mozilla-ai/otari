@@ -208,13 +208,34 @@ def test_otari_opencode_hands_opencode_the_key_and_its_config(
     assert env["OPENCODE_CONFIG"] == str(home / ".config" / "otari" / "opencode.json")
 
 
-def test_the_start_hint_names_otari_only_when_it_outlives_this_run(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_start_hint_names_otari_when_it_stays_on_path(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda _: "/opt/homebrew/bin/otari")
     assert otari_setup._invocation() == "otari"  # noqa: SLF001
+
+
+def test_an_activated_venv_keeps_the_bare_command(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda _: f"{sys.prefix}/bin/otari")
-    assert otari_setup._invocation() == "uvx --from otari-agent otari"  # noqa: SLF001
+    monkeypatch.setattr(otari_setup, "_ephemeral_env", lambda _: False)
+    assert otari_setup._invocation() == "otari"  # noqa: SLF001
+
+
+def test_a_uvx_run_names_its_own_script_by_absolute_path_and_never_an_unpublished_package(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = "/home/a b/.cache/uv/archive-v0/abc"
+    monkeypatch.setattr(shutil, "which", lambda _: f"{env}/bin/otari")
+    monkeypatch.setattr(sys, "argv", [f"{env}/bin/otari", "setup"])
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert otari_setup._invocation() == f"'{env}/bin/otari'"  # noqa: SLF001
+    assert "uvx" not in otari_setup._invocation()  # noqa: SLF001
+
+
+def test_an_ephemeral_script_path_with_spaces_is_quoted_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda _: None)
-    assert otari_setup._invocation() == "uvx --from otari-agent otari"  # noqa: SLF001
+    monkeypatch.setattr(sys, "argv", ["C:/Users/a b/archive-v0/Scripts/otari", "status"])
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os.path, "abspath", lambda path: str(path))
+    assert otari_setup._invocation() == '"C:/Users/a b/archive-v0/Scripts/otari"'  # noqa: SLF001
 
 
 def test_a_tool_is_not_started_before_setup_has_run(home: Path) -> None:
