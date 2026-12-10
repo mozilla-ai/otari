@@ -341,6 +341,9 @@ def limit(
             applied = after.cap if after is not None else None
             say(f"Approved. The new key ending in {new_key[-4:]} is stored in {store.where}.")
             say("  The key it replaced was revoked." if revoked else "  Revoke the old key in the dashboard.")
+            say(
+                f"  The new key starts with the full {_usd(float(wanted))}: what the old one spent does not carry over."
+            )
             outcome = _result("raised", applied, current)
             outcome.update({"old_key_revoked": revoked, "manage_url": manage_url or None})
             if after is None:

@@ -12,6 +12,7 @@ and nothing the person had before.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -28,6 +29,7 @@ from otari_agent import ui
 from otari_agent.claude_code_paths import claude_user_settings_path
 from otari_agent.setup import (
     API_ROOT,
+    MIN_REQUEST_USD,
     KeyStore,
     SetupError,
     _approve,
@@ -187,6 +189,13 @@ def _refused(probe: Probe, base: str) -> SetupError:
     return SetupError(f"The subagent router did not answer (HTTP {probe.status}). Nothing was changed.")
 
 
+def _remaining_ask(cap: dict[str, Any]) -> str:
+    """What to suggest for the replacement key: what the old one has left, up to the cent, never below one request."""
+    left = float(cap.get("remaining_usd", cap["limit_usd"]))
+    cents = max(math.ceil(round(left * 100, 6)), math.ceil(round(MIN_REQUEST_USD * 100, 6)))
+    return f"{cents / 100:.2f}"
+
+
 def _key_that_may_ask(
     client: httpx.Client, base: str, store: KeyStore, key: str, *, open_browser: bool, say: Any
 ) -> str:
@@ -206,11 +215,13 @@ def _key_that_may_ask(
         ),
         None,
     )
+    # What is left, not the old limit: spend so far does not come back with the new key.
+    asked = None if cap is None else _remaining_ask(cap)
     issued: dict[str, Any] = {}
     new_key, scopes, manage_url = _approve(
         client,
         base,
-        limit=None if cap is None else str(cap["limit_usd"]),
+        limit=asked,
         expiration=_ROUTING_KEY_LIFETIME,
         open_browser=open_browser,
         say=say,

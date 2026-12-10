@@ -28,7 +28,15 @@ MODELS = [("alibaba/qwen3.8-27b", 0.4), ("deepseek/deepseek-v4-pro", 3.0), ("ope
 class Gateway:
     """The routes `otari routing on` asks: a recommendation, the model list, the key's budget."""
 
-    def __init__(self, *, router: bool = True, scoped: bool = True, revokes: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        router: bool = True,
+        scoped: bool = True,
+        revokes: bool = True,
+        limits: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.limits = limits or []
         self.router = router
         self.scoped = scoped
         self.revokes = revokes
@@ -53,7 +61,7 @@ class Gateway:
             data = [{"id": name, "pricing": {"input_price_per_million": price}} for name, price in MODELS]
             return httpx.Response(200, json={"data": data})
         if path.endswith("/key/budget"):
-            return httpx.Response(200, json={"limits": []})
+            return httpx.Response(200, json={"limits": self.limits})
         if path.endswith("/oauth/apps/revoke"):
             self.revoked.append(request.content.decode().removeprefix("token="))
             return httpx.Response(200 if self.revokes else 503)
@@ -333,6 +341,36 @@ def test_a_key_without_router_access_is_replaced_after_approval(
     assert gateway.revoked == [KEY]
     configure = [stdin for argv, stdin in tools.calls if "configure" in argv]
     assert json.loads(configure[-1] or "")["otari_api_key"] == NEW_KEY
+
+
+@pytest.mark.parametrize(
+    ("limit", "remaining", "asked"),
+    [(10, 0.2, "0.20"), (10, 5.001, "5.01"), (10, 10, "10.00"), (10, 0, "0.01"), (10, -0.5, "0.01")],
+)
+def test_the_replacement_key_is_asked_for_what_is_left_not_the_old_limit(
+    home: Path,
+    tools: Tools,
+    serve: Callable[[Gateway], Gateway],
+    monkeypatch: pytest.MonkeyPatch,
+    limit: float,
+    remaining: float,
+    asked: str,
+) -> None:
+    cap = {"scope": "api_token", "limit_usd": limit, "remaining_usd": remaining}
+    serve(Gateway(scoped=False, limits=[cap]))
+    approved: list[dict[str, Any]] = []
+
+    def approve(*_: Any, **options: Any) -> tuple[str, list[str], str]:
+        approved.append(options)
+        return NEW_KEY, ["inference:run", "agents:write"], ""
+
+    monkeypatch.setattr(otari_routing, "_approve", approve)
+    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
+
+    assert result.exit_code == 0, result.output
+    assert approved[0]["limit"] == asked
 
 
 def test_a_new_key_reaches_the_plugin(home: Path, tools: Tools) -> None:

@@ -212,6 +212,7 @@ def test_raising_runs_the_browser_approval_and_replaces_the_key(
     assert store.load() == NEW_KEY
     assert gateway.revoked == [OLD_KEY]
     assert "Limit is now $25.00." in result.output
+    assert "The new key starts with the full $25.00" in result.output
     assert OLD_KEY not in result.output
     assert NEW_KEY not in result.output
     assert ("PUT", "/api/v1/key/budget/limit") not in gateway.seen
