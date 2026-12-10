@@ -23,7 +23,9 @@ cannot create the account or approve the key: the user does both in the browser.
    run `uv tool install otari-cli` if `uv` is installed, or `pipx install otari-cli`
    if `pipx` is (it needs Python 3.13 or newer). Otherwise point the user to
    https://brew.sh (macOS, Linux) or https://docs.astral.sh/uv/ (Windows) and
-   stop. Never `pip install otari`: that is the Otari client SDK, not the CLI.
+   stop. If uv says an `otari` executable already exists, an older install owns it:
+   run `uv tool uninstall otari-agent` and install again. Never `pip install otari`:
+   that is the Otari client SDK, not the CLI.
 2. Ask the user which of Claude Code, Codex, OpenCode and pi to set up. Run
    `otari setup` with `--tool <id>` for each one they pick (`claude-code`,
    `codex`, `opencode`, `pi`), or with no `--tool` for all. Run by a person in a terminal, it asks for the browser approval first, then shows a checklist with every tool on to turn off. With no terminal it returns at once with an approval link.

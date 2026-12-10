@@ -279,11 +279,11 @@ def _read_state(path: Path) -> dict[str, Any] | None:
     return loaded if isinstance(loaded, dict) else None
 
 
-_INSTALL_COMMAND = (
-    "brew install mozilla-ai/tap/otari"
-    if sys.platform != "win32" and shutil.which("brew")
-    else "uv tool install otari-cli"
-)
+def _install_command() -> str:
+    """How to install `otari` on this machine: Homebrew where there is one, PyPI otherwise."""
+    if sys.platform != "win32" and shutil.which("brew"):
+        return "brew install mozilla-ai/tap/otari"
+    return "uv tool install otari-cli"
 
 
 def _tilde(path: Path) -> str:
@@ -2279,7 +2279,7 @@ def _connect(
                 say()
                 say(ui.dim("  Your own settings for these tools were not changed."))
                 if otari != "otari":
-                    say(ui.dim("  To shorten those commands, install otari: ") + ui.accent(_INSTALL_COMMAND))
+                    say(ui.dim("  To shorten those commands, install otari: ") + ui.accent(_install_command()))
             say()
         _write_manifest(
             base,
@@ -2546,7 +2546,9 @@ def _revoke_into(answers: list[bool], base: str, key: str) -> None:
 
 def _installed_as(parts: tuple[str, ...], folder: str) -> str:
     """The distribution an install is filed under: this one was called otari-agent before it reached PyPI."""
-    named = parts[parts.index(folder) + 1] if folder in parts and parts.index(folder) + 1 < len(parts) else ""
+    # The last one: the folder is the one the installer's own directory ends in, whatever a parent is called.
+    at = max((i for i, part in enumerate(parts) if part == folder), default=-1)
+    named = parts[at + 1] if 0 <= at < len(parts) - 1 else ""
     return named if named in ("otari-cli", "otari-agent") else "otari-cli"
 
 

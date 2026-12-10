@@ -8,6 +8,9 @@ name: Publish the Otari CLI to PyPI
 # PyPI ship one artifact. Authentication is PyPI trusted publishing (OIDC): no
 # token is stored anywhere.
 #
+# Final releases only: an upload to PyPI cannot be taken back, so a prerelease
+# tag stays on GitHub and Homebrew.
+#
 # PyPI trusted publisher (project otari-cli):
 #   owner mozilla-ai, repository otari, workflow otari-pypi.yml,
 #   environment pypi.
@@ -28,6 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {}
     outputs:
+      final: ${{ steps.ver.outputs.final }}
       tag: ${{ steps.ver.outputs.tag }}
     steps:
       - name: Resolve the release tag
@@ -35,15 +39,22 @@ jobs:
         env:
           TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || github.event.inputs.tag }}
         run: |
-          if ! echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[-a-zA-Z0-9.]+)?$'; then
-            echo "::error::'$TAG' is not a release tag (vX.Y.Z)"
-            exit 1
+          if ! echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              echo "::error::'$TAG' is not a final release tag (vX.Y.Z)"
+              exit 1
+            fi
+            echo "::notice::'$TAG' is a prerelease; not publishing it to PyPI"
+            echo "final=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "final=true" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
   publish:
     name: Publish to PyPI
     needs: resolve
+    if: needs.resolve.outputs.final == 'true'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

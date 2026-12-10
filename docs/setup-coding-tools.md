@@ -29,7 +29,8 @@ otari setup
 [pipx](https://pipx.pypa.io/) works too, with `pipx install otari-cli`; it needs
 Python 3.13 or newer, which uv fetches for you. Both also work on macOS and
 Linux. To install a release other than the latest, name it, as in
-`uv tool install otari-cli==X.Y.Z`.
+`uv tool install otari-cli==X.Y.Z`. If you installed the CLI from the git
+address or a release archive before, run `uv tool uninstall otari-agent` first.
 
 `otari --version` confirms the install. Run `otari` with no command to see
 whether this machine is connected.
