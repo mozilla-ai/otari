@@ -698,6 +698,36 @@ def test_list_batches_filters_a_record_hidden_by_its_owner(
     assert mock_call.call_args_list[1].kwargs.get("after") == "batch_foreign"
 
 
+def test_list_batches_survives_a_release_that_could_not_commit(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A release that fails rolls back and expires the key, so filtering must not read it.
+
+    ``release_session`` rolls back when its commit fails, and rollback expires
+    every attached ORM object even with ``expire_on_commit=False``. A filter
+    that then reads the session-bound ``api_key`` hits an expired object and
+    raises instead of answering the page, on both ownership branches: a batch
+    with a stored record and a legacy one decided by its metadata marker.
+    """
+    recorded_id = _create_recorded_batch(client, api_key_header, batch_id="batch_recorded")
+    recorded = _mock_batch(id=recorded_id, metadata={"otari_user_id": api_key_obj["user_id"]})
+    legacy = _mock_batch(id="batch_legacy", metadata={"otari_user_id": api_key_obj["user_id"]})
+
+    async def failed_release(session: AsyncSession) -> bool:
+        await session.rollback()
+        return False
+
+    monkeypatch.setattr("gateway.api.routes.batches.release_session", failed_release)
+    with patch("gateway.api.routes.batches.alist_batches", new_callable=AsyncMock, return_value=[recorded, legacy]):
+        resp = client.get(f"{API_ROOT}/batches?provider=openai&limit=2", headers=api_key_header)
+
+    assert resp.status_code == 200, resp.text
+    assert [item["id"] for item in resp.json()["data"]] == [recorded_id, "batch_legacy"]
+
+
 # ---------------------------------------------------------------------------
 # GET /api/v1/batches/{batch_id}/results: Retrieve batch results
 # ---------------------------------------------------------------------------

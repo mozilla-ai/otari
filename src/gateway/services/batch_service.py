@@ -10,6 +10,7 @@ stamped at creation is the fallback anchor (:func:`owns_batch`).
 from __future__ import annotations
 
 import contextlib
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from sqlalchemy import select
@@ -124,16 +125,38 @@ def owns_batch(metadata: Mapping[str, Any] | None, user_id: str | None) -> bool:
     return owner is not None and owner == requester
 
 
-def record_visible_to(record: BatchRecord, api_key: APIKey | None) -> bool:
-    """Whether a non-master key owns ``record``: same user and same, recorded, workspace.
+@dataclass(frozen=True, slots=True)
+class BatchPrincipal:
+    """The plain ownership values a visibility rule reads off an authenticated key.
+
+    Captured once, before a route releases its session: ``release_session``
+    rolls back when its commit fails, and a rollback expires every attached ORM
+    object even with ``expire_on_commit=False``, so a filter that read the key
+    afterwards would raise instead of answering the page. ``None`` in either
+    field is the master key's, which this rule admits to nothing.
+    """
+
+    user_id: str | None
+    workspace_id: uuid.UUID | None
+
+    @classmethod
+    def of(cls, api_key: APIKey | None) -> BatchPrincipal:
+        """The principal behind ``api_key``, read once, in a form that cannot expire."""
+        if api_key is None:
+            return cls(user_id=None, workspace_id=None)
+        return cls(user_id=api_key.user_id, workspace_id=api_key.workspace_id)
+
+
+def record_visible_to(record: BatchRecord, principal: BatchPrincipal) -> bool:
+    """Whether ``principal`` owns ``record``: same user and same, recorded, workspace.
 
     A NULL ``workspace_id`` names no workspace to match, so it admits no key.
     It is the one rule lifecycle authorization and list filtering both apply.
     """
-    if api_key is None or not api_key.user_id:
+    if principal.user_id is None:
         return False
     return (
-        record.user_id == str(api_key.user_id)
+        record.user_id == principal.user_id
         and record.workspace_id is not None
-        and record.workspace_id == api_key.workspace_id
+        and record.workspace_id == principal.workspace_id
     )

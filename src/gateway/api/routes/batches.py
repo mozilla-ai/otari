@@ -68,6 +68,7 @@ from gateway.rate_limit import check_rate_limit, rate_limit_headers
 from gateway.services.api_keys import USER_MISMATCH_DETAIL, resolve_user_id
 from gateway.services.batch_service import (
     OWNER_METADATA_KEY,
+    BatchPrincipal,
     get_batch_record,
     get_batch_records,
     owns_batch,
@@ -346,7 +347,7 @@ def _authorize_record(
     """
     if is_master_key:
         return
-    if not record_visible_to(record, api_key):
+    if not record_visible_to(record, BatchPrincipal.of(api_key)):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Batch '{batch_id}' not found",
@@ -977,6 +978,8 @@ async def list_batches(
     are more batches.
     """
     api_key, is_master_key = auth_result
+    # Read off the key before the walk's first release: a rollback there expires it.
+    principal = BatchPrincipal.of(api_key)
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
     provider_enum, provider_kwargs, _ = await resolve_provider_by_name(
@@ -993,8 +996,8 @@ async def list_batches(
             return True
         record = records.get(batch.id)
         if record is not None:
-            return record_visible_to(record, api_key)
-        return owns_batch(batch.metadata, api_key.user_id if api_key else None)
+            return record_visible_to(record, principal)
+        return owns_batch(batch.metadata, principal.user_id)
 
     visible: list[Batch] = []
     last_id: str | None = None
