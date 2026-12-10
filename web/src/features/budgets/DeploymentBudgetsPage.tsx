@@ -959,7 +959,7 @@ export function DeploymentBudgetsPage() {
           <Section className="border-y border-border">
             <div className="flex items-center justify-between border-b border-border py-2">
               <span className="text-body">
-                Reset history — {nameBudget(historyBudget)}
+                Reset history: {nameBudget(historyBudget)}
               </span>
               <Button
                 size="sm"
