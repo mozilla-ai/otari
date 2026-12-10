@@ -19,8 +19,12 @@ cannot create the account or approve the key: the user does both in the browser.
 ## Set up
 
 1. Check for the CLI: `otari --version`. If it is missing, run
-   `brew install mozilla-ai/tap/otari`. If `brew` is missing too, point the user
-   to https://brew.sh and stop. Do not use uvx or pip.
+   `brew install mozilla-ai/tap/otari`. On Windows, or where `brew` is missing,
+   run `uv tool install "git+https://github.com/mozilla-ai/otari#subdirectory=cli"`
+   if `uv` and `git` are installed. Otherwise point the user to https://brew.sh
+   (macOS, Linux) or https://docs.astral.sh/uv/ (Windows) and stop. Never
+   `pip install otari` or `otari-cli`: those are other packages, and `otari-cli`
+   installs a different `otari` command.
 2. Ask the user which of Claude Code, Codex, OpenCode and pi to set up. Run
    `otari setup` with `--tool <id>` for each one they pick (`claude-code`,
    `codex`, `opencode`, `pi`), or with no `--tool` for all. Run by a person in a terminal, it asks for the browser approval first, then shows a checklist with every tool on to turn off. With no terminal it returns at once with an approval link.

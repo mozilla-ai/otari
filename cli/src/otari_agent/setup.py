@@ -279,6 +279,14 @@ def _read_state(path: Path) -> dict[str, Any] | None:
     return loaded if isinstance(loaded, dict) else None
 
 
+# otari-agent is not on PyPI, and PyPI's otari-cli installs a different `otari`.
+_INSTALL_COMMAND = (
+    'uv tool install "git+https://github.com/mozilla-ai/otari#subdirectory=cli"'
+    if sys.platform == "win32"
+    else "brew install mozilla-ai/tap/otari"
+)
+
+
 def _tilde(path: Path) -> str:
     try:
         return str(Path("~", path.relative_to(Path.home())))
@@ -2225,10 +2233,7 @@ def _connect(
                 say()
                 say(ui.dim("  Your own settings for these tools were not changed."))
                 if otari != "otari":
-                    say(
-                        ui.dim("  To shorten those commands, install otari: ")
-                        + ui.accent("uv tool install otari-agent")
-                    )
+                    say(ui.dim("  To shorten those commands, install otari: ") + ui.accent(_INSTALL_COMMAND))
             say()
         _write_manifest(
             base,
