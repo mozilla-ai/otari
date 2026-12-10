@@ -4,6 +4,29 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.70.0](https://github.com/mozilla-ai/otari/releases/tag/v0.70.0) - 2026-12-10
+
+
+
+### Bug Fixes
+
+- **loadtest:** Stop counting foreign-key checks as a read's buffer pages in [#3911](https://github.com/mozilla-ai/otari/pull/3911) by [@peteski22](https://github.com/peteski22) ([`cb935d3`](https://github.com/mozilla-ai/otari/commit/cb935d3211fa9c187fff7080b13247f230aae5f1))
+- **BREAKING:** **identity:** Refuse a password on an account a provider signs in in [#3829](https://github.com/mozilla-ai/otari/pull/3829) by [@peteski22](https://github.com/peteski22) ([`e4a242c`](https://github.com/mozilla-ai/otari/commit/e4a242ccf61a2277df0c031bc0d3c7ce1458c973))
+- **identity:** Withdraw the password offer from accounts that cannot hold one in [#3830](https://github.com/mozilla-ai/otari/pull/3830) by [@peteski22](https://github.com/peteski22) ([`392caf6`](https://github.com/mozilla-ai/otari/commit/392caf64a5798ac34fe4c94d36b04dda34221316))
+- **batches:** Refuse an unpriced batch when require_pricing is on by [@tbille](https://github.com/tbille) ([`c326d24`](https://github.com/mozilla-ai/otari/commit/c326d24d7746d7051ace04c74291b38a599c2014))
+
+
+### Features
+
+- **keys:** Add a global max lifetime for api keys in [#3596](https://github.com/mozilla-ai/otari/pull/3596) by [@abergeron](https://github.com/abergeron) ([`ebd0858`](https://github.com/mozilla-ai/otari/commit/ebd0858d57624e83e62fb40edf11376ae2072d5b))
+
+
+
+### New Contributors
+
+- [@abergeron](https://github.com/abergeron) made their first contribution in [#3596](https://github.com/mozilla-ai/otari/pull/3596)
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.69.0...v0.70.0
 ## [0.69.0](https://github.com/mozilla-ai/otari/releases/tag/v0.69.0) - 2026-12-09
 
 
