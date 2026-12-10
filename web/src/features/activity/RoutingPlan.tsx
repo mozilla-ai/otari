@@ -1,4 +1,5 @@
 import type { UsageEntry } from "@/client"
+import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import { Chip } from "@/design-system/indicators/Chip"
 import { useRequestGroups } from "@/shared/api/usage"
 import {
@@ -102,12 +103,7 @@ export function RoutingPlan({ entry }: { entry: UsageEntry }) {
                     above names the served target in full. */}
                 <td className="w-full max-w-0 px-3 py-1.5 text-foreground">
                   <span className="flex items-center gap-2">
-                    <span
-                      className="min-w-0 truncate"
-                      title={findPricingSelector(attempt)}
-                    >
-                      {findPricingSelector(attempt)}
-                    </span>
+                    <MiddleTruncate text={findPricingSelector(attempt)} />
                     {attempt.id === entry.id ? (
                       <Chip className="shrink-0">this row</Chip>
                     ) : null}

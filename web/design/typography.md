@@ -60,6 +60,12 @@ Is it the name of the route?
       └── Default -> text-body, which you inherit. Write nothing.
 ```
 
+## Truncation
+
+Names and prose truncate at the end. An identifier whose end tells it apart (a file
+name, a model id) truncates in the middle with `MiddleTruncate`, which keeps the
+extension or version in view; the full text is always the `title`.
+
 ## The ladder rule
 
 **Nothing inside a page may be larger than the page's own name.** The 30px KPI

@@ -8,6 +8,7 @@ import {
   SessionModels,
   sessionMakers,
 } from "@/features/traces/SessionModels"
+import { fullText } from "@/tests/text"
 
 const FLASH: SessionModel = {
   model: "accounts/fireworks/models/deepseek-v4p1-flash-1017",
@@ -96,7 +97,9 @@ describe("SessionModels", () => {
   it("shows the main model's name, and no count for a session with one model", () => {
     render(<SessionModels models={[FLASH]} />)
 
-    expect(screen.getAllByText("DeepSeek V4.1 Flash 1017")).toHaveLength(2)
+    expect(
+      screen.getAllByText(fullText("DeepSeek V4.1 Flash 1017")),
+    ).toHaveLength(2)
     expect(screen.queryByText(/^\+/)).toBeNull()
   })
 
@@ -127,7 +130,7 @@ describe("SessionModels", () => {
   it("shows a model the catalog does not list by the name it was given", () => {
     render(<SessionModels models={[SONNET]} />)
 
-    expect(screen.getAllByText("claude-sonnet-5")).toHaveLength(2)
+    expect(screen.getAllByText(fullText("claude-sonnet-5"))).toHaveLength(2)
   })
 
   it("draws a maker with no mark as its initial", () => {

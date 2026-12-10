@@ -1,4 +1,5 @@
 import type { SessionModel } from "@/client"
+import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import { Tooltip } from "@/design-system/overlays/Tooltip"
 import { MakerMark } from "@/shared/components/marks/BrandMark"
 import { hasMakerMark } from "@/shared/helpers/brandMarkKeys"
@@ -94,11 +95,13 @@ export function SessionModels({ models }: { models: readonly SessionModel[] }) {
             />
           ))}
         </span>
-        <span
-          aria-hidden
-          className="truncate text-body decoration-foreground/60 decoration-dotted underline-offset-4 group-hover/models:underline"
-        >
-          {main.name}
+        <span aria-hidden className="flex min-w-0">
+          {/* The tooltip lists every spelling, so no title of its own. */}
+          <MiddleTruncate
+            text={main.name}
+            title={null}
+            className="text-body decoration-foreground/60 decoration-dotted underline-offset-4 group-hover/models:underline"
+          />
         </span>
         {models.length > 1 ? (
           <span

@@ -1,5 +1,5 @@
 import { FiPaperclip } from "react-icons/fi"
-
+import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import { DismissChip } from "@/design-system/indicators/DismissChip"
 import { formatFileSize } from "@/shared/helpers/format"
 
@@ -15,7 +15,7 @@ function AttachmentLabel({
   return (
     <>
       <FiPaperclip aria-hidden className="size-4 shrink-0" />
-      <span className="min-w-0 truncate">{filename}</span>
+      <MiddleTruncate text={filename} kind="file" />
       <span className="shrink-0 text-subtle">{detail}</span>
     </>
   )

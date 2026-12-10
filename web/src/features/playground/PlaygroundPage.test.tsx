@@ -36,6 +36,7 @@ import {
   organizationContext,
 } from "@/tests/fixtures"
 import { withRouter } from "@/tests/router"
+import { fullText } from "@/tests/text"
 
 // The error-action seam, replaced the way a superset build's alias replaces it,
 // so what a failed turn hands it is observable. It answers only a refusal that
@@ -1120,7 +1121,7 @@ describe("comparing two models", () => {
     )
     await user.click(screen.getByRole("button", { name: "Model B" }))
     expect(screen.getByRole("button", { name: "gpt-4o" })).toBeDisabled()
-    await user.click(await screen.findByText("claude-sonnet-4"))
+    await user.click(await screen.findByText(fullText("claude-sonnet-4")))
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled()
   })
 
@@ -1143,7 +1144,7 @@ describe("comparing two models", () => {
     )
 
     await user.click(screen.getByRole("button", { name: "Model B" }))
-    await user.click(await screen.findByText("claude-sonnet-4"))
+    await user.click(await screen.findByText(fullText("claude-sonnet-4")))
     await user.type(screen.getByLabelText("Message"), "which?")
     await user.click(screen.getByRole("button", { name: "Send message" }))
 
@@ -1173,7 +1174,7 @@ describe("comparing two models", () => {
 
     await user.click(screen.getByRole("radio", { name: "Compare" }))
     await user.click(screen.getByRole("button", { name: "Model B" }))
-    await user.click(await screen.findByText("claude-sonnet-4"))
+    await user.click(await screen.findByText(fullText("claude-sonnet-4")))
     await user.type(screen.getByLabelText("Message"), "which?")
     await user.click(screen.getByRole("button", { name: "Send message" }))
     await user.click(
@@ -1200,7 +1201,7 @@ describe("comparing two models", () => {
 
     await user.click(await screen.findByRole("radio", { name: "Compare" }))
     await user.click(screen.getByRole("button", { name: "Model B" }))
-    await user.click(await screen.findByText("claude-sonnet-4"))
+    await user.click(await screen.findByText(fullText("claude-sonnet-4")))
     await user.type(screen.getByLabelText("Message"), "which?")
     await user.click(screen.getByRole("button", { name: "Send message" }))
     await user.click(
@@ -1240,7 +1241,7 @@ describe("comparing two models", () => {
 
       await user.click(await screen.findByRole("radio", { name: "Compare" }))
       await user.click(screen.getByRole("button", { name: "Model B" }))
-      await user.click(await screen.findByText("claude-sonnet-4"))
+      await user.click(await screen.findByText(fullText("claude-sonnet-4")))
       await user.type(screen.getByLabelText("Message"), "which?")
       await user.click(screen.getByRole("button", { name: "Send message" }))
       await user.click(
@@ -1403,7 +1404,7 @@ describe("state that must not outlive what produced it", () => {
     await screen.findByText("first answer")
 
     await user.click(screen.getByLabelText("Model", { exact: true }))
-    await user.click(await screen.findByText("claude-sonnet-4"))
+    await user.click(await screen.findByText(fullText("claude-sonnet-4")))
 
     expect(
       await screen.findByText("Switch model and start over?"),
@@ -1427,7 +1428,7 @@ describe("state that must not outlive what produced it", () => {
     await screen.findByText("Try a prompt.")
 
     await user.click(await screen.findByLabelText("Model", { exact: true }))
-    await user.click(await screen.findByText("claude-sonnet-4"))
+    await user.click(await screen.findByText(fullText("claude-sonnet-4")))
 
     expect(
       screen.queryByText("Switch model and start over?"),
@@ -1771,7 +1772,7 @@ describe("attaching files", () => {
 
     await user.click(await screen.findByRole("radio", { name: "Compare" }))
     await user.click(screen.getByRole("button", { name: "Model B" }))
-    await user.click(await screen.findByText("claude-sonnet-4"))
+    await user.click(await screen.findByText(fullText("claude-sonnet-4")))
     await user.upload(fileInput(), report())
     await screen.findByRole("button", { name: "Remove report.txt" })
     await user.type(screen.getByLabelText("Message"), "which?")

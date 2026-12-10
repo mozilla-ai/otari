@@ -8,6 +8,7 @@ import {
 import { FiChevronRight } from "react-icons/fi"
 
 import { IconButton } from "@/design-system/actions/IconButton"
+import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { TeeMarker } from "@/features/activity/TeeMarker"
 import { formatCost, formatNumber, formatSpend } from "@/shared/helpers/format"
@@ -230,7 +231,7 @@ function TreeRow({
         </span>
         <span className={TEXT}>
           <span className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-body">{obs.name}</span>
+            <MiddleTruncate text={obs.name} className="text-body" />
             {obs.isPrivate ? <TeeMarker /> : null}
             <LevelChip level={obs.level} returnedError={obs.returnedError} />
           </span>
@@ -294,7 +295,7 @@ function SearchRow({
         </span>
         <span className="flex min-w-0 flex-1 flex-col py-0.5 pl-2">
           <span className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-body">{obs.name}</span>
+            <MiddleTruncate text={obs.name} className="text-body" />
             {obs.isPrivate ? <TeeMarker /> : null}
             <LevelChip level={obs.level} returnedError={obs.returnedError} />
           </span>
@@ -389,7 +390,7 @@ export function TraceTreeView({
             {items.length > 0 ? <DropLine /> : null}
           </span>
           <span className={TEXT}>
-            <span className="truncate text-body">{trace.name}</span>
+            <MiddleTruncate text={trace.name} className="text-body" />
             <Metrics
               durationMs={summary.latencyMs}
               cost={trace.gateway?.cost ?? 0}

@@ -2,6 +2,7 @@ import { useState } from "react"
 import { FiChevronDown, FiStar } from "react-icons/fi"
 
 import { Button, type ButtonSize } from "@/design-system/actions/Button"
+import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import { SearchField } from "@/design-system/forms/SearchField"
 import { Popover } from "@/design-system/overlays/Popover"
 
@@ -75,7 +76,11 @@ export function ModelSelect({
           aria-label={label}
           className={`min-h-11 md:min-h-0 justify-between ${className}`}
         >
-          <span className="truncate">{selectedLabel || "Choose a model"}</span>
+          {selectedLabel ? (
+            <MiddleTruncate text={selectedLabel} />
+          ) : (
+            <span className="truncate">Choose a model</span>
+          )}
           <FiChevronDown aria-hidden className="size-4 shrink-0 text-muted" />
         </Button>
       }
@@ -117,7 +122,7 @@ export function ModelSelect({
                         onClick={() => select(model.key)}
                         className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 px-2 text-left text-sm text-foreground disabled:cursor-not-allowed disabled:opacity-40"
                       >
-                        <span className="truncate">{model.label}</span>
+                        <MiddleTruncate text={model.label} />
                         {isSelected ? (
                           <span className="shrink-0 text-caption text-link">
                             Selected

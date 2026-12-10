@@ -9,6 +9,7 @@ import {
 import { FiMaximize, FiMinus, FiPlus } from "react-icons/fi"
 
 import { IconButton } from "@/design-system/actions/IconButton"
+import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import { Tooltip } from "@/design-system/overlays/Tooltip"
 import { formatCost, formatSpend } from "@/shared/helpers/format"
 
@@ -232,12 +233,10 @@ function TimelineRow({
                 className="relative flex h-full items-center gap-1 pr-1"
               >
                 <TypeMark type={type} className="size-3 shrink-0" />
-                <span
-                  title={name}
-                  className="truncate text-shell-secondary text-foreground"
-                >
-                  {name}
-                </span>
+                <MiddleTruncate
+                  text={name}
+                  className="text-shell-secondary text-foreground"
+                />
               </span>
             </>
           ) : (

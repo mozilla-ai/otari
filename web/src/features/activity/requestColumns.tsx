@@ -1,4 +1,5 @@
 import type { UsageEntry } from "@/client"
+import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import type { DataTableColumn } from "@/design-system/data/DataTable"
 import { Dot } from "@/design-system/indicators/Dot"
 import { formatDateTime, formatRelative } from "@/shared/helpers/format"
@@ -52,11 +53,7 @@ export const MODEL_COLUMN: RequestColumn = {
     const tools = listToolUsage(entry)
     const attestation = entry.enclave_attestation
     if (!tools.length && !entry.deployment_paid && !attestation) {
-      return (
-        <span className="block truncate" title={entry.model}>
-          {entry.model}
-        </span>
-      )
+      return <MiddleTruncate text={entry.model} />
     }
     const calls = tools.reduce(
       (sum, tool) => sum + tool.billed + tool.errors,
@@ -68,16 +65,10 @@ export const MODEL_COLUMN: RequestColumn = {
       // marker, whose title still says it all. "hosted" is the whole of its
       // marker, so on a hosted row the model shortens instead.
       <span className="flex items-center gap-1.5">
-        <span
-          className={
-            entry.deployment_paid || attestation
-              ? "min-w-0 truncate"
-              : "max-w-full shrink-0 truncate"
-          }
-          title={entry.model}
-        >
-          {entry.model}
-        </span>
+        <MiddleTruncate
+          text={entry.model}
+          className={entry.deployment_paid || attestation ? "" : "shrink-0"}
+        />
         {/* Markers, not badges: an accent dot and a label in mono uppercase,
             on the same terms as every other marker in the product. A generic
             span does not reliably expose aria-label, so each takes the img

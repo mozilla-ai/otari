@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { entry, mockApi, renderPage } from "@/tests/activity"
 import { flushRouter } from "@/tests/router"
+import { fullText } from "@/tests/text"
 import { RoutingPlan } from "./RoutingPlan"
 
 afterEach(() => {
@@ -73,7 +74,7 @@ describe("RoutingPlan", () => {
     expect(within(rows[1]).queryByText("this row")).not.toBeInTheDocument()
   })
 
-  it("cuts a long target short, with the whole of it in the title", async () => {
+  it("cuts a long target in the middle, with the whole of it in the title", async () => {
     const target =
       "ft:gpt-4o-mini-2024-07-18:northwind-industries:customer-support-v12:9f8e7d6c"
     mockApi({ groupRows: [{ ...served, model: target }, failed] })
@@ -82,7 +83,9 @@ describe("RoutingPlan", () => {
 
     await screen.findByText(`Served by attempt 2 of 2: openai:${target}`)
     const cell = within(planTable()).getByTitle(`openai:${target}`)
-    expect(cell).toHaveClass("truncate")
+    expect(within(cell).getByText("v12:9f8e7d6c")).toHaveClass(
+      "shrink-[0.0001]",
+    )
   })
 
   it("says the request ended in an error when no candidate served", async () => {
@@ -111,7 +114,7 @@ describe("RoutingPlan", () => {
     ).toBeInTheDocument()
     // The row it was given, so the section is never blank.
     expect(
-      within(planTable()).getByText("openai:gpt-4o-mini"),
+      within(planTable()).getByText(fullText("openai:gpt-4o-mini")),
     ).toBeInTheDocument()
   })
 

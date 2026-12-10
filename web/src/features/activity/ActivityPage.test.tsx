@@ -16,6 +16,7 @@ import {
 } from "@/tests/activity"
 import { organizationMember } from "@/tests/fixtures"
 import { pickOption, selectTrigger } from "@/tests/select"
+import { fullText } from "@/tests/text"
 
 describe("ActivityPage", () => {
   afterEach(() => {
@@ -921,7 +922,9 @@ describe("ActivityPage", () => {
     })
     renderPage(<ActivityPage />)
 
-    const row = (await screen.findByText("vllm:mistral-small")).closest("tr")!
+    const row = (
+      await screen.findByText(fullText("vllm:mistral-small"))
+    ).closest("tr")!
     await user.click(row)
     await user.click(screen.getByRole("button", { name: "Price this model" }))
 

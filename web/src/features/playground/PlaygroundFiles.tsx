@@ -4,6 +4,7 @@ import { FiFile, FiFolder, FiPaperclip, FiTrash2 } from "react-icons/fi"
 import type { PlaygroundFile } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { IconButton } from "@/design-system/actions/IconButton"
+import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { Dialog, DialogSection } from "@/design-system/feedback/Dialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -89,12 +90,11 @@ export function PlaygroundFiles({
                       className="size-4 shrink-0 text-muted"
                     />
                     <div className="flex min-h-11 min-w-0 flex-1 flex-col justify-center gap-0.5">
-                      <span
-                        className="w-full truncate text-emphasis"
-                        title={file.filename}
-                      >
-                        {file.filename}
-                      </span>
+                      <MiddleTruncate
+                        text={file.filename}
+                        kind="file"
+                        className="w-full text-emphasis"
+                      />
                       <span className="w-full truncate text-caption text-subtle">
                         {formatFileSize(file.bytes)} ·{" "}
                         {formatDate(

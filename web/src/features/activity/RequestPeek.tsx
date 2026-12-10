@@ -1,6 +1,7 @@
 import { useRef } from "react"
 
 import type { UsageEntry } from "@/client"
+import { MiddleTruncate } from "@/design-system/content/MiddleTruncate"
 import { PeekPanel } from "@/shared/components/PeekPanel"
 import { formatDateTime } from "@/shared/helpers/format"
 import { displayStatus } from "./activityModel"
@@ -46,9 +47,9 @@ export function RequestPeek({
           <h2
             ref={headingRef}
             tabIndex={-1}
-            className="truncate text-title outline-none"
+            className="text-title outline-none"
           >
-            {entry.model}
+            <MiddleTruncate text={entry.model} />
           </h2>
           <StatusMark status={displayStatus(entry)} />
         </div>

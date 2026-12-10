@@ -47,9 +47,13 @@ function TokenRow({
   return (
     <li className="flex flex-col gap-3 border-b border-border py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0">
-        <p className="truncate text-body">
-          {token.name}{" "}
-          <span className="font-mono text-caption">…{token.token_suffix}</span>
+        <p className="flex min-w-0 items-baseline gap-1 text-body">
+          <span className="truncate" title={token.name}>
+            {token.name}
+          </span>{" "}
+          <span className="shrink-0 font-mono text-caption">
+            …{token.token_suffix}
+          </span>
         </p>
         <p className="text-caption">
           Created {formatDate(token.created_at)}
