@@ -217,6 +217,32 @@ def test_raising_runs_the_browser_approval_and_replaces_the_key(
     assert ("PUT", "/api/v1/key/budget/limit") not in gateway.seen
 
 
+def test_a_raise_that_worked_is_not_failed_by_an_unreadable_balance(
+    home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _stored()
+    gateway = serve(Gateway(cap=10, spent=1))
+
+    def approve(client: httpx.Client, url: str, **options: Any) -> tuple[str, list[str], str]:
+        gateway.cap = float(options["limit"])
+        gateway.valid.add(NEW_KEY)
+        gateway.budget_status = 503  # the new key's first read of its balance fails
+        return NEW_KEY, ["inference:run", "usage:read"], f"{URL}/keys"
+
+    monkeypatch.setattr(otari_limit, "_approve", approve)
+    monkeypatch.setattr(otari_limit, "_require_cli_app", lambda *_: None)
+    result = _run("25", "--no-browser", "--wait", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert store.load() == NEW_KEY
+    assert gateway.revoked == [OLD_KEY]
+    outcome = json.loads(result.stdout)
+    assert outcome["action"] == "raised"
+    assert outcome["limit_usd"] == 25.0
+    assert outcome["remaining_usd"] is None
+    assert outcome["balance_known"] is False
+
+
 def test_raising_in_json_mode_keeps_stdout_to_one_object(
     home: Path, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
 ) -> None:

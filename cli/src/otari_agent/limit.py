@@ -333,12 +333,20 @@ def limit(
             )
             claude_router_key(new_key)
             revoked = _revoke(client, base, key)
-            applied = _read_cap(client, base, new_key).cap
+            # The raise is done by now: a balance that cannot be read must not turn it into a failure.
+            try:
+                after: KeyCheck | None = _read_cap(client, base, new_key)
+            except _Unreachable:
+                after = None
+            applied = after.cap if after is not None else None
             say(f"Approved. The new key ending in {new_key[-4:]} is stored in {store.where}.")
             say("  The key it replaced was revoked." if revoked else "  Revoke the old key in the dashboard.")
             outcome = _result("raised", applied, current)
             outcome.update({"old_key_revoked": revoked, "manage_url": manage_url or None})
-            if applied is None:
+            if after is None:
+                outcome.update({"limit_usd": float(wanted), "balance_known": False})
+                finish(0, outcome, f"Limit is now {_usd(float(wanted))}. The current balance could not be read.")
+            elif applied is None:
                 finish(0, outcome, "The new key has no spending limit.")
             else:
                 finish(0, outcome, f"Limit is now {_usd(float(applied.limit))}. {applied.line}.")
