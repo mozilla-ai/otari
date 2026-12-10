@@ -29,7 +29,11 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.types import ListToolsResult
 
-from gateway.exceptions.tools_exceptions import McpSessionsInterruptedError, McpSignInRequiredError
+from gateway.exceptions.tools_exceptions import (
+    McpServerDeclarationError,
+    McpSessionsInterruptedError,
+    McpSignInRequiredError,
+)
 from gateway.log_config import logger
 from gateway.models.mcp import AttachedTimeBudget
 from gateway.services.mcp_stateless import (
@@ -61,6 +65,13 @@ if TYPE_CHECKING:
 # to connecting (``AttachedTimeBudget``).
 ATTACHED_CONNECT_DEADLINE_S = 10.0
 ATTACHED_CONNECT_BUDGET_S = 15.0
+
+# 400 detail for a request's own server whose ``allowed_tools`` names a tool it does not offer. The name
+# matches nothing, so without this the server would contribute no tool and the request would not say why.
+MCP_ALLOWED_TOOLS_NOT_OFFERED_DETAIL = (
+    "MCP server {server!r} does not offer {names}, listed in its allowed_tools. "
+    "Remove the name from allowed_tools, or use a tool the server offers."
+)
 
 
 def _cancelling() -> bool:
@@ -388,9 +399,9 @@ class MCPClientPool:
         self._contacts.failed(cfg.stored_server_id, cfg.url, exc, credential_mode=cfg.credential_mode)
 
     def _connected(self, cfg: McpServerConfig, session: ClientSession, listed: ListToolsResult) -> _ConnectedServer:
+        # One page is the whole catalog only when the server offered no more.
+        whole = getattr(listed, "next_cursor", None) is None
         if self._contacts is not None and cfg.stored_server_id is not None:
-            # One page is the whole catalog only when the server offered no more.
-            whole = getattr(listed, "next_cursor", None) is None
             self._contacts.reached(
                 cfg.stored_server_id,
                 cfg.url,
@@ -398,6 +409,18 @@ class MCPClientPool:
                 credential_mode=cfg.credential_mode,
             )
         allowed = set(cfg.allowed_tools) if cfg.allowed_tools is not None else None
+        offered = {tool.name for tool in listed.tools}
+        if allowed is not None and cfg.stored_server_id is None and whole:
+            # Only the request's own server, and only once its whole catalog is read. A stored server's
+            # allow-list is workspace configuration the caller cannot fix, and its health already reports
+            # the same names. A listing with more pages cannot say what the server offers.
+            not_listed = [name for name in dict.fromkeys(cfg.allowed_tools or ()) if name not in offered]
+            if not_listed:
+                raise McpServerDeclarationError(
+                    MCP_ALLOWED_TOOLS_NOT_OFFERED_DETAIL.format(
+                        server=cfg.name, names=", ".join(repr(name) for name in not_listed)
+                    )
+                )
         openai_tools: list[dict[str, Any]] = []
         not_granted: list[str] = []
         for tool in listed.tools:

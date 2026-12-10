@@ -1547,3 +1547,77 @@ def test_the_loop_refuses_a_withheld_tool_and_tells_the_model_what_it_holds(
     assert span.attributes is not None
     assert span.attributes["otari.tool.decision_source"] == "mcp_everyone"
     assert span.attributes["otari.mcp.server_id"] == str(row.id)
+
+
+# --------------------------------------------------------------------------- #
+# A completion's inline server allow-list
+# --------------------------------------------------------------------------- #
+
+
+def _serve_inline(monkeypatch: pytest.MonkeyPatch) -> _FakeSession:
+    """Point the pool at a fake server listing ``TOOL_NAMES``, so a request's own server can be reached."""
+    fake = _FakeSession()
+
+    class _Session(_FakeSession):
+        async def __aenter__(self) -> _FakeSession:
+            return fake
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+    @asynccontextmanager
+    async def transport(*args: Any, **kwargs: Any) -> Any:
+        yield object(), object()
+
+    async def initialize() -> None:
+        return None
+
+    monkeypatch.setattr(fake, "initialize", initialize, raising=False)
+    monkeypatch.setattr("gateway.services.mcp_client.streamable_http_client", transport)
+    monkeypatch.setattr("gateway.services.mcp_client.ClientSession", lambda *args: _Session())
+    return fake
+
+
+def _inline_body(allowed_tools: list[str]) -> dict[str, Any]:
+    return {
+        "model": MODEL_NAME,
+        "messages": [{"role": "user", "content": "list the issues"}],
+        "mcp_servers": [{"name": "github", "url": PUBLIC_URL, "allowed_tools": allowed_tools}],
+    }
+
+
+def test_an_allowed_tool_the_requests_server_does_not_offer_is_refused(
+    client: TestClient, api_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A typo in the allow-list would expose no tool and say nothing, so the request is refused instead."""
+    _serve_inline(monkeypatch)
+
+    with patch("gateway.services.mcp_loop.acompletion") as provider:
+        refused = client.post(f"{API_ROOT}/chat/completions", json=_inline_body(["list_issue"]), headers=api_key_header)
+
+    assert refused.status_code == 400, refused.text
+    detail = refused.json()["detail"]
+    assert "'list_issue'" in detail
+    assert "'github'" in detail
+    provider.assert_not_called()
+
+
+def test_an_allowed_tool_the_requests_server_offers_reaches_the_model(
+    client: TestClient, api_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A name the server offers is exposed as before, so the refusal above is the whole change."""
+    _serve_inline(monkeypatch)
+    sent: list[dict[str, Any]] = []
+    rounds = iter([_round(None)])
+
+    async def provider(**kwargs: Any) -> ChatCompletion:
+        sent.append(kwargs)
+        return next(rounds)
+
+    with patch("gateway.services.mcp_loop.acompletion", new=provider):
+        response = client.post(
+            f"{API_ROOT}/chat/completions", json=_inline_body(["list_issues"]), headers=api_key_header
+        )
+
+    assert response.status_code == 200, response.text
+    assert [tool["function"]["name"] for tool in sent[0]["tools"]] == ["list_issues"]

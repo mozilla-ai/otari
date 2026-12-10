@@ -18,7 +18,7 @@ from mcp.shared._httpx_utils import request_within_origin
 from mcp.types import BlobResourceContents, CallToolResult, EmbeddedResource, TextContent, TextResourceContents
 
 from conftest import TaskGroupMcpTransport
-from gateway.exceptions.tools_exceptions import McpSessionsInterruptedError
+from gateway.exceptions.tools_exceptions import McpServerDeclarationError, McpSessionsInterruptedError
 from gateway.models.mcp import AttachedTimeBudget, McpServerConfig
 from gateway.services.mcp_client import (
     MCP_RESULT_MAX_CHARS,
@@ -174,6 +174,40 @@ async def test_a_callers_patterns_narrow_the_discovered_tools_within_the_servers
         for name in _CATALOG:
             assert pool.owns_tool(name) is True
             assert pool.server_name_for_tool(name) == "tools"
+
+
+@pytest.mark.asyncio
+async def test_allowed_tools_naming_a_tool_the_server_does_not_offer_refuses_the_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A name the server does not offer would expose no tool at all, so the request is refused rather than served."""
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issue"])
+    with pytest.raises(McpServerDeclarationError) as refused:
+        await MCPClientPool([config]).__aenter__()
+    assert "'tools' does not offer 'list_issue'" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_allowed_tools_naming_a_tool_the_server_offers_connects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name the server offers exposes that tool, as an allow-list always did."""
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issues"])
+    async with MCPClientPool([config]) as pool:
+        assert [tool["function"]["name"] for tool in pool.openai_tools] == ["list_issues"]
+
+
+@pytest.mark.asyncio
+async def test_a_stored_servers_allowed_tools_are_not_refused_for_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored server's allow-list is workspace configuration the caller cannot fix, so its health reports it."""
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(
+        name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issue"], stored_server_id="abc123"
+    )
+    async with MCPClientPool([config]) as pool:
+        assert pool.openai_tools == []
 
 
 @pytest.mark.asyncio
