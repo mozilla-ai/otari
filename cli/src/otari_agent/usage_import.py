@@ -5,6 +5,7 @@ from pathlib import Path
 import click
 
 from otari_agent.claude_code_import import (
+    ScanResult,
     UsageEvent,
     exclude_events,
     label_host,
@@ -34,6 +35,23 @@ def _events_by_label(events: list[UsageEvent], host: str) -> dict[str, int]:
         name = event.session_label.removeprefix(prefix)
         counts[name] = counts.get(name, 0) + 1
     return counts
+
+
+def _report_unreadable_excluded(result: ScanResult) -> None:
+    """Say why a run stops, naming every excluded transcript it could not read.
+
+    Written out rather than counted, because the fix is per file: the reader has to
+    know which transcript to make readable. The response ids such a file carried are
+    unknown, so a kept project's copy of one cannot be told from new usage.
+    """
+    paths = "\n".join(f"  {path}" for path in result.unreadable_excluded)
+    click.echo(
+        "Error: --exclude-project cannot be guaranteed, because a transcript in an excluded project "
+        f"could not be read:\n{paths}\n"
+        "Any response id it carried is unknown, so a copy of one in a kept project would be imported as new "
+        "usage. Nothing was sent: an import refuses to run until the transcript can be read, or until it is "
+        "moved out of the excluded project."
+    )
 
 
 @click.group(name="import")
@@ -160,6 +178,11 @@ def import_claude_code(
     # response ids even when --since would skip them: a reply the excluded project
     # carried is already recorded, so the kept project's copy must not be sent.
     result = scan_transcripts(projects_dir, label_prefix=prefix, since=cutoff, provenance_labels=excluded_labels)
+    refusal_pending = bool(result.unreadable_excluded)
+    if refusal_pending:
+        _report_unreadable_excluded(result)
+        if not dry_run:
+            raise SystemExit(1)
     if result.unparsable_lines:
         # Reported before the empty check: a truncated transcript is exactly the
         # case that finds nothing to import, and silence there reads as "no usage".
@@ -174,7 +197,9 @@ def import_claude_code(
         )
     seen_labels = result.project_labels
     for project, label in excluded_by_option.items():
-        if label not in seen_labels:
+        # An unreadable transcript in the project is the reason its label can be
+        # missing, and that refusal is the message to act on rather than this one.
+        if label not in seen_labels and not refusal_pending:
             click.echo(
                 f"Warning: --exclude-project {project!r} matched no project. Use a name exactly as --dry-run prints it."
             )
@@ -201,6 +226,8 @@ def import_claude_code(
             click.echo(f"Nothing to import: every event in {projects_dir} was left out.")
         else:
             click.echo(f"No usage found in {projects_dir}. Nothing to import.")
+        if refusal_pending:
+            raise SystemExit(1)
         return
 
     click.echo(
@@ -215,6 +242,8 @@ def import_claude_code(
         for name, count in sorted(_events_by_label(result.events, label_host(prefix)).items()):
             click.echo(f"  {name}: {count} event(s)")
         click.echo("Dry run: nothing was sent.")
+        if refusal_pending:
+            raise SystemExit(1)
         return
 
     if not api_key:

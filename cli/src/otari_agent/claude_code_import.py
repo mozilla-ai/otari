@@ -130,6 +130,10 @@ class ScanResult:
     # needs the whole list: the copy a scan keeps is a matter of directory order, and
     # an excluded project's copy has to suppress the response wherever else it also appears.
     labels_by_source_event_id: dict[str, set[str]] = field(default_factory=dict)
+    # Transcripts in an excluded project that could not be stat'd or read. The
+    # response ids they carried are unknown, so an importer cannot promise that none
+    # of them is sent under a kept project's label; anything else is best-effort.
+    unreadable_excluded: list[Path] = field(default_factory=list)
 
     @property
     def project_labels(self) -> set[str]:
@@ -224,7 +228,7 @@ def _label(prefix: str, name: str) -> str:
     return label if len(label) <= _LABEL_MAX else label[:_LABEL_MAX].rstrip("-")
 
 
-def iter_transcripts(projects_dir: Path, since: datetime | None = None) -> Iterator[tuple[Path, bool]]:
+def iter_transcripts(projects_dir: Path, since: datetime | None = None) -> Iterator[tuple[Path, bool | None]]:
     """Yield every transcript under ``projects_dir``, each with whether ``since`` skips it.
 
     ``since`` is compared against file modification time rather than the timestamps
@@ -232,21 +236,20 @@ def iter_transcripts(projects_dir: Path, since: datetime | None = None) -> Itera
     to after the cutoff is therefore read in full and its older events are
     re-submitted, which the endpoint absorbs as duplicates. The flag is reported
     rather than acted on, because a skipped transcript in an excluded project still
-    says which response ids that project carried, and exclusion needs those.
+    says which response ids that project carried, and exclusion needs those. The
+    flag is None when the file cannot be stat'd: skipped is not known, so the caller
+    decides whether losing the file is tolerable.
     """
     if not projects_dir.is_dir():
         return
     cutoff = since.timestamp() if since is not None else None
     for path in sorted(projects_dir.rglob("*.jsonl")):
-        skipped = False
+        skipped: bool | None = False
         if cutoff is not None:
             try:
                 skipped = path.stat().st_mtime < cutoff
             except OSError:
-                # Tolerated for the same reason the read loop tolerates one: a
-                # transcript that vanished or cannot be read is not a reason to
-                # abandon the scan.
-                continue
+                skipped = None
         yield path, skipped
 
 
@@ -348,7 +351,16 @@ def scan_transcripts(
     seen: set[str] = set()
     for path, skipped in iter_transcripts(projects_dir, since):
         label = session_label(path.relative_to(projects_dir).parts[0], label_prefix)
-        if skipped and label not in provenance_labels:
+        excluded = label in provenance_labels
+        if skipped is None:
+            # The modification time is unreadable, which usually means the whole file
+            # is, so its response ids are lost. That is a hole in what exclusion
+            # promises when the project is excluded, and one file the scan does
+            # without when it is not.
+            if excluded:
+                result.unreadable_excluded.append(path)
+            continue
+        if skipped and not excluded:
             continue
         provenance_only = skipped
         result.files_scanned += 1
@@ -390,7 +402,11 @@ def scan_transcripts(
                     result.events.append(event)
         except OSError:
             # A transcript being rewritten, or one this user cannot read, is not a
-            # reason to abandon the other several thousand.
+            # reason to abandon the other several thousand. In an excluded project it
+            # is recorded instead, because the ids it held are what the caller is
+            # relying on to leave that project's usage out.
+            if excluded:
+                result.unreadable_excluded.append(path)
             continue
     result.events.sort(key=lambda event: event.timestamp)
     return result

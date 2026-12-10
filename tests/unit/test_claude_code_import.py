@@ -63,6 +63,30 @@ def _write_transcript(projects_dir: Path, project: str, session: str, lines: lis
     return path
 
 
+def _fail_opening(monkeypatch: pytest.MonkeyPatch, *blocked: Path) -> None:
+    """Make these transcripts unreadable, the way a permission bit or a vanished file does."""
+    real_open = Path.open
+
+    def exploding_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self in blocked:
+            raise OSError(errno.EACCES, "permission denied")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", exploding_open)
+
+
+def _fail_statting(monkeypatch: pytest.MonkeyPatch, *blocked: Path) -> None:
+    """Make these transcripts' modification times unreadable, which is what --since reads first."""
+    real_stat = Path.stat
+
+    def exploding_stat(self: Path, **kwargs: Any) -> os.stat_result:
+        if self in blocked:
+            raise OSError(errno.ENOENT, "gone")
+        return real_stat(self, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", exploding_stat)
+
+
 def test_repeated_response_ids_are_counted_once(tmp_path: Path) -> None:
     """A reply spans several transcript lines under one response id; that is one API call."""
     _write_transcript(
@@ -1213,6 +1237,118 @@ def test_since_does_not_let_a_shared_response_from_an_excluded_project_through(
     # Its response ids are read even though --since skipped the file, so the name did match a project.
     assert "matched no project" not in result.output
     assert "Left out 1 event(s): 1 from --exclude-project." in result.output
+
+
+def test_a_scan_records_only_the_excluded_transcripts_it_could_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable file is tolerable anywhere else, but it is the ids exclusion needs where it is."""
+    excluded = _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_acme")])
+    kept = _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_otari")])
+    _fail_opening(monkeypatch, excluded, kept)
+
+    with_provenance = scan_transcripts(tmp_path, label_prefix="box", provenance_labels=frozenset({"box:work-acme"}))
+    without = scan_transcripts(tmp_path, label_prefix="box")
+
+    assert with_provenance.unreadable_excluded == [excluded]
+    assert with_provenance.events == []
+    assert without.unreadable_excluded == []
+
+
+@pytest.mark.parametrize("failure", ["open", "stat"])
+def test_an_unreadable_transcript_in_an_excluded_project_stops_the_run(
+    failure: str, tmp_path: Path, fake_httpx: type[_FakeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file the scan could not read hides response ids, so a kept copy of one would be sent as new usage."""
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_shared")])
+    blocked = _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_shared")])
+    (_fail_opening if failure == "open" else _fail_statting)(monkeypatch, blocked)
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--since",
+            "7d",
+            "--exclude-project",
+            "work-acme",
+            "--label-prefix",
+            "box",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert str(blocked) in result.output
+    assert "--exclude-project cannot be guaranteed" in result.output
+    assert fake_httpx.posted == []
+
+
+def test_a_dry_run_lists_counts_and_says_the_unreadable_file_refuses_a_real_run(
+    tmp_path: Path, fake_httpx: type[_FakeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preview is still worth reading, but it says the run behind it would not send anything."""
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_shared")])
+    blocked = _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_shared")])
+    _fail_opening(monkeypatch, blocked)
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--exclude-project",
+            "work-acme",
+            "--label-prefix",
+            "box",
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "1 event(s)" in result.output
+    assert "Dry run: nothing was sent." in result.output
+    assert str(blocked) in result.output
+    assert "--exclude-project cannot be guaranteed" in result.output
+    assert fake_httpx.posted == []
+
+
+def test_a_read_failure_in_a_kept_project_stays_best_effort(
+    tmp_path: Path, fake_httpx: type[_FakeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a file whose ids exclusion depends on stops a run; anywhere else it is one file lost."""
+    _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_routed")])
+    blocked = _write_transcript(tmp_path, "-Users-alice-Projects-acme", "session-b", [_assistant_line("msg_lost")])
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-c", [_assistant_line("msg_kept")])
+    _fail_opening(monkeypatch, blocked)
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--exclude-project",
+            "work-acme",
+            "--label-prefix",
+            "box",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    posted = [event["source_event_id"] for post in fake_httpx.posted for event in post["body"]["events"]]
+    assert posted == ["msg_kept"]
+    assert "cannot be guaranteed" not in result.output
+    assert str(blocked) not in result.output
 
 
 def test_dry_run_lists_projects_to_exclude(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
