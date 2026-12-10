@@ -74,9 +74,9 @@ class BatchRecord(Base):
     # would otherwise use the wrong organization's key, or find none, exactly
     # the failure `api_key_id` going NULL on key revocation already risks for
     # ownership. Nullable and SET NULL, not RESTRICT: batches created before
-    # this column existed carry NULL here and fall back to the caller's own
-    # workspace in `api/routes/batches.py`, and a workspace deleted out from
-    # under an in-flight batch must not block that delete.
+    # this column existed carry NULL here, which names no workspace to match
+    # for credentials, and are reachable by the master key only; a workspace
+    # deleted out from under an in-flight batch must not block that delete.
     workspace_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("workspace.id", ondelete="SET NULL"), index=True
     )

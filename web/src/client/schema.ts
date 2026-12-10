@@ -1154,10 +1154,22 @@ export interface paths {
          * List Batches
          * @description List batches for a provider.
          *
-         *     Non-master keys only see batches they own in their own workspace (plus
-         *     legacy batches without an ownership marker, or without a recorded
-         *     workspace); the page is filtered after the provider call, so a page may
-         *     contain fewer than ``limit`` items.
+         *     A non-master key sees the batches it owns, decided by which ownership
+         *     anchor the batch has: a batch with a stored record needs the same user and
+         *     the same recorded workspace, so a record with no workspace (one predating
+         *     the column, or its workspace since deleted) is listed for the master key
+         *     only; a batch with no stored record (created before the table existed)
+         *     needs a matching ``otari_user_id`` owner marker in the provider's
+         *     metadata, which names no workspace to match. The master key sees every
+         *     batch. The page is filtered after the provider call, so a page may contain
+         *     fewer than ``limit`` items.
+         *
+         *     Up to five provider pages are read while every page so far is entirely
+         *     hidden. ``last_id`` is the cursor to pass as ``after`` on the next call; it
+         *     may name a batch that is not in ``data`` when the walk stopped with nothing
+         *     visible. It is null when the provider returned an empty page or cannot
+         *     continue from this response, and a non-null value does not guarantee there
+         *     are more batches.
          */
         get: operations["batches-list_batches"];
         put?: never;
