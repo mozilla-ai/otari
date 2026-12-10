@@ -43,9 +43,10 @@ export interface StarPromptProps {
  * Asks a returning person to star Otari on GitHub, once per browser.
  *
  * Docked at the foot of the rail on a desk, floating over the page on a phone.
- * It shows on the third distinct day this browser opened a signed-in dashboard
- * whose workspace had served a request, and never again once Star or Dismiss is
- * pressed. Nothing it waits for retires it: the next load offers it again.
+ * It shows once the person has sent five requests of their own and the
+ * dashboard has been quiet for five seconds, and never again once Star or
+ * Dismiss is pressed. Nothing it waits for retires it: the next load offers it
+ * again.
  */
 export function StarPrompt({
   mode,
