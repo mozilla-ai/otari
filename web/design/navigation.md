@@ -53,6 +53,8 @@ model access: inherit, only selected, block all). There an answer hidden past th
 edge reads as no answer, so whole tabs wrap onto another line instead. A label
 still never wraps.
 
+A tab is 44px tall below `md`, the touch floor; the desktop height is unchanged.
+
 ## Segmented
 
 The track is what says "these are the alternatives and there are no others". Native

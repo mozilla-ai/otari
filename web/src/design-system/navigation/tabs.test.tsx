@@ -128,6 +128,18 @@ describe("Tab", () => {
     expect(inactive.className).not.toContain("bg-")
   })
 
+  it("meets the 44px touch floor below md and keeps its desktop height", () => {
+    render(
+      <Tab isActive={false} onPress={() => undefined}>
+        Requests
+      </Tab>,
+    )
+    const tab = screen.getByRole("button", { name: "Requests" })
+    expect(tab.classList).toContain("min-h-11")
+    expect(tab.classList).toContain("md:min-h-0")
+    expect(tab.classList).toContain("max-md:min-w-11")
+  })
+
   it("neither shrinks nor wraps", () => {
     // Both halves matter and for different reasons: squeezing would put the
     // same control at two widths on one page, wrapping would break the row's
@@ -198,6 +210,13 @@ describe("tabClassName", () => {
       expect(
         screen.getByRole("button", { name: `tab ${isActive}` }).className,
       ).toBe(tabClassName(isActive))
+    }
+  })
+
+  it("carries the touch floor for a tab drawn as a link", () => {
+    for (const isActive of [true, false]) {
+      expect(tabClassName(isActive).split(" ")).toContain("min-h-11")
+      expect(tabClassName(isActive).split(" ")).toContain("md:min-h-0")
     }
   })
 })
