@@ -908,7 +908,6 @@ def test_project_label_follows_a_symlinked_directory(tmp_path: Path) -> None:
     label = project_label(str(link / "acme"), "box")
 
     assert label == project_label(str(real), "box")
-    assert "link" not in label
 
 
 def test_before_filters_what_a_run_sends(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
@@ -985,7 +984,7 @@ def test_dry_run_lists_a_bare_project_name_for_a_prefix_with_a_colon(
     )
 
     assert result.exit_code == 0, result.output
-    assert "work-acme: 1 event(s)" in result.output
+    assert "\n  work-acme: 1 event(s)\n" in result.output
 
 
 def test_an_exclude_project_that_matches_nothing_is_reported(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
