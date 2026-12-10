@@ -65,8 +65,10 @@ from gateway.ports.model_provider_port import HostedAccessDeniedError
 from gateway.rate_limit import check_rate_limit, rate_limit_headers
 from gateway.services.api_keys import USER_MISMATCH_DETAIL, resolve_user_id
 from gateway.services.batch_service import (
+    OWNER_METADATA_KEY,
     get_batch_record,
     get_batch_records,
+    owns_batch,
     record_batch,
     record_visible_to,
 )
@@ -129,11 +131,6 @@ router = APIRouter(prefix="/batches", tags=["batches"])
 # See chat.USAGE_ENDPOINT.
 USAGE_ENDPOINT = "/v1/batches"
 USAGE_ENDPOINT_RESULTS = "/v1/batches/results"
-
-# Metadata key stamped on provider batches at creation time so ownership can be
-# checked on retrieve/cancel/results. The gateway stores no batch table, so the
-# provider-side metadata is the ownership anchor.
-_OWNER_METADATA_KEY = "otari_user_id"
 
 
 @dataclass(frozen=True)
@@ -302,22 +299,6 @@ async def _lifecycle_workspace_id(db: AsyncSession, record: BatchRecord | None, 
     return await resolve_workspace_id(db, api_key)
 
 
-def _owns_batch(batch: Batch, api_key: APIKey | None, is_master_key: bool) -> bool:
-    """Whether the requester may access ``batch``.
-
-    Ownership is anchored on the :data:`_OWNER_METADATA_KEY` metadata entry
-    stamped at creation time. A batch without it (created before stamping
-    existed, created outside Otari, or served by a provider that does not
-    round-trip metadata) names no owner, so only the master key may access it.
-    The master key may access any batch.
-    """
-    if is_master_key:
-        return True
-    owner = (batch.metadata or {}).get(_OWNER_METADATA_KEY)
-    requester = str(api_key.user_id) if api_key and api_key.user_id else None
-    return owner is not None and owner == requester
-
-
 def _authorize_record(
     record: BatchRecord,
     batch_id: str,
@@ -370,7 +351,7 @@ def _authorize_legacy_batch(
     (the metadata marker lives on the provider's own object); see
     :func:`_authorize_record` for why that ordering is safe only in this case.
     """
-    if not _owns_batch(batch, api_key, is_master_key):
+    if not is_master_key and not owns_batch(batch.metadata, api_key.user_id if api_key else None):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Batch '{batch_id}' not found",
@@ -687,7 +668,7 @@ async def create_batch(
 
     # Stamp the billed user into the provider-side metadata so ownership can be
     # enforced on retrieve/cancel/results; a client-supplied value never wins.
-    metadata = {**(request.metadata or {}), _OWNER_METADATA_KEY: user_id}
+    metadata = {**(request.metadata or {}), OWNER_METADATA_KEY: user_id}
 
     try:
         tmp_path = _write_batch_input(request.requests, model)
@@ -1012,7 +993,7 @@ async def list_batches(
         record = records.get(batch.id)
         if record is not None:
             return record_visible_to(record, api_key)
-        return _owns_batch(batch, api_key, is_master_key)
+        return owns_batch(batch.metadata, api_key.user_id if api_key else None)
 
     return {"data": [{**batch.model_dump(), "provider": provider} for batch in batches if _visible(batch)]}
 
@@ -1067,7 +1048,7 @@ async def retrieve_batch_results(
     # Attribute usage to the batch owner: the stored record when present (strict,
     # so a master-key retrieval bills the true owner), else the metadata marker
     # stamped at creation.
-    metadata_owner = (batch.metadata or {}).get(_OWNER_METADATA_KEY)
+    metadata_owner = (batch.metadata or {}).get(OWNER_METADATA_KEY)
     user_id = (record.user_id if record else None) or metadata_owner or (api_key.user_id if api_key else None)
 
     # Budget exemption follows the key that CREATED the batch (billing attributes to
