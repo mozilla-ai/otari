@@ -153,6 +153,37 @@ def test_setup_starts_the_exclude_rule_on_its_own_line(git_repo: Path) -> None:
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_starts_the_exclude_rule_on_its_own_line_after_a_lone_carriage_return(git_repo: Path) -> None:
+    """Git does not read a lone CR as a line ending, so the rule must not be joined to that line."""
+    exclude = git_repo / ".git" / "info" / "exclude"
+    exclude.write_bytes(b"other\r")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert exclude.read_bytes() == b"other\r\n.claude/settings.local.json\n"
+    ignored = subprocess.run(
+        ["git", "check-ignore", "--quiet", "--", ".claude/settings.local.json"],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+    )
+    assert ignored.returncode == 0
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_appends_one_line_to_a_crlf_exclude_file(git_repo: Path) -> None:
+    """A CRLF terminator ends the last line, so the rule is appended on its own line, once."""
+    exclude = git_repo / ".git" / "info" / "exclude"
+    exclude.write_bytes(b"foo\r\n")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert exclude.read_bytes() == b"foo\r\n.claude/settings.local.json\n"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
 def test_setup_leaves_a_settings_file_that_is_already_ignored_alone(git_repo: Path) -> None:
     """A repository that already ignores the file keeps its own rule, and the local exclude stays empty."""
     (git_repo / ".gitignore").write_text(".claude/settings.local.json\n", encoding="utf-8")

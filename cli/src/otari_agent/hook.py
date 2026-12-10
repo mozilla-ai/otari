@@ -3482,14 +3482,16 @@ def _hook_exclude_settings_file(root: Path, settings_path: Path) -> str | None:
     if not exclude_path.is_absolute():
         exclude_path = root / exclude_path
     try:
-        existing = exclude_path.read_text(encoding="utf-8", errors="replace") if exclude_path.is_file() else ""
+        # Raw bytes, because `read_text` translates a lone trailing CR to a newline and the
+        # separator decision below would then join the rule to the line above it.
+        existing = exclude_path.read_bytes() if exclude_path.is_file() else b""
         # The file ends with the rule already: a later negation is what undid it, and appending
         # another copy would not change that answer, so this run only reports what it finds.
-        if (existing.splitlines() or [""])[-1].strip() != relative:
+        if (existing.decode("utf-8", errors="replace").splitlines() or [""])[-1].strip() != relative:
             exclude_path.parent.mkdir(parents=True, exist_ok=True)
-            separator = "" if not existing or existing.endswith("\n") else "\n"
-            with exclude_path.open("a", encoding="utf-8") as handle:
-                handle.write(f"{separator}{relative}\n")
+            separator = b"" if not existing or existing.endswith(b"\n") else b"\n"
+            with exclude_path.open("ab") as handle:
+                handle.write(separator + f"{relative}\n".encode())
     except OSError:
         return None
     # A negation in a `.gitignore` outranks this file however the two are ordered, and one in the
