@@ -31,6 +31,7 @@ from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import responses_targets
 from gateway.api.routes._helpers import (
     USER_MISMATCH_METADATA_DETAIL,
+    InferenceBodyLimitRoute,
     opening_digest,
     routing_signal,
     with_retry_hint,
@@ -103,7 +104,7 @@ from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
 from gateway.types.normalization_target import NormalizationTarget
 
-router = APIRouter(tags=["responses"])
+router = APIRouter(tags=["responses"], route_class=InferenceBodyLimitRoute)
 
 # See chat.USAGE_ENDPOINT.
 USAGE_ENDPOINT = "/v1/responses"

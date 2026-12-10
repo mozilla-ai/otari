@@ -3,17 +3,18 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, Request, Response, status
+from fastapi.routing import APIRoute
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 from starlette.types import Message
 
-from gateway.api.deps import account_country_port_on
+from gateway.api.deps import account_country_port_on, get_config
 from gateway.api.request_id import set_request_id
 from gateway.core.config import (
     CONVERSATION_HEADER,
@@ -90,7 +91,9 @@ def hold_releaser(billing: BillingPort, organization_id: uuid.UUID | None) -> Ca
     return release_hold
 
 
-def bounded_body(request: Request, max_bytes: int, too_large: str) -> Request:
+def bounded_body(
+    request: Request, max_bytes: int, too_large: str, interrupted: str = "The upload was interrupted."
+) -> Request:
     """``request``, refusing its body with 413 once more than ``max_bytes`` arrive, whatever ``Content-Length`` says.
 
     For a route that reads its own multipart form after its auth check: FastAPI
@@ -107,13 +110,39 @@ def bounded_body(request: Request, max_bytes: int, too_large: str) -> Request:
         nonlocal received
         message = await request.receive()
         if message["type"] == "http.disconnect":
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "The upload was interrupted.")
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, interrupted)
         received += len(message.get("body", b""))
         if received > max_bytes:
             raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, too_large)
         return message
 
     return Request(request.scope, receive)
+
+
+class InferenceBodyLimitRoute(APIRoute):
+    """Refuses a body over ``inference_max_request_bytes`` with 413 before FastAPI parses it.
+
+    A route that declares its body as a model has it read by FastAPI before any
+    dependency runs, so the bound belongs on the request the parsing reads rather
+    than on the parsed body. The refusal is raised inside the route, so the
+    dialect's error envelope answers it as it does any other ``HTTPException``.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def handle_bounded_body(request: Request) -> Response:
+            config = await get_config(request)
+            return await handler(
+                bounded_body(
+                    request,
+                    config.inference_max_request_bytes,
+                    "Request body too large",
+                    interrupted="The request body was interrupted.",
+                )
+            )
+
+        return handle_bounded_body
 
 
 def text_from_content(content: Any) -> str:

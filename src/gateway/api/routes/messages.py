@@ -17,7 +17,6 @@ from any_llm.types.messages import (
 )
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -38,7 +37,12 @@ from gateway.api.deps import (
 from gateway.api.error_body import BodyHTTPException
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import messages_targets
-from gateway.api.routes._helpers import opening_digest, routing_signal, with_retry_hint
+from gateway.api.routes._helpers import (
+    InferenceBodyLimitRoute,
+    opening_digest,
+    routing_signal,
+    with_retry_hint,
+)
 from gateway.api.routes._idempotency import IdempotencyGuardDep, IdempotentReplay
 from gateway.api.routes._normalize import (
     container_copies_step,
@@ -133,7 +137,7 @@ from gateway.types.key_scope import KeyScope
 from gateway.types.normalization_target import NormalizationTarget
 
 
-class _AnthropicErrorRoute(APIRoute):
+class _AnthropicErrorRoute(InferenceBodyLimitRoute):
     """A route whose every error, a request that fails validation included, is answered in Anthropic's envelope.
 
     Anthropic's SDKs, and the clients built on them, read no other error body.
