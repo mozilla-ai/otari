@@ -138,9 +138,12 @@ mail links need. With it `false`:
 Otari links each provider account to one Otari account by the provider's ID for
 the person, not by address:
 
-- An account has one way in, so a second provider is refused rather than linked.
-  A different sign-in method is a different account, and because one address
-  belongs to one account, that second account needs a second address.
+- A second provider is refused rather than linked. A different sign-in method is
+  a different account, and because one address belongs to one account, that
+  second account needs a second address.
+- An account a provider signs in is refused a password:
+  `PUT /api/v1/auth/password` answers `409`. An account that holds both already
+  can still change the password it has.
 - A linked sign-in keeps working after the address changes at the provider.
 - A second account at the same provider is refused, even with the same address.
 - There is no way to remove a link yet, so a person whose provider account was
@@ -266,8 +269,7 @@ What an unknown address does depends on `open_signup`:
 
 Signup never sets a password on an already verified address (the state a
 Google or GitHub sign-in leaves). Instead it mails the address a notice saying
-it already has an account and how it signs in. A provider-only person adds a
-password from **Account settings** while signed in.
+it already has an account and how it signs in.
 
 #### Forgot your password?
 

@@ -127,7 +127,9 @@ These are settled after the fact, so do not treat them as a hard real-time cap:
   [Import usage from outside Otari](https://docs.otari.ai/guides/observe/external-usage).
 - **Batches** settle dollars only. A batch counts as the one request that created
   it and adds no tokens to a token cap, however many prompts it carried. Cap
-  batch-heavy workloads in dollars, not tokens.
+  batch-heavy workloads in dollars, not tokens. Because a batch is priced only
+  when its results are read, one whose model has no price is refused at
+  creation with a 402 (`pricing_required`) while `require_pricing` is on.
 - **Attachment descriptions** (the vision side-call for an attachment) settle
   dollars only.
 - **Video jobs** reserve the video's length at the model's per-second price when
