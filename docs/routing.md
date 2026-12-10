@@ -296,7 +296,8 @@ is switched on which candidate is the cheapest that would complete the task well
 on the first attempt, given the harness, the subagent type, the parent's model,
 the task description and the task. The candidate it picks is the
 recommendation. The model the caller asked for is left out of the question, and
-only the task's first 32,000 characters are sent. The call is charged at the
+only the task's first 32,000 characters are sent. The Claude Code plugin does
+not ask at all when the subagent was given a model. The call is charged at the
 router's own rates.
 
 Otari keeps a record of each recommendation it answers: the harness, the

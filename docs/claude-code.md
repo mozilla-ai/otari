@@ -177,10 +177,10 @@ over between turns, and the codex and pro models are reachable; see
 
 ## Let Otari choose a subagent's model
 
-The `otari-router` plugin has Otari pick the model each new Claude Code subagent
-starts on. A new subagent has no prompt cache yet, so starting it on a cheaper
-model costs nothing in cache misses. The plugin works even when Claude Code's
-own requests go straight to Anthropic.
+The `otari-router` plugin has Otari pick the model of each new Claude Code
+subagent that was not given one. A new subagent has no prompt cache yet, so
+starting it on a cheaper model costs nothing in cache misses. The plugin works
+even when Claude Code's own requests go straight to Anthropic.
 
 Each recommendation is one decision call billed to your key. On otari.ai a
 managed router answers. On a gateway you run, an operator sets one up on the
@@ -205,7 +205,9 @@ same machine. The plugin stays active in every session after that; its
 Each spawn then leaves a dim line in the transcript naming the model Otari chose
 and why. If Otari does not answer, the subagent starts on the model it would
 have had anyway, and the line says so. Forks always inherit their parent's
-model.
+model. A subagent that was given a model, by the agent that spawns it or by
+`model:` in its agent definition, keeps that model and Otari is not asked; this
+needs plugin version 0.3.0 or later.
 
 When a subagent Otari chose the model of finishes, the plugin (from version
 0.2.0) also sends Otari the models it ran on and its token counts, and no
