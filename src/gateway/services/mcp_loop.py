@@ -292,7 +292,7 @@ async def _run_owned_calls(
         raised = False
         try:
             text = await owner.call_tool(name, args)
-        except Exception as exc:  # noqa: BLE001 — see docstring
+        except Exception as exc:  # noqa: BLE001 - see docstring
             detail = tool_failure_detail(owner, name)
             log_tool_failure(name, detail, exc)
             text = f"[tool error] {detail}"

@@ -51,7 +51,7 @@ MAX_POLICY_FILES = 64
 # (routes/hooks.py) caps at this same length, since a verdict echoes back the
 # gate id the policy itself named. Enforced here too, not only there: without
 # it, a policy accepted at parse time (unbounded id length) could name a judge
-# gate whose id `otari hook` can never actually submit a verdict for -- the
+# gate whose id `otari hook` can never actually submit a verdict for. The
 # whole /hooks/check request 422s on that one field, fail-open, taking every
 # other gate in the same policy, mechanical and required ones included, down
 # with it. A gate id this build accepts must always be one a verdict can

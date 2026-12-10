@@ -21,7 +21,7 @@ from gateway.services.provider_kwargs import ResolvedProvider
 from gateway.types.key_scope import KeyScope
 from gateway.types.moderation import ModerationResponse
 
-# Locked phrasing — cross-SDK error contract. Do not reword.
+# Locked phrasing, cross-SDK error contract. Do not reword.
 UNSUPPORTED_MODERATION_SUBSTRING = "does not support moderation"
 
 router = APIRouter(tags=["moderations"])

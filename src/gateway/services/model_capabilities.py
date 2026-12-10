@@ -94,7 +94,7 @@ def resolve_capabilities(
         try:
             meta = AnyLLM.get_provider_class(provider).get_provider_metadata()
             return Capabilities(meta.image, meta.pdf, "provider_metadata")
-        except Exception as exc:  # noqa: BLE001 — metadata lookup is best-effort
+        except Exception as exc:  # noqa: BLE001 - metadata lookup is best-effort
             logger.debug("provider metadata lookup failed for %s: %s", provider.value, exc)
 
     return Capabilities(image=False, pdf=False, source="default")

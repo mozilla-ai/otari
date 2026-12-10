@@ -396,7 +396,7 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 # Optional/untyped extraction deps imported at the root (e.g. `import pypdfium2`).
-# Bare root names are required — a `foo.*` pattern alone does not match the
+# Bare root names are required. A `foo.*` pattern alone does not match the
 # top-level `foo` module these are imported as.
 module = ["pypdfium2", "pypdfium2.*", "rapidocr_onnxruntime", "numpy", "PIL"]
 ignore_missing_imports = true

@@ -23,7 +23,7 @@ request's targets.
 The service URL is operator-controlled (``OTARI_GUARDRAILS_URL``); callers may
 override it per-guardrail via :attr:`GuardrailConfig.url`, which is SSRF-checked
 here in :func:`run_input_guardrails` (not at parse time: the check does a DNS
-lookup that must be awaited, and Pydantic validators can't await — see
+lookup that must be awaited, and Pydantic validators can't await; see
 :mod:`gateway.models.guardrails`).
 """
 
@@ -533,15 +533,15 @@ async def run_input_guardrails(
     ``on_unavailable``:
 
     * ``block`` guardrails with ``on_unavailable="block"`` (the
-      default) **fail closed** — if one can't be evaluated (service unreachable, no URL
-      configured, malformed response) we raise
+      default) **fail closed**. If one can't be evaluated (service unreachable,
+      no URL configured, malformed response) we raise
       :class:`GuardrailsNotReachableError` (the caller surfaces it as a 502, or
       a 424 when no URL is configured) rather than let an unchecked request through.
     * ``block`` guardrails with ``on_unavailable="monitor"`` trade enforcement for
       availability: the check is recorded as inconclusive and the request
       proceeds, the same as a ``monitor`` guardrail. Only reachability is affected;
       a guardrail that runs and flags still blocks.
-    * ``monitor`` guardrails **fail open** — they're observe-only, so an
+    * ``monitor`` guardrails **fail open**. They're observe-only, so an
       evaluation error is logged and recorded as an inconclusive result
       (``valid=None``) and the request proceeds; we don't 502 a request the
       caller explicitly asked us not to enforce.

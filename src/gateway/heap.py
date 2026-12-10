@@ -57,5 +57,5 @@ def release_free_heap() -> None:
         return
     try:
         _MALLOC_TRIM(0)
-    except Exception as exc:  # noqa: BLE001 — releasing memory must never fail a request
+    except Exception as exc:  # noqa: BLE001 - releasing memory must never fail a request
         logger.debug("malloc_trim failed: %s", exc)

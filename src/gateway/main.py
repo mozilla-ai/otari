@@ -879,10 +879,7 @@ class ScopedCORSMiddleware:
                 allow_credentials="*" not in allow_origins,
                 # An overlay mounts its own routes behind this same app, so this
                 # list has to cover every method those routes use too, not just
-                # the gateway's. A workspace's web-search config is PUT, and was rejected with
-                # "Disallowed CORS method" everywhere this middleware was enabled
-                # (mozilla-ai/infrastructure -- reported from both EU stacks,
-                # which are the only ones that set cors_allow_origins at all).
+                # the gateway's. A workspace's web-search config is PUT.
                 allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                 allow_headers=_CORS_ALLOW_HEADERS,
                 expose_headers=_CORS_EXPOSE_HEADERS,
