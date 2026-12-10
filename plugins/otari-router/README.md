@@ -57,7 +57,7 @@ One hooks module with two hooks:
    to work out what the recommendation saved. A report that fails or takes
    more than two seconds changes nothing in the session.
 
-Each spawn leaves a dim transcript line such as
+Each spawn sent to Otari leaves a dim transcript line such as
 `Explore agent-… starts on claude-haiku-4-5, Otari's choice (haiku with 81%)`.
 
 ## Requirements
