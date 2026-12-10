@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, cast
 
@@ -493,6 +493,29 @@ def test_a_path_glob_phrase_needs_only_the_head_and_the_tokens_it_matches(
     assert evaluate_command(gate, CommandEvidence(commands=tuple(prepared))).outcome is expected
 
 
+def test_an_ordinary_phrase_does_not_size_the_head_piece_of_a_glob_headed_one() -> None:
+    """The head piece carries only what a glob-headed phrase needs, not the longest phrase's tokens.
+
+    An ordinary two-token phrase set the overlap the head piece kept, so the
+    head took an argument the glob-headed phrase never needed; that piece then
+    passed the per-command cap on its own, preparation returned None and the
+    gate went unknown on a command nothing forbids.
+    """
+    spec = parse_policy(
+        _FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps(["**/deploy.sh", "git push --force"])),
+        source="test.yml",
+    )
+    command = "/usr/bin/printf " + "x" * 4085
+    assert len(command) > hook_cli._HOOK_MAX_COMMAND_LENGTH
+
+    prepared = hook_cli._prepare_hook_commands([command], spec)
+
+    assert prepared is not None
+    gate = spec.gates[0]
+    assert isinstance(gate, CommandGate)
+    assert evaluate_command(gate, CommandEvidence(commands=tuple(prepared))).outcome is Outcome.PASS
+
+
 def test_a_glob_headed_run_that_will_not_fit_beside_its_head_submits_no_evidence(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -540,6 +563,42 @@ def test_an_oversized_argument_a_path_glob_could_match_submits_no_evidence(
 
     assert hook_cli._prepare_hook_commands(["cat " + quoted], spec) is None
     assert "a path glob could match" in capsys.readouterr().err
+
+
+def test_the_oversized_argument_path_glob_scan_is_bounded(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A large glob policy against many oversized arguments cannot scan unbounded.
+
+    The glob comparison runs before any piece is yielded, so the limits that
+    bound piece generation do not account for it: ten thousand `**/gNNNN`
+    phrases against five hundred oversized arguments is five million
+    comparisons. Past the budget the run submits no evidence at all, so a
+    required gate goes unknown rather than the scan running that long.
+    """
+    phrases = [f"**/g{index:04d}" for index in range(10)]
+    spec = parse_policy(_FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps(phrases)), source="test.yml")
+    command = "./run.sh " + " ".join(["y" * 4200] * 50)
+    monkeypatch.setattr(hook_cli, "_HOOK_MAX_PATH_GLOB_COMPARISONS", 25)
+    comparisons = 0
+    # `getattr`: hook.py imports the matcher rather than defining it, and a
+    # monkeypatched name is read back here only to count what reached it.
+    real_any_path_matches: Callable[[tuple[str, ...], tuple[str, ...]], bool] = getattr(hook_cli, "any_path_matches")
+
+    def counted_any_path_matches(patterns: tuple[str, ...], paths: tuple[str, ...]) -> bool:
+        nonlocal comparisons
+        comparisons += len(patterns) * len(paths)
+        return real_any_path_matches(patterns, paths)
+
+    monkeypatch.setattr(hook_cli, "any_path_matches", counted_any_path_matches)
+
+    start = time.monotonic()
+    assert hook_cli._prepare_hook_commands([command], spec) is None
+    elapsed = time.monotonic() - start
+
+    assert comparisons <= 25
+    assert "path-glob scan" in capsys.readouterr().err
+    assert elapsed < 5
 
 
 def test_pretooluse_does_not_pass_an_oversized_argument_a_path_glob_matches(repo: Path) -> None:
@@ -722,12 +781,10 @@ def test_prepare_hook_commands_stops_generating_pieces_at_budget(
     max_pieces = min(hook_cli._HOOK_MAX_COMMANDS, hook_cli._HOOK_MAX_TOTAL_COMMAND_CHARS // len(phrase))
 
     def counted_pieces(
-        tokens: list[str], *, overlap: int, needs_original_head: bool = False, path_glob_tokens: tuple[str, ...] = ()
+        tokens: list[str], *, overlap: int, head_overlap: int | None = None, path_globs: Any = None
     ) -> Iterator[str]:
         nonlocal produced
-        for piece in pieces_of_segment(
-            tokens, overlap=overlap, needs_original_head=needs_original_head, path_glob_tokens=path_glob_tokens
-        ):
+        for piece in pieces_of_segment(tokens, overlap=overlap, head_overlap=head_overlap, path_globs=path_globs):
             produced += 1
             assert produced <= max_pieces + 1
             yield piece

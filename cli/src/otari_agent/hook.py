@@ -248,12 +248,49 @@ _HOOK_MAX_COMMANDS = 10_000
 _HOOK_MAX_TOTAL_COMMAND_CHARS = 2_000_000
 _HOOK_MAX_RAW_COMMAND_CHARS = 8_000_000
 
+# The oversized-argument check compares every path-glob phrase token against an
+# argument before any piece is yielded, so the limits above, which bound piece
+# generation, do not account for it: ten thousand distinct glob phrases against
+# five hundred oversized arguments is five million comparisons. Budgeted at the
+# evaluator's own comparison limit, which bounds the same shape of work.
+_HOOK_MAX_PATH_GLOB_COMPARISONS = _MAX_COMMAND_COMPARISONS
+
 
 _HOOK_COMMAND_PIECE_PREFIX = "'' "
 
 
 class _UnrepresentableCommandToken(Exception):
     """A token cannot be represented in its original command position."""
+
+
+class _GlobScanBudgetExceeded(Exception):
+    """The oversized-argument path-glob scan spent its comparison budget."""
+
+
+class _PathGlobScan:
+    """The path-glob phrase tokens, deduplicated once, and the comparisons they may spend.
+
+    `_pieces_of_segment` compares these against an oversized argument before it
+    yields any piece, and a policy is free to name thousands of glob phrases
+    while a command names hundreds of oversized arguments, so the work is a
+    product the piece limits cannot see. A comparison is charged before it is
+    made, past which the scan stops, so the budget bounds the work rather than
+    merely describing it.
+    """
+
+    def __init__(self, tokens: tuple[str, ...], limit: int) -> None:
+        self._tokens = tokens
+        self._limit = limit
+        self._remaining = limit
+
+    def matches(self, token: str) -> bool:
+        """Whether `token` matches one of the glob tokens, within the comparison budget."""
+        self._remaining -= len(self._tokens)
+        if self._remaining < 0:
+            raise _GlobScanBudgetExceeded(
+                f"the oversized-argument path-glob scan exceeds the {self._limit:,} comparison budget"
+            )
+        return any_path_matches(self._tokens, (token,))
 
 
 def _bound_commands_for_submission(
@@ -357,28 +394,28 @@ def _head_piece(head: str, tail: list[str]) -> str | None:
 
 
 def _pieces_of_segment(
-    tokens: list[str], *, overlap: int, needs_original_head: bool = False, path_glob_tokens: tuple[str, ...] = ()
+    tokens: list[str], *, overlap: int, head_overlap: int | None = None, path_globs: _PathGlobScan | None = None
 ) -> Iterator[str]:
     """Token runs of `tokens` that each fit the evaluator, covering every phrase that can.
 
     Use the executable's basename and give later pieces an empty head to
     preserve literal argument matching. Overlong arguments break the runs, and
-    one that a path-glob phrase token in `path_glob_tokens` could match makes
-    the run unrepresentable instead: a literal phrase token can never match a
-    token longer than the cap, since the whole phrase has to fit in one piece,
-    but a path glob is short enough to sit in the policy while matching a path
-    of any length. Dropping such an argument would leave the glob unmatched and
-    a forbidden gate passing on a command that names the file.
+    one that a path-glob phrase token in `path_globs` could match makes the run
+    unrepresentable instead: a literal phrase token can never match a token
+    longer than the cap, since the whole phrase has to fit in one piece, but a
+    path glob is short enough to sit in the policy while matching a path of any
+    length. Dropping such an argument would leave the glob unmatched and a
+    forbidden gate passing on a command that names the file.
 
-    When `needs_original_head` says some phrase starts with a path glob, also
-    emit the head as typed when it differs from its basename: such a phrase in
-    command position needs the full path, which the basename-only form would no
-    longer match. That extra piece roughly doubles the evidence for a long
-    command, so it is emitted only when a phrase can use it, and it carries only
-    the `overlap` tokens after the head that a phrase needs: the rest are in the
-    ordinary pieces already. A head that cannot keep those tokens still makes
-    the run unrepresentable, because the basename-only pieces cannot stand in
-    for a run that would not fit.
+    A `head_overlap` that is not None says some phrase starts with a path glob,
+    so also emit the head as typed when it differs from its basename: such a
+    phrase in command position needs the full path, which the basename-only form
+    would no longer match. That extra piece roughly doubles the evidence for a
+    long command, so it is emitted only when a phrase can use it, and it carries
+    only `head_overlap` tokens after the head, the ones a glob-headed phrase
+    itself names: the rest are in the ordinary pieces already. A head that
+    cannot keep those tokens still makes the run unrepresentable, because the
+    basename-only pieces cannot stand in for a run that would not fit.
     """
     if not tokens:
         return
@@ -391,7 +428,7 @@ def _pieces_of_segment(
             if len(quoted) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted) != [[token]]:
                 raise _UnrepresentableCommandToken("an executable basename cannot fit as a command token")
         elif len(_HOOK_COMMAND_PIECE_PREFIX) + len(shlex.quote(token)) > _HOOK_MAX_COMMAND_LENGTH:
-            if path_glob_tokens and any_path_matches(path_glob_tokens, (token,)):
+            if path_globs is not None and path_globs.matches(token):
                 raise _UnrepresentableCommandToken("an argument a path glob could match cannot fit")
             if current:
                 runs.append(current)
@@ -402,11 +439,11 @@ def _pieces_of_segment(
         runs.append(current)
 
     original_head = tokens[0]
-    if needs_original_head and original_head != _basename(original_head):
+    if head_overlap is not None and original_head != _basename(original_head):
         quoted_original = shlex.quote(original_head)
         if len(quoted_original) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted_original) != [[original_head]]:
             raise _UnrepresentableCommandToken("an executable path head cannot fit as a command token")
-        head_piece = _head_piece(original_head, runs[0][1 : 1 + overlap])
+        head_piece = _head_piece(original_head, runs[0][1 : 1 + head_overlap])
         if head_piece is None:
             raise _UnrepresentableCommandToken("an executable path head cannot keep the tokens that follow it")
         yield head_piece
@@ -434,7 +471,7 @@ def _pieces_of_segment(
 
 
 def _pieces_of_command(
-    command: str, *, phrase_token_count: int, needs_original_head: bool = False, path_glob_tokens: tuple[str, ...] = ()
+    command: str, *, phrase_token_count: int, head_overlap: int | None = None, path_globs: _PathGlobScan | None = None
 ) -> Iterator[str]:
     """The command as pieces the evaluator will accept, covering what a gate matches.
 
@@ -449,14 +486,10 @@ def _pieces_of_command(
         return
     overlap = max(phrase_token_count - 1, 0)
     for segment in _command_segments(command):
-        yield from _pieces_of_segment(
-            segment, overlap=overlap, needs_original_head=needs_original_head, path_glob_tokens=path_glob_tokens
-        )
+        yield from _pieces_of_segment(segment, overlap=overlap, head_overlap=head_overlap, path_globs=path_globs)
         normalized = _without_git_global_options(segment)
         if normalized is not None:
-            yield from _pieces_of_segment(
-                normalized, overlap=overlap, needs_original_head=needs_original_head, path_glob_tokens=path_glob_tokens
-            )
+            yield from _pieces_of_segment(normalized, overlap=overlap, head_overlap=head_overlap, path_globs=path_globs)
 
 
 def _prepare_hook_commands(
@@ -498,19 +531,26 @@ def _prepare_hook_commands(
         return None
     phrase_token_count = max((len(tokenize_phrase(phrase)) for phrase in distinct_phrases), default=1)
     phrase_tokens = [tokenize_phrase(phrase) for phrase in distinct_phrases]
-    needs_original_head = any(tokens and is_path_glob_token(tokens[0]) for tokens in phrase_tokens)
+    glob_headed_token_counts = [len(tokens) for tokens in phrase_tokens if tokens and is_path_glob_token(tokens[0])]
+    # The head piece stands in only for a glob-headed phrase in command position,
+    # so it carries that phrase's tokens and no more. Sizing it by the longest
+    # phrase overall makes it carry tokens an ordinary phrase needs, which the
+    # ordinary pieces already hold, and that extra text can push a head that
+    # fits on its own past the cap, leaving the whole run unrepresentable.
+    head_overlap = max(glob_headed_token_counts) - 1 if glob_headed_token_counts else None
     # In any position, because a path glob matches an argument as readily as the head.
     path_glob_tokens = tuple(
         dict.fromkeys(token for tokens in phrase_tokens for token in tokens if is_path_glob_token(token))
     )
+    path_globs = _PathGlobScan(path_glob_tokens, _HOOK_MAX_PATH_GLOB_COMPARISONS) if path_glob_tokens else None
     pieces = (
         piece
         for command in commands
         for piece in _pieces_of_command(
             command,
             phrase_token_count=phrase_token_count,
-            needs_original_head=needs_original_head,
-            path_glob_tokens=path_glob_tokens,
+            head_overlap=head_overlap,
+            path_globs=path_globs,
         )
     )
     try:
@@ -520,6 +560,9 @@ def _prepare_hook_commands(
             f"{exc} within the {_HOOK_MAX_COMMAND_LENGTH:,} "
             "character limit; submitting no command evidence rather than a partial check."
         )
+        return None
+    except _GlobScanBudgetExceeded as exc:
+        report_notice(f"{exc}; submitting no command evidence rather than a partial check.")
         return None
 
 
