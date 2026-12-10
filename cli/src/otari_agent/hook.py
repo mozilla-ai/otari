@@ -19,6 +19,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -309,17 +310,40 @@ class _PathGlobScan:
         command that names the file. Match the head by basename only where the
         window starts the segment, the way the evaluator does; a later window is
         preceded by the empty piece prefix and is compared from its first token.
+
+        The pieces are built left to right, so both their starts and their ends
+        only grow: the last piece starting at or before a window starts is the
+        one reaching furthest, which makes a bisect over the starts exact. The
+        scan is one bisect per window; comparing every window against every
+        piece is quadratic, and a long command reaches it before any limit does.
         """
+        starts = [piece_start for piece_start, _ in ranges]
+        ends = [piece_end for _, piece_end in ranges]
         for size in self._sizes:
             for start in range(len(run) - size + 1):
                 end = start + size
-                if any(piece_start <= start and end <= piece_end for piece_start, piece_end in ranges):
+                piece = bisect_right(starts, start) - 1
+                if piece >= 0 and ends[piece] >= end:
                     continue
                 self._charge(2 * sum(len(phrase) for phrase in self._phrases))
                 candidate = run[start:end] if run_index == 0 and start == 0 else ["", *run[start:end]]
                 if any(len(phrase) == size and _contains_run(candidate, list(phrase)) for phrase in self._phrases):
                     return True
         return False
+
+    def could_match_head(self, head: str, following: list[str]) -> bool:
+        """Whether a glob-headed phrase can match a window that starts at `head`.
+
+        `following` is the longest run of tokens the head piece carries, so a
+        longer phrase cannot sit there at all. A basename-only piece never
+        matches a glob-headed phrase in command position, which is why the head
+        is emitted as typed and why a head that cannot carry these tokens has to
+        refuse the split only when such a phrase could actually use them.
+        """
+        candidate = [head, *following]
+        headed = [phrase for phrase in self._phrases if phrase and is_path_glob_token(phrase[0])]
+        self._charge(sum(len(phrase) for phrase in headed))
+        return any(len(phrase) <= len(candidate) and _contains_run(candidate, list(phrase)) for phrase in headed)
 
 
 def _bound_commands_for_submission(
@@ -422,6 +446,28 @@ def _head_piece(head: str, tail: list[str]) -> str | None:
     return " ".join(selected)
 
 
+def _ranges_of_run(quoted_run: list[str], *, run_index: int, overlap: int) -> Iterator[tuple[int, int, str]]:
+    """The `(start, end, prefix)` slices of one run that each fit a piece, left to right."""
+    start = 0
+    count = len(quoted_run)
+    while start < count:
+        prefix = _HOOK_COMMAND_PIECE_PREFIX if run_index or start else ""
+        total = len(prefix) + len(quoted_run[start])
+        if total > _HOOK_MAX_COMMAND_LENGTH:
+            raise _UnrepresentableCommandToken("an argument cannot fit with its command piece prefix")
+        end = start + 1
+        while end < count and total + 1 + len(quoted_run[end]) <= _HOOK_MAX_COMMAND_LENGTH:
+            total += 1 + len(quoted_run[end])
+            end += 1
+        yield start, end, prefix
+        if end == count:
+            break
+        next_start = end - overlap
+        if next_start <= start:
+            next_start = start + 1
+        start = next_start
+
+
 def _pieces_of_segment(
     tokens: list[str], *, overlap: int, head_overlap: int | None = None, path_globs: _PathGlobScan | None = None
 ) -> Iterator[str]:
@@ -443,8 +489,9 @@ def _pieces_of_segment(
     long command, so it is emitted only when a phrase can use it, and it carries
     only `head_overlap` tokens after the head, the ones a glob-headed phrase
     itself names: the rest are in the ordinary pieces already. A head that
-    cannot keep those tokens still makes the run unrepresentable, because the
-    basename-only pieces cannot stand in for a run that would not fit.
+    cannot keep those tokens is dropped when no glob-headed phrase could match
+    them, since the basename-only pieces then cover the run; one that could is
+    unrepresentable, because those pieces cannot stand in for it.
 
     A glob-bearing phrase matched a run of tokens the pieces would cut apart,
     and no piece can hold that run whole, also makes the run unrepresentable:
@@ -476,37 +523,30 @@ def _pieces_of_segment(
         quoted_original = shlex.quote(original_head)
         if len(quoted_original) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted_original) != [[original_head]]:
             raise _UnrepresentableCommandToken("an executable path head cannot fit as a command token")
-        head_piece = _head_piece(original_head, runs[0][1 : 1 + head_overlap])
+        following = runs[0][1 : 1 + head_overlap]
+        head_piece = _head_piece(original_head, following)
         if head_piece is None:
-            raise _UnrepresentableCommandToken("an executable path head cannot keep the tokens that follow it")
-        yield head_piece
+            # The head can only carry what fits beside it, and the basename-only
+            # pieces still cover the run: only a phrase that matches there makes
+            # the run unrepresentable, and one that does not needs no head piece.
+            if path_globs is None or path_globs.could_match_head(original_head, following):
+                raise _UnrepresentableCommandToken("an executable path head cannot keep the tokens that follow it")
+        else:
+            yield head_piece
 
     for run_index, run in enumerate(runs):
         quoted_run = [shlex.quote(token) for token in run]
-        start = 0
-        count = len(quoted_run)
-        ranges: list[tuple[int, int, str]] = []
-        while start < count:
-            prefix = _HOOK_COMMAND_PIECE_PREFIX if run_index or start else ""
-            total = len(prefix) + len(quoted_run[start])
-            if total > _HOOK_MAX_COMMAND_LENGTH:
-                raise _UnrepresentableCommandToken("an argument cannot fit with its command piece prefix")
-            end = start + 1
-            while end < count and total + 1 + len(quoted_run[end]) <= _HOOK_MAX_COMMAND_LENGTH:
-                total += 1 + len(quoted_run[end])
-                end += 1
-            ranges.append((start, end, prefix))
-            if end == count:
-                break
-            next_start = end - overlap
-            if next_start <= start:
-                next_start = start + 1
-            start = next_start
-        if path_globs is not None and path_globs.loses_a_match(
-            run, [(range_start, range_end) for range_start, range_end, _ in ranges], run_index=run_index
-        ):
-            raise _UnrepresentableCommandToken("a path-glob phrase window cannot fit in one command piece")
-        for range_start, range_end, prefix in ranges:
+        spans = _ranges_of_run(quoted_run, run_index=run_index, overlap=overlap)
+        if path_globs is not None:
+            # Only an uncovered-window check needs the whole run, so a literal
+            # policy streams its pieces and nothing builds a run it never reads.
+            ranges = list(spans)
+            if path_globs.loses_a_match(
+                run, [(range_start, range_end) for range_start, range_end, _ in ranges], run_index=run_index
+            ):
+                raise _UnrepresentableCommandToken("a path-glob phrase window cannot fit in one command piece")
+            spans = iter(ranges)
+        for range_start, range_end, prefix in spans:
             yield prefix + " ".join(quoted_run[range_start:range_end])
 
 

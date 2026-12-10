@@ -534,6 +534,31 @@ def test_a_glob_headed_run_that_will_not_fit_beside_its_head_submits_no_evidence
     assert "executable path head" in capsys.readouterr().err
 
 
+def test_a_head_beside_an_argument_no_phrase_matches_still_submits_evidence() -> None:
+    """A head that cannot keep a token beside it costs no more than dropping that piece.
+
+    The head plus the 4,080-character argument passes the cap, but
+    `**/deploy.sh --force` cannot match an argument that long: the basename-only
+    pieces cover the run, so preparation drops the head piece and submits the
+    rest rather than reporting None and resolving the gate unknown on a command
+    nothing forbids. The `**/deploy.sh **` case above is what still refuses,
+    because a phrase does match the window there.
+    """
+    spec = parse_policy(
+        _FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps(["**/deploy.sh --force"])), source="test.yml"
+    )
+    command = "./scripts/deploy.sh " + "a" * 4080 + " tail" * 3 + " " + "b" * 4000
+    assert len(command) > hook_cli._HOOK_MAX_COMMAND_LENGTH
+
+    prepared = hook_cli._prepare_hook_commands([command], spec)
+
+    assert prepared is not None
+    assert not any(piece.startswith("./scripts/deploy.sh") for piece in prepared)
+    gate = spec.gates[0]
+    assert isinstance(gate, CommandGate)
+    assert evaluate_command(gate, CommandEvidence(commands=tuple(prepared))).outcome is Outcome.PASS
+
+
 def test_an_original_head_that_does_not_fit_submits_no_evidence(capsys: pytest.CaptureFixture[str]) -> None:
     """A head that quotes past the cap is unrepresentable rather than silently dropped."""
     spec = parse_policy(_FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps(["**/.env"])), source="test.yml")
@@ -620,6 +645,28 @@ def test_a_short_glob_matching_run_survives_a_split_with_evidence() -> None:
     gate = spec.gates[0]
     assert isinstance(gate, CommandGate)
     assert evaluate_command(gate, CommandEvidence(commands=tuple(prepared))).outcome is Outcome.FAIL
+
+
+def test_the_glob_window_coverage_check_costs_one_bisect_per_window() -> None:
+    """Covering a long run's windows stays linear in the windows, not in windows times pieces.
+
+    The pieces of a run start and end left to right, so the last one starting at
+    or before a window reaches furthest and the coverage check is a bisect. The
+    scan runs over the whole run before any piece is yielded, so the aggregate
+    limits that bound piece generation do not cut it short: at a few hundred
+    thousand windows and a few hundred pieces, comparing each window against
+    every piece held a hook call for seconds here.
+    """
+    spec = parse_policy(_FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps(["**/.env"])), source="test.yml")
+    command = "cat " + " ".join(["a"] * 999_000)
+    assert len(command) < hook_cli._HOOK_MAX_TOTAL_COMMAND_CHARS
+
+    start = time.monotonic()
+    prepared = hook_cli._prepare_hook_commands([command], spec)
+    elapsed = time.monotonic() - start
+
+    assert prepared is not None
+    assert elapsed < 5
 
 
 def test_the_oversized_argument_path_glob_scan_is_bounded(
@@ -851,6 +898,35 @@ def test_prepare_hook_commands_stops_generating_pieces_at_budget(
     assert hook_cli._prepare_hook_commands(["a " * 500_000], spec) is None
     assert produced == max_pieces + 1
     assert f"{limit} limit" in capsys.readouterr().err
+
+
+def test_a_literal_only_policy_streams_the_ranges_of_a_run(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A policy with no glob phrase yields each range instead of building the whole run first.
+
+    The aggregate limits bound pieces, not the ranges behind them, and this
+    command's 2,046-token overlap makes about 250,000 ranges. Only six pieces
+    reach the consumer before the command limit stops it, so a run built whole
+    before the first yield pays for ranges nothing reads.
+    """
+    phrase = " ".join(["a"] * 2047)
+    spec = parse_policy(_FORCE_PUSH_GATE.replace("git push --force", phrase), source="test.yml")
+    monkeypatch.setattr(hook_cli, "_HOOK_MAX_COMMANDS", 5)
+    ranges_of_run = hook_cli._ranges_of_run
+    built = 0
+
+    def counted_ranges(quoted_run: list[str], *, run_index: int, overlap: int) -> Iterator[tuple[int, int, str]]:
+        nonlocal built
+        for span in ranges_of_run(quoted_run, run_index=run_index, overlap=overlap):
+            built += 1
+            yield span
+
+    monkeypatch.setattr(hook_cli, "_ranges_of_run", counted_ranges)
+
+    assert hook_cli._prepare_hook_commands(["a " * 500_000], spec) is None
+    assert built == hook_cli._HOOK_MAX_COMMANDS + 1
+    assert "command limit" in capsys.readouterr().err
 
 
 def test_a_phrase_longer_than_the_cap_does_not_pass_a_required_gate_silently(repo: Path) -> None:
