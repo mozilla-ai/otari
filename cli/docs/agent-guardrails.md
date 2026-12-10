@@ -68,6 +68,14 @@ the only type that calls a model, and it can only be `advisory`.
 Run `otari hook setup` inside the Git repository you want to guard. `--harness pi`
 installs an extension rather than writing a settings file, so it also runs outside one.
 
+The settings file it writes names the absolute path of the binary that ran setup,
+so it belongs to this machine rather than to the repository. When Git does not
+already ignore it, `setup` adds it to the repository's local exclude file
+(`.git/info/exclude`), which is local and never committed. A file that
+`.gitignore` or your global excludes file already covers is left alone, and one
+the repository already tracks is reported, since an exclude rule cannot take it
+back out of the index.
+
 ### Claude Code
 
 ```bash
@@ -95,7 +103,9 @@ otari hook setup --harness codex
 
 This writes the same pair of entries to `.codex/hooks.json`. Codex runs a
 project's hooks only after you accept them: start Codex in the repository and run
-`/hooks`. Each developer accepts them separately in each clone.
+`/hooks`. Each developer accepts them separately in each clone, and because the
+file names this machine's binary, `setup` keeps it out of commits through
+`.git/info/exclude`.
 
 The Codex integration is newer than the Claude Code one; see
 [Registering it for Codex](agent-guardrails-reference.md#registering-it-for-codex)

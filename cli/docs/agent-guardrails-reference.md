@@ -476,12 +476,12 @@ A deterministic gate written `advisory` uses `systemMessage` alone.
 - `Stop` carries no matcher and is registered unconditionally.
 - Re-running `setup` updates both entries in place and leaves every other hook and permission untouched.
 - The path is absolute because the hook subprocess does not inherit an activated shell's `PATH`. A standalone install's stable link (Homebrew's `/opt/homebrew/bin/otari`) survives upgrades. A per-project venv records that venv's own `otari`, and a reinstalled or relocated venv leaves the old entry unrecognized rather than updated.
-- `.claude/settings.local.json` is personal and is best left gitignored.
+- `.claude/settings.local.json` is personal: it names this machine's binary, so `setup` adds it to the repository's local exclude file (`.git/info/exclude`) when Git does not already ignore it. That file is local and never committed.
 - The same entries in Claude Code's user settings file run the hook in every repository, which is how gates in `~/.otari/` apply everywhere. That file is `~/.claude/settings.json`, or `settings.json` in the directory `CLAUDE_CONFIG_DIR` names where that variable is set. `setup` does not write that file. A repository that also registers the hook can then run it twice for each event.
 
 ## Registering it for Codex
 
-`otari hook setup --harness codex` writes the same pair of hook blocks into `.codex/hooks.json`, naming `otari hook --harness codex`. The file is personal, like `.claude/settings.local.json`. Codex runs a project's hooks only once they are accepted with `/hooks`.
+`otari hook setup --harness codex` writes the same pair of hook blocks into `.codex/hooks.json`, naming `otari hook --harness codex`. Codex runs a project's hooks only once they are accepted with `/hooks`. Unlike `.claude/settings.local.json`, this is a project file rather than a personal one, and it carries the absolute path of the binary that ran setup, so it should not be committed: `setup` adds it to the repository's local exclude file (`.git/info/exclude`) when Git does not already ignore it.
 
 ```json
 {
