@@ -4,6 +4,25 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.71.1](https://github.com/mozilla-ai/otari/releases/tag/v0.71.1) - 2026-12-10
+
+
+
+### Bug Fixes
+
+- **mcp:** Refuse allowed_tools that name no tool the server offers in [#3931](https://github.com/mozilla-ai/otari/pull/3931) by [@tbille](https://github.com/tbille) ([`6825f5f`](https://github.com/mozilla-ai/otari/commit/6825f5f83d90cc8c89fdfd00181f7faee72782ef))
+- **invitations:** Store full_name when accepting without a password in [#3927](https://github.com/mozilla-ai/otari/pull/3927) by [@tbille](https://github.com/tbille) ([`28be572`](https://github.com/mozilla-ai/otari/commit/28be57201fb1de747d7c28d3f02ce94e37667fd2))
+- **hook:** Keep the settings file hook setup writes out of git in [#3928](https://github.com/mozilla-ai/otari/pull/3928) by [@tbille](https://github.com/tbille) ([`262b952`](https://github.com/mozilla-ai/otari/commit/262b952132bae83507b02ab3241fd624198ff285))
+- **dashboard:** Show the full model id in the Playground picker in [#3929](https://github.com/mozilla-ai/otari/pull/3929) by [@tbille](https://github.com/tbille) ([`fd0980a`](https://github.com/mozilla-ai/otari/commit/fd0980ab37fd76c156e6e775d3667a88d8be02c2))
+- **cli:** Accept the approval from the issuer the gateway names in [#3935](https://github.com/mozilla-ai/otari/pull/3935) by [@jigjigjig](https://github.com/jigjigjig) ([`5b27f6c`](https://github.com/mozilla-ai/otari/commit/5b27f6c95b28fe6d5a54cdb98912c0e53fde749e))
+
+
+### Features
+
+- **api:** Cap the request body size of the inference routes in [#3930](https://github.com/mozilla-ai/otari/pull/3930) by [@tbille](https://github.com/tbille) ([`5bca825`](https://github.com/mozilla-ai/otari/commit/5bca825ad94dd7271acfff2dad6153b3f0bece20))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.71.0...v0.71.1
 ## [0.71.0](https://github.com/mozilla-ai/otari/releases/tag/v0.71.0) - 2026-12-10
 
 
