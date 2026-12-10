@@ -35,6 +35,7 @@ from otari_agent.domain.definitions import GateDefinition, bounded, definition_d
 from otari_agent.domain.evaluators import (
     _basename,
     _command_segments,
+    _contains_run,
     _without_git_global_options,
     any_path_matches,
     is_path_glob_token,
@@ -268,29 +269,57 @@ class _GlobScanBudgetExceeded(Exception):
 
 
 class _PathGlobScan:
-    """The path-glob phrase tokens, deduplicated once, and the comparisons they may spend.
+    """The glob-bearing phrases and their tokens, deduplicated once, and the comparisons they may spend.
 
-    `_pieces_of_segment` compares these against an oversized argument before it
-    yields any piece, and a policy is free to name thousands of glob phrases
-    while a command names hundreds of oversized arguments, so the work is a
-    product the piece limits cannot see. A comparison is charged before it is
-    made, past which the scan stops, so the budget bounds the work rather than
-    merely describing it.
+    `_pieces_of_segment` compares these against an oversized argument and
+    against a run of tokens a split would cut apart, both before it yields any
+    piece, and a policy is free to name thousands of glob phrases while a
+    command names hundreds of oversized arguments, so the work is a product the
+    piece limits cannot see. A comparison is charged before it is made, past
+    which the scan stops, so the budget bounds the work rather than merely
+    describing it.
     """
 
-    def __init__(self, tokens: tuple[str, ...], limit: int) -> None:
-        self._tokens = tokens
+    def __init__(self, phrases: tuple[tuple[str, ...], ...], limit: int) -> None:
+        self._phrases = phrases
+        self._sizes = tuple(dict.fromkeys(len(phrase) for phrase in phrases))
+        self._tokens = tuple(
+            dict.fromkeys(token for phrase in phrases for token in phrase if is_path_glob_token(token))
+        )
         self._limit = limit
         self._remaining = limit
 
+    def _charge(self, comparisons: int) -> None:
+        self._remaining -= comparisons
+        if self._remaining < 0:
+            raise _GlobScanBudgetExceeded(f"the path-glob scan exceeds the {self._limit:,} comparison budget")
+
     def matches(self, token: str) -> bool:
         """Whether `token` matches one of the glob tokens, within the comparison budget."""
-        self._remaining -= len(self._tokens)
-        if self._remaining < 0:
-            raise _GlobScanBudgetExceeded(
-                f"the oversized-argument path-glob scan exceeds the {self._limit:,} comparison budget"
-            )
+        self._charge(len(self._tokens))
         return any_path_matches(self._tokens, (token,))
+
+    def loses_a_match(self, run: list[str], ranges: list[tuple[int, int]], *, run_index: int) -> bool:
+        """Whether a glob-bearing phrase matches a window no piece holds whole.
+
+        The ordinary overlap keeps every window of up to `overlap + 1` tokens
+        together in one piece whenever it fits, so a window no piece covers is
+        one the length limit split apart. Submitting the pieces would lose a
+        match the whole command had, and a forbidden gate would pass on a
+        command that names the file. Match the head by basename only where the
+        window starts the segment, the way the evaluator does; a later window is
+        preceded by the empty piece prefix and is compared from its first token.
+        """
+        for size in self._sizes:
+            for start in range(len(run) - size + 1):
+                end = start + size
+                if any(piece_start <= start and end <= piece_end for piece_start, piece_end in ranges):
+                    continue
+                self._charge(2 * sum(len(phrase) for phrase in self._phrases))
+                candidate = run[start:end] if run_index == 0 and start == 0 else ["", *run[start:end]]
+                if any(len(phrase) == size and _contains_run(candidate, list(phrase)) for phrase in self._phrases):
+                    return True
+        return False
 
 
 def _bound_commands_for_submission(
@@ -416,6 +445,10 @@ def _pieces_of_segment(
     itself names: the rest are in the ordinary pieces already. A head that
     cannot keep those tokens still makes the run unrepresentable, because the
     basename-only pieces cannot stand in for a run that would not fit.
+
+    A glob-bearing phrase matched a run of tokens the pieces would cut apart,
+    and no piece can hold that run whole, also makes the run unrepresentable:
+    the pieces would lose a match the unsplit command had.
     """
     if not tokens:
         return
@@ -452,6 +485,7 @@ def _pieces_of_segment(
         quoted_run = [shlex.quote(token) for token in run]
         start = 0
         count = len(quoted_run)
+        ranges: list[tuple[int, int, str]] = []
         while start < count:
             prefix = _HOOK_COMMAND_PIECE_PREFIX if run_index or start else ""
             total = len(prefix) + len(quoted_run[start])
@@ -461,13 +495,19 @@ def _pieces_of_segment(
             while end < count and total + 1 + len(quoted_run[end]) <= _HOOK_MAX_COMMAND_LENGTH:
                 total += 1 + len(quoted_run[end])
                 end += 1
-            yield prefix + " ".join(quoted_run[start:end])
+            ranges.append((start, end, prefix))
             if end == count:
                 break
             next_start = end - overlap
             if next_start <= start:
                 next_start = start + 1
             start = next_start
+        if path_globs is not None and path_globs.loses_a_match(
+            run, [(range_start, range_end) for range_start, range_end, _ in ranges], run_index=run_index
+        ):
+            raise _UnrepresentableCommandToken("a path-glob phrase window cannot fit in one command piece")
+        for range_start, range_end, prefix in ranges:
+            yield prefix + " ".join(quoted_run[range_start:range_end])
 
 
 def _pieces_of_command(
@@ -539,10 +579,10 @@ def _prepare_hook_commands(
     # fits on its own past the cap, leaving the whole run unrepresentable.
     head_overlap = max(glob_headed_token_counts) - 1 if glob_headed_token_counts else None
     # In any position, because a path glob matches an argument as readily as the head.
-    path_glob_tokens = tuple(
-        dict.fromkeys(token for tokens in phrase_tokens for token in tokens if is_path_glob_token(token))
+    path_glob_phrases = tuple(
+        dict.fromkeys(tuple(tokens) for tokens in phrase_tokens if any(is_path_glob_token(token) for token in tokens))
     )
-    path_globs = _PathGlobScan(path_glob_tokens, _HOOK_MAX_PATH_GLOB_COMPARISONS) if path_glob_tokens else None
+    path_globs = _PathGlobScan(path_glob_phrases, _HOOK_MAX_PATH_GLOB_COMPARISONS) if path_glob_phrases else None
     pieces = (
         piece
         for command in commands

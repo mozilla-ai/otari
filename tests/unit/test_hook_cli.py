@@ -565,6 +565,63 @@ def test_an_oversized_argument_a_path_glob_could_match_submits_no_evidence(
     assert "a path glob could match" in capsys.readouterr().err
 
 
+def _echo_env_command(b_length: int) -> str:
+    """`echo` plus one argument that carries a `**/.env` match near its end."""
+    path = "./" + "/".join(["a" * 200] * 20) + "/" + "b" * b_length + "/.env"
+    return "echo " + path
+
+
+def _echo_env_spec() -> PolicySpec:
+    return parse_policy(
+        _FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps(["echo **/.env"])), source="test.yml"
+    )
+
+
+def test_a_glob_match_lost_between_pieces_submits_no_evidence(capsys: pytest.CaptureFixture[str]) -> None:
+    """A run split across pieces must keep a glob match whole, or submit nothing.
+
+    At 65 `b`s the command is one character over the cap, so each token fits on
+    its own and the oversized-argument scan never runs. The split puts `echo`
+    and the path in different pieces, and neither piece matches `echo **/.env`
+    on its own, so the forbidden gate would pass on a command that names the
+    file. A required gate must resolve unknown instead.
+    """
+    command = _echo_env_command(65)
+    assert len(command) == hook_cli._HOOK_MAX_COMMAND_LENGTH + 1
+
+    assert hook_cli._prepare_hook_commands([command], _echo_env_spec()) is None
+    assert "cannot fit in one command piece" in capsys.readouterr().err
+
+
+def test_a_glob_match_that_fits_in_one_piece_still_fails() -> None:
+    """At 64 `b`s the whole command fits, so the same match is still submitted intact."""
+    command = _echo_env_command(64)
+    assert len(command) == hook_cli._HOOK_MAX_COMMAND_LENGTH
+    spec = _echo_env_spec()
+
+    prepared = hook_cli._prepare_hook_commands([command], spec)
+
+    assert prepared == [command]
+    gate = spec.gates[0]
+    assert isinstance(gate, CommandGate)
+    assert evaluate_command(gate, CommandEvidence(commands=tuple(prepared))).outcome is Outcome.FAIL
+
+
+def test_a_short_glob_matching_run_survives_a_split_with_evidence() -> None:
+    """A window that fits in one piece is kept, even when later tokens split the command."""
+    command = "echo ./.env " + " ".join(["x" * 200] * 30)
+    assert len(command) > hook_cli._HOOK_MAX_COMMAND_LENGTH
+    spec = _echo_env_spec()
+
+    prepared = hook_cli._prepare_hook_commands([command], spec)
+
+    assert prepared is not None
+    assert any(piece.startswith("echo ./.env") for piece in prepared)
+    gate = spec.gates[0]
+    assert isinstance(gate, CommandGate)
+    assert evaluate_command(gate, CommandEvidence(commands=tuple(prepared))).outcome is Outcome.FAIL
+
+
 def test_the_oversized_argument_path_glob_scan_is_bounded(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
