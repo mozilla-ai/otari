@@ -824,6 +824,7 @@ async def reset_password(
     token: str,
     new_password: str,
     terms_accepted: bool = False,
+    origin: SignupOrigin | None = None,
 ) -> User | None:
     """Complete a password reset. Single-use, the same way ``verify_email`` is.
 
@@ -843,7 +844,8 @@ async def reset_password(
 
     Where the deployment publishes terms and the identity has accepted none,
     ``terms_accepted`` is required, because the reset may be what makes the
-    account usable at all.
+    account usable at all. A reset that records that acceptance also records
+    ``origin`` on an account that holds none.
 
     The mailbox proof replaces an unproved address, so the
     passkeys registered before it go as well as the sessions
@@ -894,6 +896,9 @@ async def reset_password(
     now = datetime.now(UTC)
     if needs_terms:
         identity.terms_accepted_at = now
+        if origin is not None and identity.signup_ip is None and identity.signup_country is None:
+            identity.signup_ip = origin.stored_ip
+            identity.signup_country = origin.country
 
     first_claim = identity.sign_in_means is SignInMeans.NONE
     if identity.email_proven_at is None:
@@ -947,7 +952,7 @@ async def _locked_reset_identity(
     if identity is None:
         raise ResetTokenInvalidError
     await users.lock(identity.id)
-    identity = await users.get_by_reset_token_hash(hash_token(token))
+    identity = await users.get_by_reset_token_hash(hash_token(token), populate_existing=True)
     if (
         identity is None
         or not identity.is_active

@@ -163,6 +163,7 @@ from gateway.services.tenancy.provisioning_service import (
     load_bootstrap_identity,
     password_claims_deployment,
 )
+from gateway.types.signup_origin import SignupOrigin
 
 
 def _shaped_addresses(raw: list[str]) -> set[str]:
@@ -2149,6 +2150,7 @@ class OrganizationService:
         password: str | None = None,
         full_name: str | None = None,
         terms_accepted: bool = False,
+        origin: SignupOrigin | None = None,
     ) -> InvitationAcceptance:
         """Resolve a pending invitation to an active membership, optionally setting a first password.
 
@@ -2164,7 +2166,8 @@ class OrganizationService:
         an unclaimed seat and never take over an account. The address is recorded on the
         organization's authority, which proves nothing about its holder. Where the deployment publishes terms
         (``claims``), a first password needs ``terms_accepted``, as signup and
-        a reset claim do.
+        a reset claim do. A first password that records that acceptance also
+        records ``origin`` on an account that holds none.
 
         ``full_name`` names an invitee who has none yet and whom this
         organization may claim (``_invitee_is_claimable``), with or without a
@@ -2213,6 +2216,11 @@ class OrganizationService:
             }
             if terms_accepted:
                 values["terms_accepted_at"] = now
+                first_acceptance = claims.terms_url is not None and invitee.terms_accepted_at is None
+                holds_origin = invitee.signup_ip is not None or invitee.signup_country is not None
+                if origin is not None and first_acceptance and not holds_origin:
+                    values["signup_ip"] = origin.stored_ip
+                    values["signup_country"] = origin.country
             # The check above only gives the common refusal its message: a
             # signup on the same address can pass its own check meanwhile, and
             # this conditional write is what decides between the two. It lands
