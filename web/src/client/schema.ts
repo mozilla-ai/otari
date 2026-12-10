@@ -1163,6 +1163,13 @@ export interface paths {
          *     metadata, which names no workspace to match. The master key sees every
          *     batch. The page is filtered after the provider call, so a page may contain
          *     fewer than ``limit`` items.
+         *
+         *     A page whose every batch is hidden is walked forward through up to five
+         *     provider pages until one contributes a visible batch, so a caller with the
+         *     next page's batch does not have to guess. ``last_id`` names the provider's
+         *     last batch of the page the response was built from, including when that
+         *     batch was hidden; it is an opaque ``after`` cursor and carries no batch
+         *     content. A null ``last_id`` means the provider returned no further items.
          */
         get: operations["batches-list_batches"];
         put?: never;

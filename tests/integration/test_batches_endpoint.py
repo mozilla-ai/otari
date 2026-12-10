@@ -428,6 +428,62 @@ def test_list_batches(
     assert call_kwargs.get("after") == "cursor_abc"
 
 
+def test_list_batches_advances_past_a_fully_hidden_first_page(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+) -> None:
+    """A caller's batch on the next provider page is reachable with ``limit=1``.
+
+    Before the fix, the first page filtered down to nothing and the response
+    carried no cursor, so the caller could never discover the next page.
+    """
+    hidden = _mock_batch(id="batch_hidden", metadata={"otari_user_id": "someone-else"})
+    own = _mock_batch(id="batch_own", metadata={"otari_user_id": api_key_obj["user_id"]})
+
+    with patch(
+        "gateway.api.routes.batches.alist_batches", new_callable=AsyncMock, side_effect=[[hidden], [own]]
+    ) as mock_call:
+        resp = client.get(f"{API_ROOT}/batches?provider=openai&limit=1", headers=api_key_header)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert [item["id"] for item in body["data"]] == ["batch_own"]
+    assert body["last_id"] == "batch_own"
+    assert mock_call.await_count == 2
+    assert mock_call.call_args_list[1].kwargs.get("after") == "batch_hidden"
+
+
+def test_list_batches_returns_a_cursor_when_the_page_bound_is_hit(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+) -> None:
+    """Five hidden pages exhaust the walk, so the last provider id is the cursor."""
+    pages = [
+        [_mock_batch(id=f"batch_hidden_{index}", metadata={"otari_user_id": "someone-else"})] for index in range(1, 6)
+    ]
+
+    with patch("gateway.api.routes.batches.alist_batches", new_callable=AsyncMock, side_effect=pages) as mock_call:
+        resp = client.get(f"{API_ROOT}/batches?provider=openai&limit=1", headers=api_key_header)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["data"] == []
+    assert body["last_id"] == "batch_hidden_5"
+    assert mock_call.await_count == 5
+
+    own = _mock_batch(id="batch_own", metadata={"otari_user_id": api_key_obj["user_id"]})
+    with patch("gateway.api.routes.batches.alist_batches", new_callable=AsyncMock, return_value=[own]) as next_call:
+        following = client.get(
+            f"{API_ROOT}/batches?provider=openai&limit=1&after={body['last_id']}", headers=api_key_header
+        )
+
+    assert following.status_code == 200
+    assert [item["id"] for item in following.json()["data"]] == ["batch_own"]
+    assert next_call.call_args.kwargs.get("after") == "batch_hidden_5"
+
+
 # ---------------------------------------------------------------------------
 # GET /api/v1/batches/{batch_id}/results: Retrieve batch results
 # ---------------------------------------------------------------------------

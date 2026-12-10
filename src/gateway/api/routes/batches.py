@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -131,6 +132,10 @@ router = APIRouter(prefix="/batches", tags=["batches"])
 # See chat.USAGE_ENDPOINT.
 USAGE_ENDPOINT = "/v1/batches"
 USAGE_ENDPOINT_RESULTS = "/v1/batches/results"
+
+# How many provider pages one list request may fetch while every page so far
+# filtered down to nothing, before it hands the caller a cursor instead.
+_MAX_FILTERED_LIST_PAGES = 5
 
 
 @dataclass(frozen=True)
@@ -953,6 +958,13 @@ async def list_batches(
     metadata, which names no workspace to match. The master key sees every
     batch. The page is filtered after the provider call, so a page may contain
     fewer than ``limit`` items.
+
+    A page whose every batch is hidden is walked forward through up to five
+    provider pages until one contributes a visible batch, so a caller with the
+    next page's batch does not have to guess. ``last_id`` names the provider's
+    last batch of the page the response was built from, including when that
+    batch was hidden; it is an opaque ``after`` cursor and carries no batch
+    content. A null ``last_id`` means the provider returned no further items.
     """
     api_key, is_master_key = auth_result
     workspace_id = await resolve_workspace_id(db, api_key)
@@ -966,28 +978,7 @@ async def list_batches(
         workspace_id=workspace_id,
     )
 
-    list_kwargs: dict[str, Any] = {**provider_kwargs}
-    if after is not None:
-        list_kwargs["after"] = after
-    if limit is not None:
-        list_kwargs["limit"] = limit
-
-    try:
-        batches = await alist_batches(
-            provider=provider_enum,
-            **list_kwargs,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Batch list failed for %s: %s", provider, e)
-        raise provider_call_failure(e) from e
-
-    # Prefer the local records (strict) and fall back to the metadata marker for
-    # legacy batches. One bulk lookup avoids a per-batch query.
-    records = {} if is_master_key else await get_batch_records(db, [batch.id for batch in batches])
-
-    def _visible(batch: Batch) -> bool:
+    def _visible(batch: Batch, records: dict[str, BatchRecord]) -> bool:
         if is_master_key:
             return True
         record = records.get(batch.id)
@@ -995,7 +986,47 @@ async def list_batches(
             return record_visible_to(record, api_key)
         return owns_batch(batch.metadata, api_key.user_id if api_key else None)
 
-    return {"data": [{**batch.model_dump(), "provider": provider} for batch in batches if _visible(batch)]}
+    # A page can filter down to nothing, and then the caller has no cursor. Walk
+    # on through the provider's pages, bounded so one request cannot fetch an
+    # unbounded number of them, and keep the provider's last id as the cursor.
+    visible: list[Batch] = []
+    last_id: str | None = None
+    cursor: str | None = after
+    try:
+        for _ in range(_MAX_FILTERED_LIST_PAGES):
+            list_kwargs: dict[str, Any] = {**provider_kwargs}
+            if cursor is not None:
+                list_kwargs["after"] = cursor
+            if limit is not None:
+                list_kwargs["limit"] = limit
+
+            page: Sequence[Batch] = await alist_batches(
+                provider=provider_enum,
+                **list_kwargs,
+            )
+            if not page:
+                last_id = None
+                break
+            last_id = page[-1].id
+
+            # Prefer the local records (strict) and fall back to the metadata
+            # marker for legacy batches. One bulk lookup per page avoids a
+            # per-batch query.
+            records = {} if is_master_key else await get_batch_records(db, [batch.id for batch in page])
+            visible = [batch for batch in page if _visible(batch, records)]
+            if visible:
+                break
+            cursor = last_id
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Batch list failed for %s: %s", provider, e)
+        raise provider_call_failure(e) from e
+
+    return {
+        "data": [{**batch.model_dump(), "provider": provider} for batch in visible],
+        "last_id": last_id,
+    }
 
 
 @router.get(
