@@ -139,12 +139,15 @@ someone else:
 
 1. Make sure their account is active, has a password and an email address it
    verified by email (not one an organization supplied through a passed-on link), and is not
-   blocked.
+   blocked. A candidate with no password sets one in **Account settings** first,
+   unless they sign in through Google, GitHub or an organization's own
+   connection, which cannot be given a password; pick someone else in that case.
+   An account that signs in through a provider and already holds a password can
+   take the role.
 2. On **Accounts**, choose **Make operator** from the menu on their row if they
    are not an operator yet.
 3. Signed in as the bootstrap operator, click **Make bootstrap operator** on
-   their row, enter your current password, and confirm. An account with no
-   password sets one in **Account settings** first, or uses the command below.
+   their row, enter your current password, and confirm.
 
    Or, wherever the master key is at hand, run:
 
@@ -360,4 +363,4 @@ service and privacy notice. The account menu links each one set; see
 The dashboard source is under `web/`, and the Docker image includes the
 bundle. From a source checkout, run `make dashboard` for the gateway to serve
 it, or `pnpm --dir web dev` for frontend development. See
-[web/README.md](https://github.com/mozilla-ai/otari/blob/ebd0858d57624e83e62fb40edf11376ae2072d5b/web/README.md).
+[web/README.md](https://github.com/mozilla-ai/otari/blob/392caf64a5798ac34fe4c94d36b04dda34221316/web/README.md).

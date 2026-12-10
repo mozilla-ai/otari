@@ -3872,6 +3872,11 @@
             "title": "Has Password",
             "type": "boolean"
           },
+          "signs_in_with_a_provider": {
+            "description": "Whether this identity signs in through Google, GitHub or an organization's own connection. PUT /api/v1/auth/password refuses a first password while this is true, because the account signs in through that provider; a password it already holds can still be replaced. It is the caller's own identity, so this discloses nothing to anyone else.",
+            "title": "Signs In With A Provider",
+            "type": "boolean"
+          },
           "user_id": {
             "format": "uuid",
             "title": "User Id",
@@ -3881,7 +3886,8 @@
         "required": [
           "user_id",
           "has_password",
-          "claims_deployment"
+          "claims_deployment",
+          "signs_in_with_a_provider"
         ],
         "title": "CallerIdentityPublic",
         "type": "object"
@@ -37144,7 +37150,7 @@
     },
     "/api/v1/admin/users/{user_id}/password-link": {
       "post": {
-        "description": "Give an account a single-use link that sets its password, for someone who cannot sign in.\n\nWhere this deployment can mail links, the link goes to the account's address and is not returned, the\nsame as \"Forgot your password?\". Where it cannot, or the send fails, the response carries the link for\nyou to pass on, which is how a member who forgot their password gets back in on a deployment without\nmail. A password chosen through a link that was not mailed leaves the address verified rather\nthan proved. A new link replaces any earlier reset link for the account.\n\nRefused with 409 for a deactivated account, one with no address, one that has no password and signs in\nwith a provider or a passkey (its owner adds a password once signed in), and, where open_signup is\ndisabled, an unverified address no organization still has as a member or invitee. The bootstrap operator's\naccount is refused too unless the request carries the master key.",
+        "description": "Give an account a single-use link that sets its password, for someone who cannot sign in.\n\nWhere this deployment can mail links, the link goes to the account's address and is not returned, the\nsame as \"Forgot your password?\". Where it cannot, or the send fails, the response carries the link for\nyou to pass on, which is how a member who forgot their password gets back in on a deployment without\nmail. A password chosen through a link that was not mailed leaves the address verified rather\nthan proved. A new link replaces any earlier reset link for the account.\n\nRefused with 409 for a deactivated account, one with no address, one with a verified address and no\npassword, and, where open_signup is disabled, an unverified address no organization still has as a\nmember or invitee. The refusal for a missing password names Account settings for an account that can\nset one, and says a password cannot be added to an account a provider signs in. The bootstrap\noperator's account is refused too unless the request carries the master key.",
         "operationId": "admin-issue_password_link",
         "parameters": [
           {
@@ -38419,7 +38425,7 @@
     },
     "/api/v1/auth/password": {
       "put": {
-        "description": "Set or change the password the caller signs in to the dashboard with.\n\nAlways the caller's own identity. Supply ``email`` when it has no sign-in\naddress yet, which is the state first boot leaves the operator in, and\n``current_password`` when it already has a password and the request is\nauthenticated by the session cookie. The master key in a header is what\nexcuses ``current_password``, which is how a forgotten password is\nrecovered; it does not excuse ``email``, because an identity with no address\nhas nothing to sign in with whoever is asking. The operator setting a password\nfor the first time retires master-key sign-in on this deployment.\n\nWith the master key the caller is the deployment's operator, so an ``email``\nsent then is the operator's own sign-in address: on an unclaimed deployment it\nclaims the deployment with that address. This never sets another account's\npassword; an address another account holds is refused with 409. To help a\nmember who forgot their password, send them a link with\n``POST /api/v1/admin/users/{user_id}/password-link``.\n\nEvery other session this identity holds ends, the caller's own excepted, so\na cookie stolen before the change does not outlive it.",
+        "description": "Set or change the password the caller signs in to the dashboard with.\n\nAlways the caller's own identity. Supply ``email`` when it has no sign-in\naddress yet, which is the state first boot leaves the operator in, and\n``current_password`` when it already has a password and the request is\nauthenticated by the session cookie. The master key in a header is what\nexcuses ``current_password``, which is how a forgotten password is\nrecovered; it does not excuse ``email``, because an identity with no address\nhas nothing to sign in with whoever is asking. The operator setting a password\nfor the first time retires master-key sign-in on this deployment.\n\nWith the master key the caller is the deployment's operator, so an ``email``\nsent then is the operator's own sign-in address: on an unclaimed deployment it\nclaims the deployment with that address. This never sets another account's\npassword; an address another account holds is refused with 409. To help a\nmember who forgot their password, send them a link with\n``POST /api/v1/admin/users/{user_id}/password-link``.\n\nRefused with 409 for an account that signs in through a provider and holds no\npassword: the provider it names is how that account signs in, so this route\ndoes not give it a password as well. An account that holds both already can\nstill change the password it has.\n\nEvery other session this identity holds ends, the caller's own excepted, so\na cookie stolen before the change does not outlive it.",
         "operationId": "auth-set_dashboard_password",
         "requestBody": {
           "content": {
