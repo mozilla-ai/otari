@@ -53,6 +53,10 @@ _LEADING_DASH = re.compile(r"^-+")
 # ever made, so importing one invents a call that never happened and puts a
 # model nobody can price into the breakdown.
 _SYNTHETIC_MODEL = "<synthetic>"
+# The endpoint's bound on a session label, and the two values a shell passes for the
+# working directory itself rather than for a named one.
+_LABEL_MAX = 256
+_DOT_DIRECTORIES = frozenset({".", ".."})
 _DURATION = re.compile(r"^(\d+)([hdw])$")
 _DURATION_UNITS = {"h": "hours", "d": "days", "w": "weeks"}
 
@@ -200,8 +204,14 @@ def session_label(project_dir: str, prefix: str, *, home: Path | None = None) ->
 
 
 def _label(prefix: str, name: str) -> str:
-    """``<prefix>:<name>``, each half folded into the endpoint's grammar and length bound."""
-    return f"{label_host(prefix)}:{_IDENT_ALLOWED.sub('-', name).strip('-') or 'unknown'}"[:256]
+    """``<prefix>:<name>``, each half folded into the endpoint's grammar and length bound.
+
+    The bound is applied to the finished label and a separator it cuts in half is
+    dropped, so the result is already in the form a second pass would produce:
+    ``--dry-run`` prints a name this same function accepts back.
+    """
+    label = f"{label_host(prefix)}:{_IDENT_ALLOWED.sub('-', name).strip('-') or 'unknown'}"
+    return label if len(label) <= _LABEL_MAX else label[:_LABEL_MAX].rstrip("-")
 
 
 def iter_transcripts(projects_dir: Path, since: datetime | None = None) -> Iterator[Path]:
@@ -344,14 +354,15 @@ def scan_transcripts(projects_dir: Path, *, label_prefix: str, since: datetime |
 def project_label(project: str, prefix: str, *, home: Path | None = None) -> str:
     """The session label ``--exclude-project`` names, from a path or a project name.
 
-    A value containing a path separator or starting with ``~`` is the directory a
-    session was started in, encoded the way Claude Code names its project
-    directories; one starting with a dash is that encoded name. Either carries the
-    home directory's prefix, which is dropped. Anything else is the project half
-    of a label ``--dry-run`` printed, which has been stripped of it already: doing
-    that again would shorten a project whose own path repeats the home directory.
+    A value containing a path separator, naming the current or parent directory, or
+    starting with ``~`` is the directory a session was started in, encoded the way
+    Claude Code names its project directories; one starting with a dash is that
+    encoded name. Either carries the home directory's prefix, which is dropped.
+    Anything else is the project half of a label ``--dry-run`` printed, which has
+    been stripped of it already: doing that again would shorten a project whose own
+    path repeats the home directory.
     """
-    if "/" in project or "\\" in project or project.startswith("~"):
+    if project in _DOT_DIRECTORIES or "/" in project or "\\" in project or project.startswith("~"):
         # resolve() rather than absolute(): Claude Code names the project from the
         # real working directory, so a symlinked path has to follow its links.
         return session_label(mangle_path(Path(project).expanduser().resolve()), prefix, home=home)

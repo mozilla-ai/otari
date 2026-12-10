@@ -397,7 +397,9 @@ def test_session_label_drops_the_home_prefix_and_keeps_the_rest(project_dir: str
 def test_session_label_stays_within_the_endpoints_length_bound() -> None:
     """A deeply nested working directory must not push the label past max_length=256."""
     label = session_label("-opt" + "-segment" * 100, "box")
-    assert len(label) == 256
+    # The bound is a maximum: truncation drops the separator it cut in half.
+    assert 250 < len(label) <= 256
+    assert not label.endswith("-")
 
 
 def test_since_skips_transcripts_by_modification_time(tmp_path: Path) -> None:
@@ -924,6 +926,65 @@ def test_a_listed_project_name_is_not_stripped_of_the_home_prefix_twice() -> Non
 
     assert listed == "Users-alice-work-acme"
     assert project_label(path, "box") == project_label(listed, "box") == f"box:{listed}"
+
+
+def test_a_label_is_in_its_final_form_after_truncation() -> None:
+    """A truncated label has to survive being passed back, so truncation cannot leave a separator behind."""
+    project_dir = "-opt-" + "a" * 239 + "-x"
+
+    label = session_label(project_dir, "workstation")
+
+    assert len(label) <= 256
+    assert not label.endswith("-")
+    assert project_label(label.removeprefix("workstation:"), "workstation") == label
+
+
+def test_a_truncated_project_name_round_trips_through_a_dry_run(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
+    """A name the dry run lists has to exclude its project when copied back, however long the path is."""
+    _write_transcript(tmp_path, "-opt-" + "a" * 239 + "-x", "session-a", [_assistant_line("msg_long")])
+
+    listed = CliRunner().invoke(
+        cli,
+        ["import", "claude-code", "--projects-dir", str(tmp_path), "--dry-run", "--label-prefix", "workstation"],
+    )
+
+    assert listed.exit_code == 0, listed.output
+    listing = listed.output.split("By project", 1)[1].split("Dry run:", 1)[0]
+    names = [line.strip().removesuffix(": 1 event(s)") for line in listing.splitlines() if "1 event(s)" in line]
+    assert len(names) == 1
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--exclude-project",
+            names[0],
+            "--label-prefix",
+            "workstation",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "matched no project" not in result.output
+    assert "1 from --exclude-project" in result.output
+    assert fake_httpx.posted == []
+
+
+@pytest.mark.parametrize(("project", "target"), [(".", "work/acme"), ("..", "work")])
+def test_a_dot_path_is_resolved_against_the_working_directory(
+    project: str, target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session started in the current directory is named by that directory, not by a literal dot."""
+    acme = tmp_path / "work" / "acme"
+    acme.mkdir(parents=True)
+    monkeypatch.chdir(acme)
+
+    assert project_label(project, "box") == project_label(str(tmp_path / target), "box")
 
 
 def test_before_filters_what_a_run_sends(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
