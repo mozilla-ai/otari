@@ -20,10 +20,12 @@ from sqlmodel import SQLModel
 import gateway.models  # noqa: F401  (registers every table on the metadata)
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.identity import BlockedEmail
+from gateway.models.tenancy import User as Identity
 from gateway.models.traces import TraceGuardrailDefinition
 from gateway.models.users import User
 from gateway.repositories.budgets import EndUserRepository
 from gateway.repositories.identity import BlockedEmailRepository
+from gateway.repositories.tenancy import UserRepository
 from gateway.repositories.traces.definition_repository import GuardrailDefinitionRepository
 
 pytestmark = pytest.mark.asyncio
@@ -78,3 +80,15 @@ async def test_the_end_user_lock_holds_off_an_admission(sessions: async_sessionm
             admitting.add(User(user_id="end-1", parent_user_id="owner-1", external_id="ada"))
             with pytest.raises(OperationalError):
                 await admitting.commit()
+
+
+async def test_the_identity_lock_holds_off_an_identity_write(sessions: async_sessionmaker[AsyncSession]) -> None:
+    """A caller decides a credential or token write from what the identity row holds, which a racing write moves."""
+    async with sessions() as holder, sessions() as writing:
+        uow = UnitOfWork(holder)
+        async with uow:
+            await UserRepository(uow).lock(uuid.uuid4())
+
+            writing.add(Identity(email="ada@example.com", full_name="Ada"))
+            with pytest.raises(OperationalError):
+                await writing.commit()

@@ -23,7 +23,6 @@ from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.exceptions.identity_exceptions import ResetTokenInvalidError
 from gateway.main import create_app
 from gateway.models.tenancy import OrganizationMemberRole, User
-from gateway.services.password_service import hash_password_async
 from gateway.services.tenancy.organization_service import OrganizationService, _default_organization_name
 from gateway.services.tenancy.provisioning_service import (
     DEFAULT_ORGANIZATION_SLUG,
@@ -287,17 +286,26 @@ def test_signup_on_a_verified_password_account_mails_its_owner_a_notice(
         assert "token=" not in recorded_mail.last.message.text
 
 
-def test_signup_writes_nothing_when_the_address_is_verified_after_its_check(
+def test_signup_writes_nothing_when_a_provider_verifies_the_address_before_the_lock(
     tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def verify_then_hash(password: str) -> str:
+    """A provider sign-in committing before signup locks the identity still leaves the address unclaimed.
+
+    Signup provisions tenancy for the claim in a block that commits, which releases any lock it
+    held, and locks the identity after that. Two rules refuse the claim that follows, the
+    claimability rule read under the lock and the condition on the write itself, so what this proves
+    is the outcome rather than either rule.
+    """
+    provision = OrganizationService.provision_tenancy_for_claim
+
+    async def provision_then_verify(self: OrganizationService, identity: User, **kwargs: Any) -> bool:
+        settled = await provision(self, identity, **kwargs)
         _mark_verified_by_a_provider(tmp_path, email="ada@example.com")
-        return await hash_password_async(password)
+        return settled
 
     with _client(tmp_path) as client:
         _seed_member(client, tmp_path, email="ada@example.com")
-        # Signup hashes the password between its check and its write.
-        monkeypatch.setattr("gateway.services.tenancy.user_service.hash_password_async", verify_then_hash)
+        monkeypatch.setattr(OrganizationService, "provision_tenancy_for_claim", provision_then_verify)
 
         response = _signup(client, email="ada@example.com")
 

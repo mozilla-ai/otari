@@ -1,13 +1,13 @@
 """The one-kind rule must bind on SQLite, where there are no row locks.
 
-``UserRepository.lock`` is a no-op there, so a caller that reads the account, decides, and then
-writes can be overtaken by a provider sign-in between the read and the write. The rule is therefore
-a condition on the write, and what this proves is the consequence: the answer comes from the row as
-the database holds it, not from the copy the caller read.
+The rule is a condition on the write rather than a check before one, so it binds on a caller
+holding no lock at all. What this proves is the consequence: the answer comes from the row as the
+database holds it, not from the copy the caller read.
 """
 
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -98,3 +98,39 @@ async def test_the_hold_refuses_an_account_a_password_reached_first(
         await resetting.commit()
 
         assert await UserRepository(caller).lock_for_a_first_password(account_id) is False
+
+
+async def test_the_claim_refuses_an_account_a_provider_verified_first(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """A proved address committed after the caller read the account still refuses signup's claim.
+
+    Signup asks for the stricter condition, that the address is unproved as well as uncredentialed,
+    because an address a provider has proved belongs to whoever reads that mailbox.
+    """
+    async with sessions() as caller, sessions() as signing_in:
+        account_id = await _account(caller, provider=None)
+        copy = await UserRepository(caller).get(account_id)
+        assert copy is not None
+        assert copy.email_verified_at is None
+
+        await signing_in.execute(
+            update(User).where(col(User.id) == account_id).values(email_verified_at=datetime.now(UTC))
+        )
+        await signing_in.commit()
+
+        claimed = await UserRepository(caller).claim_first_password(
+            account_id, hashed_password="a-hash", require_unverified=True, values={}
+        )
+        assert claimed is False
+
+
+async def test_the_claim_allows_an_unproved_account(sessions: async_sessionmaker[AsyncSession]) -> None:
+    """The stricter condition still admits the state signup is for: no credential and no proved address."""
+    async with sessions() as caller:
+        account_id = await _account(caller, provider=None)
+
+        claimed = await UserRepository(caller).claim_first_password(
+            account_id, hashed_password="a-hash", require_unverified=True, values={}
+        )
+        assert claimed is True
