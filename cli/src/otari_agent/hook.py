@@ -3408,6 +3408,84 @@ def _refuse_write_outside_repo(root: Path, path: Path) -> None:
         )
 
 
+_HOOK_GIT_TIMEOUT_SECONDS = 10
+
+
+def _hook_git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """Run one Git command in `root`, or None when Git cannot run at all.
+
+    Unlike `_guardrails_git`, a failure to launch, or a timeout, is not a user
+    error here: the caller has a sensible fallback and says nothing.
+    """
+    try:
+        return subprocess.run(  # noqa: S603 - fixed program, no shell, explicit cwd
+            ["git", *args],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_HOOK_GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+
+
+def _hook_exclude_settings_file(root: Path, settings_path: Path) -> str | None:
+    """Keep a written settings file out of Git, through the repository's local exclude file.
+
+    The registration names the absolute path of the binary that ran setup, so
+    committing this file points every teammate's hook at a path that does not
+    exist on their machine (and leaks the author's directory layout).
+    `.git/info/exclude` is local and never committed, which is what a
+    per-machine path wants. A file Git already ignores, through `.gitignore`
+    or a global excludes file, is left alone. Returns the line to print, or
+    None when Git cannot run here, `root` is not the top level of a repository,
+    or the file is already ignored.
+    """
+    # `root` is the first ancestor holding `.git`, which is not necessarily
+    # Git's top level, and a repo-relative path is only meaningful against the
+    # latter.
+    top = _hook_git(root, "rev-parse", "--show-toplevel")
+    top_level = top.stdout.strip() if top is not None and top.returncode == 0 else ""
+    if not top_level or Path(top_level).resolve() != root.resolve():
+        return None
+    relative = settings_path.relative_to(root).as_posix()
+    ignored = _hook_git(root, "check-ignore", "--quiet", "--", relative)
+    # 1 is Git's "no ignore rule covers this"; 0 means one already does, and
+    # anything else means Git could not answer (no repository, no git binary).
+    if ignored is None or ignored.returncode != 1:
+        return None
+    # An exclude rule does nothing to a file already in the index, so this case
+    # is worth saying out loud rather than appending a line that cannot help.
+    # `--error-unmatch` answers for a staged file too, hence the wording.
+    tracked = _hook_git(root, "ls-files", "--error-unmatch", "--", relative)
+    if tracked is not None and tracked.returncode == 0:
+        return (
+            f"{relative} is tracked by Git, so the machine-specific path in it will be committed. "
+            f"Run 'git rm --cached {relative}' to keep it per machine."
+        )
+    # Not `root / ".git"`: a worktree or submodule keeps that path elsewhere.
+    located = _hook_git(root, "rev-parse", "--git-path", "info/exclude")
+    if located is None or located.returncode != 0 or not located.stdout.strip():
+        return None
+    exclude_path = Path(located.stdout.strip())
+    if not exclude_path.is_absolute():
+        exclude_path = root / exclude_path
+    try:
+        existing = exclude_path.read_text(encoding="utf-8", errors="replace") if exclude_path.is_file() else ""
+        if relative in {line.strip() for line in existing.splitlines()}:
+            return None
+        exclude_path.parent.mkdir(parents=True, exist_ok=True)
+        separator = "" if not existing or existing.endswith("\n") else "\n"
+        with exclude_path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{separator}{relative}\n")
+    except OSError:
+        return None
+    return f"Added {relative} to {exclude_path}, so the machine-specific path in it stays out of Git."
+
+
 class _HookSetup(NamedTuple):
     """Where one harness reads its own hook registration from, and the matcher vocabulary
     (see _HOOK_EDIT_TOOL_PATH_FIELDS, _CODEX_PATCH_TOOL_NAME, _HOOK_COMMAND_TOOL_FIELDS_BY_HARNESS)
@@ -3674,10 +3752,14 @@ def hook_setup(harness: str, repo_only: bool | None) -> None:
     """Register otari hook in this repository, in a supported agent's own settings.
 
     Writes or updates a PreToolUse hook entry and a Stop hook entry in the
-    harness's own personal, gitignored settings file so registering it is not
-    a manual JSON edit. Both point at the same otari hook invocation; the
-    harness passes its own hook_event_name in the payload, so one callback
-    serves either event. Offers to scaffold a starter .otari/guardrails.yml
+    harness's own settings file (`.claude/settings.local.json` for claude-code,
+    `.codex/hooks.json` for codex) so registering it is not a manual JSON edit.
+    Both point at the same otari hook invocation; the harness passes its own
+    hook_event_name in the payload, so one callback serves either event. It
+    records the absolute path of the binary that ran setup, and, when Git does
+    not already ignore it, setup adds it to the local exclude file (see
+    `_hook_exclude_settings_file`). Offers to scaffold a starter
+    .otari/guardrails.yml
     when this repo has no guardrail yet, and picks the PreToolUse matcher
     (whether it needs to cover the shell tool, the read tool, or both) from
     whatever gates the guardrail turns out to have; Stop needs no matcher.
@@ -3754,6 +3836,9 @@ def hook_setup(harness: str, repo_only: bool | None) -> None:
     # PreToolUse-only install left both silently unreachable.
     stop_created = _merge_hook_entry(settings_path, "Stop", command)
     click.echo(f"{'Added' if stop_created else 'Updated'} the Stop hook in {settings_path}.")
+    excluded = _hook_exclude_settings_file(root, settings_path)
+    if excluded is not None:
+        click.echo(excluded)
 
     if repo_only and harness == "claude-code":
         global_settings_path = _hook_global_registration_without_repo_only()
