@@ -5,16 +5,21 @@ keeps the decision true at the write. SQLite admits one writer at a time, which 
 halves and does nothing for the reads, because the driver opens no transaction for a bare ``SELECT``.
 A lock that compiles to nothing there therefore leaves open the window it exists to close. What each
 test proves is the behavior rather than the intent: while the lock is held, no other session commits.
+
+Each assertion matches on "database is locked" rather than the exception class alone. The fixture
+runs production's pragmas, so a write that reaches the database can also be refused for its foreign
+keys, and the class alone would not say which refusal happened.
 """
 
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
@@ -22,6 +27,7 @@ from sqlmodel import SQLModel
 import gateway.models  # noqa: F401  (registers every table on the metadata)
 from gateway.adapters.api_key_format_adapter import DefaultApiKeyFormatAdapter
 from gateway.core.config import GatewayConfig
+from gateway.core.database import _begin_sqlite_transactions, _configure_sqlite_pragmas
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.api_keys import APIKey
 from gateway.models.identity import BlockedEmail
@@ -49,8 +55,23 @@ pytestmark = pytest.mark.asyncio
 
 @pytest_asyncio.fixture
 async def sessions(tmp_path: Path) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    """Two sessions on one SQLite file, the second waiting a moment rather than the driver's default."""
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'locks.db'}", connect_args={"timeout": 0.5})
+    """Two sessions on one SQLite file, set up as the deployment's own engine is.
+
+    The pragmas and the savepoint hook are production's, because the journal mode decides how a
+    blocked writer fails and whether a savepoint nests, and a lock proved under other settings is
+    proved against an engine nobody runs. Only the busy timeout is shortened, from the five seconds
+    production waits: it decides how long a blocked writer waits, not whether it is blocked.
+    """
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'locks.db'}")
+    _configure_sqlite_pragmas(engine)
+    _begin_sqlite_transactions(engine)
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _shorten_the_wait(dbapi_connection: Any, _: Any) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA busy_timeout=500")
+        cursor.close()
+
     try:
         async with engine.begin() as conn:
             await conn.run_sync(SQLModel.metadata.create_all)
@@ -112,7 +133,7 @@ async def test_the_blocklist_lock_holds_off_a_block(sessions: async_sessionmaker
             await BlockedEmailRepository(uow).lock_shared()
 
             blocking.add(BlockedEmail(pattern="ada@example.com", reason=None, created_by_user_id=None))
-            with pytest.raises(OperationalError):
+            with pytest.raises(OperationalError, match="database is locked"):
                 await blocking.commit()
 
 
@@ -127,7 +148,7 @@ async def test_the_guardrail_version_lock_holds_off_a_version(
             await GuardrailDefinitionRepository(uow).lock_workspace(workspace_id)
 
             storing.add(TraceGuardrailDefinition(workspace_id=workspace_id, digest="a" * 64, gates=[]))
-            with pytest.raises(OperationalError):
+            with pytest.raises(OperationalError, match="database is locked"):
                 await storing.commit()
 
 
@@ -139,7 +160,7 @@ async def test_the_end_user_lock_holds_off_an_admission(sessions: async_sessionm
             await EndUserRepository(uow).lock_owner("owner-1")
 
             admitting.add(User(user_id="end-1", parent_user_id="owner-1", external_id="ada"))
-            with pytest.raises(OperationalError):
+            with pytest.raises(OperationalError, match="database is locked"):
                 await admitting.commit()
 
 
@@ -151,7 +172,7 @@ async def test_the_identity_lock_holds_off_an_identity_write(sessions: async_ses
             await UserRepository(uow).lock(uuid.uuid4())
 
             writing.add(Identity(email="ada@example.com", full_name="Ada"))
-            with pytest.raises(OperationalError):
+            with pytest.raises(OperationalError, match="database is locked"):
                 await writing.commit()
 
 
@@ -169,7 +190,7 @@ async def test_the_activation_state_lock_holds_off_a_state_write(
         await service._state_for_update(uuid.uuid4())
 
         pressing.add(WorkspaceActivationState(workspace_id=uuid.uuid4()))
-        with pytest.raises(OperationalError):
+        with pytest.raises(OperationalError, match="database is locked"):
             await pressing.commit()
 
 
