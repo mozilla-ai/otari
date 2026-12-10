@@ -629,3 +629,49 @@ def test_an_unfunded_refusal_records_its_code_on_a_walk_and_on_a_tool_request(
         (402, "insufficient_funds"),
         (402, "insufficient_funds"),
     ]
+
+
+def test_a_playground_request_is_never_offered_terms(
+    sponsored: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    """The Playground runs as a signed-in person, not a key, and never as a first request."""
+    from gateway.models.tenancy import Organization, Workspace
+    from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
+
+    from .test_playground import _identity
+
+    client, probe = sponsored
+    for model in (FORCED, ASKED):
+        _price(client, model)
+    assert client.get(f"{API_ROOT}/organizations/me", headers=MASTER).status_code == status.HTTP_200_OK
+    with db_session_factory() as db:
+        organization = Organization(name="Alpha", slug="alpha")
+        db.add(organization)
+        db.commit()
+        db.refresh(organization)
+        workspace = Workspace(name="Alpha one", organization_id=organization.id)
+        db.add(workspace)
+        db.commit()
+        db.refresh(workspace)
+        _, token = _identity(
+            db, email="member@alpha.test", organization_id=organization.id, workspace_ids=(workspace.id,)
+        )
+        workspace_id = workspace.id
+
+    upstream = AsyncMock(side_effect=lambda **kwargs: _completion(kwargs["model"].split(":", 1)[1]))
+    client.cookies.set(SESSION_COOKIE_NAME, token)
+    try:
+        with patch("gateway.api.routes.chat.acompletion", new=upstream):
+            response = client.post(
+                f"{API_ROOT}/playground/chat/completions",
+                json={"model": ASKED, "messages": _HI},
+                params={"workspace_id": str(workspace_id)},
+            )
+    finally:
+        client.cookies.clear()
+
+    _assert_refused_as_unfunded(response, probe)
+    upstream.assert_not_awaited()
+    assert probe.OFFERED == []
+    assert probe.CLAIM_CALLS == []
+    assert probe.CHARGES == []
