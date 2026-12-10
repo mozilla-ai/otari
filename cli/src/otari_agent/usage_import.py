@@ -168,7 +168,7 @@ def import_claude_code(
             "and were skipped."
         )
     excluded_by_option = {project: project_label(project, prefix) for project in exclude_projects}
-    seen_labels = {event.session_label for event in result.events}
+    seen_labels = result.project_labels
     for project, label in excluded_by_option.items():
         if label not in seen_labels:
             click.echo(
@@ -176,7 +176,10 @@ def import_claude_code(
             )
     excluded_labels = frozenset(excluded_by_option.values())
     result.events, too_late, unreadable, excluded = exclude_events(
-        result.events, before=upper, excluded_labels=excluded_labels
+        result.events,
+        labels_by_source_event_id=result.labels_by_source_event_id,
+        before=upper,
+        excluded_labels=excluded_labels,
     )
     left_out = too_late + unreadable + excluded
     if left_out:

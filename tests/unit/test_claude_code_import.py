@@ -89,6 +89,18 @@ def test_a_response_id_repeated_across_sessions_is_still_one_event(tmp_path: Pat
     assert result.files_scanned == 2
 
 
+def test_a_repeated_response_id_records_every_project_it_was_seen_in(tmp_path: Path) -> None:
+    """The kept copy is the first directory in sorted order, so exclusion needs all of them."""
+    _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_01")])
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_01")])
+
+    result = scan_transcripts(tmp_path, label_prefix="box")
+
+    assert [event.session_label for event in result.events] == ["box:Projects-otari"]
+    assert result.labels_by_source_event_id == {"msg_01": {"box:work-acme", "box:Projects-otari"}}
+    assert result.project_labels == {"box:work-acme", "box:Projects-otari"}
+
+
 def test_cache_writes_report_the_total_with_the_1h_share_inside_it(tmp_path: Path) -> None:
     """The endpoint reads the 1h count as a subset of the write total, not as writes on top of it."""
     _write_transcript(
@@ -826,9 +838,13 @@ def test_before_keeps_only_events_earlier_than_the_cutoff(tmp_path: Path) -> Non
             _assistant_line("msg_late", timestamp="2026-07-20T12:00:00.000Z"),
         ],
     )
-    events = scan_transcripts(tmp_path, label_prefix="host").events
+    result = scan_transcripts(tmp_path, label_prefix="host")
 
-    kept, too_late, unreadable, excluded = exclude_events(events, before=datetime(2026, 7, 10, tzinfo=timezone.utc))
+    kept, too_late, unreadable, excluded = exclude_events(
+        result.events,
+        labels_by_source_event_id=result.labels_by_source_event_id,
+        before=datetime(2026, 7, 10, tzinfo=timezone.utc),
+    )
 
     assert [event.source_event_id for event in kept] == ["msg_early"]
     assert (too_late, unreadable, excluded) == (2, 0, 0)
@@ -839,10 +855,14 @@ def test_an_unreadable_timestamp_is_left_out_when_before_is_set(tmp_path: Path) 
     _write_transcript(
         tmp_path, "-Users-alice-Projects-otari", "session-a", [_assistant_line("msg_01", timestamp="not a time")]
     )
-    events = scan_transcripts(tmp_path, label_prefix="host").events
+    result = scan_transcripts(tmp_path, label_prefix="host")
 
-    kept, too_late, unreadable, _ = exclude_events(events, before=datetime(2026, 7, 10, tzinfo=timezone.utc))
-    unfiltered, _, _, _ = exclude_events(events)
+    kept, too_late, unreadable, _ = exclude_events(
+        result.events,
+        labels_by_source_event_id=result.labels_by_source_event_id,
+        before=datetime(2026, 7, 10, tzinfo=timezone.utc),
+    )
+    unfiltered, _, _, _ = exclude_events(result.events, labels_by_source_event_id=result.labels_by_source_event_id)
 
     assert kept == []
     assert (too_late, unreadable) == (0, 1)
@@ -852,9 +872,13 @@ def test_an_unreadable_timestamp_is_left_out_when_before_is_set(tmp_path: Path) 
 def test_excluded_projects_are_left_out_by_label(tmp_path: Path) -> None:
     _write_transcript(tmp_path, "-Users-alice-work-acme", "session-a", [_assistant_line("msg_acme")])
     _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-b", [_assistant_line("msg_otari")])
-    events = scan_transcripts(tmp_path, label_prefix="box").events
+    result = scan_transcripts(tmp_path, label_prefix="box")
 
-    kept, too_late, unreadable, excluded = exclude_events(events, excluded_labels=frozenset({"box:work-acme"}))
+    kept, too_late, unreadable, excluded = exclude_events(
+        result.events,
+        labels_by_source_event_id=result.labels_by_source_event_id,
+        excluded_labels=frozenset({"box:work-acme"}),
+    )
 
     assert [event.source_event_id for event in kept] == ["msg_otari"]
     assert (too_late, unreadable, excluded) == (0, 0, 1)
@@ -868,10 +892,13 @@ def test_an_event_that_is_both_late_and_excluded_is_counted_once(tmp_path: Path)
         "session-a",
         [_assistant_line("msg_late", timestamp="2026-07-20T12:00:00.000Z")],
     )
-    events = scan_transcripts(tmp_path, label_prefix="box").events
+    result = scan_transcripts(tmp_path, label_prefix="box")
 
     kept, too_late, unreadable, excluded = exclude_events(
-        events, before=datetime(2026, 7, 10, tzinfo=timezone.utc), excluded_labels=frozenset({"box:work-acme"})
+        result.events,
+        labels_by_source_event_id=result.labels_by_source_event_id,
+        before=datetime(2026, 7, 10, tzinfo=timezone.utc),
+        excluded_labels=frozenset({"box:work-acme"}),
     )
 
     assert kept == []
@@ -1054,6 +1081,45 @@ def test_exclude_project_filters_what_a_run_sends(tmp_path: Path, fake_httpx: ty
     labels = {event["session_label"] for post in fake_httpx.posted for event in post["body"]["events"]}
     assert labels == {"box:Projects-otari"}
     assert "1 from --exclude-project" in result.output
+
+
+@pytest.mark.parametrize(
+    ("kept_project", "excluded_project"),
+    [
+        # Projects-acme sorts first, so the scan keeps the excluded project's copy.
+        ("-Users-alice-Projects-otari", "-Users-alice-Projects-acme"),
+        # The kept project sorts first, so the scan keeps the copy that is not excluded.
+        ("-Users-alice-Projects-acme", "-Users-alice-Projects-otari"),
+    ],
+)
+def test_an_excluded_project_suppresses_a_shared_response_in_either_order(
+    kept_project: str, excluded_project: str, tmp_path: Path, fake_httpx: type[_FakeClient]
+) -> None:
+    """A reply the excluded project carried is already recorded, so no copy of it is sent, whichever sorts first."""
+    _write_transcript(tmp_path, excluded_project, "session-a", [_assistant_line("msg_shared")])
+    _write_transcript(tmp_path, kept_project, "session-b", [_assistant_line("msg_shared"), _assistant_line("msg_kept")])
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "import",
+            "claude-code",
+            "--projects-dir",
+            str(tmp_path),
+            "--exclude-project",
+            excluded_project.removeprefix("-Users-alice-"),
+            "--label-prefix",
+            "box",
+            "--api-key",
+            "gw-test",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    posted = [event["source_event_id"] for post in fake_httpx.posted for event in post["body"]["events"]]
+    assert posted == ["msg_kept"]
+    assert "1 repeated response id(s) collapsed" in result.output
+    assert "Left out 1 event(s): 1 from --exclude-project." in result.output
 
 
 def test_dry_run_lists_projects_to_exclude(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:

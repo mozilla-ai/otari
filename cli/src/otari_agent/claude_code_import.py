@@ -25,7 +25,7 @@ are taken, and the rest is dropped. The caller posts what this returns.
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -125,6 +125,16 @@ class ScanResult:
     unparsable_lines: int = 0
     synthetic_skipped: int = 0
     empty_usage_skipped: int = 0
+    # Every project label a response id was read under, including the copies the
+    # deduplication dropped. --exclude-project needs the whole list: the copy a
+    # scan keeps is a matter of directory order, and an excluded project's copy
+    # has to suppress the response wherever else it also appears.
+    labels_by_source_event_id: dict[str, set[str]] = field(default_factory=dict)
+
+    @property
+    def project_labels(self) -> set[str]:
+        """Every project label the scan read a usage event from, deduplicated copies included."""
+        return {label for labels in self.labels_by_source_event_id.values() for label in labels}
 
     @property
     def tokens_by_model(self) -> dict[str, int]:
@@ -309,7 +319,9 @@ def scan_transcripts(projects_dir: Path, *, label_prefix: str, since: datetime |
     Deduplicated by response id across the whole scan, not per file: a resumed
     session can repeat a reply in a second transcript, and the endpoint would
     reject neither, it would simply record the first and call the second a
-    duplicate. Doing it here keeps the batch honest and the summary accurate.
+    duplicate. Doing it here keeps the batch honest and the summary accurate. The
+    project labels each id was seen under are recorded alongside, because the
+    copy this keeps is the first directory in sorted order rather than a choice.
     """
     result = ScanResult()
     seen: set[str] = set()
@@ -338,6 +350,7 @@ def scan_transcripts(projects_dir: Path, *, label_prefix: str, since: datetime |
                         # Nothing to bill, and a later line of the same reply may carry the counts.
                         result.empty_usage_skipped += 1
                         continue
+                    result.labels_by_source_event_id.setdefault(event.source_event_id, set()).add(label)
                     if event.source_event_id in seen:
                         result.duplicates_skipped += 1
                         continue
@@ -372,21 +385,32 @@ def project_label(project: str, prefix: str, *, home: Path | None = None) -> str
 
 
 def exclude_events(
-    events: list[UsageEvent], *, before: datetime | None = None, excluded_labels: frozenset[str] = frozenset()
+    events: list[UsageEvent],
+    *,
+    labels_by_source_event_id: Mapping[str, set[str]],
+    before: datetime | None = None,
+    excluded_labels: frozenset[str] = frozenset(),
 ) -> tuple[list[UsageEvent], int, int, int]:
     """Drop events at or after ``before`` and events from excluded projects.
+
+    ``labels_by_source_event_id`` is the scan's record of every project label a
+    response id appeared under, and it decides exclusion rather than each event's
+    own label: a response the excluded project also carried is already recorded by
+    the gateway, so importing the kept project's copy would count that usage
+    twice. The rule therefore holds whichever directory the scan reached first.
 
     Returns the kept events and one count per reason an event was dropped: on or
     after ``before``, a timestamp that cannot be read, and an excluded project. An
     unreadable timestamp is dropped rather than kept when ``before`` is set, and
     counted on its own, because counting it as too late would claim a time nothing
     in the event says: counting it twice is the failure this filter exists to
-    prevent.
+    prevent. Each dropped response id is counted once, since the scan keeps one
+    copy of it.
     """
     kept: list[UsageEvent] = []
     too_late = unreadable = excluded = 0
     for event in events:
-        if event.session_label in excluded_labels:
+        if _seen_in_an_excluded_project(event, excluded_labels, labels_by_source_event_id):
             excluded += 1
             continue
         if before is not None:
@@ -399,6 +423,16 @@ def exclude_events(
                 continue
         kept.append(event)
     return kept, too_late, unreadable, excluded
+
+
+def _seen_in_an_excluded_project(
+    event: UsageEvent, excluded_labels: frozenset[str], labels_by_source_event_id: Mapping[str, set[str]]
+) -> bool:
+    """Whether an excluded project carried this response id, not just this copy of it."""
+    labels = labels_by_source_event_id.get(event.source_event_id)
+    if labels is None:
+        return event.session_label in excluded_labels
+    return not labels.isdisjoint(excluded_labels)
 
 
 def _event_time(value: str) -> datetime | None:
