@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/392caf64a5798ac34fe4c94d36b04dda34221316/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/c326d24d7746d7051ace04c74291b38a599c2014/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -948,7 +948,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/392caf64a5798ac34fe4c94d36b04dda34221316/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/c326d24d7746d7051ace04c74291b38a599c2014/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -1415,6 +1415,7 @@ as a price per image, and a token price is never read as a price per request.
 | Audio transcription | `audio` input | The length the provider reports, else the length of the uploaded file, and tokens for a token-billed model such as `gpt-4o-transcribe` | `second` per second, `minute` per minute, `request`, or `token` |
 | Audio speech | `text` input | The characters of `input` | `character` per million characters, or `request` |
 | Moderations | `text` input | One request | `request`; a rate priced at zero settles free |
+| Batches | none | Each line's tokens, when its results are read | `token` only: a batch at a rate in any other unit is refused with a 402 (`pricing_required`) |
 | Videos | `video` output | The seconds the job reports, else the seconds asked for; a job neither gives a length is billed what the provider charged, else 8 seconds | `second` per second ([Videos](https://docs.otari.ai/reference#videos)) |
 
 A rate that cannot price what an endpoint reports leaves the request unpriced:
@@ -1427,7 +1428,10 @@ A rate that cannot price what an endpoint reports leaves the request unpriced:
 
 With `require_pricing` on, speech, image generation, embeddings, rerank and
 direct search refuse such a rate (an `image` rate on embeddings, a `token`
-rate on speech) rather than serve unpriced. Audio transcription and
+rate on speech) rather than serve unpriced. Batches refuse an unpriced model,
+and a rate in any unit but `token` whether or not `require_pricing` is on; a
+key exempt from budget is let through only when the gateway's own credential
+serves the batch, not the deployment's hosted one. Audio transcription and
 moderations are still served, with no cost on the row. A missing cost is
 unknown, not free.
 
@@ -2072,7 +2076,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/392caf64a5798ac34fe4c94d36b04dda34221316/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/c326d24d7746d7051ace04c74291b38a599c2014/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team
