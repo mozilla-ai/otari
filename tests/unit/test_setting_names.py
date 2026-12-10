@@ -97,6 +97,7 @@ _SETTING_NAMES = frozenset(
         "idempotency_retention_sec",
         "idempotency_sweep_interval_sec",
         "import_configured_providers",
+        "inference_max_request_bytes",
         "invitation_expiry_hours",
         "invitation_mail_limit_per_address",
         "invitation_mail_limit_per_organization",

@@ -3,17 +3,18 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, Request, Response, status
+from fastapi.routing import APIRoute
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 from starlette.types import Message
 
-from gateway.api.deps import account_country_port_on
+from gateway.api.deps import account_country_port_on, get_config
 from gateway.api.request_id import set_request_id
 from gateway.core.config import (
     CONVERSATION_HEADER,
@@ -114,6 +115,25 @@ def bounded_body(request: Request, max_bytes: int, too_large: str) -> Request:
         return message
 
     return Request(request.scope, receive)
+
+
+class InferenceBodyLimitRoute(APIRoute):
+    """A route whose body is refused with 413 over ``inference_max_request_bytes`` before it is parsed.
+
+    A route that declares its body as a model has it read by FastAPI before any
+    dependency runs, so the bound belongs on the request the parsing reads rather
+    than on the parsed body. The refusal is raised inside the route, so the
+    dialect's error envelope answers it as it does any other ``HTTPException``.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def handle_bounded_body(request: Request) -> Response:
+            config = await get_config(request)
+            return await handler(bounded_body(request, config.inference_max_request_bytes, "Request body too large"))
+
+        return handle_bounded_body
 
 
 def text_from_content(content: Any) -> str:
