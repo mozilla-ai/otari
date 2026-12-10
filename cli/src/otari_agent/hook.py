@@ -3296,10 +3296,15 @@ def _starter_gates_yaml(repo_name: str) -> str:
         # and the readers are unbounded anyway (`awk`, `xxd`, `source`,
         # `python -c`). Naming the path catches every one of them, at the
         # cost of also firing on a command that only mentions it.
+        #
+        # `**/.env` is a path glob, so the gate mirrors the read gate above:
+        # it catches `./.env`, an absolute path and a subdirectory, which a
+        # bare token cannot. Neither spelling reaches an interpreter or a
+        # shell glob the agent types itself (`cat .en?`).
         "    runs: [pre_tool_use.command]\n"
         "    enforcement: advisory\n"
         "    accept_warnings: [single-token-phrase]\n"
-        '    forbidden: [".env"]\n'
+        '    forbidden: [".env", "**/.env"]\n'
         "    message: >-\n"
         "      A .env file holds secrets. Do not name one in a shell command:\n"
         "      a shell read is invisible to the read gate and can print the\n"

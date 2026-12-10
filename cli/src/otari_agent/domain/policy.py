@@ -16,7 +16,7 @@ from typing import Any, Literal, cast
 
 import yaml
 
-from otari_agent.domain.evaluators import tokenize_phrase
+from otari_agent.domain.evaluators import is_path_glob_token, tokenize_phrase
 from otari_agent.domain.types import (
     GATE_TYPES,
     PATH_EVIDENCE_SOURCES,
@@ -247,15 +247,21 @@ def _require_string_list(raw: dict[str, Any], field: str, gate_id: str, gate_typ
     return list(dict.fromkeys(value))
 
 
+def _double_star_segment_count(pattern: str) -> int:
+    """How many of `pattern`'s path segments are exactly `**`, the one spelling that crosses directories.
+
+    `a****b` is a literal-with-stars segment the linear intra-segment matcher
+    handles safely, however many `*` it has, and must not be counted here.
+    """
+    return sum(1 for segment in pattern.split("/") if segment == "**")
+
+
 def _parse_glob_list(gate_id: str, field: str, globs: list[str]) -> list[str]:
     """Validate every entry as a bounded repo-relative POSIX glob (see ``_MAX_DOUBLE_STAR_PER_GLOB``)."""
     for glob in globs:
         # Only a segment that is exactly "**" crosses directories and
-        # recurses in _segments_match; "a****b" is a literal-with-stars
-        # pattern the linear intra-segment matcher handles safely, however
-        # many '*' it has, and must not be counted here.
-        double_star_segments = sum(1 for segment in glob.split("/") if segment == "**")
-        if double_star_segments > _MAX_DOUBLE_STAR_PER_GLOB:
+        # recurses in _segments_match.
+        if _double_star_segment_count(glob) > _MAX_DOUBLE_STAR_PER_GLOB:
             raise PolicyError(
                 f"Gate {gate_id!r}: {field} glob {glob!r} uses '**' as its own path "
                 f"segment more than {_MAX_DOUBLE_STAR_PER_GLOB} time(s)."
@@ -280,6 +286,14 @@ def _parse_phrase_list(gate_id: str, field: str, phrases: list[str]) -> list[str
             ) from exc
         if not phrase_tokens:
             raise PolicyError(f"Gate {gate_id!r}: {field} phrase {phrase!r} has no tokens to match.")
+        for token in phrase_tokens:
+            # A path-glob token is matched by the same segment-crossing
+            # matcher a glob is, so it carries the same bound.
+            if is_path_glob_token(token) and _double_star_segment_count(token) > _MAX_DOUBLE_STAR_PER_GLOB:
+                raise PolicyError(
+                    f"Gate {gate_id!r}: {field} phrase {phrase!r} has a path glob {token!r} that uses '**' "
+                    f"as its own path segment more than {_MAX_DOUBLE_STAR_PER_GLOB} time(s)."
+                )
     return phrases
 
 
