@@ -3414,13 +3414,19 @@ _HOOK_GIT_TIMEOUT_SECONDS = 10
 def _hook_git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     """Run one Git command in `root`, or None when Git cannot run at all.
 
+    Inside a Git hook, Git exports `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, which override `cwd`.
+    They are dropped, as in `_hook_list_files`, so every answer is about the repository at `root`
+    and not about whichever repository ran the hook.
+
     Unlike `_guardrails_git`, a failure to launch, or a timeout, is not a user
     error here: the caller has a sensible fallback and says nothing.
     """
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
     try:
         return subprocess.run(  # noqa: S603 - fixed program, no shell, explicit cwd
             ["git", *args],
             cwd=root,
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -3440,9 +3446,11 @@ def _hook_exclude_settings_file(root: Path, settings_path: Path) -> str | None:
     exist on their machine (and leaks the author's directory layout).
     `.git/info/exclude` is local and never committed, which is what a
     per-machine path wants. A file Git already ignores, through `.gitignore`
-    or a global excludes file, is left alone. Returns the line to print, or
-    None when Git cannot run here, `root` is not the top level of a repository,
-    or the file is already ignored.
+    or a global excludes file, is left alone. Otherwise the rule is appended,
+    and Git is asked again afterwards: a rule that negates the path keeps it
+    visible, and setup says so rather than report a file as excluded when it
+    is not. Returns the line to print, or None when Git cannot run here, `root`
+    is not the top level of a repository, or the file is already ignored.
     """
     # `root` is the first ancestor holding `.git`, which is not necessarily
     # Git's top level, and a repo-relative path is only meaningful against the
@@ -3475,14 +3483,27 @@ def _hook_exclude_settings_file(root: Path, settings_path: Path) -> str | None:
         exclude_path = root / exclude_path
     try:
         existing = exclude_path.read_text(encoding="utf-8", errors="replace") if exclude_path.is_file() else ""
-        if relative in {line.strip() for line in existing.splitlines()}:
-            return None
-        exclude_path.parent.mkdir(parents=True, exist_ok=True)
-        separator = "" if not existing or existing.endswith("\n") else "\n"
-        with exclude_path.open("a", encoding="utf-8") as handle:
-            handle.write(f"{separator}{relative}\n")
+        # The file ends with the rule already: a later negation is what undid it, and appending
+        # another copy would not change that answer, so this run only reports what it finds.
+        if (existing.splitlines() or [""])[-1].strip() != relative:
+            exclude_path.parent.mkdir(parents=True, exist_ok=True)
+            separator = "" if not existing or existing.endswith("\n") else "\n"
+            with exclude_path.open("a", encoding="utf-8") as handle:
+                handle.write(f"{separator}{relative}\n")
     except OSError:
         return None
+    # A negation in a `.gitignore` outranks this file however the two are ordered, and one in the
+    # exclude file itself unties only until the rule above is appended. Asking Git is what tells
+    # the two apart, and success is only claimed for the arrangement it reports as ignored.
+    verified = _hook_git(root, "check-ignore", "--quiet", "--", relative)
+    if verified is None:
+        return f"Could not confirm that Git now ignores {relative}, so check {exclude_path} by hand."
+    if verified.returncode != 0:
+        return (
+            f"{relative} is still visible to Git, so the machine-specific path in it is committable: "
+            f"a negated rule ('!{relative}') in a .gitignore file overrides {exclude_path}. "
+            "Remove that rule to let the exclude file keep the file out."
+        )
     return f"Added {relative} to {exclude_path}, so the machine-specific path in it stays out of Git."
 
 

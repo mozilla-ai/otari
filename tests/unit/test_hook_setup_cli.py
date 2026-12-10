@@ -167,6 +167,54 @@ def test_setup_leaves_a_settings_file_that_is_already_ignored_alone(git_repo: Pa
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_excludes_the_file_in_the_target_repository_under_a_foreign_git_dir(
+    git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git exports GIT_DIR inside a hook, and it outranks `cwd`, so setup must not inherit it."""
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=other, check=True, capture_output=True, text=True)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    exclude = git_repo / ".git" / "info" / "exclude"
+    assert ".claude/settings.local.json" in exclude.read_text(encoding="utf-8").splitlines()
+    assert "Added .claude/settings.local.json to" in result.output
+    other_exclude = other / ".git" / "info" / "exclude"
+    other_text = other_exclude.read_text(encoding="utf-8") if other_exclude.is_file() else ""
+    assert ".claude/settings.local.json" not in other_text
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_appends_the_rule_below_a_negation_in_the_exclude_file(git_repo: Path) -> None:
+    """A rule the exclude file itself negates leaves the file visible, so setup appends a working one."""
+    exclude = git_repo / ".git" / "info" / "exclude"
+    exclude.write_text(".claude/settings.local.json\n!.claude/settings.local.json\n", encoding="utf-8")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert exclude.read_text(encoding="utf-8").splitlines()[-1] == ".claude/settings.local.json"
+    assert "Added .claude/settings.local.json to" in result.output
+    assert ".claude/settings.local.json" not in _git_status(git_repo)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_warns_when_a_gitignore_negation_keeps_the_file_visible(git_repo: Path) -> None:
+    """A `.gitignore` negation outranks the local exclude, so the file stays committable."""
+    (git_repo / ".gitignore").write_text("!.claude/settings.local.json\n", encoding="utf-8")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert "Added .claude/settings.local.json to" not in result.output
+    assert ".claude/settings.local.json is still visible to Git" in result.output
+    assert "'!.claude/settings.local.json'" in result.output
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
 def test_setup_leaves_the_exclude_alone_when_the_repo_root_is_not_gits_top_level(
     git_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
