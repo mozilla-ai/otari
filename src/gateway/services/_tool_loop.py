@@ -462,7 +462,7 @@ def _inline_media_kind(part: dict[str, Any]) -> str | None:
 
     A file such as a PDF is not inline media: it bills by its pages, which its
     encoded length overstates but an image's allowance can understate many times
-    over. Nor is a base64 source labelled with a media type that is not an image,
+    over. Nor is a base64 source labeled with a media type that is not an image,
     which keeps its encoded length, since a provider that accepts one bills it as
     what it says it holds.
     """

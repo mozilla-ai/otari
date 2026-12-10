@@ -1880,7 +1880,7 @@ def test_prompt_chars_counts_a_key_beside_a_payload() -> None:
 
 
 def test_prompt_chars_counts_a_base64_source_that_is_not_an_image() -> None:
-    """A source labelled text is billed as text, so it keeps its encoded length."""
+    """A source labeled text is billed as text, so it keeps its encoded length."""
     part = {"type": "image", "source": {"type": "base64", "media_type": "text/plain", "data": "x" * 1_000_000}}
 
     messages = [{"role": "user", "content": [part]}]
