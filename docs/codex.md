@@ -4,8 +4,12 @@ Codex can use Otari as a custom model provider over the Responses API.
 
 ## Route Codex through Otari
 
+Otari's settings go in a profile file of their own, so your `~/.codex/config.toml`
+stays as it is. Started with `--profile <name>`, Codex layers `<name>.config.toml`
+from its home directory (`~/.codex` by default) over your user config.
+
 1. Create a key on the dashboard's **API keys** page.
-2. Add a provider to `~/.codex/config.toml`:
+2. Save this as `~/.codex/otari.config.toml` (a new file, not your `config.toml`):
 
    ```toml
    model_provider = "otari"
@@ -18,12 +22,14 @@ Codex can use Otari as a custom model provider over the Responses API.
    env_key = "OTARI_API_KEY"
    ```
 
-3. Export the key and start Codex:
+3. Export the key and start Codex with the profile:
 
    ```bash
    export OTARI_API_KEY="<your-otari-key>"
-   codex
+   codex --profile otari
    ```
+
+A plain `codex` keeps your own provider and model.
 
 - `base_url` must end in `/api/v1`, because Codex adds `/responses`. EU accounts
   use `https://eu.api.otari.ai/api/v1`, and a gateway you run uses its URL plus
@@ -34,34 +40,22 @@ Codex can use Otari as a custom model provider over the Responses API.
 The [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference)
 lists every custom-provider option.
 
-## Keep your own Codex setup
+## Make Otari your default provider
 
-To use Otari only when you ask for it, put the provider in a profile file of
-its own instead of `config.toml`. Started with `--profile <name>`, Codex layers
-`<name>.config.toml` from its home directory (`~/.codex` by default) over your
-user config:
+To route every Codex session through Otari without `--profile`, put the same
+settings in `~/.codex/config.toml` itself. Edit that file carefully, because TOML
+is strict about where keys go:
 
-1. Save this as `~/.codex/otari.config.toml`:
+- Put `model_provider` and `model` above the first `[table]` header in the file. A
+  key written after a header such as `[mcp_servers.foo]` belongs to that table, so
+  Codex would not select Otari.
+- If the file already sets `model` or `model_provider`, change that line instead of
+  adding a second one. A repeated key is a TOML error, and Codex will not start.
+- Add the `[model_providers.otari]` table anywhere after the top-level keys, once.
+- `model` there is the default for every session, so every Codex session then uses
+  an Otari model.
 
-   ```toml
-   model_provider = "otari"
-   model = "openai:gpt-5.4"
-
-   [model_providers.otari]
-   name = "Otari"
-   base_url = "https://api.otari.ai/api/v1"
-   wire_api = "responses"
-   env_key = "OTARI_API_KEY"
-   ```
-
-2. Export the key and start Codex with the profile:
-
-   ```bash
-   export OTARI_API_KEY="<your-otari-key>"
-   codex --profile otari
-   ```
-
-A plain `codex` keeps your own provider.
+To go back, restore your previous `model_provider` and `model` lines.
 
 ## Choosing a model
 
@@ -86,8 +80,11 @@ describes, built for your Codex version.
 
 ## Troubleshooting
 
-- Set `model_provider = "otari"` in your user-level config. Codex ignores it in a
-  project-level config.
+- Start Codex with `--profile otari`, or set `model_provider = "otari"` in your
+  user-level config. Codex ignores `model_provider` in a project-level config.
+- Codex fails to load its config after an edit to `config.toml`: look for a second
+  `model` or `model_provider` line, or one written below a `[table]` header. See
+  [Make Otari your default provider](#make-otari-your-default-provider).
 - Include `/api/v1` in `base_url`.
 - Start a new Codex session after changing the provider.
 - Set provider credentials and pricing in Otari, not in Codex.
@@ -111,6 +108,9 @@ environment = "otari"
 log_user_prompt = false
 exporter = { otlp-http = { endpoint = "http://localhost:8000/otlp/v1/logs", protocol = "binary", headers = { "Authorization" = "Bearer tk-your-import-key" } } }
 ```
+
+If the file already has an `[otel]` table, merge these keys into it instead of
+adding a second one.
 
 - `binary` sends protobuf; `json` also works. gRPC does not.
 - `log_user_prompt = false` keeps prompts out of the export. Otari does not
