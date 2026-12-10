@@ -3,7 +3,33 @@
 Claude Code speaks the Anthropic Messages API, which Otari serves. Point it at
 Otari to put its requests under your budgets, usage tracking and traces.
 
-## Route Claude Code through Otari
+## Quickest way
+
+Install the CLI and run `otari setup`:
+
+```bash
+brew install mozilla-ai/tap/otari
+otari setup --tool claude-code
+```
+
+Your browser opens. Sign in or sign up, then click **Allow access** to approve a
+key. Setup stores the key, writes Claude Code's settings for Otari to
+`~/.claude/otari.json`, and sends one test request. Then start it through Otari:
+
+```bash
+otari claude
+```
+
+Anything after `otari claude` goes to Claude Code unchanged, and a plain
+`claude` behaves as before. On Windows, or without Homebrew, see [Set up coding
+tools with one command](setup-coding-tools.md). Leave out `--tool` to connect
+every supported tool on the machine.
+
+## Set it up by hand
+
+These steps do the same without the CLI.
+
+### Route Claude Code through Otari
 
 1. On the dashboard's **API keys** page, create a key. Under **More options**, set
    **Mismatched `user` field** to **Always accept**. Claude Code puts its own
@@ -200,7 +226,7 @@ In a Claude Code session:
 The install asks for the gateway URL and an API key. The key goes to Claude
 Code's secure storage. The URL must be `https` unless the gateway runs on the
 same machine. The plugin stays active in every session after that; its
-[README](https://github.com/mozilla-ai/otari/blob/5bca825ad94dd7271acfff2dad6153b3f0bece20/plugins/otari-router/README.md) has the options and how to update.
+[README](https://github.com/mozilla-ai/otari/blob/9d829765fd96d3b07f351ee33d26553397269bbb/plugins/otari-router/README.md) has the options and how to update.
 
 Each spawn then leaves a dim line in the transcript naming the model Otari chose
 and why. If Otari does not answer, the subagent starts on the model it would

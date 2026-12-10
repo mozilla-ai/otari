@@ -357,6 +357,19 @@ plugin that asks is in the
 [Claude Code guide](https://docs.otari.ai/guides/integrations/claude-code#let-otari-choose-a-subagents-model), and
 pi's extension is in the [pi guide](https://docs.otari.ai/guides/integrations/pi#what-else-it-does).
 
+### Turn the router on from the CLI
+
+`otari routing on` turns subagent routing on in Claude Code and pi, whichever
+are installed, and `otari routing off` removes what it added. It asks Otari for
+one recommendation per tool, Claude Code then pi, and installs each right after
+its own answer. If no router answers for a tool, that tool is not installed, and
+a tool already done stays on. If pi already has a `subagentRouting` setting,
+`routing on` overwrites it, and `routing off` deletes it rather than restoring it.
+For Claude Code it installs the `otari-router` plugin, and for pi it installs
+pi-otari and pi-subagents and names the models to choose among. Each pick is one
+decision call billed to the machine's key. See
+[Set up coding tools with one command](https://docs.otari.ai/guides/integrations/setup-coding-tools#let-otari-pick-each-subagents-model).
+
 ### Subagent routers
 
 Which decision model answers is set on the **Subagent router** page of the

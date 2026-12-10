@@ -62,6 +62,23 @@ The key's owner's budget still applies too. The page's **Budget** column shows
 each key's own limit and how often it resets, and the key's row menu shows its
 spend this period against it. See [Budgets](budgets.md).
 
+## Keys made by `otari setup`
+
+[`otari setup`](setup-coding-tools.md) asks for a key through the browser, as the
+`otari-cli` app. The key appears on the **API keys** page like any app key, named
+`Otari CLI (OAuth)` (see [Connect an app with OAuth](https://docs.otari.ai/self-hosting/oauth-apps)). Revoke it
+there to disconnect the machine, or run `otari logout`.
+
+- The key holds the limit and lifetime you approved. `otari setup` only suggests
+  them, and the approval page lets you change both.
+- A key can lower its own limit. `otari limit <usd>` does it straight away, with no
+  browser when the key has the `usage:write` scope and the gateway supports it,
+  and sets one where there was none. Otherwise it asks for approval in the browser. Raising a limit needs a new
+  approval in the browser, and replaces the key.
+- When the limit is a budget the key shares with other keys or members, only an
+  admin can change it, on the [Budgets](budgets.md) page. Lowering it with
+  `otari limit` is refused with exit code 8; raising it goes to browser approval.
+
 ## Mismatched `user` fields
 
 A request can name a user (`user` on most routes, `metadata.user_id` on
@@ -187,7 +204,7 @@ Membership changes switch keys off:
 
 Overlapping role updates apply these rules to the member's latest committed role.
 
-The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/5bca825ad94dd7271acfff2dad6153b3f0bece20/docs/public/openapi.json).
+The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/9d829765fd96d3b07f351ee33d26553397269bbb/docs/public/openapi.json).
 
 ### Model and search tool access
 
@@ -260,7 +277,7 @@ owner can do.
 | `telemetry:write` | Send OpenTelemetry traces, logs and metrics |
 | `agents:write` | Coding-agent hooks and subagent model recommendations |
 | `usage:read` | Read its own budget, usage and request records |
-| `usage:write` | Report usage it observed elsewhere |
+| `usage:write` | Report usage it observed elsewhere, and lower its own spending limit |
 | `metrics:read` | Scrape `/metrics` where `metrics_require_api_key` is set. Only an operator may grant it, since the metrics cover every organization |
 | `end-users:read` | List its end users and their budgets (service keys only) |
 | `end-users:write` | Create, move and block its end users (service keys only) |
@@ -302,7 +319,7 @@ answer rather than the caller's. A call that attaches a stored file by its
 container, because the container still holds what earlier runs staged into it.
 A key without `files:read` can still open a fresh container; only resuming an
 existing one is refused. The master key holds
-every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/5bca825ad94dd7271acfff2dad6153b3f0bece20/docs/public/openapi.json)
+every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/9d829765fd96d3b07f351ee33d26553397269bbb/docs/public/openapi.json)
 lists the scope it asks of every caller in `x-otari-key-scopes`, empty where
 every key may call it. A scope a request needs only for something it asked for,
 such as `files:read` for a `file_id` or a container, is named in this page
