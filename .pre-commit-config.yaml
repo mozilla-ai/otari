@@ -5,7 +5,7 @@ repos:
     hooks:
       - id: check-uv-version
         name: uv version pin
-        entry: uv run --no-project python scripts/check_uv_version.py
+        entry: uv run --no-project --no-config --python ">=3.11" python scripts/check_uv_version.py
         language: system
         pass_filenames: false
         always_run: true

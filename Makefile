@@ -137,8 +137,10 @@ check-baselines:
 # uv refuses a version outside required-version, but any release inside the range
 # can still rewrite the lock, so this holds the installed uv to the floor CI and the
 # images install. --no-project: a check of the toolchain should not sync the project.
+# --no-config: uv would otherwise refuse a release outside the range before this can
+# name the pinned one; the script needs tomllib, hence the Python floor.
 check-uv:
-	uv run --no-project python scripts/check_uv_version.py
+	uv run --no-project --no-config --python ">=3.11" python scripts/check_uv_version.py
 
 # Refuse a branched revision graph. Cheap, and it runs before the suites so a
 # rebase-away-from-correct branch says so in one line instead of failing every
