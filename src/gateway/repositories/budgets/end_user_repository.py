@@ -4,6 +4,7 @@ from typing import Never
 
 from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.users import User
@@ -14,7 +15,7 @@ from gateway.repositories.users_repository import live_end_user_conditions
 class EndUserRepository(BaseRepository[User, Never, Never]):
     """Query and stage the end users a service key bills, in the open block of a Unit of Work."""
 
-    def __init__(self, uow: UnitOfWork) -> None:
+    def __init__(self, uow: AsyncSession | UnitOfWork) -> None:
         super().__init__(uow, User)
 
     async def find(self, owner_user_id: str, external_id: str) -> User | None:

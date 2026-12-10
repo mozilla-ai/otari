@@ -8,24 +8,27 @@ reached would otherwise fail silently.
 
 import sys
 import time
-from collections.abc import Callable, Generator
+from collections.abc import AsyncIterator, Callable, Generator
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
-from any_llm.types.completion import ChatCompletion
+from any_llm.types.completion import ChatCompletion, ChatCompletionChunk
 from fastapi import status
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
+from gateway.core.settings.identity import OAuthAppConfig
+from gateway.models.api_keys import APIKey
 from gateway.models.usage import PLAYGROUND_USAGE_ENDPOINT, UsageLog
 from gateway.ports.usage_signal_port import RecordedUsage
 
 from .conftest import MODEL_NAME, build_test_client, declared_test_providers
+from .test_chat_omits_nulls import _stream
 from .test_playground import _build_world, _mock_completion
 from .test_playground import _chat as _playground_chat
 
@@ -65,6 +68,7 @@ def signaled_client(
         auto_migrate=False,
         require_pricing=False,
         bootstrap=f"{MODULE}:register",
+        oauth_apps={"otari-cli": OAuthAppConfig(name="Otari CLI", redirect_uris=["http://localhost/callback"])},
     )
     try:
         yield from build_test_client(config)
@@ -149,3 +153,88 @@ def test_a_playground_completion_is_not_integration_traffic(
     assert usage.workspace_id == world.workspaces["alpha_one"]
     assert usage.endpoint == PLAYGROUND_USAGE_ENDPOINT
     assert usage.integration_traffic is False
+
+
+# What Claude Code sends, which names it as the harness without any session header.
+_CLAUDE_CODE = {"User-Agent": "claude-cli/2.1.0 (external, cli)"}
+
+
+def _app_key(client: TestClient, make_session: Callable[[], Session], client_id: str) -> str:
+    """A key whose metadata names ``client_id`` as the OAuth app it was issued to."""
+    key = client.post(f"{API_ROOT}/keys", json={"key_name": "app"}, headers=MASTER)
+    assert key.status_code == status.HTTP_200_OK, key.text
+    with make_session() as db:
+        db.execute(update(APIKey).where(APIKey.id == key.json()["id"]).values(metadata_={"oauth_client_id": client_id}))
+        db.commit()
+    secret: str = key.json()["key"]
+    return secret
+
+
+def _chat(client: TestClient, key: str, **extra: Any) -> None:
+    with patch("gateway.api.routes.chat.acompletion", side_effect=_acompletion):
+        response = client.post(
+            f"{API_ROOT}/chat/completions",
+            json={"model": MODEL_NAME, "messages": [{"role": "user", "content": "hi"}], **extra},
+            headers={API_KEY_HEADER: f"Bearer {key}", **_CLAUDE_CODE},
+        )
+    assert response.status_code == status.HTTP_200_OK, response.text
+
+
+def test_a_registered_apps_key_and_its_harness_are_reported(
+    signaled_client: TestClient, db_session_factory: Callable[[], Session]
+) -> None:
+    _price(signaled_client)
+    _chat(signaled_client, _app_key(signaled_client, db_session_factory, "otari-cli"))
+
+    _, [usage] = _settled(db_session_factory, "/v1/chat/completions")
+    assert (usage.key_app, usage.harness) == ("otari-cli", "claude-code")
+
+
+def test_a_client_id_no_app_is_registered_under_is_not_reported(
+    signaled_client: TestClient, db_session_factory: Callable[[], Session]
+) -> None:
+    """An open app's client ID is the site it was issued to, which never crosses the seam."""
+    _price(signaled_client)
+    _chat(signaled_client, _app_key(signaled_client, db_session_factory, "https://someone.github.io"))
+
+    _, [usage] = _settled(db_session_factory, "/v1/chat/completions")
+    assert (usage.key_app, usage.harness) == (None, "claude-code")
+
+
+def test_a_streamed_completion_reports_its_origin(
+    signaled_client: TestClient, db_session_factory: Callable[[], Session]
+) -> None:
+    """Settled while the response streams, after the endpoint returned."""
+    _price(signaled_client)
+    key = _app_key(signaled_client, db_session_factory, "otari-cli")
+
+    async def _streamed(**_kwargs: Any) -> AsyncIterator[ChatCompletionChunk]:
+        return _stream()
+
+    with patch("gateway.api.routes.chat.acompletion", side_effect=_streamed):
+        response = signaled_client.post(
+            f"{API_ROOT}/chat/completions",
+            json={"model": MODEL_NAME, "messages": [{"role": "user", "content": "hi"}], "stream": True},
+            headers={API_KEY_HEADER: f"Bearer {key}", **_CLAUDE_CODE},
+        )
+    assert response.status_code == status.HTTP_200_OK, response.text
+
+    _, [usage] = _settled(db_session_factory, "/v1/chat/completions")
+    assert (usage.key_app, usage.harness) == ("otari-cli", "claude-code")
+
+
+def test_a_refused_request_reports_its_origin(
+    signaled_client: TestClient, db_session_factory: Callable[[], Session]
+) -> None:
+    key = _app_key(signaled_client, db_session_factory, "otari-cli")
+
+    response = signaled_client.post(
+        f"{API_ROOT}/chat/completions",
+        json={"model": "nowhere:no-such-model", "messages": [{"role": "user", "content": "hi"}]},
+        headers={API_KEY_HEADER: f"Bearer {key}", **_CLAUDE_CODE},
+    )
+    assert response.status_code >= status.HTTP_400_BAD_REQUEST, response.text
+
+    _, [usage] = _settled(db_session_factory, "/v1/chat/completions")
+    assert usage.status == "error"
+    assert (usage.key_app, usage.harness) == ("otari-cli", "claude-code")

@@ -53,6 +53,10 @@ export interface GatewayOptions {
   createProviderStatus?: number
   /** Makes switching a minted key to accept any user answer this status. */
   keySwitchStatus?: number
+  /** Registers the otari CLI as an OAuth app, which is what offers `otari setup`. */
+  cliSetup?: boolean
+  /** Leaves the question of whether the otari CLI is registered unanswered. */
+  cliSetupPending?: boolean
   /** Every workspace the caller belongs to; the first is the selected one. */
   workspaces?: { id: string; name: string }[]
   /** The deployment's `max_api_key_lifetime_days`, which the minted key then expires at. */
@@ -106,6 +110,13 @@ export function mockGateway(options: GatewayOptions = {}) {
       calls.push(`${method} ${route}`)
       if (init?.body)
         bodies[`${method} ${route}`] = JSON.parse(String(init.body))
+
+      if (route === "/oauth/apps/clients") {
+        if (options.cliSetupPending) return new Promise<Response>(() => {})
+        return options.cliSetup
+          ? Response.json({ client_id: "otari-cli", name: "Otari CLI" })
+          : Response.json({ detail: "Not found" }, { status: 404 })
+      }
 
       if (route === "/organizations/me") {
         return Response.json(

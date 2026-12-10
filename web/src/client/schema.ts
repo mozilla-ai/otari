@@ -2768,6 +2768,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/key/budget/limit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Key Budget Limit
+         * @description Lower the calling key's own lifetime spending limit, or set one where it has none.
+         *
+         *     A key may only tighten itself: a limit that would be higher than the key's current one, or no limit at all
+         *     (``limit_usd`` null), is refused with 403 ``key_limit_needs_approval``. That change is its holder's, made
+         *     in a browser with ``otari limit <usd>``, so a key that leaks, or an agent that holds one, cannot widen
+         *     what it may spend. When the key's limit is a budget shared with other keys or members, the lower is refused
+         *     with 409 ``key_limit_shared`` and nothing changes: only an admin changes a shared budget, in the dashboard.
+         *     Answers with what ``GET /key/budget`` then reports.
+         */
+        put: operations["key-put_key_budget_limit"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/key/usage/series": {
         parameters: {
             query?: never;
@@ -16834,6 +16861,17 @@ export interface components {
              * @description Dollars spent and held this period; null when uncapped or shared
              */
             used_usd: number | null;
+        };
+        /**
+         * KeyLimitUpdate
+         * @description The spending limit a key sets on itself.
+         */
+        KeyLimitUpdate: {
+            /**
+             * Limit Usd
+             * @description The key's lifetime spending limit in USD. Null asks to remove it, which is refused: only lowering a limit, or setting one where there is none, needs no approval in the browser
+             */
+            limit_usd: number | null;
         };
         /**
          * KeyScope
@@ -31224,6 +31262,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KeyBudgetPublic"];
+                };
+            };
+        };
+    };
+    "key-put_key_budget_limit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeyLimitUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeyBudgetPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

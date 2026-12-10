@@ -595,6 +595,7 @@ class WorkspaceActivationService:
                 user_id=user.id,
                 email=user.email,
                 organization_id=workspace.organization_id,
+                details={"origin": "dashboard"},
             )
         return ActivationApiKeyPublic(
             key=plaintext,

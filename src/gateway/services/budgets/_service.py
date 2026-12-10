@@ -55,6 +55,7 @@ from gateway.services.api_keys import ApiKeyService
 from gateway.services.budgets._declared import attach_key_ceiling
 from gateway.services.budgets._deployment_surface import _DeploymentSurface
 from gateway.services.budgets._end_users import ResolvedEndUser, _EndUsers, end_user_budget_list
+from gateway.services.budgets._key_cap import _KeyCap
 from gateway.services.budgets._key_limits import _KeyLimits
 from gateway.services.budgets._member_policies import _MemberPolicies
 from gateway.services.budgets._organization_surface import _current_window, _OrganizationSurface
@@ -108,6 +109,7 @@ class BudgetService:
         self._member_policies = _MemberPolicies(repositories, organizations, workspace_access)
         self._moves = _ReservationMoves(repositories)
         self._key_limits = _KeyLimits(repositories, organizations, users)
+        self._key_cap = _KeyCap(repositories)
 
     async def cap_app_key(self, *, key_id: str, workspace_id: uuid.UUID, name: str, max_budget: Decimal) -> None:
         """Cap an OAuth app key at the lifetime spending limit its person approved.
@@ -122,6 +124,17 @@ class BudgetService:
             await self._repositories.ceilings.add_scope_ceiling_if_absent(
                 scope_type=SCOPE_API_TOKEN, scope_id=key_id, budget_id=budget_id, period_start=None, period_end=None
             )
+
+    async def tighten_key_cap(self, api_key: APIKey, limit: Decimal | None) -> None:
+        """Give the key's own lifetime cap a value no looser than it has, which the key may do for itself.
+
+        Raises:
+            KeyLimitNeedsApprovalError: ``limit`` would raise the cap or remove it.
+            KeyLimitSharedError: the cap is a budget other keys or members share.
+        """
+        async with self._uow:
+            organization_id = await self._organizations.get_organization_id_for_workspace(api_key.workspace_id)
+            await self._key_cap.tighten(api_key, limit, organization_id=organization_id)
 
     async def list_deployment_budgets(self, organization_id: uuid.UUID, *, skip: int, limit: int) -> list[Budget]:
         """A page of the budgets the deployment owns and the operator's organization owns."""
